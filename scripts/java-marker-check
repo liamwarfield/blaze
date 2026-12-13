@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""java-marker-check: check `// Java: <path>:<line> <Name>` markers against a Java source tree.
+
+usage: scripts/java-marker-check --root JAVA_SRC_ROOT [--prefix PATH_PREFIX] FILE.rs...
+       scripts/java-marker-check help
+
+For each marker whose path starts with PATH_PREFIX (default: any path that exists under
+JAVA_SRC_ROOT), the tool looks at the named line of the Java file. The marker is OK when that
+line declares the marker's simple name (the last dotted part of <Name>: a method, a class,
+interface or enum, or a field; `Class.<init>` is a constructor of Class). Otherwise it prints the marker and the lines of the Java file
+that declare that name (candidates), one per line, so the right line can be chosen by hand
+(overloads have several candidates).
+
+Output: one line per marker, tab-separated:
+  OK|BAD|NOFILE  rust_file:line  java_path:line  Name  [candidates: line,line,...]
+followed by a count per Rust file. Exit 0 always (it reads files only).
+
+Example (protobuf-java 33.4 sources in the repository cache):
+  scripts/java-marker-check \\
+    --root ~/.cache/blaze/repo-cache/contents/<hash>/<id>/java/core/src/main/java \\
+    --prefix com/google/protobuf/ crates/blaze_protos/src/text_format.rs
+"""
+import os
+import re
+import sys
+
+MARKER = re.compile(r'// Java: ([A-Za-z0-9_/$.-]+\.java):(\d+) ([A-Za-z0-9_$.<>]+)')
+
+
+def decl_lines(lines, name):
+    """1-based lines that declare `name` (method, type or field), by simple patterns."""
+    n = re.escape(name)
+    pats = [
+        re.compile(r'\b(class|interface|enum|record)\s+' + n + r'\b'),
+        # A method or constructor declaration: an identifier or `>` before the name, an open
+        # parenthesis after it, and no statement keyword before it.
+        re.compile(r'^\s*(?!return\b|new\b|throw\b|else\b)[\w<>\[\],.? @]*[\w>\]]\s+' + n + r'\s*\('),
+        re.compile(r'^\s*(public|protected|private)\s+' + n + r'\s*\('),  # constructor
+        re.compile(r'^\s*[\w<>\[\],.? @]*[\w>\]]\s+' + n + r'\s*(=|;)'),  # field
+    ]
+    out = []
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith(('*', '/', '//')):
+            continue
+        if any(p.search(line) for p in pats):
+            out.append(i)
+    return out
+
+
+def main(argv):
+    if not argv or argv[0] in ('help', '-h', '--help'):
+        print(__doc__)
+        return 0
+    root = None
+    prefix = ''
+    files = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == '--root':
+            root = argv[i + 1]
+            i += 2
+        elif argv[i] == '--prefix':
+            prefix = argv[i + 1]
+            i += 2
+        else:
+            files.append(argv[i])
+            i += 1
+    if root is None or not files:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cache = {}
+    for rs in files:
+        counts = {'OK': 0, 'BAD': 0, 'NOFILE': 0}
+        with open(rs) as f:
+            rs_lines = f.read().split('\n')
+        for ln, text in enumerate(rs_lines, 1):
+            for m in MARKER.finditer(text):
+                path, jline, name = m.group(1), int(m.group(2)), m.group(3)
+                if not path.startswith(prefix):
+                    continue
+                full = os.path.join(root, path)
+                if full not in cache:
+                    cache[full] = open(full).read().split('\n') if os.path.exists(full) else None
+                jl = cache[full]
+                if jl is None:
+                    counts['NOFILE'] += 1
+                    print(f'NOFILE\t{rs}:{ln}\t{path}:{jline}\t{name}')
+                    continue
+                parts = name.split('.')
+                if parts[-1] == '<init>' and len(parts) > 1:
+                    # A constructor: `[modifiers] Class(`.
+                    pat = re.compile(r'^\s*((public|protected|private)\s+)?' + re.escape(parts[-2]) + r'\s*\(')
+                    cands = [k for k, l in enumerate(jl, 1) if pat.search(l)]
+                else:
+                    cands = decl_lines(jl, parts[-1])
+                if jline in cands:
+                    counts['OK'] += 1
+                    print(f'OK\t{rs}:{ln}\t{path}:{jline}\t{name}')
+                else:
+                    counts['BAD'] += 1
+                    print(f'BAD\t{rs}:{ln}\t{path}:{jline}\t{name}\tcandidates: '
+                          + ','.join(map(str, cands)))
+        print(f'# {rs}: ' + ', '.join(f'{k} {v}' for k, v in counts.items()))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

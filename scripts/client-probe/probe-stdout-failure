@@ -1,0 +1,41 @@
+#!/bin/bash
+# Runs `query` with stdout to /dev/full and to a closed pipe (`| true`) and records exit codes
+# and stderr, for comparison with the oracle record ~/.cache/blaze/work/query-6/devfull/.
+set -u
+usage() {
+  cat <<'U'
+usage: probe-stdout-failure BINARY OUTDIR [MODE]
+  BINARY  a Blaze (or Bazel) binary
+  OUTDIR  directory for the workspace (OUTDIR/ws), output root (OUTDIR/ur-MODE) and records
+          (OUTDIR/MODE-<case>.stderr, .exit)
+  MODE    inprocess (default) or daemon (BLAZE_SERVER_MODE=daemon) or oracle (no env)
+Cases: devfull_label (//foo1000:all > /dev/full), pipe_label (//foo1000:all | true),
+pipe_streamed_proto (--output=streamed_proto --order_output=no | true).
+Startup option --max_idle_secs=60; `shutdown` at the end. The workspace is copied from
+~/.cache/blaze/work/query-6/np/ws (MODULE.bazel, MODULE.bazel.lock, foo1000/BUILD).
+Run it under systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0.
+U
+}
+[ "${1:-}" = help ] || [ $# -lt 2 ] && { usage; exit 0; }
+BIN=$1; OUT=$2; MODE=${3:-inprocess}
+SRC=$HOME/.cache/blaze/work/query-6/np/ws
+mkdir -p "$OUT/ws/foo1000"
+[ -f "$OUT/ws/MODULE.bazel" ] || cp "$SRC/MODULE.bazel" "$OUT/ws/MODULE.bazel"
+[ -f "$OUT/ws/MODULE.bazel.lock" ] || cp "$SRC/MODULE.bazel.lock" "$OUT/ws/MODULE.bazel.lock"
+[ -f "$OUT/ws/foo1000/BUILD" ] || cp "$SRC/foo1000/BUILD" "$OUT/ws/foo1000/BUILD"
+case $MODE in
+  inprocess) unset BLAZE_SERVER_MODE ;;
+  daemon) export BLAZE_SERVER_MODE=daemon ;;
+  oracle) ;;
+  *) usage; exit 2 ;;
+esac
+cd "$OUT/ws" || exit 1
+B=("$BIN" --output_user_root="$OUT/ur-$MODE" --max_idle_secs=60)
+Q=(query --repository_cache="$HOME/.cache/blaze/repo-cache")
+"${B[@]}" "${Q[@]}" //foo1000:all > /dev/full 2> "$OUT/$MODE-devfull_label.stderr"; echo $? > "$OUT/$MODE-devfull_label.exit"
+"${B[@]}" "${Q[@]}" //foo1000:all 2> "$OUT/$MODE-pipe_label.stderr" | true; echo "${PIPESTATUS[0]}" > "$OUT/$MODE-pipe_label.exit"
+"${B[@]}" "${Q[@]}" //foo1000:all --output=streamed_proto --order_output=no 2> "$OUT/$MODE-pipe_streamed_proto.stderr" | true; echo "${PIPESTATUS[0]}" > "$OUT/$MODE-pipe_streamed_proto.exit"
+"${B[@]}" shutdown > /dev/null 2>&1
+for c in devfull_label pipe_label pipe_streamed_proto; do
+  echo "== $MODE $c exit=$(cat "$OUT/$MODE-$c.exit")"; cat "$OUT/$MODE-$c.stderr"
+done

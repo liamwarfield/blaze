@@ -78,8 +78,8 @@ impl BaselineCoverageAction {
 }
 
 impl Action for BaselineCoverageAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.analysis.test.BaselineCoverageAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.test.BaselineCoverageAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

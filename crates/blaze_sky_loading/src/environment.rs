@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use blaze_packages::builtins::env::env_from_registration;
 use blaze_packages::builtins::{
-    BazelStarlarkEnvironment, RuleClassProviderRegistrations, StarlarkGlobals, StarlarkGlobalsFns,
+    BazelStarlarkEnvironment, RuleClassProviderRegistrations, RuleSetObjects, StarlarkGlobals,
+    StarlarkGlobalsFns,
 };
 use blaze_packages::native_rules::RuleClassProvider;
 use blaze_packages::native_rules::builtin_rule_function::add_rule_functions;
@@ -42,14 +43,16 @@ pub fn bazel_starlark_globals_fns() -> StarlarkGlobalsFns {
     }
 }
 
-/// Bazel's `BazelStarlarkEnvironment` over `rule_class_provider`'s native rules.
+/// Bazel's `BazelStarlarkEnvironment` over `rule_class_provider`'s native rules, with the rule
+/// sets' objects `rule_set_objects`.
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:612 ConfiguredRuleClassProvider.<init>
 pub fn bazel_starlark_environment(
     rule_class_provider: &RuleClassProvider,
+    rule_set_objects: RuleSetObjects,
 ) -> Arc<BazelStarlarkEnvironment> {
     bazel_starlark_environment_with_registrations(
         rule_class_provider,
-        &RuleClassProviderRegistrations::bazel(),
+        &RuleClassProviderRegistrations::bazel(rule_set_objects),
     )
 }
 

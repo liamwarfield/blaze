@@ -9,7 +9,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 for i in $(seq 1 "$n"); do
   "$root/scripts/w3/build-errors" "$out" > /dev/null 2>&1
   if grep -q 'cargo exit 0' "$out/SUMMARY.txt"; then
-    { date '+%F %T'; "$root/scripts/cargo-capped" build -p blaze_query --bin blaze-query-dev 2>&1 | tail -3; } > "$out/BIN.txt"
+    { date '+%F %T'; "$root/scripts/cargo-capped" build -p blaze_query --features testing --bin blaze-query-dev 2>&1 | tail -3; } > "$out/BIN.txt"
   fi
   sleep "$s"
 done

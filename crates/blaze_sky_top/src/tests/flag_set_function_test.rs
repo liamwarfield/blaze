@@ -19,13 +19,24 @@ use blaze_skyframe::SkyKey;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::testing::BuildViewTestCase;
+use crate::testing::dummy_test_fragment::DUMMY_TEST_FRAGMENT;
+use crate::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+};
 
 const PROTO_LOAD: &str =
     "load(\"//test:project_proto.scl\", \"buildable_unit_pb2\", \"project_pb2\")";
 
+/// `createRuleClassProvider()` (the standard test rules and `DummyTestFragment`) and `@Before
+/// setUp()`.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/config/FlagSetFunctionTest.java:55 FlagSetFunctionTest.createRuleClassProvider
 // Java: FlagSetFunctionTest.setUp
 fn set_up() -> BuildViewTestCase {
-    let t = BuildViewTestCase::new();
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.add_configuration_fragment(&DUMMY_TEST_FRAGMENT);
+    let mut t = BuildViewTestCase::new();
+    t.use_rule_class_provider(builder.build());
     write_project_scl_definition(&t, "test/project_proto.scl");
     t
 }
@@ -558,7 +569,6 @@ fn old_schema_enforce_canonical_configs_wrong_configs_value_type() {
 
 // Java: FlagSetFunctionTest.enforceCanonicalConfigsExtraFakeExpandedFlag_withSclConfig_fails
 #[test]
-#[ignore = "needs DummyTestFragment (its --bar option must be a build option for the user option to count)"]
 fn enforce_canonical_configs_extra_fake_expanded_flag_with_scl_config_fails() {
     let mut t = set_up();
     scoped_string_flag_bzl(&t);

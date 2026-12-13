@@ -682,9 +682,12 @@ pub trait PackageLookup: Send + Sync {
 ///
 /// The stand-in does not see the two flags (`BzlmodConfig` does not carry them): whoever passes
 /// a non-default `--package_path` or any `--deleted_packages` must install a real
-/// [`PackageLookup`]. It fails loudly (`unported!`) where it can tell that its answer may be
-/// wrong: a `.bazelignore` file in the repository, a `REPO.bazel` that mentions
+/// [`PackageLookup`]. It panics where it can tell that its answer may be wrong: an unreadable
+/// `.bazelignore` or one with an absolute path, a `REPO.bazel` that mentions
 /// `ignore_directories`, and an I/O error on a BUILD file.
+///
+/// A test and dev-binary stand-in; the product type is blaze_repo_rules
+/// `PackageLookupFunctionLookup`.
 #[derive(Clone)]
 // PORT: test stand-in for PackageLookupFunction (with IgnoredSubdirectoriesFunction), the binary uses blaze_repo_rules setup.rs PackageLookupFunctionLookup.
 #[cfg(any(test, feature = "testing"))]
@@ -719,9 +722,10 @@ impl BuiltinPackageLookup {
     fn bazelignore_matching_entry(file: &Path, directory: &PathFragment) -> Option<String> {
         let content = match std::fs::read(file) {
             Ok(content) => content,
-            Err(e) => blaze_util::unported!(
-                "IgnoredSubdirectoriesFunction.getIgnoredPrefixes",
-                "{} is not readable: {}",
+            Err(e) => panic!(
+                "BuiltinPackageLookup (test and dev-binary stand-in) cannot read {}: {}: \
+                 IgnoredSubdirectoriesFunction.getIgnoredPrefixes is covered by \
+                 blaze_repo_rules setup.rs PackageLookupFunctionLookup",
                 path_string(file),
                 e
             ),
@@ -734,9 +738,11 @@ impl BuiltinPackageLookup {
             }
             let prefix = PathFragment::create(line);
             if prefix.is_absolute() {
-                blaze_util::unported!(
-                    "IgnoredSubdirectoriesFunction.getIgnoredPrefixes",
-                    "'{}': cannot be an absolute path ({})",
+                panic!(
+                    "BuiltinPackageLookup (test and dev-binary stand-in) does not report the \
+                     absolute path '{}' of {}: \
+                     IgnoredSubdirectoriesFunction.getIgnoredPrefixes is covered by \
+                     blaze_repo_rules setup.rs PackageLookupFunctionLookup",
                     prefix,
                     path_string(file)
                 );
@@ -776,12 +782,13 @@ impl BuiltinPackageLookup {
         if let Ok(content) = std::fs::read(&repo_file)
             && blaze_util::string_encoding::latin1_decode(&content).contains("ignore_directories")
         {
-            blaze_util::unported!(
-                "IgnoredSubdirectoriesFunction.compute",
-                "{} uses ignore_directories(); the PACKAGE_LOOKUP stand-in of \
-                 ModuleFileFunction cannot tell whether package '{}' is ignored",
-                path_string(&repo_file),
-                package_id
+            panic!(
+                "BuiltinPackageLookup (test and dev-binary stand-in) cannot tell whether \
+                 package '{}' is ignored: {} uses ignore_directories(); \
+                 IgnoredSubdirectoriesFunction.compute is covered by \
+                 blaze_repo_rules setup.rs PackageLookupFunctionLookup",
+                package_id,
+                path_string(&repo_file)
             );
         }
 
@@ -804,9 +811,10 @@ impl BuiltinPackageLookup {
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                     ) => {}
                 // Java: "IO errors while looking for BUILD file reading ...", a symlink cycle, ...
-                Err(e) => blaze_util::unported!(
-                    "PackageLookupFunction.getFileValue",
-                    "{}: {}",
+                Err(e) => panic!(
+                    "BuiltinPackageLookup (test and dev-binary stand-in) does not report the \
+                     I/O error on {}: {}: PackageLookupFunction.getFileValue is covered by \
+                     blaze_repo_rules setup.rs PackageLookupFunctionLookup",
                     path_string(&build_file),
                     e
                 ),

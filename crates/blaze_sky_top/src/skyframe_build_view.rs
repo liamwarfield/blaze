@@ -223,9 +223,11 @@ pub fn configure_targets(
     top_level_aspects_keys: &[TopLevelAspectsKey],
     keep_going: bool,
     check_for_action_conflicts: bool,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
 ) -> Result<SkyframeAnalysisResult, ConfigureTargetsError> {
-    // PORT: skipped, incremental: enableAnalysis(true/false) guards the reuse of analysis nodes
-    // between builds.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:412 SkyframeBuildView.configureTargets
+    // enableAnalysis(true); ... finally { enableAnalysis(false); } (:419)
+    let analysis_scope = crate::skyframe_executor::EnableAnalysisScope::new(skyframe_executor);
     // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here: RSS
     // against MemTotal / cgroup memory.max), performance, c44eaf05; see high_water_mark_limiter.
     let _hwm_guard = crate::high_water_mark_limiter::HighWaterMarkGuard::start(
@@ -238,7 +240,9 @@ pub fn configure_targets(
         ct_keys,
         top_level_aspects_keys,
         keep_going,
+        executors,
     )?;
+    drop(analysis_scope);
     drop(_hwm_guard);
 
     let mut cts = result.configured_targets;
@@ -387,6 +391,9 @@ pub fn configure_targets(
             .unwrap_or_else(|| {
                 panic!("NullPointerException: topLevelArtifactContextForConflictPruning")
             });
+        // enableAnalysis(true); ... finally { enableAnalysis(false); }
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:517 SkyframeBuildView.configureTargets
+        let analysis_scope = crate::skyframe_executor::EnableAnalysisScope::new(skyframe_executor);
         let top_level_action_conflict_report = skyframe_executor
             .filter_action_conflicts_for_configured_targets_and_aspects(
                 event_handler.clone(),
@@ -394,6 +401,7 @@ pub fn configure_targets(
                 &action_conflicts,
                 &top_level_artifact_context_for_conflict_pruning,
             )?;
+        drop(analysis_scope);
         // Report an AnalysisFailureEvent to BEP for the top-level targets with discoverable
         // action conflicts, then finally throw if evaluation is --nokeep_going.
         for action_lookup_key in &ct_and_aspect_keys {
@@ -1311,13 +1319,16 @@ impl From<skyframe_error_processor::ProcessErrorsException> for AnalyzeAndExecut
 
 /// The live evaluator threads of the merged evaluation.
 ///
-/// PORT: Blaze only. Java runs the analysis on a CPU-heavy pool and the execution on its own
-/// pool of the same evaluation; Blaze's blocking engine has one pool, whose threads must have
-/// the analysis' stack ([`blaze_starlark::eval::EVAL_STACK_SIZE`]: rule implementations and
-/// `.bzl` files are evaluated on them). Spawns fork the server, and a fork fails with ENOMEM
+/// PORT: Blaze only. The merged evaluation runs on Java's pools (the merged executor's regular,
+/// CPU-heavy and execution pools), whose threads have the analysis' stack
+/// ([`blaze_starlark::eval::EVAL_STACK_SIZE`]: rule implementations and `.bzl` files are
+/// evaluated on them); the blocking engine adds a worker in place of each thread that waits, up
+/// to this cap on the evaluation's live threads.
+/// Spawns fork the server, and a fork fails with ENOMEM
 /// once the writable private mappings of the server (each thread's reserved stack among them)
 /// exceed what the kernel's heuristic overcommit allows (on this 30 GiB machine, between 120 and
 /// 400 threads of 256 MiB): the number of threads is capped.
+/// The 120-400 figure is not measured; fork accounting, see decisions 2026-12-13.
 const MERGED_EVALUATION_MAX_THREADS: usize = 64;
 
 /// Evaluates the given collections of CT/Aspect BuildDriverKeys.
@@ -1329,11 +1340,10 @@ fn evaluate_build_driver_keys(
     build_driver_aspect_keys: &[BuildDriverKey],
     workspace_status_artifacts: &[blaze_actions::Artifact],
     keep_going: bool,
+    execution_parallelism: i32,
+    executor: Arc<dyn blaze_util::concurrent::quiescing_executor::QuiescingExecutor>,
     stall_gate: Arc<blaze_skyframe::stall_gate::StallGate>,
 ) -> Result<EvaluationResult, Interrupted> {
-    let execution = skyframe_executor
-        .get_execution()
-        .expect("IllegalStateException: the executor was created without execution");
     // buildDriverFunction.setShouldCheckForConflictWithTraversal(...): the seam reads the mode
     // (execution_seam::conflict_checking_mode_in_this_build).
     if crate::execution_seam::conflict_checking_mode_in_this_build()
@@ -1375,11 +1385,15 @@ fn evaluate_build_driver_keys(
             .cloned()
             .map(SkyKey::new),
     );
-    // PORT: setMergingSkyframeAnalysisExecutionPhases(true) selects Java's pools; see
+    // PORT: skipped, setMergingSkyframeAnalysisExecutionPhases(true): read only by the parallel
+    // evaluator's state dropping; the pools are the executor's. See
     // MERGED_EVALUATION_MAX_THREADS.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2494 SkyframeExecutor.evaluateBuildDriverKeys
     let ctx = blaze_skyframe::EvaluationContext {
         keep_going,
-        parallelism: execution.config.jobs,
+        parallelism: usize::try_from(execution_parallelism)
+            .expect("a positive execution parallelism"),
+        executor: Some(executor),
         event_handler,
         thread_stack_size: blaze_starlark::eval::EVAL_STACK_SIZE,
         max_threads: MERGED_EVALUATION_MAX_THREADS,
@@ -1416,6 +1430,7 @@ pub fn analyze_and_execute_targets(
     keep_going: bool,
     skip_incompatible_explicit_targets: bool,
     check_for_action_conflicts: bool,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
     args: &MergedAnalysisAndExecutionArgs<'_>,
 ) -> Result<SkyframeAnalysisResult, AnalyzeAndExecuteError> {
     use crate::execution_seam::{self, ConflictCheckingMode};
@@ -1518,6 +1533,8 @@ pub fn analyze_and_execute_targets(
     // key that concludes its analysis. See blaze_skyframe::stall_gate for the blocking engine's
     // form of the queue.
     let stall_gate = blaze_skyframe::stall_gate::StallGate::new();
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:693 SkyframeBuildView.analyzeAndExecuteTargets
+    let executor = executors.get_merged_analysis_and_execution_executor();
 
     let analysis_phase_complete_stats: Arc<parking_lot::Mutex<Option<AnalysisPhaseCompleteStats>>> =
         Arc::new(parking_lot::Mutex::new(None));
@@ -1539,6 +1556,7 @@ pub fn analyze_and_execute_targets(
         // The callback runs while the evaluation holds the evaluator; a weak reference keeps the
         // watcher from holding the graph.
         let evaluator = Arc::downgrade(skyframe_executor.get_evaluator());
+        let analysis_services = skyframe_executor.get_analysis_services().cloned();
         Box::new(move || {
             analysis_finished_callback(
                 should_discard_analysis_cache.then(|| ClearAnalysisCache {
@@ -1556,6 +1574,7 @@ pub fn analyze_and_execute_targets(
                 evaluated_counts.as_ref(),
                 &analysis_phase_complete_stats,
                 &build_graph_metrics,
+                analysis_services.as_deref(),
             )
         })
     };
@@ -1570,7 +1589,18 @@ pub fn analyze_and_execute_targets(
             finisher,
             /* execution_go_ahead_callback= */ {
                 let stall_gate = stall_gate.clone();
-                Box::new(move || stall_gate.go_ahead())
+                let executor = executor.clone();
+                Box::new(move || {
+                    stall_gate.go_ahead();
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:722 SkyframeBuildView.analyzeAndExecuteTargets
+                    executor
+                        .as_multi_thread_pools()
+                        .expect(
+                            "ClassCastException: the merged executor is a \
+                             MultiThreadPoolsQuiescingExecutor",
+                        )
+                        .launch_queued_up_execution_phase_tasks();
+                })
             },
         );
     // PORT: blocking engine. Java's queued execution tasks never run when the analysis of a
@@ -1585,7 +1615,12 @@ pub fn analyze_and_execute_targets(
         let main_evaluation_result = {
             let _c = blaze_util::profiler::Profiler::instance()
                 .profile_info("skyframeExecutor.evaluateBuildDriverKeys");
-            // PORT: skipped, enableAnalysis(true): incremental bookkeeping of analysis nodes.
+            // Will be disabled later by the AnalysisOperationWatcher upon conclusion of analysis
+            // (`analysis_finished_callback`).
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:731 SkyframeBuildView.analyzeAndExecuteTargets
+            if let Some(services) = skyframe_executor.get_analysis_services() {
+                services.enable_analysis(true);
+            }
             let evaluated = evaluate_build_driver_keys(
                 skyframe_executor,
                 watched_event_handler.clone(),
@@ -1593,6 +1628,9 @@ pub fn analyze_and_execute_targets(
                 &build_driver_aspect_keys,
                 &workspace_status_artifacts,
                 keep_going,
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:739 SkyframeBuildView.analyzeAndExecuteTargets
+                executors.execution_parallelism(),
+                executor.clone(),
                 stall_gate.clone(),
             );
             // finally:
@@ -1649,6 +1687,9 @@ pub fn analyze_and_execute_targets(
                     context_flags: key.context_flags,
                     exclusive_testing: true,
                 };
+                // PORT: Java passes executors.executionParallelism() (SkyframeBuildView.java:778);
+                // the evaluation takes --jobs from the execution config (the same value), to be
+                // threaded after stage 0a's measurements.
                 let test_run_result =
                     blaze_buildtool::buildtool::execution_tool::run_exclusive_test_skymeld(
                         skyframe_executor.get_evaluator(),
@@ -1684,14 +1725,22 @@ pub fn analyze_and_execute_targets(
             let execution = skyframe_executor
                 .get_execution()
                 .expect("IllegalStateException: the executor was created without execution");
-            let additional_artifacts_result =
+            // skyframeExecutor.evaluateSkyKeys(eventHandler, Artifact.keys(...), keepGoing):
+            // uninterruptible, analysis enabled, under the value lookup lock (as
+            // `SkyframeExecutor::evaluate_sky_keys`, with the execution configuration the artifact
+            // evaluation needs).
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:803 SkyframeBuildView.analyzeAndExecuteTargets
+            let additional_artifacts_result = skyframe_executor.call_uninterruptibly(|| {
+                let _closer = crate::skyframe_executor::EnableAnalysisScope::new(skyframe_executor);
+                let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
                 blaze_buildtool::buildtool::execution_tool::evaluate_artifacts(
                     skyframe_executor.get_evaluator(),
                     &coverage_report_artifacts,
                     &execution.config,
                     crate::skyframe_executor::DEFAULT_THREAD_COUNT,
                     event_handler.clone(),
-                )?;
+                )
+            });
             if additional_artifacts_result.has_error() {
                 detailed_exit_codes.push(
                     skyframe_error_processor::process_errors_with_execution(
@@ -1880,6 +1929,8 @@ fn analysis_finished_callback(
     evaluated_counts: &(dyn Fn(i64) -> AnalysisPhaseCompleteStats + Send + Sync),
     analysis_phase_complete_stats: &parking_lot::Mutex<Option<AnalysisPhaseCompleteStats>>,
     build_graph_metrics: &parking_lot::Mutex<Option<BuildGraphMetrics>>,
+    // The build view's `enableAnalysis` (none for an executor without analysis services).
+    analysis_services: Option<&blaze_analysis::analysis_services::AnalysisServices>,
 ) {
     if conflict_checking_mode != crate::execution_seam::ConflictCheckingMode::NONE {
         // Now that we have the full picture, it's time to collect the metrics of the whole
@@ -1932,6 +1983,11 @@ fn analysis_finished_callback(
     // TODO(b/273225564) Would this incur more CPU cost for the execution phase cache misses?
     if let Some(syscall_cache) = clear_syscall_cache {
         syscall_cache.clear();
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:954 SkyframeBuildView.analysisFinishedCallback
+    if let Some(services) = analysis_services {
+        services.enable_analysis(false);
     }
 
     // eventBus.post(new AnalysisPhaseCompleteEvent(buildResultListener.getAnalyzedTargets(),
@@ -1999,7 +2055,9 @@ fn handle_action_conflicts(
         // In order to determine the set of configured targets transitively error free from
         // action conflict issues, we run a post-processing update() that uses the bad action
         // map.
-        // PORT: skipped, enableAnalysis(true/false) (incremental bookkeeping).
+        // enableAnalysis(true); ... finally { enableAnalysis(false); } (:1008)
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:997 SkyframeBuildView.handleActionConflicts
+        let analysis_scope = crate::skyframe_executor::EnableAnalysisScope::new(skyframe_executor);
         let top_level_action_conflict_report = skyframe_executor
             .filter_action_conflicts_for_configured_targets_and_aspects(
                 event_handler.clone(),
@@ -2007,6 +2065,7 @@ fn handle_action_conflicts(
                 error_processing_result.action_conflicts(),
                 top_level_artifact_context_for_conflict_pruning,
             )?;
+        drop(analysis_scope);
         report_action_conflict_errors(
             &top_level_action_conflict_report,
             graph,

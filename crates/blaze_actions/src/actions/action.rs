@@ -259,12 +259,9 @@ pub trait Action: Send + Sync + fmt::Debug + Any {
     fn as_any(&self) -> &dyn Any;
 
     /// `getClass().getName()`: the binary name of the action's Java class, which messages print
-    /// (`ActionConflictException`: `class <name>`). `None` for the classes of `blaze_actions`
-    /// whose callers name them by type.
+    /// (`ActionConflictException`: `class <name>`).
     // Java: java/lang/Object.java Object.getClass
-    fn java_class_name(&self) -> Option<&'static str> {
-        None
-    }
+    fn java_class_name(&self) -> &'static str;
 
     /// Returns the mnemonic for this action.
     // Java: com/google/devtools/build/lib/actions/AbstractAction.java:334 AbstractAction.getMnemonic

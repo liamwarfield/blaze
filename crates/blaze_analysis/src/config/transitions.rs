@@ -165,7 +165,11 @@ fn transition_attr_value_to_starlark<'v>(v: Option<&AttrValue>, heap: Heap<'v>) 
         Some(AttrValue::ComputedDefault(c)) => match c.kind() {
             ComputedDefaultKind::Starlark(_) => heap.alloc(StarlarkComputedDefaultValue),
             // Java: a native rule's own `ComputedDefault` subclass (often anonymous).
-            ComputedDefaultKind::Native(_) => heap.alloc(OpaqueAttributeDefault),
+            ComputedDefaultKind::Native(_) => heap.alloc(OpaqueAttributeDefault {
+                java_class_name: c
+                    .java_class_name()
+                    .expect("a native ComputedDefault carries its Java class"),
+            }),
         },
         Some(AttrValue::LateBound(l)) => match l.kind() {
             LateBoundDefaultKind::Label => heap.alloc(LabelLateBoundDefaultValue),
@@ -229,25 +233,29 @@ attribute_default_value!(
     "com.google.devtools.build.lib.packages.Attribute$AlwaysNullLateBoundDefault"
 );
 
-/// A native rule's own `ComputedDefault` subclass or another `SimpleLateBoundDefault`: the Java
-/// class is not recorded by blaze_packages, so its `repr` fails loudly.
-/// PORT: `type()` of this value still answers "unknown" (starlark-rust's type name is static);
-/// Java answers the subclass's simple name.
+/// A native rule's own `ComputedDefault` subclass (often anonymous, such as
+/// `BaseRuleClasses$1`), whose Java class blaze_packages records with the default.
+/// PORT: open S2: `type()` of this value answers "unknown" (starlark-rust's type name is
+/// static); Java's `Starlark.type` answers the binary name for an anonymous class
+/// (`com.google.devtools.build.lib.analysis.BaseRuleClasses$1`, oracle probe
+/// ~/.cache/blaze/work/debugger-fix/probe-pa/a3.txt) and the simple name otherwise. A
+/// starlark-rust patch for a dynamic type name is a candidate on the patch owner's list.
 // Java: com/google/devtools/build/lib/packages/Attribute.java:1275 Attribute.ComputedDefault
-// Java: com/google/devtools/build/lib/packages/Attribute.java:1580 Attribute.SimpleLateBoundDefault
 #[derive(
     Debug, starlark::any::ProvidesStaticType, starlark::values::NoSerialize, allocative::Allocative,
 )]
-struct OpaqueAttributeDefault;
+struct OpaqueAttributeDefault {
+    /// `getClass().getName()`.
+    #[allocative(skip)]
+    java_class_name: &'static str,
+}
 
 starlark::starlark_simple_value!(OpaqueAttributeDefault);
 
+// Java: net/starlark/java/eval/StarlarkValue.java:51 StarlarkValue.repr
 impl fmt::Display for OpaqueAttributeDefault {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        blaze_util::unported!(
-            "StarlarkValue.repr",
-            "the Java class of a native ComputedDefault / LateBoundDefault"
-        )
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<unknown object {}>", self.java_class_name)
     }
 }
 
@@ -1978,6 +1986,34 @@ mod attribute_default_value_tests {
                 heap.alloc(AlwaysNullLateBoundDefaultValue).to_repr(),
                 "<unknown object com.google.devtools.build.lib.packages.Attribute$AlwaysNullLateBoundDefault>"
             );
+        });
+    }
+
+    // Java StarlarkValue.repr of BaseRuleClasses' native computed defaults seen by a rule
+    // transition's `attr` (expected strings from the oracle,
+    // ~/.cache/blaze/work/debugger-fix/probe-pa/a3.txt: `str` and `repr` of `attr.testonly`,
+    // `attr.deprecation` and `attr.package_metadata` left unset).
+    // PORT: no Java counterpart (oracle probe).
+    #[test]
+    fn native_computed_defaults_print_their_java_class() {
+        use blaze_packages::native_rules::base_rule_classes::{
+            DEPRECATION_DEFAULT, PACKAGE_METADATA_DEFAULT, TESTONLY_DEFAULT,
+        };
+        starlark::values::Heap::temp(|heap| {
+            for (default, class) in [
+                (&*TESTONLY_DEFAULT, "BaseRuleClasses$1"),
+                (&*DEPRECATION_DEFAULT, "BaseRuleClasses$2"),
+                (&*PACKAGE_METADATA_DEFAULT, "BaseRuleClasses$4"),
+            ] {
+                let v = transition_attr_value_to_starlark(
+                    Some(&AttrValue::ComputedDefault(default.clone())),
+                    heap,
+                );
+                let expected =
+                    format!("<unknown object com.google.devtools.build.lib.analysis.{class}>");
+                assert_eq!(v.to_repr(), expected);
+                assert_eq!(v.to_str(), expected);
+            }
         });
     }
 }

@@ -103,6 +103,13 @@ pub fn handle_uncaught_exception(payload: &(dyn Any + Send), kind: CrashContextK
     }
 }
 
+/// Held by the tests that send a panic to the default handler, which is one for the whole
+/// process: a test that installs a recording handler sees no other test's panic.
+///
+/// PORT: no Java counterpart (test-only).
+#[cfg(test)]
+pub(crate) static HANDLER_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +117,7 @@ mod tests {
 
     #[test]
     fn escaping_panic_reaches_the_handler_with_its_kind() {
+        let _serial = HANDLER_TEST_LOCK.lock();
         let seen: Arc<Mutex<Vec<(String, CrashContextKind)>>> = Arc::default();
         let recorder = seen.clone();
         set_default_uncaught_exception_handler(Arc::new(move |message, kind| {

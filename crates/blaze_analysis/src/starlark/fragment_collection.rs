@@ -53,6 +53,12 @@ pub fn register_fragment_starlark_factory(
         .insert(fragment_class.get_name(), factory);
 }
 
+/// Whether a Starlark value factory is registered for `fragment_class`.
+// PORT: no Java counterpart (a check of Blaze's registration, for blaze_rules' test).
+pub fn has_fragment_starlark_factory(fragment_class: FragmentClass) -> bool {
+    fragment_factory(fragment_class).is_some()
+}
+
 fn fragment_factory(fragment_class: FragmentClass) -> Option<Arc<dyn FragmentStarlarkFactory>> {
     FRAGMENT_FACTORIES
         .read()
@@ -243,9 +249,14 @@ impl FragmentCollection {
             FragmentLookup::Legal(_, None) => Ok(None),
             FragmentLookup::Legal(class, Some(fragment)) => match fragment_factory(class) {
                 Some(factory) => Ok(Some(factory.create(fragment, &self.configuration, heap))),
-                None => blaze_util::unported!(
-                    "Fragment Starlark API",
-                    "no Starlark value factory registered for fragment {}",
+                // PORT: no Java counterpart (every Java Fragment is itself the Starlark value;
+                // Blaze registers a factory per fragment class, and blaze_rules register.rs
+                // every_starlark_fragment_has_a_factory checks that each has one).
+                None => panic!(
+                    "no Starlark value factory registered for fragment {} (a setup without \
+                     blaze_rules): the binary and the rule tests register them with blaze_rules \
+                     register.rs install_analysis_hooks (fragments::register_fragments, \
+                     cpp::register_fragments)",
                     class.get_name()
                 ),
             },

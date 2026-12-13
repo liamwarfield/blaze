@@ -47,6 +47,11 @@ struct RecordedAction {
 }
 
 impl Action for RecordedAction {
+    // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_actions::RecordedAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

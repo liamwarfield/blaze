@@ -28,3 +28,16 @@ thiserror.workspace = true
 indexmap.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
+
+[features]
+# blaze-query-dev: the loading-only Starlark environment (RuleSetObjects::stand_ins).
+testing = ["blaze_packages/testing"]
+
+[[bin]]
+name = "blaze-query-dev"
+path = "src/bin/blaze-query-dev.rs"
+required-features = ["testing"]
+
+[dev-dependencies]
+# So that `--all-targets` builds blaze-query-dev.
+blaze_query = { path = ".", features = ["testing"] }

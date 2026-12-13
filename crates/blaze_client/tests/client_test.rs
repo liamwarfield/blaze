@@ -79,6 +79,7 @@ fn run_as_child_if_requested() {
         "lock" => child_lock(&args),
         "client" => child_client(&args),
         "client_with_daemonize" => child_client_with_daemonize(&args),
+        "client_broken_pipe" => child_client_broken_pipe(&args),
         other => panic!("unknown child op '{}'", other),
     }
 }
@@ -1387,17 +1388,19 @@ fn test_local_startup_timeout() {
 
 /// Not in the C++ tests: `exec-server` in the in-process mode, which has no separate server to
 /// exec into, ends as the C++ RunServerMode does when a server is present (blaze.cc:724):
-/// LOCAL_ENVIRONMENTAL_ERROR (36) and its message.
+/// LOCAL_ENVIRONMENTAL_ERROR (36) and its message. `exec-server` requires an explicit
+/// --install_base (startup_options.cc:683); the test gives the default one.
 #[test]
 fn exec_server_in_process_mode_fails_as_with_a_running_server() {
     run_as_child_if_requested();
     let _serial = serial();
     let dir = ClientDir::new();
 
+    let install_base = format!("--install_base={}", install_base_path(&dir.dir));
     let client = run_client(
         "exec_server_in_process_mode_fails_as_with_a_running_server",
         &dir.dir,
-        &["exec-server"],
+        &[&install_base, "exec-server"],
     );
     assert_eq!(Some(36), client.code, "{}", client.describe());
     assert!(
@@ -1407,4 +1410,146 @@ fn exec_server_in_process_mode_fails_as_with_a_running_server() {
         "{}",
         client.describe()
     );
+}
+
+/// Not in the C++ tests: `exec-server` without --install_base dies in
+/// StartupOptions::UpdateConfiguration with BAD_ARGV (2) and "exec-server requires
+/// --install_base" (startup_options.cc:683; the oracle's client prints the same line).
+// Java: src/main/cpp/startup_options.cc:683 StartupOptions::UpdateConfiguration
+#[test]
+fn exec_server_without_install_base_is_bad_argv() {
+    run_as_child_if_requested();
+    let _serial = serial();
+    let dir = ClientDir::new();
+
+    let client = run_client(
+        "exec_server_without_install_base_is_bad_argv",
+        &dir.dir,
+        &["exec-server"],
+    );
+    assert_eq!(Some(2), client.code, "{}", client.describe());
+    assert!(
+        client
+            .stderr
+            .contains("FATAL: exec-server requires --install_base\n"),
+        "{}",
+        client.describe()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A broken pipe in-process
+
+/// What the canceller of [`BrokenPipeServer`] writes to stderr when the client cancels.
+const CANCELLED_MARKER: &str = "BLAZE_TEST_CANCELLED";
+
+/// Whether the client has cancelled [`BrokenPipeServer`]'s command.
+static CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The in-process server of [`in_process_broken_pipe_prints_the_message_once_and_cancels`]: makes
+/// stdout a pipe whose reader is gone, writes to it twice and hands each EPIPE to the client as
+/// the `blaze_events` writer does (`blaze::in_process_broken_pipe`), then waits (at most ten
+/// seconds) for the client's cancel and finishes with exit code 0.
+struct BrokenPipeServer;
+
+impl InProcessServer for BrokenPipeServer {
+    fn batch_main(&self, _startup: &ServerStartup, _args: Vec<String>) -> i32 {
+        panic!("BrokenPipeServer runs only in-process commands")
+    }
+
+    fn run_command(
+        &self,
+        _startup: &ServerStartup,
+        _request: RunRequest,
+    ) -> blaze_protos::command_server::RunResponse {
+        let mut fds: [libc::c_int; 2] = [-1, -1];
+        // SAFETY: plain libc calls on descriptors created here and on stdout.
+        unsafe {
+            assert_eq!(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            libc::close(fds[0]);
+            assert_eq!(libc::dup2(fds[1], libc::STDOUT_FILENO), libc::STDOUT_FILENO);
+            libc::close(fds[1]);
+        }
+        for _ in 0..2 {
+            // SAFETY: write(2) of one valid byte.
+            let n = unsafe { libc::write(libc::STDOUT_FILENO, b"x".as_ptr().cast(), 1) };
+            assert_eq!(n, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPIPE)
+            );
+            blaze_client::blaze::in_process_broken_pipe(/* to_stdout= */ true);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !CANCELLED.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        blaze_protos::command_server::RunResponse {
+            finished: true,
+            exit_code: 0,
+            ..Default::default()
+        }
+    }
+
+    fn canceller(&self) -> std::sync::Arc<dyn Fn() + Send + Sync> {
+        std::sync::Arc::new(|| {
+            CANCELLED.store(true, std::sync::atomic::Ordering::SeqCst);
+            let line = format!("{CANCELLED_MARKER}\n");
+            // SAFETY: write(2) of a valid buffer.
+            unsafe {
+                libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
+            }
+        })
+    }
+}
+
+/// Child op "client_broken_pipe": the whole client in `<dir>/workspace` running `build` with a
+/// [`BrokenPipeServer`].
+fn child_client_broken_pipe(args: &[String]) -> ! {
+    let dir = &args[0];
+    assert!(change_directory(&join_path(dir, "workspace")));
+    let argv = vec![
+        "blaze".to_string(),
+        "--ignore_all_rc_files".to_string(),
+        format!("--output_user_root={}", join_path(dir, "root")),
+        format!("--output_base={}", join_path(dir, "output_base")),
+        "build".to_string(),
+    ];
+    let code = blaze_client::main(argv, &BrokenPipeServer, &test_archive());
+    std::process::exit(code)
+}
+
+/// In-process, the server's writes go to the client's own stdout: a write that fails with EPIPE
+/// is the client's, which prints "Cannot write to standard output; exiting..." once (however
+/// many writes fail), cancels the command, and ends by SIGPIPE (exit status 141 in a shell), as
+/// Bazel's client does after its `fwrite` of the command's output fails with EPIPE. Oracle:
+/// `bazel query //foo1000:all | true` (~/.cache/blaze/work/query-6/devfull/pipe_label.*).
+// Java: src/main/cpp/blaze.cc:2101 BlazeServer::Communicate
+#[test]
+fn in_process_broken_pipe_prints_the_message_once_and_cancels() {
+    use std::os::unix::process::ExitStatusExt;
+    run_as_child_if_requested();
+    let _serial = serial();
+    let dir = ClientDir::new();
+
+    let output = child_command(
+        "in_process_broken_pipe_prints_the_message_once_and_cancels",
+        "client_broken_pipe",
+        &[&dir.dir],
+    )
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let describe = format!("{:?}\n--- stderr\n{}", output.status, stderr);
+    assert_eq!(output.status.signal(), Some(libc::SIGPIPE), "{describe}");
+    assert_eq!(
+        stderr
+            .matches("\nCannot write to standard output; exiting...\n")
+            .count(),
+        1,
+        "{describe}"
+    );
+    assert_eq!(stderr.matches(CANCELLED_MARKER).count(), 1, "{describe}");
 }

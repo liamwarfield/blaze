@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use blaze_util::string_encoding::{internal_to_unicode, java_new_string_utf8, unicode_to_internal};
+use blaze_util::string_encoding::{internal_to_unicode, unicode_to_internal};
 use regex::Regex;
 
 use super::jdk_http_auth::JvmNetState;
@@ -157,40 +157,12 @@ fn non_empty(s: Option<&String>) -> Option<&String> {
     s.filter(|s| !s.is_empty())
 }
 
-/// Java `URLDecoder.decode(s, UTF_8)`: `s` and the result are Unicode strings.
+/// Java `URLDecoder.decode(s, UTF_8)`: `s` and the result are Unicode strings. A malformed escape
+/// is Java's `IllegalArgumentException` (a panic), not an `IOException`.
+// Java (JDK): java/net/URLDecoder.java:171 URLDecoder.decode (see
+// blaze_bzlmod_model::java_uri::url_decoder_decode_utf8)
 fn url_decode(s: &str) -> Result<String, IoException> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' => {
-                let v = bytes
-                    .get(i + 1..i + 3)
-                    .and_then(|h| std::str::from_utf8(h).ok())
-                    .and_then(|h| u8::from_str_radix(h, 16).ok());
-                match v {
-                    Some(v) => out.push(v),
-                    None => {
-                        panic!(
-                            "IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern"
-                        )
-                    }
-                }
-                i += 3;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    // The decoded bytes as UTF-8, malformed input replaced.
-    Ok(java_new_string_utf8(&out))
+    Ok(blaze_bzlmod_model::java_uri::url_decoder_decode_utf8(s))
 }
 
 impl ProxyHelper {

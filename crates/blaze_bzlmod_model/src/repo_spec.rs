@@ -93,73 +93,61 @@ pub fn range_ints(start: i32, stop: i32, step: i32) -> impl Iterator<Item = i32>
 }
 
 /// The Java class of a tag value that `AttributeValues.create(kwargs)` keeps as it is and
-/// `AttributeValuesAdapter` cannot write, by its Starlark type name; `None` for a type whose Java
-/// class is not ported. The names are the classes Bazel prints (oracle,
+/// `AttributeValuesAdapter` cannot write, by its Starlark type name; `None` for any other type,
+/// which no value of `AttributeValues` has (see `AttributeValuesAdapter::serialize_object`). The
+/// classes are rows of [`blaze_util::java_class`] (oracle,
 /// ~/.cache/blaze/work/server-5/tagtypes-oracle-primed.txt and tagtypes-oracle-keys.txt).
+// PORT: no Java counterpart (Java asks the object for its class).
 pub fn other_value_java_class(type_name: &str) -> Option<&'static str> {
-    Some(match type_name {
-        // Java: net/starlark/java/eval/StarlarkFloat.java:28 StarlarkFloat
-        "float" => "net.starlark.java.eval.StarlarkFloat",
-        // A built-in function or a bound method (`"a".upper`).
-        // Java: net/starlark/java/eval/BuiltinFunction.java:41 BuiltinFunction
-        "builtin_function_or_method" => "net.starlark.java.eval.BuiltinFunction",
-        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:549 ModuleFileGlobals.ModuleExtensionProxy
-        "module_extension_proxy" => {
-            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$ModuleExtensionProxy"
-        }
-        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:579 ModuleFileGlobals.ModuleExtensionProxy.TagCallable
-        "TagCallable" => {
-            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$ModuleExtensionProxy$TagCallable"
-        }
-        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:833 ModuleFileGlobals.RepoRuleProxy
-        "repo_rule_proxy" => {
-            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$RepoRuleProxy"
-        }
-        // An int beyond 64 bits.
-        // Java: net/starlark/java/eval/StarlarkInt.java:277 StarlarkInt.Big
-        "int" => "net.starlark.java.eval.StarlarkInt$Big",
+    use blaze_util::java_class::{Variant, binary_name};
+    let variant = match type_name {
+        "float"
+        | "builtin_function_or_method"
+        | "module_extension_proxy"
+        | "TagCallable"
+        | "repo_rule_proxy" => Variant::Any,
+        // An int beyond 64 bits (an int that fits 64 bits is an `AttributeValue::Int`).
+        "int" => Variant::Big,
         _ => return None,
-    })
+    };
+    Some(binary_name(type_name, variant).expect("a row of blaze_util::java_class"))
 }
 
-/// The JVM's message for a failed cast of a value of `class` to `String` (`(String) obj`). Bazel's
-/// own classes are in the unnamed module of the application loader; `java.*` classes are in
-/// `java.base` (oracle texts, ~/.cache/blaze/work/server-5/tagtypes-oracle-keys.txt).
-fn class_cast_to_string_message(class: &str) -> String {
-    if class.starts_with("java.") {
-        format!(
-            "class {class} cannot be cast to class java.lang.String ({class} and \
-             java.lang.String are in module java.base of loader 'bootstrap')"
-        )
-    } else {
-        format!(
-            "class {class} cannot be cast to class java.lang.String ({class} is in unnamed \
-             module of loader 'app'; java.lang.String is in module java.base of loader \
-             'bootstrap')"
-        )
-    }
-}
-
-/// The Java class of a dict key that is neither a string nor a label (`obj.getClass()`).
+/// The Java class of a dict key that is neither a string nor a label (`obj.getClass()`), from
+/// [`blaze_util::java_class`].
 fn dict_key_java_class(key: &AttributeValue) -> &'static str {
+    use blaze_util::java_class::Variant;
+    let java_class = |starlark_type: &str, variant: Variant| {
+        blaze_util::java_class::binary_name(starlark_type, variant)
+            .expect("a row of blaze_util::java_class")
+    };
     match key {
-        // Java: net/starlark/java/eval/NoneType.java:28 NoneType
-        AttributeValue::None => "net.starlark.java.eval.NoneType",
-        AttributeValue::Bool(_) => "java.lang.Boolean",
+        AttributeValue::None => java_class("NoneType", Variant::Any),
+        AttributeValue::Bool(_) => java_class("bool", Variant::Any),
         // StarlarkInt.of(long): an Int32 when the value fits an int, else an Int64.
         // Java: net/starlark/java/eval/StarlarkInt.java:69 StarlarkInt.of
-        AttributeValue::Int(i) if i32::try_from(*i).is_ok() => {
-            "net.starlark.java.eval.StarlarkInt$Int32"
-        }
-        AttributeValue::Int(_) => "net.starlark.java.eval.StarlarkInt$Int64",
+        AttributeValue::Int(i) if i32::try_from(*i).is_ok() => java_class("int", Variant::Int32),
+        AttributeValue::Int(_) => java_class("int", Variant::Int64),
         // Java: net/starlark/java/eval/Tuple.java:58 Tuple.wrap (a SingletonTuple for one element)
-        AttributeValue::Tuple(items) if items.len() == 1 => "net.starlark.java.eval.SingletonTuple",
-        AttributeValue::Tuple(_) => "net.starlark.java.eval.RegularTuple",
+        AttributeValue::Tuple(items) if items.len() == 1 => java_class("tuple", Variant::Len1),
+        AttributeValue::Tuple(_) => java_class("tuple", Variant::LenOther),
         AttributeValue::Other { repr, type_name } => match other_value_java_class(type_name) {
             Some(class) => class,
-            None => blaze_util::unported!(
-                "AttributeValuesAdapter.serializeObjToString",
-                "the Java class of the dict key {repr} ({type_name})"
+            // No value of another type reaches AttributeValues. Its values come from three places:
+            // RepoRule.instantiate (RepoRule.java:97-115: only explicitly given attributes, after
+            // AttributeUtils.typeCheckAttrValues, so values of the attribute types), the raw kwargs
+            // of a tag (ModuleFileGlobals.java:596) and the kwargs of archive_override and
+            // git_override (:1107, :1152). The kwargs are values of MODULE.bazel's environment,
+            // ModuleFileGlobals plus Starlark.UNIVERSE (StarlarkGlobalsImpl.java:129-133,
+            // Starlark.java:112-119), in which DotBazelFileSyntaxChecker refuses `def` and
+            // `lambda`; besides plain data, their types are the six `other_value_java_class` lists:
+            // float, builtin_function_or_method, module_extension_proxy, TagCallable,
+            // repo_rule_proxy and an int beyond 64 bits (blaze_bzlmod test
+            // module_file_environment_types_test walks Blaze's environment).
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:157 AttributeValuesAdapter.serializeObjToString
+            None => unreachable!(
+                "AttributeValuesAdapter.serializeObjToString (AttributeValuesAdapter.java:157): \
+                 no value of type {type_name} ({repr}) reaches AttributeValues"
             ),
         },
         // Strings and labels are written; lists, dicts, sets and ranges are unhashable, so a
@@ -438,9 +426,21 @@ impl AttributeValuesAdapter {
             // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:105 AttributeValuesAdapter.serializeObject
             AttributeValue::Other { repr, type_name } => match other_value_java_class(type_name) {
                 Some(class) => panic!("IllegalArgumentException: Unsupported type: class {class}"),
-                None => blaze_util::unported!(
-                    "AttributeValuesAdapter.serializeObject",
-                    "the Java class of the {type_name} value {repr}"
+                // No value of another type reaches AttributeValues. Its values come from three
+                // places: RepoRule.instantiate (RepoRule.java:97-115: only explicitly given
+                // attributes, after AttributeUtils.typeCheckAttrValues, so values of the attribute
+                // types), the raw kwargs of a tag (ModuleFileGlobals.java:596) and the kwargs of
+                // archive_override and git_override (:1107, :1152). The kwargs are values of
+                // MODULE.bazel's environment, ModuleFileGlobals plus Starlark.UNIVERSE
+                // (StarlarkGlobalsImpl.java:129-133, Starlark.java:112-119), in which
+                // DotBazelFileSyntaxChecker refuses `def` and `lambda`; besides plain data, their
+                // types are the six `other_value_java_class` lists: float,
+                // builtin_function_or_method, module_extension_proxy, TagCallable, repo_rule_proxy
+                // and an int beyond 64 bits (blaze_bzlmod test module_file_environment_types_test
+                // walks Blaze's environment).
+                None => unreachable!(
+                    "AttributeValuesAdapter.serializeObject (AttributeValuesAdapter.java:105): \
+                     no value of type {type_name} ({repr}) reaches AttributeValues"
                 ),
             },
         }
@@ -503,7 +503,10 @@ impl AttributeValuesAdapter {
             // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:158 AttributeValuesAdapter.serializeObjToString
             other => panic!(
                 "ClassCastException: {}",
-                class_cast_to_string_message(dict_key_java_class(other))
+                blaze_util::java_class::class_cast_exception_message(
+                    dict_key_java_class(other),
+                    "java.lang.String"
+                )
             ),
         }
     }

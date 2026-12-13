@@ -8,6 +8,8 @@ pub mod fingerprint;
 pub mod graph;
 pub mod hash_codes;
 pub mod io;
+pub mod java_character;
+pub mod java_class;
 pub mod java_duration;
 pub mod java_hash_map;
 pub mod java_idioms;
@@ -24,8 +26,8 @@ pub mod system_gc;
 pub mod test_type;
 pub mod testutil;
 pub mod thread_dump_analyzer;
-pub mod thread_interrupt;
 pub mod thread_dumper;
+pub mod thread_interrupt;
 pub mod uncaught_exception;
 
 pub use exit_code::DetailedExitCode;

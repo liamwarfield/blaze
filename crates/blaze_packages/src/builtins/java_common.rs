@@ -115,12 +115,13 @@ impl<'v> StarlarkValue<'v> for JavaStarlarkCommon {
         // the Java class is analysis-time: a stub that fails loudly when called (a struct field:
         // when read). Other names are not members (`getattr` yields its default, `hasattr` is
         // False).
+        // The struct fields are default methods of JavaCommonApi that throw
+        // UnsupportedOperationException (they exist solely for documentation).
+        // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:603 JavaCommonApi.getJavaToolchainProvider
+        // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:614 JavaCommonApi.getJavaRuntimeProvider
+        // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:623 JavaCommonApi.getBootClassPathInfo
         if JAVA_COMMON_STRUCT_FIELDS.contains(&attribute) {
-            blaze_util::unported!(
-                "JavaStarlarkCommon",
-                "the value of the struct field java_common.{}",
-                attribute
-            );
+            panic!("UnsupportedOperationException: java_common.{attribute}");
         }
         if JAVA_COMMON_METHODS.contains(&attribute) {
             Some(heap.alloc(StubMethod::new(

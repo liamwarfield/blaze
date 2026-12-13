@@ -320,6 +320,16 @@ fn compressed_kind(file_contents: &str) -> FileWriteActionKind {
 }
 
 impl Action for FileWriteAction {
+    // `FileWriteAction.create` instantiates one of the two nested classes.
+    // Java: com/google/devtools/build/lib/analysis/actions/FileWriteAction.java:196 FileWriteAction.createInternal
+    fn java_class_name(&self) -> &'static str {
+        if self.is_compressed() {
+            "com.google.devtools.build.lib.analysis.actions.FileWriteAction$CompressedFileWriteAction"
+        } else {
+            "com.google.devtools.build.lib.analysis.actions.FileWriteAction$RegularFileWriteAction"
+        }
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

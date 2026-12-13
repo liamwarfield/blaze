@@ -431,6 +431,68 @@ pub fn bundled_builtins_root() -> Root {
 mod tests {
     use super::*;
 
+    /// The positions of `name` as a whole identifier in `text`.
+    fn identifier_positions(text: &str, name: &str) -> Vec<usize> {
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        text.match_indices(name)
+            .map(|(i, _)| i)
+            .filter(|&i| {
+                !text[..i].chars().next_back().is_some_and(is_ident)
+                    && !text[i + name.len()..].chars().next().is_some_and(is_ident)
+            })
+            .collect()
+    }
+
+    /// The native `cc_common` (`BazelCcModule`) is bound only as `_builtins.internal.cc_common`
+    /// (CcRules.java:71). Every builtins file that uses it binds it to a name and only ever reads
+    /// attributes off that name (never passes it on), and none of them is `CcToolchainInfo`
+    /// (`CcModule.getCcToolchainProvider`, which Blaze leaves `unreachable!` in blaze_rules
+    /// cc_module.rs).
+    #[test]
+    fn bundled_builtins_never_read_cc_toolchain_info_off_the_native_cc_common() {
+        const NATIVE: &str = "_builtins.internal.cc_common";
+        let mut bindings = 0;
+        for (file, contents) in BUILTINS_BZL_FILES {
+            let mut aliases = Vec::new();
+            for (i, _) in contents.match_indices(NATIVE) {
+                let line_start = contents[..i].rfind('\n').map_or(0, |n| n + 1);
+                let line_end = contents[i..].find('\n').map_or(contents.len(), |n| i + n);
+                let line = &contents[line_start..line_end];
+                // Only `<alias> = _builtins.internal.cc_common`, nothing read off it directly.
+                let (alias, value) = line
+                    .split_once('=')
+                    .unwrap_or_else(|| panic!("{file}: {line:?} is no binding"));
+                assert_eq!(value.trim(), NATIVE, "{file}: {line:?}");
+                let alias = alias.trim();
+                assert!(
+                    !alias.is_empty()
+                        && alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                    "{file}: {line:?}"
+                );
+                aliases.push(alias.to_owned());
+                bindings += 1;
+            }
+            for alias in &aliases {
+                for i in identifier_positions(contents, alias) {
+                    let rest = &contents[i + alias.len()..];
+                    if rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("==") {
+                        continue; // the binding
+                    }
+                    let attribute = rest.strip_prefix('.').unwrap_or_else(|| {
+                        panic!("{file}: `{alias}` is used other than by reading an attribute")
+                    });
+                    let name: String = attribute
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    assert_ne!(name, "CcToolchainInfo", "{file}: `{alias}.CcToolchainInfo`");
+                }
+            }
+        }
+        // cc_common.bzl, cc_common_bazel.bzl, compile_build_variables.bzl, lto_backends.bzl.
+        assert_eq!(bindings, 4);
+    }
+
     fn bundled_file() -> PathFragment {
         PathFragment::create(BUILTINS_PATH).get_relative_str("bazel/exports.bzl")
     }

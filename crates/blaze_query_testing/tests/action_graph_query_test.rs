@@ -495,7 +495,6 @@ fn alias_minus() {
 
 // Java: testutil/PostAnalysisQueryTest.java inconsistentSkyQueryIncremental
 #[test]
-#[ignore = "waits on blaze_sky_loading target_pattern_function.rs:1326/:1332 giving the TargetParsingException the ProcessPackageDirectoryException's DetailedExitCode (TargetPatternFunction.java:168, :163 with TargetParsingException.java:51); today TARGET_PATTERNS_UNKNOWN"]
 fn inconsistent_sky_query_incremental() {
     common::post_analysis_query_tests::inconsistent_sky_query_incremental(
         &mut AbstractQueryTest::new(Suite::Aquery),

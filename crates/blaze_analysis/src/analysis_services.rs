@@ -104,6 +104,13 @@ pub struct AnalysisServices {
     /// `--experimental_oom_sensitive_skyfunctions_semaphore_size` is 0.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:473 SkyframeExecutor.cpuBoundSemaphore
     pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
+    /// Java `SkyframeBuildView.enableAnalysis`: whether configured targets may be created now
+    /// (see [`AnalysisServices::enable_analysis`]). False until a scope switches it on.
+    ///
+    /// PORT: Blaze has no `SkyframeBuildView` object (its functions take the executor, see
+    /// skyframe_executor.rs); the flag lives here, where `ConfiguredTargetFunction` reads it.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:144 SkyframeBuildView.enableAnalysis
+    pub enable_analysis: std::sync::atomic::AtomicBool,
 }
 
 /// Java `PrerequisitePackageFunction.getExistingPackage`: the done package of the graph, if any.
@@ -126,22 +133,22 @@ pub struct WorkspaceStatusKey;
 /// `BuildInfoKey` has no `toString`: Java prints `Object.toString()`, the class name, `@` and the
 /// object's identity hash code in hex, which differs from one server to the next.
 ///
-/// PORT: the class name is Java's; the hex digits are this process's own (the address of a
-/// static), as root ruled for the fallback cycle text (review of 2026-12-02 small ports, C-2).
+/// PORT: Java has one object (`BUILD_INFO_KEY`) behind both Rust types, so this prints through
+/// `BuildInfoKey`'s `Display`, which owns the address-derived identity hash (one per process).
 // Java: java/lang/Object.java Object.toString
 impl std::fmt::Debug for WorkspaceStatusKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        static IDENTITY: u8 = 0;
-        let identity_hash = (std::ptr::addr_of!(IDENTITY) as usize as u32) & 0x7fff_ffff;
-        write!(
+        std::fmt::Display::fmt(
+            &blaze_actions::analysis::workspace_status_action::BUILD_INFO_KEY,
             f,
-            "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@{identity_hash:x}"
         )
     }
 }
 
 impl blaze_skyframe::Key for WorkspaceStatusKey {
     type Value = WorkspaceStatusValue;
+    // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusValue.java:55 WorkspaceStatusValue.BuildInfoKey (an ActionLookupKey: CPUHeavySkyKey, ActionLookupKey.java:33)
+    const CPU_HEAVY: bool = true;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java SkyFunctions.BUILD_INFO
     const FUNCTION: blaze_skyframe::SkyFunctionName = blaze_skyframe::SkyFunctionName(
         blaze_actions::analysis::workspace_status_action::BUILD_INFO_FUNCTION_NAME,
@@ -178,6 +185,23 @@ pub fn register_workspace_status_value_debug_print() {
 }
 
 impl AnalysisServices {
+    /// Switches the creation of configured targets on or off; off, creating one is an
+    /// `IllegalStateException` "Already in execution phase" unless remote analysis cache
+    /// retrieval is on (`createConfiguredTarget`'s `crashIfExecutionPhase`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1453 SkyframeBuildView.enableAnalysis
+    pub fn enable_analysis(&self, enable: bool) {
+        self.enable_analysis
+            .store(enable, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether configured targets may be created now ([`AnalysisServices::enable_analysis`]).
+    ///
+    /// PORT: Java reads the field directly (SkyframeBuildView.java:1378).
+    pub fn is_analysis_enabled(&self) -> bool {
+        self.enable_analysis
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The supplier `AspectFunction` passes to `DependencyResolver.computeDependencies` and to
     /// the `UnloadedToolchainContextsProducer` of the base target.
     // Java: com/google/devtools/build/lib/skyframe/AspectFunction.java:168 AspectFunction.baseTargetPrerequisitesSupplier

@@ -21,6 +21,11 @@ struct GuidOnly {
 }
 
 impl Action for GuidOnly {
+    // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_actions::GuidOnly"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }
@@ -82,6 +87,11 @@ struct EmptyFileWrite {
 }
 
 impl Action for EmptyFileWrite {
+    // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_actions::EmptyFileWrite"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

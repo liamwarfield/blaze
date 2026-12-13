@@ -326,8 +326,8 @@ struct Marking {
 /// on one case of the Skyfocus probe of 2026-12-13 the oracle's set had 82, 78, 80, 78 and 83
 /// keys in five runs (work/config-cluster/skyfocus-probe: oracle-flag-verbose.out,
 /// oracle-flag-deps.out, oracle-flag-rep{1,2,3}.out), and its 83 equals Blaze's
-/// (blaze-flag-verbose.out); the keys that vary are files of an external repository. The sets keep the order in
-/// which keys were first added (Java's concurrent sets have no order; only
+/// (blaze-flag-verbose.out); the keys that vary are files of an external repository. The sets
+/// keep the order in which keys were first added (Java's concurrent sets have no order; only
 /// `--experimental_skyfocus_dump_keys=verbose` prints them).
 // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:212 AbstractQueueVisitor.<init>
 // Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:85 SkyframeFocuser.focus

@@ -91,6 +91,8 @@ pub struct CoverageReportValue {
 
 impl blaze_skyframe::Key for CoverageReportKey {
     type Value = CoverageReportValue;
+    // Java: com/google/devtools/build/lib/skyframe/CoverageReportValue.java:37 CoverageReportValue.CoverageReportKey (an ActionLookupKey: CPUHeavySkyKey, ActionLookupKey.java:33)
+    const CPU_HEAVY: bool = true;
     const FUNCTION: blaze_skyframe::SkyFunctionName =
         blaze_skyframe::SkyFunctionName(COVERAGE_REPORT_FUNCTION_NAME);
     const HERMETICITY: blaze_skyframe::FunctionHermeticity =

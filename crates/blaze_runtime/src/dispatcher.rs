@@ -1218,18 +1218,6 @@ impl BlazeCommandDispatcher {
         if let Some(metrics) = env.get_metrics() {
             metrics.command_precomplete();
         }
-        // RemoteModule.afterCommand, for every command: the repository helpers and the overlay
-        // file system of the remote repo contents cache.
-        crate::commands::build::build_remote::reset_repo_helpers_and_overlay_fs(&env);
-        // RemoteModule.afterCommand of a command set up by env_before_command
-        // (crate::commands::build::build_remote::dispatcher_after_command).
-        if let Some(e) = crate::commands::build::build_remote::dispatcher_after_command() {
-            env.get_reporter().handle(&Event::error(e.get_message()));
-            module_exit_code = DetailedExitCode::choose_more_important_with_first_if_tie(
-                module_exit_code,
-                Some(e.get_detailed_exit_code().clone()),
-            );
-        }
         for module in self.runtime.get_blaze_modules() {
             if let Err(e) = module.after_command() {
                 env.get_reporter().handle(&Event::error(e.get_message()));
@@ -1822,18 +1810,6 @@ pub(crate) fn interrupted_detailed_exit_code(message: &str) -> DetailedExitCode 
             },
         )),
     })
-}
-
-/// An `AbruptExitException` with the [`DetailedExitCode`] of [`interrupted_detailed_exit_code`].
-///
-/// PORT: the overload with a `cause` keeps no cause (Blaze's `AbruptExitException` carries the
-/// exit code only).
-// Java: com/google/devtools/build/lib/util/InterruptedFailureDetails.java:42 InterruptedFailureDetails.abruptExitException
-// Java: com/google/devtools/build/lib/util/InterruptedFailureDetails.java:55 InterruptedFailureDetails.abruptExitException
-pub(crate) fn interrupted_abrupt_exit_exception(
-    message: &str,
-) -> crate::module::AbruptExitException {
-    crate::module::AbruptExitException::new(interrupted_detailed_exit_code(message))
 }
 
 /// Converts an event recorded by `blaze_options`' rc handler into a `blaze_events` event.

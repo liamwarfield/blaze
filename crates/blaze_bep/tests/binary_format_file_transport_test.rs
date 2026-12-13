@@ -129,7 +129,7 @@ fn test_creates_file_and_writes_proto_binary_format() {
 
     let started = started_build_event();
     build_event.set_stream_proto(started.clone());
-    let transport = transport(&output, Arc::new(LocalFilesArtifactUploader));
+    let transport = transport(&output, Arc::new(LocalFilesArtifactUploader::new()));
     transport.send_build_event(&build_event_dyn);
 
     let progress = bes::BuildEvent {
@@ -197,7 +197,7 @@ fn test_write_when_file_closed() {
     let build_event_dyn: Arc<dyn BuildEvent> = build_event.clone();
     build_event.set_stream_proto(started_build_event());
 
-    let transport = transport(&output, Arc::new(LocalFilesArtifactUploader));
+    let transport = transport(&output, Arc::new(LocalFilesArtifactUploader::new()));
 
     transport.close().get().unwrap();
 
@@ -218,7 +218,7 @@ fn test_write_when_transport_closed() {
     let started = started_build_event();
     build_event.set_stream_proto(started.clone());
 
-    let transport = transport(&output, Arc::new(LocalFilesArtifactUploader));
+    let transport = transport(&output, Arc::new(LocalFilesArtifactUploader::new()));
 
     transport.send_build_event(&build_event_dyn);
     transport.close().get().unwrap();

@@ -608,25 +608,23 @@ fn info_error(creation_location: Option<&str>, rule_class: &RuleClass, msg: Stri
 }
 
 /// `Info.getCreationLocation()` of a Starlark provider instance.
-fn starlark_info_creation_location(info: Value) -> Option<String> {
+fn starlark_info_creation_location(info: Value) -> String {
     if let Some(d) = DefaultInfo::from_value(info) {
-        return Some(d.get_creation_location().to_string());
+        return d.get_creation_location().to_string();
     }
     // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:48 StarlarkInfo.getCreationLocation
-    if let Some(i) = blaze_starlark::structs::StarlarkInfo::from_value(info)
-        && let Some(location) = i.creation_location()
-    {
-        return Some(location.to_string());
+    if let Some(i) = blaze_starlark::structs::StarlarkInfo::from_value(info) {
+        return i.creation_location().to_string();
     }
     // The lazy `ctx.files`: Java's is a `StarlarkInfoWithMessage.createWithCustomMessage`, whose
     // location is `Location.BUILTIN`.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:86 StarlarkInfoWithMessage.createWithCustomMessage
     if blaze_starlark::structs::lazy_struct(info).is_some() {
-        return Some("<builtin>".to_owned());
+        return "<builtin>".to_owned();
     }
-    // PORT: an instance Blaze creates without a location (native code; Java mostly passes
-    // Location.BUILTIN there) or a native info.
-    blaze_util::unported!("StarlarkInfo.getCreationLocation")
+    // Both callers pass an instance of `struct` (a StarlarkInfo or the lazy `ctx.files`) or of
+    // an unexported provider (a StarlarkProvider, whose instances are StarlarkInfos).
+    unreachable!("the creation location of an info that is neither a struct nor a StarlarkInfo")
 }
 
 /// Returns the provider key from an info (provider instance), or the `infoError` message if the
@@ -651,8 +649,7 @@ fn get_provider_key(info: Value) -> Result<ProviderKey, String> {
                 .expect("an unexported provider is a StarlarkProvider");
             // infoError(info, ...): "%s: %s" with info.getCreationLocation().
             // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleConfiguredTargetUtil.java:331 StarlarkRuleConfiguredTargetUtil.infoError
-            let creation_location = starlark_info_creation_location(info)
-                .expect("the creation location of a StarlarkInfo");
+            let creation_location = starlark_info_creation_location(info);
             Err(format!(
                 "{creation_location}: The rule implementation function returned an instance of \
                  an unnamed provider. A provider becomes named by being assigned to a global \
@@ -689,7 +686,7 @@ fn add_providers(
         if key == STRUCT.key() {
             let loc = starlark_info_creation_location(raw);
             return Ok(Err(info_error(
-                loc.as_deref(),
+                Some(&loc),
                 rule_class,
                 "Returning a struct from a rule implementation function is deprecated.".to_owned(),
             )));

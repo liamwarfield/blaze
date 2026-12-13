@@ -11,6 +11,12 @@ use starlark::values::list::ListRef;
 
 use crate::testing::UpdateError;
 use crate::testing::build_view_test_case::parse_label;
+use crate::testing::dummy_test_fragment::{
+    DUMMY_TEST_FRAGMENT, DummyTestOptions, dummy_test_options,
+};
+use crate::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+};
 use crate::testing::{AnalysisTestCase, BuildViewTestCase, assert_contains_exactly};
 
 fn new_test() -> AnalysisTestCase {
@@ -557,7 +563,7 @@ simple_rule(name = 'my_prefix02')
 // `TestRuleClassProvider.addStandardRules` through `useRuleClassProvider`. The scratch files and
 // assertions are those of the Java test.
 #[test]
-#[ignore = "needs MockRule (native rule_with_latebound_attr), a test-only Fragment (TestFragment) and useRuleClassProvider with TestRuleClassProvider.addStandardRules"]
+#[ignore = "blocked: needs MockRule (native rule_with_latebound_attr) with a late-bound default resolved through a test-only Fragment (TestFragment); the late-bound resolver by name has no entry for it (blaze_sky_analysis late_bound_defaults.rs:102); owner the analysis thread"]
 fn late_bound_attributes_available_to_attr_aspects_func() {
     let mut t = new_test();
     // Java: useRuleClassProvider(builder.build()) with rule_with_latebound_attr and TestFragment.
@@ -1376,7 +1382,6 @@ my_rule(name = 'dep_2')
 // through `useRuleClassProvider`; the assertion reads `DummyTestOptions.foo` from each aspect
 // key's configuration.
 #[test]
-#[ignore = "needs DummyTestFragment/DummyTestOptions (--foo) and useRuleClassProvider with TestRuleClassProvider.addStandardRules"]
 fn attribute_with_transition_available_in_attr_aspects_func() {
     let mut t = new_test();
     t.scratch.file("test/BUILD", &[]);
@@ -1430,16 +1435,49 @@ my_rule(name = 'main_target', dep = ':dep_1')
 my_rule(name = 'dep_1')
 "#],
     );
-    // Java: useRuleClassProvider(TestRuleClassProvider.addStandardRules + DummyTestFragment).
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.add_configuration_fragment(&DUMMY_TEST_FRAGMENT);
+    t.use_rule_class_provider(builder.build());
 
     t.use_configuration(&["--foo=default"]);
     t.update_with_aspects(&["//test:defs.bzl%cmdline_aspect"], &["//pkg1:main_target"])
         .unwrap();
 
-    // Java: k.getLabel() + " with foo = " +
-    //     k.getConfigurationKey().getOptions().get(DummyTestOptions.class).foo
-    // expected: "//pkg1:main_target with foo = default", "//pkg1:dep_1 with foo = v1",
-    //     "//pkg1:dep_1 with foo = v2"
-    let _aspect_keys = get_aspect_keys(&mut t, "cmdline_aspect");
-    unreachable!("needs DummyTestOptions");
+    let aspect_keys: Vec<String> = get_aspect_keys(&mut t, "cmdline_aspect")
+        .iter()
+        .map(|k| {
+            let key = k
+                .get_configuration_key()
+                .expect("NullPointerException: no configuration key");
+            format!(
+                "{} with foo = {}",
+                k.get_label(),
+                dummy_test_options_of(key.get_options()).foo
+            )
+        })
+        .collect();
+    assert_contains_exactly(
+        &aspect_keys,
+        &[
+            "//pkg1:main_target with foo = default",
+            "//pkg1:dep_1 with foo = v1",
+            "//pkg1:dep_1 with foo = v2",
+        ],
+    );
+}
+
+/// `options.get(DummyTestOptions.class)`.
+///
+/// PORT: `DummyTestOptions` is a test class, outside the registry `BuildOptions::get` reads; it
+/// is looked up by its class object, as the query tests do.
+fn dummy_test_options_of(
+    options: &blaze_build_config::build_options::BuildOptions,
+) -> &DummyTestOptions {
+    options
+        .get_dyn(dummy_test_options())
+        .expect("NullPointerException: no DummyTestOptions")
+        .as_any()
+        .downcast_ref::<DummyTestOptions>()
+        .expect("ClassCastException: not DummyTestOptions")
 }

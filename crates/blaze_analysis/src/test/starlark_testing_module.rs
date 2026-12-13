@@ -5,7 +5,6 @@
 use std::fmt;
 
 use allocative::Allocative;
-use blaze_starlark::{Phase, ThreadContext};
 use starlark::any::ProvidesStaticType;
 use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
@@ -162,20 +161,8 @@ fn testing_methods(builder: &mut MethodsBuilder) {
             |v| v.get_type() == "dict",
             "dict",
         )?;
-        // TODO(b/236456122): Refactor this check into a standard helper / error message
-        // PORT: Java checks for a Package.Builder and a RuleDefinitionEnvironment on the thread;
-        // both exist exactly in BUILD (loading-phase) threads that hold a package builder.
-        let cx = ThreadContext::get(eval)?;
-        if cx.phase != Phase::Loading
-            || blaze_packages::package::target_definition_context::TargetDefinitionContext::from_or_null(
-                eval,
-            )
-            .is_none()
-        {
-            return Err(errorf(
-                "analysis_test can only be called in a BUILD thread".to_owned(),
-            ));
-        }
+        // Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:71 StarlarkTestingModule.analysisTest
+        blaze_packages::starlark_defs::testing::check_analysis_test_in_build_thread(eval)?;
         let Some(name) = name.unpack_str() else {
             return Err(errorf(format!(
                 "in call to analysis_test(), parameter 'name' got value of type '{}', want 'string'",

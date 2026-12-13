@@ -36,6 +36,8 @@ hex.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+# RuleSetObjects::stand_ins.
+blaze_packages = { path = "../blaze_packages", features = ["testing"] }
 blaze_options = { path = "../blaze_options" }
 # SyntheticAttributeHashCalculatorTest runs on this crate's PackageLoadingTestCase (a
 # dev-dependency cycle: blaze_query depends on this crate).

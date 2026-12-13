@@ -5,6 +5,9 @@
 //! `blaze_packages::attribute::LateBoundDefault` only names its resolver
 //! (`get_resolver_name()`); the resolvers themselves are ported here, keyed by that name.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, RwLock};
+
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_build_config::build_options::StarlarkOptionValue;
 use blaze_build_config::fragment::Fragment;
@@ -44,7 +47,8 @@ impl<'a> LateBoundInput<'a> {
         }
     }
 
-    fn fragment<T: Fragment>(self) -> &'a T {
+    /// The fragment a resolver of fragment class `T` receives (Java's typed `FragmentT input`).
+    pub fn fragment<T: Fragment>(self) -> &'a T {
         match self {
             LateBoundInput::Fragment(f) => f.as_any().downcast_ref::<T>().unwrap_or_else(|| {
                 panic!(
@@ -208,10 +212,52 @@ pub fn resolve(
                 r as &dyn blaze_packages::target::rule_or_macro_instance::RuleOrMacroInstance
             }))
         }
-        other => unreachable!(
-            "resolver {other}: blaze_packages names only the resolvers above ({NAMED_RESOLVERS})"
-        ),
+        other => {
+            if let Some(resolver) = resolver_for_testing(other) {
+                return resolver(rule, attributes, input);
+            }
+            unreachable!(
+                "resolver {other}: blaze_packages names only the resolvers above \
+                 ({NAMED_RESOLVERS}), and no test registered it"
+            )
+        }
     }
+}
+
+/// A resolver a test registers: Java's `Resolver<FragmentT, ValueT>` lambda,
+/// `(rule, attributes, input) -> value`.
+// Java: com/google/devtools/build/lib/packages/Attribute.java:1623 Attribute.LateBoundDefault.Resolver
+pub type ResolverForTesting = Arc<
+    dyn Fn(Option<&Rule>, &dyn AttributeMap, LateBoundInput<'_>) -> Option<AttrValue> + Send + Sync,
+>;
+
+static RESOLVERS_FOR_TESTING: LazyLock<RwLock<HashMap<String, ResolverForTesting>>> =
+    LazyLock::new(Default::default);
+
+/// Registers `resolver` under `name`, the resolver name of a test's `LateBoundDefault`
+/// (`with_resolver_name`); [`resolve`] calls it for that name.
+///
+/// PORT: test seam (class B, root 2026-12-13). A Java test passes its resolver lambda into the
+/// `LateBoundDefault` (`SimpleLateBoundDefault.resolver`, Attribute.java:1582); the port names
+/// resolvers instead, because the resolver's input types (`Fragment`,
+/// `BuildConfigurationValue`) are in crates above blaze_packages, so a test registers its
+/// lambda here under a name of its own. Not for product code: every product resolver is an arm
+/// of [`resolve`].
+#[doc(hidden)]
+pub fn register_resolver_for_testing(name: &str, resolver: ResolverForTesting) {
+    RESOLVERS_FOR_TESTING
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(name.to_owned(), resolver);
+}
+
+/// The resolver a test registered under `name` (see [`register_resolver_for_testing`]).
+fn resolver_for_testing(name: &str) -> Option<ResolverForTesting> {
+    RESOLVERS_FOR_TESTING
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(name)
+        .cloned()
 }
 
 /// Java `StarlarkLateBoundDefault.resolve`: invokes the fragment's
@@ -389,4 +435,86 @@ fn core_options(configuration: &BuildConfigurationValue) -> &CoreOptions {
         .get_options()
         .get::<CoreOptions>()
         .expect("CoreOptions")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use blaze_packages::attribute::{Attribute, DependencyFilter};
+    use blaze_packages::package::PackageArgs;
+
+    /// An attribute map the seam's resolver does not read.
+    struct NoAttributes(Label);
+
+    impl AttributeMap for NoAttributes {
+        fn get_label(&self) -> &Label {
+            &self.0
+        }
+        fn has(&self, _: &str) -> bool {
+            false
+        }
+        fn has_typed(&self, _: &str, _: Type) -> bool {
+            false
+        }
+        fn get(&self, _: &str, _: Type) -> Option<AttrValue> {
+            None
+        }
+        fn is_configurable(&self, _: &str) -> bool {
+            false
+        }
+        fn get_attribute_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn get_attribute_type(&self, _: &str) -> Option<Type> {
+            None
+        }
+        fn get_attribute_definition(&self, _: &str) -> Option<&Attribute> {
+            None
+        }
+        fn is_attribute_value_explicitly_specified(&self, _: &str) -> bool {
+            false
+        }
+        fn visit_all_labels(&self, _: &mut dyn FnMut(&Attribute, &Label)) {}
+        fn visit_labels(&self, _: &str, _: &mut dyn FnMut(&Label)) {}
+        fn visit_labels_with_filter(
+            &self,
+            _: &DependencyFilter,
+            _: &mut dyn FnMut(&Attribute, &Label),
+        ) {
+        }
+        fn get_package_args(&self) -> PackageArgs {
+            unreachable!("the seam's resolver reads no package args")
+        }
+    }
+
+    #[test]
+    fn a_registered_resolver_resolves_its_named_default() {
+        let dep = Label::parse_canonical("//pkg:dep").unwrap();
+        let resolved = dep.clone();
+        register_resolver_for_testing(
+            "LateBoundDefaultsTest.registered",
+            Arc::new(move |rule, _attributes, input| {
+                assert!(rule.is_none());
+                assert!(matches!(input, LateBoundInput::Null));
+                Some(AttrValue::Label(resolved.clone()))
+            }),
+        );
+        let late_bound_default = LateBoundDefault::label_from_target_configuration("Void", None)
+            .with_resolver_name("LateBoundDefaultsTest.registered");
+        let attributes = NoAttributes(Label::parse_canonical("//pkg:x").unwrap());
+        assert_eq!(
+            resolve(&late_bound_default, None, &attributes, LateBoundInput::Null),
+            Some(AttrValue::Label(dep))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "resolver LateBoundDefaultsTest.unregistered")]
+    fn an_unregistered_resolver_name_is_unreachable() {
+        let late_bound_default = LateBoundDefault::label_from_target_configuration("Void", None)
+            .with_resolver_name("LateBoundDefaultsTest.unregistered");
+        let attributes = NoAttributes(Label::parse_canonical("//pkg:x").unwrap());
+        resolve(&late_bound_default, None, &attributes, LateBoundInput::Null);
+    }
 }

@@ -59,6 +59,10 @@ pub struct PostAnalysisCommandEnvironment<'a> {
     pub stop_request: &'a dyn Fn(&DetailedExitCode),
     /// The command's options.
     pub options: &'a OptionsParser,
+    /// `env.getQuiescingExecutors()`.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1075 CommandEnvironment.getQuiescingExecutors
+    pub quiescing_executors:
+        Arc<dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors>,
     /// `new ExecutionTool(env, request)`: `Err` with the exit code of the `AbruptExitException`
     /// its constructor throws (an unknown `--spawn_strategy` / `--strategy`, ...). The command
     /// crate builds the executor setup, above this crate.
@@ -125,7 +129,8 @@ pub(crate) fn process_request(
         env.relative_working_directory.clone(),
         &post_processor,
         env.tracks_state_for_incrementality,
-    );
+    )
+    .with_quiescing_executors(env.quiescing_executors.clone());
     let build_tool = match env.build_event_hooks {
         Some(hooks) => build_tool.with_build_event_hooks(hooks),
         None => build_tool,

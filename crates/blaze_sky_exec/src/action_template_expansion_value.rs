@@ -141,6 +141,8 @@ impl fmt::Debug for ActionTemplateExpansionKey {
 
 impl Key for ActionTemplateExpansionKey {
     type Value = ActionTemplateExpansionValue;
+    // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionValue.java:64 ActionTemplateExpansionValue.ActionTemplateExpansionKey (an ActionLookupKey: CPUHeavySkyKey, ActionLookupKey.java:33)
+    const CPU_HEAVY: bool = true;
     const FUNCTION: SkyFunctionName = SkyFunctionName(ACTION_TEMPLATE_EXPANSION);
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:136 SkyFunctions.ACTION_TEMPLATE_EXPANSION (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

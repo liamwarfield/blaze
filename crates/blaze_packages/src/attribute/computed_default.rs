@@ -423,6 +423,16 @@ impl StarlarkComputedDefaultTemplate {
         // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:64 StarlarkCallbackHelper.call
         // Java: StarlarkCallbackHelper.buildArgumentList: one positional argument per parameter,
         // looked up in the struct of attribute values.
+        // Java: the callback is the live StarlarkFunction, also while the BUILD thread that made
+        // it runs (rule creation computes the defaults, AttributeProvider.java:425). Blaze holds a
+        // function of a BUILD thread as a cell filled when the BUILD module is frozen
+        // (blaze_starlark::eval::exec_build_module), so before that the function is out of reach.
+        if crate::starlark_defs::value_cell::resolve(self.callback).is_none() {
+            blaze_util::unported!(
+                "StarlarkCallbackHelper.call",
+                "a computed default made in a BUILD thread, called while that thread runs (before its module is frozen and the cell holding the function is filled)"
+            );
+        }
         // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:58 StarlarkCallbackHelper.getParameterNames
         let names = self.callback.get_parameter_names();
         let mut sorted_names: Vec<&str> = attr_values.iter().map(|(k, _)| k.as_str()).collect();
@@ -568,7 +578,8 @@ impl LateBoundDefault {
     }
 
     /// Java `LabelLateBoundDefault.fromTargetConfiguration(fragmentClass, defaultValue, resolver)`
-    /// (the resolver is not ported).
+    /// (the resolver is named with `with_resolver_name` and resolved by blaze_sky_analysis
+    /// late_bound_defaults::resolve).
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1730 Attribute.LabelLateBoundDefault.fromTargetConfiguration
     pub fn label_from_target_configuration(
         fragment_class: &str,
@@ -824,13 +835,21 @@ fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
         AttrValue::StarlarkObject(_) => {
             unreachable!("an element of `values` is never an attribute's value")
         }
-        AttrValue::License(_)
-        | AttrValue::TriState(_)
-        | AttrValue::SelectorList(_)
+        // The mapper that fills a tuple resolves these before they reach it: a select() to its
+        // branches' values, a computed default to its possible values, a late-bound or
+        // materializer default to null.
+        // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:150 AggregatingAttributeMapper.visitAttribute
+        // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:434 AggregatingAttributeMapper.getPossibleValues
+        // Java: com/google/devtools/build/lib/packages/AbstractAttributeMapper.java:61 AbstractAttributeMapper.get
+        AttrValue::SelectorList(_)
         | AttrValue::ComputedDefault(_)
         | AttrValue::StarlarkComputedDefaultTemplate(_)
         | AttrValue::LateBound(_)
-        | AttrValue::Materializer(_) => blaze_util::unported!(
+        | AttrValue::Materializer(_) => unreachable!(
+            "a dependency assignment tuple holds resolved values (the attribute mapper resolves \
+             {value:?})"
+        ),
+        AttrValue::License(_) | AttrValue::TriState(_) => blaze_util::unported!(
             "Attribute.ComputationStrategy.computeValuesForAllCombinations",
             "the iteration order of Java's HashMap of dependency assignments needs the Java \
              hashCode() of {:?}, which is an identity hash",

@@ -706,6 +706,11 @@ impl Executor for AbstractQueueVisitor {
 }
 
 impl QuiescingExecutor for AbstractQueueVisitor {
+    // PORT: no Java counterpart (blocking engine, deleted in stage 7; see the trait).
+    fn executor_services(&self) -> Vec<Arc<dyn ExecutorService>> {
+        vec![Arc::clone(&self.core.executor_service)]
+    }
+
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:263 AbstractQueueVisitor.awaitQuiescence
     fn await_quiescence(&self, interrupt_workers: bool) -> Result<(), InterruptedException> {
         if let Some(catastrophe) = self.catastrophe() {

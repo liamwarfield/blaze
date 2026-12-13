@@ -2,8 +2,6 @@
 //! `Sequence.cast`, `Depset.cast`, `Dict.cast` and `BuiltinRestriction` checks as used by the
 //! analysis-phase Starlark API.
 
-use std::collections::BTreeMap;
-
 use blaze_actions::Artifact;
 use blaze_actions::analysis::starlark::starlark_file::artifact_from_value;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
@@ -11,7 +9,7 @@ use blaze_starlark::depset::Depset;
 use indexmap::IndexMap;
 use starlark::collections::SmallMap;
 use starlark::eval::Evaluator;
-use starlark::values::dict::{Dict, DictRef};
+use starlark::values::dict::Dict;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{Heap, Value};
@@ -206,38 +204,22 @@ pub(crate) fn stable_order_set(artifacts: Vec<Artifact>) -> NestedSet<Artifact> 
 }
 
 /// `Dict.cast(x, String.class, String.class, what)`, keeping the dict's order.
-// Java: net/starlark/java/eval/Dict.java Dict.cast
+// Java: net/starlark/java/eval/Dict.java:659 Dict.cast
+// The non-dict arm is not reached from Starlark today: every caller's parameter is declared a
+// dict (Java @Param), and the call is refused before the cast with "in call to <method>(),
+// parameter '<name>' got value of type '<type>', want 'dict'" (probed 2026-12-13 for
+// expand_make_variables, run_shell env and execution_requirements, expand_template,
+// testing.ExecutionInfo, testing.TestEnvironment, RunEnvironmentInfo and
+// instrumented_files_info; map_directory checks its env the same way).
 pub(crate) fn dict_cast_string_string(
     x: Value,
     what: &str,
 ) -> starlark::Result<IndexMap<String, String>> {
-    // A key-tracking dict (`ctx.var`) records every key: Java Dict.cast: `entrySet()`.
-    starlark::values::dict::dict_record_all_keys_accessed(x);
-    let Some(d) = DictRef::from_value(x) else {
-        return Err(errorf(format!(
-            "for {what}, got {}, want dict",
-            x.get_type()
-        )));
-    };
-    let mut result = IndexMap::new();
-    for (k, v) in d.iter() {
-        let Some(ks) = k.unpack_str() else {
-            return Err(errorf(format!(
-                "got dict<{}, {}> for '{what}', want dict<string, string>",
-                k.get_type(),
-                v.get_type()
-            )));
-        };
-        let Some(vs) = v.unpack_str() else {
-            return Err(errorf(format!(
-                "got dict<{}, {}> for '{what}', want dict<string, string>",
-                k.get_type(),
-                v.get_type()
-            )));
-        };
-        result.insert(ks.to_owned(), vs.to_owned());
-    }
-    Ok(result)
+    Ok(
+        blaze_packages::starlark_defs::util::dict_cast_string_string(x, what)?
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// `Dict.noneableCast(x, String.class, String.class, what)`.
@@ -259,68 +241,17 @@ pub(crate) fn dict_cast_string_object<'v>(
     x: Value<'v>,
     what: &str,
 ) -> starlark::Result<IndexMap<String, Value<'v>>> {
-    // A key-tracking dict (`ctx.var`) records every key: Java Dict.cast: `entrySet()`.
-    starlark::values::dict::dict_record_all_keys_accessed(x);
-    let Some(d) = DictRef::from_value(x) else {
-        return Err(errorf(format!(
-            "got {} for '{what}', want dict",
-            x.get_type()
-        )));
-    };
-    let mut result = IndexMap::new();
-    for (k, v) in d.iter() {
-        let Some(ks) = k.unpack_str() else {
-            return Err(errorf(format!(
-                "got dict<{}, {}> for '{what}', want dict<string, unknown>",
-                k.get_type(),
-                v.get_type()
-            )));
-        };
-        result.insert(ks.to_owned(), v);
-    }
-    Ok(result)
-}
-
-/// Java `TargetUtils.legalExecInfoKeys`.
-// PORT: move to blaze_packages target/target_utils.rs (private there).
-// Java: com/google/devtools/build/lib/packages/TargetUtils.java:58 TargetUtils.legalExecInfoKeys
-fn legal_exec_info_keys(tag: &str) -> bool {
-    tag.starts_with("block-")
-        || tag.starts_with("requires-")
-        || tag.starts_with("no-")
-        || tag.starts_with("supports-")
-        || tag.starts_with("disable-")
-        || tag.starts_with("cpu:")
-        || tag == blaze_actions::actions::execution_requirements::LOCAL
-        || tag == blaze_actions::actions::execution_requirements::WORKER_KEY_MNEMONIC
-        || tag.starts_with("resources:")
-}
-
-/// `TargetUtils.getFilteredExecutionInfo(executionRequirementsUnchecked, rule,
-/// allowTagsPropagation)`: the `ImmutableSortedMap` of the legal execution requirements, plus
-/// the rule's tags when tags propagation is allowed.
-// Java: com/google/devtools/build/lib/packages/TargetUtils.java:285 TargetUtils.getFilteredExecutionInfo
-pub(crate) fn get_filtered_execution_info(
-    execution_requirements_unchecked: Option<Value>,
-    rule: &blaze_packages::target::Rule,
-    allow_tags_propagation: bool,
-) -> starlark::Result<BTreeMap<String, String>> {
-    let mut execution_info: BTreeMap<String, String> = match execution_requirements_unchecked {
-        None => BTreeMap::new(),
-        Some(x) => dict_noneable_cast_string_string(x, "execution_requirements")?
-            .into_iter()
-            // Java: com/google/devtools/build/lib/packages/TargetUtils.java:312 TargetUtils.filter
-            .filter(|(k, _)| legal_exec_info_keys(k))
-            .collect(),
-    };
-    if allow_tags_propagation {
-        let checked_tags = blaze_packages::target::target_utils::get_execution_info(rule);
-        // merging filtered tags to the execution info map avoiding duplicates
-        for (k, v) in checked_tags {
-            execution_info.entry(k).or_insert(v);
-        }
-    }
-    Ok(execution_info)
+    Ok(blaze_packages::starlark_defs::util::dict_cast(
+        x,
+        "string",
+        |k| k.unpack_str().is_some(),
+        "unknown",
+        |_| true,
+        what,
+    )?
+    .into_iter()
+    .map(|(k, v)| (k.unpack_str().unwrap().to_owned(), v))
+    .collect())
 }
 
 /// Java `BuiltinRestriction.INTERNAL_STARLARK_API_ALLOWLIST` as `(apparent repo name, package
@@ -382,22 +313,6 @@ pub(crate) fn fail_if_called_outside_default_allowlist(eval: &Evaluator) -> star
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn legal_exec_info_keys_matches_java() {
-        assert!(legal_exec_info_keys("no-sandbox"));
-        assert!(legal_exec_info_keys("requires-network"));
-        assert!(legal_exec_info_keys("supports-workers"));
-        assert!(legal_exec_info_keys("local"));
-        assert!(legal_exec_info_keys("worker-key-mnemonic"));
-        assert!(legal_exec_info_keys("cpu:4"));
-        assert!(legal_exec_info_keys("resources:gpu:1"));
-        assert!(legal_exec_info_keys("block-network"));
-        assert!(legal_exec_info_keys("disable-foo"));
-        assert!(!legal_exec_info_keys("manual"));
-        assert!(!legal_exec_info_keys("exclusive"));
-        assert!(!legal_exec_info_keys("flaky"));
-    }
 
     // Expected texts: the oracle (Bazel 9.3.2) on scripts/w4/scenarios/ctx-errors, targets
     // runfiles_symlinks_list, runfiles_collect_default_none and run_env_list.

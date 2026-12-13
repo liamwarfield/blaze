@@ -37,6 +37,36 @@ impl fmt::Display for UriSyntaxException {
 
 impl std::error::Error for UriSyntaxException {}
 
+/// `Exceptions.trim`, which `Exceptions.formatMsg` applies to every message it builds: leading
+/// and trailing U+0020 chars are removed and each inner run of them becomes one. Only U+0020
+/// counts; tabs and other space chars are kept.
+// Java (JDK): jdk/internal/util/Exceptions.java:185 Exceptions.trim (JDK 25.0.1 source; the
+// oracle's JDK 25.0.2 behaves so, probe 2026-12-13, scripts/jdk-probe)
+pub fn exceptions_trim(s: &str) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut sb = String::with_capacity(s.len());
+    // The initial value deals with leading spaces.
+    let mut in_space = true;
+    for c in s.chars() {
+        if c == ' ' {
+            if in_space {
+                continue;
+            }
+            in_space = true;
+        } else {
+            in_space = false;
+        }
+        sb.push(c);
+    }
+    // The last char could be a space.
+    if sb.ends_with(' ') {
+        sb.pop();
+    }
+    sb
+}
+
 /// A parsed URI (`java.net.URI`).
 // PORT: parses with the RFC 2396 component split and rejects the characters Java rejects in the
 // common cases; IPv6 literals and server-based authority validation are not checked.
@@ -74,9 +104,13 @@ impl JavaUri {
     /// `new URI(str)`.
     pub fn new(s: &str) -> Result<JavaUri, UriSyntaxException> {
         // `index` is a byte offset into `s`; Java reports the UTF-16 index (one per char of an
-        // internal string).
+        // internal string), counted on `s` before the input is trimmed.
+        // Java (JDK): java/net/URI.java:2999 URI.Parser.fail (JDK 25.0.1 source): the input is
+        // `Exceptions.formatMsg("%s", filterNonSocketInfo(input))`. The oracle's
+        // conf/security/java.security:1309 sets `jdk.includeInExceptions=hostInfoExclSocket`,
+        // so the input and the index are kept and the input is trimmed (`exceptions_trim`).
         let err = |reason: &str, index: usize| UriSyntaxException {
-            input: s.to_string(),
+            input: exceptions_trim(s),
             reason: reason.to_string(),
             index: s[..index].encode_utf16().count() as i32,
         };
@@ -244,12 +278,131 @@ fn percent_decode(s: &str) -> String {
     out
 }
 
+/// `URLDecoder.decode(s, UTF_8)`: `+` is a space and each run of `%XX` escapes is decoded as
+/// UTF-8 by `new String(bytes, UTF_8)` (malformed input becomes U+FFFD); a malformed escape is
+/// an `IllegalArgumentException` (a panic with Java's message). Java works on the UTF-16
+/// chars of `s`.
+// Java (JDK): java/net/URLDecoder.java:171 URLDecoder.decode, loop :206-227 (JDK 25.0.1 source;
+// the texts checked against the oracle's JDK 25.0.2, probe 2026-12-13)
+pub fn url_decoder_decode_utf8(s: &str) -> String {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let num_chars = units.len();
+    let mut sb = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < num_chars {
+        let mut c = units[i];
+        if c == u16::from(b'+') {
+            sb.push(' ');
+            i += 1;
+        } else if c == u16::from(b'%') {
+            let mut bytes = Vec::new();
+            while (i + 2) < num_chars && c == u16::from(b'%') {
+                let v = (from_hex_digit(units[i + 1]) << 4) | from_hex_digit(units[i + 2]);
+                bytes.push(v as u8);
+                i += 3;
+                if i < num_chars {
+                    c = units[i];
+                }
+            }
+            // A trailing, incomplete byte encoding such as "%x" will cause an exception to be
+            // thrown.
+            if i < num_chars && c == u16::from(b'%') {
+                panic!(
+                    "IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern"
+                );
+            }
+            sb.push_str(&blaze_util::string_encoding::java_new_string_utf8(&bytes));
+        } else {
+            // Copy the char; a surrogate pair is copied whole (Java copies its two chars one
+            // after the other).
+            let end = if (0xd800..0xdc00).contains(&c) && i + 1 < num_chars {
+                i + 2
+            } else {
+                i + 1
+            };
+            sb.push_str(&String::from_utf16(&units[i..end]).expect("units of a str"));
+            i = end;
+        }
+    }
+    sb
+}
+
+/// `HexFormat.fromHexDigits(s, i, i + 2)` digit by digit, with the `NumberFormatException`
+/// that `URLDecoder.decode` wraps.
+// Java (JDK): java/util/HexFormat.java:900 HexFormat.fromHexDigit, message :905 (JDK 25.0.1
+// source)
+fn from_hex_digit(ch: u16) -> u32 {
+    match char::from_u32(u32::from(ch)) {
+        Some(c) if c.is_ascii_hexdigit() => c.to_digit(16).expect("hex digit"),
+        Some(c) => panic!(
+            "IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern \
+             - not a hexadecimal digit: \"{c}\" = {ch}"
+        ),
+        // Java prints the lone surrogate itself; a Rust string cannot hold it.
+        None => blaze_util::unported!(
+            "HexFormat.fromHexDigit",
+            "message of a surrogate char {ch:#x} in a URL escape"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod url_decoder_tests {
+    use super::*;
+
+    fn decode_panic(s: &str) -> String {
+        let e = std::panic::catch_unwind(|| url_decoder_decode_utf8(s)).unwrap_err();
+        match e.downcast_ref::<&str>() {
+            Some(m) => m.to_string(),
+            None => e.downcast_ref::<String>().expect("panic message").clone(),
+        }
+    }
+
+    // Expected values: `URLDecoder.decode(s, UTF_8)` of the oracle's JDK 25.0.2 (oracle), probe
+    // 2026-12-13 (scripts/jdk-probe).
+    #[test]
+    fn url_decoder_matches_the_oracle() {
+        assert_eq!(url_decoder_decode_utf8("%41%42"), "AB");
+        assert_eq!(url_decoder_decode_utf8("%c3%a9"), "\u{e9}");
+        assert_eq!(url_decoder_decode_utf8("%ED%A0%80"), "\u{fffd}");
+        assert_eq!(url_decoder_decode_utf8("%F0%9F%90%B7"), "\u{1f437}");
+        assert_eq!(url_decoder_decode_utf8("a+b%2Bc%C3%A9"), "a b+c\u{e9}");
+        let illegal = |c: &str, code: u32| {
+            format!(
+                "IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) \
+                 pattern - not a hexadecimal digit: \"{c}\" = {code}"
+            )
+        };
+        for (s, c, code) in [
+            ("%+f", "+", 43),
+            ("%-f", "-", 45),
+            ("%f+", "+", 43),
+            ("%g0", "g", 103),
+            ("%0g", "g", 103),
+            ("%\u{e9}0", "\u{e9}", 233),
+            ("%4\u{e9}", "\u{e9}", 233),
+            ("%%41", "%", 37),
+            ("%+1%41", "+", 43),
+        ] {
+            assert_eq!(decode_panic(s), illegal(c, code), "{s}");
+        }
+        for s in ["%", "%4", "a%2", "%41%"] {
+            assert_eq!(
+                decode_panic(s),
+                "IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern",
+                "{s}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Expected values: `new URI(s)` / `getPath()` / `getMessage()` of a JDK 21 `java.net.URI`
-    // (probe run on 2026-11-18), with internal strings (one char per byte) as input.
+    // Expected values: `new URI(s)` / `getPath()` / `getMessage()` of the oracle's
+    // `java.net.URI`, JDK 25.0.2 (oracle), probe 2026-12-13 (scripts/jdk-probe), with internal
+    // strings (one char per byte) as input.
 
     fn path_units(s: &str) -> Vec<u32> {
         JavaUri::new(s)
@@ -305,5 +458,80 @@ mod tests {
         assert_eq!(path_units("file:///a%FFb"), [0x2f, 0x61, 0xfffd, 0x62]);
         // A run ending in a truncated sequence is replaced; the next raw char is kept.
         assert_eq!(path_units("file:///a%C3\u{a9}"), [0x2f, 0x61, 0xfffd, 0xa9]);
+    }
+
+    #[test]
+    fn exceptions_trim_touches_only_u0020() {
+        assert_eq!(exceptions_trim(""), "");
+        assert_eq!(exceptions_trim("   "), "");
+        assert_eq!(exceptions_trim("  a  b  "), "a b");
+        assert_eq!(exceptions_trim("a\t\tb"), "a\t\tb");
+        assert_eq!(exceptions_trim("a \t b"), "a \t b");
+        assert_eq!(
+            exceptions_trim("\u{a0}a\u{a0}\u{a0}"),
+            "\u{a0}a\u{a0}\u{a0}"
+        );
+    }
+
+    // The message echoes the input with its U+0020 runs trimmed and collapsed; the index counts
+    // the original input.
+    #[test]
+    fn syntax_error_input_is_trimmed_of_spaces() {
+        assert_eq!(
+            message("http://a.com/b  c"),
+            "Illegal character in path at index 14: http://a.com/b c"
+        );
+        assert_eq!(
+            message(" http://a.com/b"),
+            "Illegal character in scheme name at index 0: http://a.com/b"
+        );
+        assert_eq!(
+            message("http://a.com/b "),
+            "Illegal character in path at index 14: http://a.com/b"
+        );
+        assert_eq!(message("   "), "Illegal character in path at index 0: ");
+        assert_eq!(message(" "), "Illegal character in path at index 0: ");
+        assert_eq!(
+            message("http://a.com/b    c  d"),
+            "Illegal character in path at index 14: http://a.com/b c d"
+        );
+        assert_eq!(
+            message("  http://a  .com/  "),
+            "Illegal character in scheme name at index 0: http://a .com/"
+        );
+        assert_eq!(
+            message("ht tp://a.com/"),
+            "Illegal character in scheme name at index 2: ht tp://a.com/"
+        );
+        assert_eq!(
+            message("http://a.com:80x/  z"),
+            "Illegal character in path at index 17: http://a.com:80x/ z"
+        );
+        assert_eq!(message(":  foo"), "Expected scheme name at index 0: : foo");
+    }
+
+    // Tabs and other space chars are not trimmed.
+    #[test]
+    fn syntax_error_input_keeps_tabs_and_other_spaces() {
+        assert_eq!(
+            message("http://a.com/b\tc"),
+            "Illegal character in path at index 14: http://a.com/b\tc"
+        );
+        assert_eq!(
+            message("\thttp://a.com/b"),
+            "Illegal character in scheme name at index 0: \thttp://a.com/b"
+        );
+        assert_eq!(
+            message("http://a.com/b\t"),
+            "Illegal character in path at index 14: http://a.com/b\t"
+        );
+        assert_eq!(
+            message("http://a.com/b \t c"),
+            "Illegal character in path at index 14: http://a.com/b \t c"
+        );
+        assert_eq!(
+            message("http://a.com/b\u{a0}\u{a0}c"),
+            "Illegal character in path at index 14: http://a.com/b\u{a0}\u{a0}c"
+        );
     }
 }

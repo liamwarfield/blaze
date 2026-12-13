@@ -3,13 +3,15 @@
 //!
 //! Rust threads have no interrupt flag. Each thread gets one here, plus an `eventfd` that becomes
 //! readable when the thread is interrupted, so blocking waits (`poll`) wake up exactly like a Java
-//! `Object.wait` does.
+//! `Object.wait` does. The `eventfd` is opened at the thread's first such wait
+//! ([`wait_readable`]), not with the flag: a Java thread holds no descriptor, and one per thread
+//! would put every thread of a pool against the process's open-file limit.
 
 use std::cell::RefCell;
 use std::fmt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -29,7 +31,8 @@ impl std::error::Error for InterruptedException {}
 struct InterruptState {
     /// Shared with [`current_flag`]'s readers (the Starlark interpreter's poll).
     flag: Arc<AtomicBool>,
-    event_fd: OwnedFd,
+    /// Opened at the thread's first [`wait_readable`] (see the module note).
+    event_fd: OnceLock<OwnedFd>,
     /// Callbacks that [`ThreadInterrupt::interrupt`] runs (see
     /// [`ThreadInterrupt::add_interrupt_listener`]), by registration id.
     listeners: Mutex<Vec<(u64, InterruptListener)>>,
@@ -41,24 +44,40 @@ pub type InterruptListener = Arc<dyn Fn() + Send + Sync>;
 
 impl InterruptState {
     fn new() -> InterruptState {
-        // SAFETY: plain syscall; the result is checked.
-        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        if fd < 0 {
-            panic!("eventfd failed: {}", std::io::Error::last_os_error());
-        }
         InterruptState {
             flag: Arc::new(AtomicBool::new(false)),
-            // SAFETY: fd is a fresh descriptor we own.
-            event_fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            event_fd: OnceLock::new(),
             listeners: Mutex::new(Vec::new()),
         }
     }
 
+    /// The `eventfd`, opened at the first call.
+    ///
+    /// PORT: no Java counterpart (Rust threads have no interrupt status; see the module note).
+    /// An interrupt sets the flag before it looks for the descriptor, and a waiter opens the
+    /// descriptor before it reads the flag again (both with a full fence between), so an interrupt
+    /// that comes while the descriptor is being opened is seen by one of the two.
+    fn event_fd(&self) -> RawFd {
+        self.event_fd
+            .get_or_init(|| {
+                // SAFETY: plain syscall; the result is checked.
+                let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+                if fd < 0 {
+                    panic!("eventfd failed: {}", std::io::Error::last_os_error());
+                }
+                // SAFETY: fd is a fresh descriptor we own.
+                unsafe { OwnedFd::from_raw_fd(fd) }
+            })
+            .as_raw_fd()
+    }
+
     fn drain(&self) {
-        let mut value: libc::eventfd_t = 0;
-        // SAFETY: non-blocking read into a local.
-        unsafe {
-            libc::eventfd_read(self.event_fd.as_raw_fd(), &mut value);
+        if let Some(fd) = self.event_fd.get() {
+            let mut value: libc::eventfd_t = 0;
+            // SAFETY: non-blocking read into a local.
+            unsafe {
+                libc::eventfd_read(fd.as_raw_fd(), &mut value);
+            }
         }
     }
 }
@@ -95,9 +114,14 @@ impl ThreadInterrupt {
     /// the thread's interrupt listeners (on the calling thread).
     pub fn interrupt(&self) {
         self.0.flag.store(true, Ordering::SeqCst);
-        // SAFETY: write to our own eventfd.
-        unsafe {
-            libc::eventfd_write(self.0.event_fd.as_raw_fd(), 1);
+        // A thread that has not waited yet has no descriptor to wake (see
+        // `InterruptState::event_fd`).
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if let Some(fd) = self.0.event_fd.get() {
+            // SAFETY: write to our own eventfd.
+            unsafe {
+                libc::eventfd_write(fd.as_raw_fd(), 1);
+            }
         }
         let listeners: Vec<InterruptListener> = self
             .0
@@ -234,7 +258,13 @@ pub fn wait_readable(
     if interrupted() {
         return Err(InterruptedException);
     }
-    let event_fd = with_current(|s| s.event_fd.as_raw_fd());
+    let event_fd = with_current(|s| s.event_fd());
+    // An interrupt that came before the descriptor was there did not write to it (see
+    // `InterruptState::event_fd`).
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if interrupted() {
+        return Err(InterruptedException);
+    }
     // Without a descriptor to watch, fall back to short sleeps.
     let fallback = Duration::from_millis(10);
     let timeout = match (fd, timeout) {
@@ -353,5 +383,96 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(interrupted());
+    }
+
+    // PORT: no Java counterpart (the descriptor is Blaze's). A thread that never waits opens no
+    // descriptor, whatever it does with its status.
+    #[test]
+    fn a_thread_that_never_waits_opens_no_descriptor() {
+        let opened = std::thread::spawn(|| {
+            assert!(!interrupted());
+            interrupt_current();
+            assert!(is_current_interrupted());
+            assert!(interrupted());
+            let _flag = current_flag();
+            OWN.with(|s| s.event_fd.get().is_some())
+        })
+        .join()
+        .unwrap();
+        assert!(!opened);
+    }
+
+    // PORT: no Java counterpart. An interrupt sent before a thread's first wait ends that wait,
+    // and so does one sent while the thread waits on a descriptor that never becomes readable.
+    #[test]
+    fn an_interrupt_before_or_during_the_first_wait_ends_it() {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: fds is a valid array of two descriptors.
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        // SAFETY: fresh descriptors we own; the write end is kept open so that the read end
+        // never becomes readable.
+        let (read, _write) =
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let read = Arc::new(read);
+        for before in [true, false] {
+            let read = Arc::clone(&read);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                tx.send(ThreadInterrupt::current()).unwrap();
+                if before {
+                    while !is_current_interrupted() {
+                        std::thread::yield_now();
+                    }
+                }
+                let start = std::time::Instant::now();
+                let r = wait_readable(Some(read.as_raw_fd()), Some(Duration::from_secs(30)));
+                (r, start.elapsed())
+            });
+            let target = rx.recv().unwrap();
+            if !before {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            target.interrupt();
+            let (r, elapsed) = waiter.join().unwrap();
+            assert_eq!(r, Err(InterruptedException), "before: {before}");
+            assert!(
+                elapsed < Duration::from_secs(20),
+                "before: {before}, {elapsed:?}"
+            );
+        }
+    }
+
+    // PORT: no Java counterpart. The count of the process's descriptors does not grow with the
+    // threads that only read and clear their status: 200 such threads, alive at once, open none
+    // (the bound leaves room for what other tests of the binary open meanwhile).
+    #[test]
+    fn threads_that_only_clear_their_status_open_no_descriptors() {
+        fn open_descriptors() -> usize {
+            std::fs::read_dir("/proc/self/fd").unwrap().count()
+        }
+        const N: usize = 200;
+        let before = open_descriptors();
+        let barrier = Arc::new(std::sync::Barrier::new(N + 1));
+        let threads: Vec<_> = (0..N)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    assert!(!interrupted());
+                    // All alive, with their status, while the descriptors are counted.
+                    barrier.wait();
+                    barrier.wait();
+                })
+            })
+            .collect();
+        barrier.wait();
+        let during = open_descriptors();
+        barrier.wait();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(
+            during < before + N / 2,
+            "{before} descriptors before, {during} with {N} threads"
+        );
     }
 }

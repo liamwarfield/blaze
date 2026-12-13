@@ -238,6 +238,11 @@ pub fn get_template_content(action: &TemplateExpansionAction) -> io::Result<Stri
 }
 
 impl Action for TemplateExpansionAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionAction.java:48 TemplateExpansionAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.TemplateExpansionAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

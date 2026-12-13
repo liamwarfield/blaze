@@ -200,6 +200,7 @@ impl Fixture {
                 install_base: self.root.get_child("install_base"),
             },
             Arc::new(FakeRepos::default()),
+            blaze_packages::builtins::RuleSetObjects::stand_ins(),
         );
         let builder = register_loading_functions(EvaluatorBuilder::new(), &config);
         let builder = inject_loading_precomputed(

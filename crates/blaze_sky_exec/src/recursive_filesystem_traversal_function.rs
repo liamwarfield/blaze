@@ -251,6 +251,8 @@ impl fmt::Debug for DirectoryArtifactTraversalRequest {
 
 impl Key for DirectoryArtifactTraversalRequest {
     type Value = RecursiveFilesystemTraversalValue;
+    // Java: com/google/devtools/build/lib/skyframe/TraversalRequest.java:34 TraversalRequest (ExecutionPhaseSkyKey)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = RECURSIVE_FILESYSTEM_TRAVERSAL;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:125 SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

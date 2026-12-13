@@ -92,25 +92,55 @@ pub fn get_net_io_counters_linux(
 
 /// `Long.parseUnsignedLong(s)` (radix 10). A `NumberFormatException` is unchecked and Java's
 /// caller does not catch it, so it panics with the exception's text.
-// Java (JDK): java/lang/Long.java Long.parseUnsignedLong
+///
+/// PORT: the JDK 25 source of this method is not in the tree; this is the behaviour of the
+/// oracle's JDK 25.0.2 (`~/.cache/blaze/work/sweep-2/probe-1213b/long-oracle-jdk.txt` and
+/// `long2-oracle-jdk.txt`, 55 distinct inputs): a leading `-` is "Illegal leading minus sign
+/// on unsigned string <s>."; otherwise an optional `+` and one or more UTF-16 units that are
+/// `Character.digit(c, 10)` digits (so non-ASCII decimal digits count, and a character beyond
+/// the BMP, two surrogates, does not). The value is accumulated from the left, and the first
+/// digit that takes it past 2^64 - 1 throws "String value <s> exceeds range of unsigned long.",
+/// even when a non-digit follows it; any other malformed input is
+/// `NumberFormatException.forInputString` ("For input string: \"<s>\"").
+// Java (JDK): java/lang/Long.java Long.parseUnsignedLong(String)
 fn parse_unsigned_long(s: &str) -> i64 {
-    if let Ok(v) = s.parse::<u64>() {
-        return v as i64;
+    fn for_input_string(s: &str) -> ! {
+        panic!("java.lang.NumberFormatException: For input string: \"{s}\"")
     }
-    if s.starts_with('-') {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let Some(&first) = units.first() else {
+        for_input_string(s)
+    };
+    if first == u16::from(b'-') {
         panic!(
             "java.lang.NumberFormatException: Illegal leading minus sign on unsigned string {s}."
         );
     }
-    // Up to 18 characters the JDK calls `Long.parseLong(s, 10)`, whose failure is
-    // `NumberFormatException.forInputString`. `Character.digit` also takes non-ASCII digits,
-    // which `u64::from_str` does not.
-    if s.len() <= 18 && s.is_ascii() {
-        panic!("java.lang.NumberFormatException: For input string: \"{s}\"");
+    let digits = if first == u16::from(b'+') {
+        &units[1..]
+    } else {
+        &units[..]
+    };
+    if digits.is_empty() {
+        for_input_string(s);
     }
-    crate::unported!(
-        "Long.parseUnsignedLong (a field longer than 18 characters, or with non-ASCII characters, that is not an unsigned decimal)"
-    )
+    let mut value: u64 = 0;
+    for &unit in digits {
+        let Some(d) = crate::java_character::digit(unit, 10) else {
+            for_input_string(s)
+        };
+        value = match value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u64::from(d)))
+        {
+            Some(v) => v,
+            None => panic!(
+                "java.lang.NumberFormatException: String value {s} exceeds range of unsigned long."
+            ),
+        };
+    }
+    // `long` holds the unsigned value's bits.
+    value as i64
 }
 
 /// The text `Files.readAllLines(path, UTF_8)` reads, or its `IOException` with the JDK
@@ -438,6 +468,110 @@ mod tests {
         );
         let mut map = HashMap::new();
         let _ = get_net_io_counters_linux(&mut map, &path);
+    }
+
+    /// `Long.parseUnsignedLong` on the oracle's JDK 25.0.2: every input of
+    /// `~/.cache/blaze/work/sweep-2/probe-1213b/long-oracle-jdk.txt` and `long2-oracle-jdk.txt`,
+    /// with the value or the `NumberFormatException` it printed.
+    #[test]
+    fn parse_unsigned_long_matches_the_oracle_jdk() {
+        fn input(s: &str) -> String {
+            format!("java.lang.NumberFormatException: For input string: \"{s}\"")
+        }
+        fn range(s: &str) -> String {
+            format!(
+                "java.lang.NumberFormatException: String value {s} exceeds range of unsigned long."
+            )
+        }
+        fn minus(s: &str) -> String {
+            format!(
+                "java.lang.NumberFormatException: Illegal leading minus sign on unsigned string {s}."
+            )
+        }
+        let arabic_19 = "\u{661}\u{662}\u{663}\u{664}\u{665}\u{666}\u{667}\u{668}\u{669}\u{660}\u{661}\u{662}\u{663}\u{664}\u{665}\u{666}\u{667}\u{668}\u{669}";
+        let arabic_nines_20 = "\u{669}".repeat(20);
+        let fullwidth_ones_19 = "\u{ff11}".repeat(19);
+        let ok = |s: &str, v: u64| (s.to_string(), Ok(v));
+        let err = |s: &str, e: String| (s.to_string(), Err(e));
+        let cases: Vec<(String, Result<u64, String>)> = vec![
+            err("", input("")),
+            err("+", input("+")),
+            err("-", minus("-")),
+            ok("+5", 5),
+            err("-5", minus("-5")),
+            ok("+18446744073709551615", u64::MAX),
+            ok("18446744073709551615", u64::MAX),
+            err("18446744073709551616", range("18446744073709551616")),
+            err("99999999999999999999", range("99999999999999999999")),
+            err("1844674407370955161x", input("1844674407370955161x")),
+            err("x8446744073709551615", input("x8446744073709551615")),
+            err("1234567890123456789x0", input("1234567890123456789x0")),
+            err("12345678901234567890123", range("12345678901234567890123")),
+            ok("\u{661}\u{662}\u{663}", 123),
+            ok("\u{ff11}\u{ff12}", 12),
+            ok(arabic_19, 1234567890123456789),
+            err("1 2", input("1 2")),
+            err("0x10", input("0x10")),
+            ok("123456789012345678", 123456789012345678),
+            ok("1234567890123456789", 1234567890123456789),
+            err("99999999999999999999x", range("99999999999999999999x")),
+            err("x99999999999999999999", input("x99999999999999999999")),
+            err(
+                "99999999999999999999999x",
+                range("99999999999999999999999x"),
+            ),
+            ok("0000000000000000000000001", 1),
+            err(
+                "00000000000000000018446744073709551616",
+                range("00000000000000000018446744073709551616"),
+            ),
+            ok("+0000000000000000000005", 5),
+            err("++1234567890123456789", input("++1234567890123456789")),
+            err("+-1234567890123456789", input("+-1234567890123456789")),
+            err("1234567890123456789+", input("1234567890123456789+")),
+            err("18446744073709551619", range("18446744073709551619")),
+            err("184467440737095516150", range("184467440737095516150")),
+            ok("9999999999999999999", 9999999999999999999),
+            ok("9223372036854775808", 9223372036854775808),
+            err("+1844674407370955161x", input("+1844674407370955161x")),
+            ok("1844674407370955161\u{665}", u64::MAX),
+            err(&arabic_nines_20, range(&arabic_nines_20)),
+            err(
+                "1844674407370955161\u{1d7ce}",
+                input("1844674407370955161\u{1d7ce}"),
+            ),
+            err("\u{1d7ce}", input("\u{1d7ce}")),
+            err(
+                "12345678901234567\u{1d7ce}",
+                input("12345678901234567\u{1d7ce}"),
+            ),
+            ok("+123456789012345678", 123456789012345678),
+            err("1234567890123456x89", input("1234567890123456x89")),
+            ok("00000000000000000000", 0),
+            ok("+00000000000000000000", 0),
+            err("1234567890123456789012x", range("1234567890123456789012x")),
+            err("x234567890123456789012", input("x234567890123456789012")),
+            ok(&fullwidth_ones_19, 1111111111111111111),
+            ok("\u{660}\u{661}", 1),
+            ok("\u{1a80}\u{1a90}\u{f29}", 9),
+            err("\u{b2}", input("\u{b2}")),
+            err("\u{2155}", input("\u{2155}")),
+            err("\u{216b}", input("\u{216b}")),
+            err("\u{1369}", input("\u{1369}")),
+            err("\u{ff21}", input("\u{ff21}")),
+            err("a", input("a")),
+            err("\u{0}", input("\u{0}")),
+        ];
+        assert_eq!(cases.len(), 55);
+        for (s, want) in cases {
+            let got = std::panic::catch_unwind(|| parse_unsigned_long(&s) as u64).map_err(|p| {
+                p.downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|t| t.to_string()))
+                    .unwrap_or_default()
+            });
+            assert_eq!(got, want, "{s:?}");
+        }
     }
 
     #[test]

@@ -112,15 +112,20 @@ fn to_path(fs: &FileSystemRef, p: &StdPath) -> Path {
 
 /// Java `BazelRepositoryModule.beforeCommand` (caches, download manager, repo env, process
 /// wrapper, overrides) plus the Skyframe function registrations of the bzlmod, loading and
-/// repository functions.
-pub fn create_evaluator(setup: FetchSetup<'_>) -> Result<FetchEvaluator, String> {
-    create_evaluator_with(setup, &CommandInputs::default())
+/// repository functions. `rule_set_objects`: the rule sets' objects of the Starlark
+/// environment.
+pub fn create_evaluator(
+    setup: FetchSetup<'_>,
+    rule_set_objects: blaze_packages::builtins::RuleSetObjects,
+) -> Result<FetchEvaluator, String> {
+    create_evaluator_with(setup, &CommandInputs::default(), rule_set_objects)
 }
 
 /// [`create_evaluator`] with the command inputs [`FetchSetup`] does not carry.
 pub fn create_evaluator_with(
     setup: FetchSetup<'_>,
     inputs: &CommandInputs<'_>,
+    rule_set_objects: blaze_packages::builtins::RuleSetObjects,
 ) -> Result<FetchEvaluator, String> {
     let RepositoryFunctions {
         directories,
@@ -137,7 +142,7 @@ pub fn create_evaluator_with(
     let lockfile_mode = bzlmod_config.lockfile_mode;
     let rule_class_provider =
         Arc::new(blaze_packages::native_rules::RuleClassProvider::create_bazel());
-    let starlark_environment = bazel_starlark_environment(&rule_class_provider);
+    let starlark_environment = bazel_starlark_environment(&rule_class_provider, rule_set_objects);
     let fetch_function = repository_fetch_function(services.clone());
     let external_repos = Arc::new(BzlmodExternalRepos::new(fetch_function));
     let mut loading_config = LoadingFunctionsConfig::for_bazel(
@@ -456,65 +461,9 @@ pub fn prepare_repository_functions_with(
             ));
         }
     }
-    // `if (env.getWorkspace() != null)`: every command that gets here runs in a workspace.
-    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:560 BazelRepositoryModule.beforeCommand
-    {
-        let external_root = to_path(&fs, setup.output_base)
-            .get_relative(&blaze_cmdline::label_constants::EXTERNAL_PATH_PREFIX);
-        let vendor_directory: Option<Path> = repo_options
-            .vendor_directory
-            .as_ref()
-            .map(|v| workspace.get_relative(v.get()));
-        // Both vendoring and the local and remote repo contents cache rely on certain symlinks
-        // at predictable locations to allow symlinks in external repos to be portable (in
-        // particular, relative).
-        // `externalRoot.getFileSystem() instanceof RemoteExternalOverlayFileSystem`: the overlay
-        // (--experimental_remote_repo_contents_cache) registers itself as the materializer when
-        // the runtime creates it as the file system of the output base (blaze_runtime runtime.rs,
-        // RemoteModule.getFileSystemForBuildArtifacts).
-        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:569 BazelRepositoryModule.beforeCommand
-        if vendor_directory.is_some()
-            || repo_contents_cache_path.is_some()
-            || crate::repository::remote_helpers::remote_repo_materializer().is_some()
-        {
-            if let Err(e) = blaze_repo_fetch::fs_utils::ensure_symbolic_link(
-                &external_root
-                    .get_child(crate::repository::repository_utils::WORKSPACE_SYMLINK_NAME),
-                workspace.as_fragment(),
-            ) {
-                let message = io_message(e);
-                reporter.handle(&Event::error(message.clone()));
-                return Err(RepositorySetupError::new(
-                    format!(
-                        "Failed to create symlink to workspace under external directory: {}",
-                        message
-                    ),
-                    "SYMLINKING_FAILED",
-                ));
-            }
-        }
-        if let Some(vendor_directory) = &vendor_directory {
-            // TODO: The same vendor directory may be used concurrently with multiple output
-            //  bases, which can cause conflicts that currently go undetected.
-            // PORT: skipped, Windows only (the <external>/bazel-external junction).
-            if let Err(e) = blaze_repo_fetch::fs_utils::ensure_symbolic_link(
-                &vendor_directory.get_relative_str(
-                    blaze_bzlmod_model::vendor_manager::EXTERNAL_ROOT_SYMLINK_NAME,
-                ),
-                external_root.as_fragment(),
-            ) {
-                let message = io_message(e);
-                reporter.handle(&Event::error(message.clone()));
-                return Err(RepositorySetupError::new(
-                    format!(
-                        "Failed to create symlink to external repo root under vendor directory: {}",
-                        message
-                    ),
-                    "SYMLINKING_FAILED",
-                ));
-            }
-        }
-    }
+    // PORT: BazelRepositoryModule.java:560-610 (the symlinks under the external directory) runs
+    // in the module's beforeCommand for every command (blaze_runtime bazel_modules.rs
+    // BazelRepositoryModule::before_command), not with the executor.
     let mut repo_contents_cache = LocalRepoContentsCache::new();
     repo_contents_cache.set_path(repo_contents_cache_path.clone());
     // PORT: the shared lock of the repo contents cache (acquireSharedLock) and its garbage

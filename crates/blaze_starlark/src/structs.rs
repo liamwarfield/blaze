@@ -302,11 +302,12 @@ pub struct StarlarkInfoGen<V: starlark::values::ValueLifetimeless> {
     /// Java `StarlarkInfoWithMessage.unknownFieldError`: a format with one `%s` (the field
     /// name); `None` for a plain struct (the provider's message).
     unknown_field_error: Option<Box<String>>,
-    /// Java `StarlarkInfo.getCreationLocation()`: the `(` of the provider call that created the
-    /// instance (`thread.getCallerLocation()`); `None` where Blaze does not record it.
-    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:71 StarlarkInfo.getCreationLocation
+    /// Java `StarlarkInfo.location`: the `(` of the provider call that created the instance
+    /// (`thread.getCallerLocation()`), or `Location.BUILTIN` for an instance created natively
+    /// (Java passes `Location.BUILTIN` or null there, and the constructor turns null into it).
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:44 StarlarkInfo.StarlarkInfo
     #[allocative(skip)]
-    creation_location: Option<Arc<crate::Location>>,
+    creation_location: Arc<crate::Location>,
     /// True after `Freeze::freeze`: field values are deeply immutable-in-place so `cached_hash`
     /// may be memoized without risking stale hashes on mutable fields.
     #[allocative(skip)]
@@ -379,7 +380,10 @@ impl<'v> StarlarkInfo<'v> {
             keys: intern_field_schema(keys),
             values: values.into_boxed_slice(),
             unknown_field_error: None,
-            creation_location: None,
+            // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:44 StarlarkInfo.StarlarkInfo
+            // `firstNonNull(location, Location.BUILTIN)`; a creator with a location sets it with
+            // `with_creation_location`.
+            creation_location: crate::Location::builtin_arc(),
             is_frozen: false,
             cached_hash: AtomicU64::new(0),
         }
@@ -387,7 +391,7 @@ impl<'v> StarlarkInfo<'v> {
 
     /// The instance created at `location` (Java's `loc` argument of `StarlarkInfo.create`).
     pub fn with_creation_location(mut self, location: crate::Location) -> Self {
-        self.creation_location = Some(Arc::new(location));
+        self.creation_location = Arc::new(location);
         self
     }
 
@@ -395,7 +399,7 @@ impl<'v> StarlarkInfo<'v> {
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn with_creation_location_arc(mut self, location: Arc<crate::Location>) -> Self {
-        self.creation_location = Some(location);
+        self.creation_location = location;
         self
     }
 
@@ -422,9 +426,10 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
         self.provider.to_value()
     }
 
-    /// Java `getCreationLocation()`; `None` where Blaze does not record it.
-    pub fn creation_location(&self) -> Option<&crate::Location> {
-        self.creation_location.as_deref()
+    /// Java `getCreationLocation()`.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:48 StarlarkInfo.getCreationLocation
+    pub fn creation_location(&self) -> &crate::Location {
+        &self.creation_location
     }
 
     /// Field names, sorted (Java `getFieldNames`).
@@ -500,6 +505,13 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     pub fn is_immutable(&self) -> bool {
         let exported = provider_info(self.provider.to_value()).is_none_or(|p| p.exported);
         exported && self.values.iter().all(|v| is_immutable(v.to_value()))
+    }
+
+    /// Whether the instance is a Java `StarlarkInfoWithMessage` (created with a custom
+    /// unknown-field error; the subclass exists exactly when the message is set).
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:66 StarlarkInfoWithMessage.createWithCustomMessage
+    pub fn has_custom_unknown_field_error(&self) -> bool {
+        self.unknown_field_error.is_some()
     }
 
     // Java: com/google/devtools/build/lib/packages/StructImpl.java:90 StructImpl.allAttributesSuffix
@@ -715,7 +727,8 @@ fn plus<'v, V: ValueLike<'v>>(
         keys: intern_field_schema(z_keys),
         values: z_values.into_boxed_slice(),
         unknown_field_error: None,
-        creation_location: None,
+        // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:279 StarlarkInfoNoSchema.plus
+        creation_location: crate::Location::builtin_arc(),
         is_frozen: false,
         cached_hash: AtomicU64::new(0),
     }))

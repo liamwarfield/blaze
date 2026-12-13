@@ -18,6 +18,24 @@ pub fn new_named_pool(name: &str, num_threads: usize) -> Arc<ForkJoinPool> {
     Arc::new(new_pool(name, num_threads))
 }
 
+/// [`new_named_pool`] whose workers have a stack of `stack_size` bytes.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7): see
+/// [`ForkJoinWorkerThreadFactory::stack_size`].
+pub fn new_named_pool_with_stack_size(
+    name: &str,
+    num_threads: usize,
+    stack_size: usize,
+) -> Arc<ForkJoinPool> {
+    let mut factory = NamedForkJoinWorkerThreadFactory::new(format!("{name}-%s"));
+    factory.stack_size = Some(stack_size);
+    Arc::new(ForkJoinPool::with_factory(
+        num_threads,
+        Box::new(factory),
+        /* async_mode= */ false,
+    ))
+}
+
 // Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:34 NamedForkJoinPool.<init>
 fn new_pool(name: &str, pool_size: usize) -> ForkJoinPool {
     ForkJoinPool::with_factory(
@@ -35,6 +53,8 @@ fn new_pool(name: &str, pool_size: usize) -> ForkJoinPool {
 struct NamedForkJoinWorkerThreadFactory {
     name_format: String,
     next_unused_thread_index: AtomicU64,
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7).
+    stack_size: Option<usize>,
 }
 
 impl NamedForkJoinWorkerThreadFactory {
@@ -51,6 +71,7 @@ impl NamedForkJoinWorkerThreadFactory {
         NamedForkJoinWorkerThreadFactory {
             name_format,
             next_unused_thread_index: AtomicU64::new(0),
+            stack_size: None,
         }
     }
 }
@@ -60,5 +81,10 @@ impl ForkJoinWorkerThreadFactory for NamedForkJoinWorkerThreadFactory {
     fn new_thread_name(&self) -> String {
         let index = self.next_unused_thread_index.fetch_add(1, Ordering::SeqCst);
         self.name_format.replacen("%s", &index.to_string(), 1)
+    }
+
+    // PORT: no Java counterpart (blocking engine, deleted in stage 7).
+    fn stack_size(&self) -> Option<usize> {
+        self.stack_size
     }
 }

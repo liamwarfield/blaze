@@ -468,13 +468,27 @@ impl PackageFactory {
             cancelled: opts.cancelled.clone(),
             computation_steps: Some(steps.clone()),
         };
-        let result = blaze_starlark::eval::exec_module_discard(
+        let (result, kept_heap) = blaze_starlark::eval::exec_build_module(
             build_file_program,
             globals,
             loaded_modules,
             ctx,
             &opts,
         );
+        if let Some(heap) = kept_heap {
+            // PORT: Blaze-only (decision D7). The BUILD thread handed model objects (the rule
+            // class of a `testing.analysis_test`) cells for values it made; the frozen BUILD
+            // module fills them, and the package keeps its heap for its targets, as it keeps the
+            // heaps of the .bzl files it loaded. Java keeps those objects through the package's
+            // targets: a Rule's rule class, whose attributes hold their transition factories and
+            // whose configuredTargetFunction is the implementation.
+            // Java: com/google/devtools/build/lib/packages/Packageoid.java:84 Packageoid.targets
+            // Java: com/google/devtools/build/lib/packages/Rule.java:86 Rule.ruleClass
+            // Java: com/google/devtools/build/lib/packages/RuleClass.java:1729 RuleClass.attributeProvider
+            // Java: com/google/devtools/build/lib/packages/RuleClass.java:1750 RuleClass.configuredTargetFunction
+            // Java: com/google/devtools/build/lib/packages/Attribute.java:261 Attribute.ImmutableAttributeFactory.transitionFactory
+            with_builder(ctx, |b| b.get_declarations().add_module_heaps([heap]));
+        }
         with_builder(ctx, |b| b.close_started_thread(&steps));
         match result {
             Ok(()) => Ok(()),

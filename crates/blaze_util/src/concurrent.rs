@@ -7,13 +7,16 @@
 //! supersedes ruling 2 of 2026-11-19 for these classes only). A skip line of such a class is
 //! removed when the class is ported.
 //!
-//! The other classes keep ruling 2 of 2026-11-19 (docs/decisions.md): the Skyframe engine is the
-//! blocking evaluator of `blaze_skyframe` (decision D5), on scoped worker threads
-//! (`std::thread::scope`) with a parallelism from the options, and the Java executors, visitors
-//! and futures that serve only the restart model are not ported as classes. Where a visitor's
-//! behaviour is observable (error propagation, interruption), it is ported at the use (for
-//! example `DiskCacheGarbageCollector::run` checks for an interrupt before each directory and
-//! each deletion, as `awaitQuiescence(true)` stops the work). The lines below name, per Java
+//! The Skyframe engine (the blocking evaluator of `blaze_skyframe`, decision D5) runs each
+//! evaluation on these executors since stage 0a: the executor the evaluation context names, or
+//! `AbstractQueueVisitor.create` as Java's evaluator does, with the blocking support of
+//! `fork_join_pool` (PORT: no Java counterpart, deleted in stage 7).
+//!
+//! The other classes keep ruling 2 of 2026-11-19 (docs/decisions.md): the Java executors,
+//! visitors and futures that serve only the restart model are not ported as classes. Where a
+//! visitor's behaviour is observable (error propagation, interruption), it is ported at the use
+//! (for example `DiskCacheGarbageCollector::run` checks for an interrupt before each directory
+//! and each deletion, as `awaitQuiescence(true)` stops the work). The lines below name, per Java
 //! method, what plays its role.
 
 pub mod abstract_queue_visitor;
@@ -25,6 +28,8 @@ pub mod count_down_latch;
 pub mod error_classifier;
 pub mod executor;
 pub mod fork_join_pool;
+#[cfg(test)]
+mod fork_join_pool_test;
 pub mod fork_join_quiescing_executor;
 #[cfg(test)]
 mod fork_join_quiescing_executor_test;
@@ -36,6 +41,7 @@ mod multi_executor_queue_visitor_test;
 pub mod multi_thread_pools_quiescing_executor;
 pub mod named_fork_join_pool;
 pub mod quiescing_executor;
+pub mod quiescing_executors;
 pub mod thread_pool_executor;
 pub mod throwable;
 
@@ -124,11 +130,6 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.shrinkAsNewWeakInterner
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getMapReflectively
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getOrWeakIntern
-// PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.analysisParallelism
-// PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.executionParallelism
-// PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.globbingParallelism
-// PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.getAnalysisExecutor
-// PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.getMergedAnalysisAndExecutionExecutor
 // PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.increment
 // PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.decrement
 // PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.notifyException

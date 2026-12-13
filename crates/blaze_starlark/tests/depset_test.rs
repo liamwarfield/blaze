@@ -721,15 +721,40 @@ fn depset_over_the_array_of_an_incompatible_order_converts() {
                 "{name}, cached: {cached}"
             );
         }
-        let v = m.get(name).unwrap();
-        let filtered = Depset::from_value(v.value())
+    }
+}
+
+/// Review T-1 (docs/reviews/2026-12-13-depset-conversion-n9-n10.md): the filtered conversion over the
+/// array of a depset of an incompatible order. `Filtered` is an element type of its own, so no
+/// set cached by another conversion answers the call (the cache is keyed by element type), and
+/// `v` reaches the preorder part `x` twice (through `y`, which shares `x`'s array, and inside
+/// `y2`'s array), so the second reach is answered by the filtered memo of `x` and is given the
+/// node's order again. Before the repair the conversion panicked with "Order mismatch: preorder
+/// != postorder".
+// PORT: the filtered conversion has no Java counterpart (performance, d52c52e1); its result
+// must equal the depset's own expansion (Depset.toList).
+#[test]
+fn depset_filtered_over_the_array_of_an_incompatible_order_converts() {
+    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+    struct Filtered(String);
+    let m = exec(
+        "x = depset(['a', 'b'], order = 'preorder')\n\
+         y = depset(transitive = [x])\n\
+         y2 = depset(['d'], transitive = [x])\n\
+         z = depset(transitive = [y], order = 'postorder')\n\
+         w = depset(['c'], transitive = [y], order = 'postorder')\n\
+         v = depset(['e'], transitive = [y, y2], order = 'postorder')\n",
+    )
+    .unwrap();
+    for name in ["z", "w", "v"] {
+        let value = m.get(name).unwrap();
+        let filtered = Depset::from_value(value.value())
             .unwrap()
-            .to_nested_set_filtered_cached(&mut |x| Ok(Some(x.unpack_str().unwrap().to_owned())))
+            .to_nested_set_filtered_cached(&mut |x| {
+                Ok(Some(Filtered(x.unpack_str().unwrap().to_owned())))
+            })
             .unwrap();
-        assert_eq!(
-            filtered.to_list().to_vec(),
-            starlark_list(&m, name),
-            "{name}, filtered"
-        );
+        let expected: Vec<Filtered> = starlark_list(&m, name).into_iter().map(Filtered).collect();
+        assert_eq!(filtered.to_list().to_vec(), expected, "{name}, filtered");
     }
 }

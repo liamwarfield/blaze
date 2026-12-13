@@ -59,14 +59,22 @@ impl<'v> StarlarkValue<'v> for BazelCcModule {
     // Java: com/google/devtools/build/lib/rules/cpp/CcModule.java:58 CcModule.getCcToolchainProvider
     fn get_attr(&self, attribute: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         if attribute == "CcToolchainInfo" {
-            // Java returns `CcToolchainProvider.BAZEL_PROVIDER`, a StarlarkProviderWrapper keyed
-            // by `@rules_cc+//cc/private/rules_impl:cc_toolchain_info.bzl`; Blaze has no native
-            // value standing for a Starlark provider key.
-            // Not reached at the pin: rules_cc 0.2.17 and the builtins read
-            // `CcToolchainInfo` from their own Starlark cc_common, not from this native object.
-            blaze_util::unported!(
-                "CcModule.getCcToolchainProvider",
-                "a native value for the Starlark provider key of CcToolchainInfo"
+            // Java returns `CcToolchainProvider.BAZEL_PROVIDER` (BazelCcModule.java:23), a native
+            // `Provider` (CcToolchainProvider.java:122 `CcToolchainInfoProvider extends
+            // StarlarkProviderWrapper implements Provider`) keyed by
+            // `@rules_cc+//cc/private/rules_impl:cc_toolchain_info.bzl`; Blaze has the key
+            // (cc_toolchain_provider.rs) but no Starlark value for the provider.
+            //
+            // Invariant: no valid input reads it. This object is bound only as
+            // `_builtins.internal.cc_common` (CcRules.java:71 addStarlarkBuiltinsInternal; the
+            // `.bzl` toplevel `cc_common` of CcBootstrap is `Starlark.NONE` outside the allowed
+            // repositories, and rules_cc's own `cc_common` is Starlark), and no file of the
+            // builtins bundle reads `CcToolchainInfo` off it or passes it on: the test
+            // `bundled_builtins_never_read_cc_toolchain_info_off_the_native_cc_common`
+            // (blaze_sky_loading bundled_fs.rs) checks the bundle.
+            unreachable!(
+                "CcModule.getCcToolchainProvider (CcModule.java:58): `CcToolchainInfo` read off \
+                 `_builtins.internal.cc_common`, which no builtins file does"
             );
         }
         None

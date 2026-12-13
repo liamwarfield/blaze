@@ -83,22 +83,21 @@ pub struct ActionFailed {
     pub label: Label,
     pub configuration_checksum: Option<String>,
     /// The `DetailedExitCode`'s failure detail: the one of the `ActionExecutionException` whose
-    /// root cause this is (`None` where that exception has none).
-    pub failure_detail: Option<FailureDetail>,
+    /// root cause this is (Java: never null, `checkNotNull(detailedExitCode)`,
+    /// ActionFailed.java:46).
+    pub failure_detail: FailureDetail,
 }
 
 impl ActionFailed {
     /// `getDetailedExitCode().getFailureDetail()`.
-    pub fn get_failure_detail(&self) -> Option<&FailureDetail> {
-        self.failure_detail.as_ref()
+    pub fn get_failure_detail(&self) -> &FailureDetail {
+        &self.failure_detail
     }
 
     /// `getDetailedExitCode()`: `DetailedExitCode.of(failureDetail)`.
     // Java: com/google/devtools/build/lib/causes/ActionFailed.java:66 ActionFailed.getDetailedExitCode
-    pub fn get_detailed_exit_code(&self) -> Option<blaze_util::exit_code::DetailedExitCode> {
-        self.failure_detail
-            .clone()
-            .map(blaze_util::exit_code::DetailedExitCode::of)
+    pub fn get_detailed_exit_code(&self) -> blaze_util::exit_code::DetailedExitCode {
+        blaze_util::exit_code::DetailedExitCode::of(self.failure_detail.clone())
     }
 }
 
@@ -275,7 +274,7 @@ impl ActionExecutionException {
                     exec_path: a.primary_output.clone(),
                     label: label.clone(),
                     configuration_checksum: a.configuration_checksum.clone(),
-                    failure_detail: Some(failure_detail.clone()),
+                    failure_detail: failure_detail.clone(),
                 })],
                 None => Vec::new(),
             },
@@ -440,10 +439,8 @@ impl ActionExecutionException {
     }
 
     /// `getDetailedExitCode().getFailureDetail()`.
-    // PORT: always `Some` (Java's detailed exit code is never null); the `Option` stays until
-    // its callers are changed with it.
-    pub fn get_failure_detail(&self) -> Option<&FailureDetail> {
-        Some(&self.failure_detail)
+    pub fn get_failure_detail(&self) -> &FailureDetail {
+        &self.failure_detail
     }
 
     /// Returns true if the error should be shown.

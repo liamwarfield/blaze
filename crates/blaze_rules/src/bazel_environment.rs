@@ -8,9 +8,10 @@
 
 use std::sync::Arc;
 
-use blaze_packages::builtins::env::{EnvEntry, env_from_registration};
+use blaze_packages::builtins::env::env_from_registration;
 use blaze_packages::builtins::{
-    BazelStarlarkEnvironment, RuleClassProviderRegistrations, StarlarkGlobals, StarlarkGlobalsFns,
+    BazelStarlarkEnvironment, RuleClassProviderRegistrations, RuleSetObjects, StarlarkGlobals,
+    StarlarkGlobalsFns,
 };
 use blaze_packages::native_rules::RuleClassProvider;
 use blaze_packages::native_rules::builtin_rule_function::add_rule_functions;
@@ -44,39 +45,29 @@ pub fn bazel_starlark_globals_fns() -> StarlarkGlobalsFns {
     fns
 }
 
+/// The objects the rule sets register for `@_builtins` and as .bzl toplevels, with analysis
+/// behaviour.
+// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:240 BazelRuleClassProvider.BAZEL_SETUP
+// Java: com/google/devtools/build/lib/bazel/rules/CcRules.java:70 CcRules.init
+// Java: com/google/devtools/build/lib/bazel/rules/JavaRules.java:64 JavaRules.init
+// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:278 BazelRuleClassProvider.ANDROID_RULES
+// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:310 BazelRuleClassProvider.PYTHON_RULES
+// Java: com/google/devtools/build/lib/bazel/rules/ObjcRules.java:45 ObjcRules.init
+pub fn rule_set_objects() -> RuleSetObjects {
+    RuleSetObjects {
+        cc_internal: crate::cpp::cc_internal_value(),
+        cc_common: crate::cpp::cc_common_value(),
+        java_common_internal: crate::java::java_common_internal_value(),
+        android_common: crate::android::android_common_value(),
+        py_builtins: crate::python::py_builtins_value(),
+        apple_common: crate::apple::apple_common_value(),
+    }
+}
+
 /// The rule class provider's registrations with the analysis overrides (Java
 /// `addBzlToplevel` / `addStarlarkBuiltinsInternal` of the rule sets).
 pub fn registrations() -> RuleClassProviderRegistrations {
-    let mut registrations = RuleClassProviderRegistrations::bazel();
-    // `_builtins.internal` natives with analysis behaviour.
-    registrations.builtins_internals.insert(
-        "py_builtins".to_owned(),
-        EnvEntry::plain(crate::python::py_builtins_value()),
-    );
-    registrations.builtins_internals.insert(
-        "cc_internal".to_owned(),
-        EnvEntry::plain(crate::cpp::cc_internal_value()),
-    );
-    registrations.builtins_internals.insert(
-        "cc_common".to_owned(),
-        EnvEntry::plain(crate::cpp::cc_common_value()),
-    );
-    registrations.builtins_internals.insert(
-        "java_common_internal_do_not_use".to_owned(),
-        EnvEntry::plain(crate::java::java_common_internal_value()),
-    );
-    registrations.builtins_internals.insert(
-        "apple_common".to_owned(),
-        EnvEntry::plain(crate::apple::apple_common_value()),
-    );
-    // ANDROID_RULES' `android_common`: the analysis object, under the loading entry's guard.
-    // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:278 BazelRuleClassProvider.ANDROID_RULES
-    if let Some(entry) = registrations
-        .registered_bzl_toplevels
-        .get_mut("android_common")
-    {
-        entry.value = crate::android::android_common_value();
-    }
+    let mut registrations = RuleClassProviderRegistrations::bazel(rule_set_objects());
     let overrides = env_from_registration(&analysis_bzl_overrides);
     for (name, entry) in overrides {
         if registrations.registered_bzl_toplevels.contains_key(&name) {

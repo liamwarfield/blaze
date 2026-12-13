@@ -783,7 +783,7 @@ impl AspectFunction {
             allow_analysis_failures,
             events.clone(),
             starlark_builtins_value.starlark_semantics.clone(),
-            Some(Arc::new(starlark_defined_builtins)),
+            Arc::new(starlark_defined_builtins),
             services.main_repo_mapping.read().clone(),
             // PORT: Java requests WorkspaceStatusValue.BUILD_INFO_KEY on demand.
             Some(services.get_workspace_status_artifacts().clone()),

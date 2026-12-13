@@ -224,6 +224,11 @@ impl SymlinkAction {
 }
 
 impl Action for SymlinkAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/SymlinkAction.java:60 SymlinkAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.SymlinkAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

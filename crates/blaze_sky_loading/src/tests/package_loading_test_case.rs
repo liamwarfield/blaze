@@ -66,7 +66,9 @@ impl PackageLoadingTestCase {
         let builtin = crate::tests::test_starlark_builtin::TestStarlarkBuiltin::default();
         let saved = builtin.saved.clone();
         let mut registrations =
-            blaze_packages::builtins::registered::RuleClassProviderRegistrations::bazel();
+            blaze_packages::builtins::registered::RuleClassProviderRegistrations::bazel(
+                blaze_packages::builtins::RuleSetObjects::stand_ins(),
+            );
         registrations.registered_bzl_toplevels.insert(
             "test".to_owned(),
             blaze_packages::builtins::env::EnvEntry::plain(

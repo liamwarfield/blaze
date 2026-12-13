@@ -196,7 +196,6 @@ struct ConfigurationState {
 // PORT: skipped, the event handler is passed to each evaluation (one executor per command): SkyframeExecutor.setEventBus
 // PORT: skipped, empty in Bazel: SkyframeExecutor.setTopLevelConfiguration
 // PORT: skipped, only caller is SkyframeBuilder (non-Skymeld execution of artifacts) - Blaze runs it through buildArtifacts (marked): SkyframeExecutor.evaluateSkyKeysWithExecution
-// PORT: skipped, enableAnalysis bookkeeping, not ported (skyframe_build_view.rs note): SkyframeExecutor.EnableAnalysisScope SkyframeExecutor.EnableAnalysisScope.close
 // PORT: skipped, forwards to the build view receiver (ActionLookupValueProgressReceiver), which does not override deleted - a no-op: SkyframeExecutor.SkyframeProgressReceiver.deleted
 // PORT: skipped, only feeds the SkyKeyStateReceiver profiling hook (NULL_INSTANCE in Bazel): SkyframeExecutor.SkyframeProgressReceiver.stateStarting SkyframeExecutor.SkyframeProgressReceiver.stateEnding
 // PORT: skipped, the identity in Bazel (an override point): SkyframeExecutor.getPathForModifiedFileSet
@@ -771,6 +770,8 @@ impl SkyframeExecutor {
                 prerequisite_packages: std::sync::OnceLock::new(),
                 // The command's semaphore (above).
                 cpu_bound_semaphore: cpu_bound_semaphore.clone(),
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:144 SkyframeBuildView.enableAnalysis
+                enable_analysis: std::sync::atomic::AtomicBool::new(false),
             });
             let platforms: SharedPlatformValueProvider = Arc::new(
                 blaze_sky_analysis::platform::PlatformFunction::new(services.clone()),
@@ -1478,7 +1479,6 @@ impl SkyframeExecutor {
     /// Evaluates `roots` (Java `SkyframeExecutor.evaluate(roots, keepGoing, numThreads,
     /// eventHandler)`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2228 SkyframeExecutor.evaluate
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2251 SkyframeExecutor.evaluateSkyKeys
     pub fn evaluate(
         &self,
         roots: &[SkyKey],
@@ -1838,14 +1838,11 @@ impl SkyframeExecutor {
         event_handler: Arc<dyn ExtendedEventHandler>,
     ) -> Result<Arc<K::Value>, InvalidConfigurationException> {
         let sky_key = SkyKey::new(key.clone());
-        let result = self
-            .evaluate(
-                std::slice::from_ref(&sky_key),
-                keep_going,
-                DEFAULT_THREAD_COUNT,
-                event_handler.clone(),
-            )
-            .map_err(|_| InvalidConfigurationException::new("interrupted"))?;
+        let result = self.evaluate_sky_keys(
+            event_handler.clone(),
+            std::slice::from_ref(&sky_key),
+            keep_going,
+        );
         if let Some(v) = result.get(&key) {
             return Ok(v);
         }
@@ -2040,6 +2037,31 @@ impl SkyframeExecutor {
         result
     }
 
+    /// Evaluates the given sky keys, blocks, and returns their evaluation results; `keep_going`
+    /// as given (Java's two-argument form passes false). Uninterruptible
+    /// ([`Self::call_uninterruptibly`]); analysis is enabled for the evaluation
+    /// ([`EnableAnalysisScope`]), and the evaluation holds the value lookup lock.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2251 SkyframeExecutor.evaluateSkyKeys
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2259 SkyframeExecutor.evaluateSkyKeys
+    pub fn evaluate_sky_keys(
+        &self,
+        event_handler: Arc<dyn ExtendedEventHandler>,
+        sky_keys: &[SkyKey],
+        keep_going: bool,
+    ) -> EvaluationResult {
+        self.call_uninterruptibly(|| {
+            let _closer = EnableAnalysisScope::new(self);
+            // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
+            let _lock = self.package_manager.value_lookup_lock();
+            self.evaluate(
+                sky_keys,
+                keep_going,
+                DEFAULT_THREAD_COUNT,
+                event_handler.clone(),
+            )
+        })
+    }
+
     pub fn get_configuration_for_key(
         &self,
         event_handler: Arc<dyn ExtendedEventHandler>,
@@ -2051,14 +2073,11 @@ impl SkyframeExecutor {
         // .get(key)`: null for an error.
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2092 SkyframeExecutor.getConfiguration
         let sky_key = SkyKey::new(key.clone());
-        let result = self.call_uninterruptibly(|| {
-            self.evaluate(
-                std::slice::from_ref(&sky_key),
-                /* keep_going= */ false,
-                DEFAULT_THREAD_COUNT,
-                event_handler.clone(),
-            )
-        });
+        let result = self.evaluate_sky_keys(
+            event_handler,
+            std::slice::from_ref(&sky_key),
+            /* keep_going= */ false,
+        );
         result.get(key)
     }
 
@@ -2254,6 +2273,7 @@ impl SkyframeExecutor {
         configured_target_keys: &[ConfiguredTargetKey],
         top_level_aspect_keys: &[TopLevelAspectsKey],
         keep_going: bool,
+        executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
     ) -> Result<ConfigureTargetsResult, Interrupted> {
         // PORT: ConfigurationPhaseStartedEvent(configuredTargetProgress) hands the UI the
         // progress receiver, which is process-wide here
@@ -2265,12 +2285,14 @@ impl SkyframeExecutor {
             .map(SkyKey::new)
             .chain(top_level_aspect_keys.iter().cloned().map(SkyKey::new))
             .collect();
-        let result = self.evaluate(
-            &keys,
-            keep_going,
-            DEFAULT_THREAD_COUNT,
-            event_handler.clone(),
-        )?;
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2328 SkyframeExecutor.configureTargets
+        let evaluation_context = EvaluationContext {
+            parallelism: usize::try_from(executors.analysis_parallelism())
+                .expect("a positive analysis parallelism"),
+            executor: Some(executors.get_analysis_executor()),
+            ..analysis_evaluation_context(keep_going, event_handler.clone())
+        };
+        let result = self.get_evaluator().evaluate(&keys, &evaluation_context)?;
         self.note_analysis_phase_ended();
 
         let mut targets_with_configuration: Vec<TargetAndConfiguration> = Vec::new();
@@ -3023,6 +3045,34 @@ fn get_updated_sky_functions_semaphore(
 /// executor's current semaphore is the server-lived one with incremental state, else (a new
 /// executor) Java's initial `new Semaphore(DEFAULT_SEMAPHORE_SIZE)`.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2999 SkyframeExecutor.sync
+/// Switches analysis on for its life: the constructor calls
+/// `skyframeBuildView.enableAnalysis(true)`, `close` calls `enableAnalysis(false)`.
+///
+/// PORT: an executor made without analysis services (one that only loads packages) has no build
+/// view, and no configured target can be created in it; the scope does nothing there.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2301 SkyframeExecutor.EnableAnalysisScope
+pub(crate) struct EnableAnalysisScope<'a>(Option<&'a AnalysisServices>);
+
+impl<'a> EnableAnalysisScope<'a> {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2302 SkyframeExecutor.EnableAnalysisScope.<init>
+    pub(crate) fn new(executor: &'a SkyframeExecutor) -> Self {
+        let services = executor.get_analysis_services().map(|s| &**s);
+        if let Some(services) = services {
+            services.enable_analysis(true);
+        }
+        EnableAnalysisScope(services)
+    }
+}
+
+impl Drop for EnableAnalysisScope<'_> {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2307 SkyframeExecutor.EnableAnalysisScope.close
+    fn drop(&mut self) {
+        if let Some(services) = self.0 {
+            services.enable_analysis(false);
+        }
+    }
+}
+
 fn sync_cpu_bound_semaphore(
     incremental: Option<&crate::incremental::SkyframeIncrementalState>,
     options: &OptionsParser,
@@ -3338,5 +3388,69 @@ mod cpu_bound_semaphore_tests {
         );
         assert!(sync_cpu_bound_semaphore(Some(&state), &zero).is_none());
         assert!(sync_cpu_bound_semaphore(Some(&state), &info).is_none());
+    }
+}
+
+#[cfg(test)]
+mod enable_analysis_tests {
+    use blaze_analysis::configured_target_key::ConfiguredTargetKey;
+    use blaze_skyframe::SkyKey;
+
+    use crate::testing::BuildViewTestCase;
+
+    /// `SkyframeBuildView.createConfiguredTarget` (SkyframeBuildView.java:1377-1381): with
+    /// `crashIfExecutionPhase` (remote analysis cache retrieval off), creating a configured
+    /// target outside an analysis scope is an `IllegalStateException` "Already in execution
+    /// phase <target> <configuration>"; inside one (`getConfiguredTargetAndDataForTesting`'s
+    /// `EnableAnalysisScope`, SkyframeExecutor.java:4557) the target is created.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1377 SkyframeBuildView.createConfiguredTarget
+    #[test]
+    fn configured_target_is_created_only_inside_an_analysis_scope() {
+        let mut t = BuildViewTestCase::new();
+        t.scratch.file(
+            "a/BUILD",
+            &["filegroup(name = 'inside')", "filegroup(name = 'outside')"],
+        );
+        assert!(t.get_configured_target("//a:inside").is_some());
+        let config = t.get_target_configuration();
+        let key = ConfiguredTargetKey::builder()
+            .set_label(blaze_cmdline::Label::parse_canonical_unchecked(
+                "//a:outside",
+            ))
+            .set_configuration(Some(config.as_ref()))
+            .build();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            t.evaluate(&[SkyKey::new(key)], false)
+        }))
+        .expect_err("a configured target created outside an analysis scope");
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        // The evaluator rethrows the SkyFunction's exception wrapped, with the node's context
+        // (AbstractParallelEvaluator.java:548 Evaluate.run).
+        assert!(
+            message.starts_with("Unrecoverable error while evaluating node '"),
+            "{message}"
+        );
+        // The node that creates the target is keyed by the trimmed configuration (the requested
+        // key delegates to it), so the message names that configuration's checksum.
+        let node = message
+            .split("config=BuildConfigurationKey[")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_default();
+        assert_eq!(node.len(), 64, "{message}");
+        assert_eq!(
+            message.lines().last(),
+            Some(
+                format!(
+                    "Caused by: IllegalStateException: Already in execution phase filegroup rule //a:outside {node}"
+                )
+                .as_str()
+            ),
+            "{message}"
+        );
     }
 }

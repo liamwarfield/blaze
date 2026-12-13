@@ -23,10 +23,11 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use blaze_bep::buildeventstream::artifact_uploader::ReferenceCount;
 use blaze_protos::JavaMessage;
 use blaze_util::profiler::Profiler;
 use futures::{Stream, StreamExt};
@@ -384,7 +385,7 @@ struct Inner {
     >,
     capabilities_fetcher: Option<CapabilitiesFetcher>,
     server_capabilities: tokio::sync::OnceCell<Result<ServerCapabilities, Arc<io::Error>>>,
-    ref_cnt: AtomicI32,
+    ref_cnt: ReferenceCount,
     shutdown: AtomicBool,
     /// The lifecycle of the channel's connections, when the channel was built by
     /// `google_auth_utils::new_channel` (see [`ReferenceCountedChannel::with_transport_lifecycle`]).
@@ -441,7 +442,7 @@ impl ReferenceCountedChannel {
                 download_idle_timeout: None,
                 capabilities_fetcher,
                 server_capabilities: tokio::sync::OnceCell::new(),
-                ref_cnt: AtomicI32::new(1),
+                ref_cnt: ReferenceCount::new(),
                 shutdown: AtomicBool::new(false),
                 transport_lifecycle: None,
             }),
@@ -469,7 +470,7 @@ impl ReferenceCountedChannel {
                 download_idle_timeout: None,
                 capabilities_fetcher: None,
                 server_capabilities: tokio::sync::OnceCell::new(),
-                ref_cnt: AtomicI32::new(1),
+                ref_cnt: ReferenceCount::new(),
                 shutdown: AtomicBool::new(false),
                 transport_lifecycle: None,
             }),
@@ -687,13 +688,15 @@ impl ReferenceCountedChannel {
     /// `refCnt()`.
     // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:174 ReferenceCountedChannel.refCnt
     pub fn ref_cnt(&self) -> i32 {
-        self.inner.ref_cnt.load(Ordering::SeqCst)
+        // referenceCounted.refCnt(): the AbstractReferenceCounted of ReferenceCountedChannel.java:49.
+        self.inner.ref_cnt.ref_cnt()
     }
 
     /// `retain()`.
     // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:179 ReferenceCountedChannel.retain
     pub fn retain(&self) -> ReferenceCountedChannel {
-        self.inner.ref_cnt.fetch_add(1, Ordering::SeqCst);
+        // referenceCounted.retain()
+        self.inner.ref_cnt.retain();
         self.clone()
     }
 
@@ -702,9 +705,8 @@ impl ReferenceCountedChannel {
     // PORT: skipped, Netty leak-detection hints; nothing records them: ReferenceCountedChannel.touch
     // PORT: skipped, the overloads with a count (`retain(int)`, `release(int)`) have no caller (the one-step ones are ported above; this names both overloads): ReferenceCountedChannel.retain, ReferenceCountedChannel.release
     pub fn release(&self) -> bool {
-        let remaining = self.inner.ref_cnt.fetch_sub(1, Ordering::SeqCst) - 1;
-        blaze_util::check_state!(remaining >= 0, "IllegalReferenceCountException");
-        if remaining == 0 {
+        // referenceCounted.release(): its deallocate() closes the channel.
+        if self.inner.ref_cnt.release() {
             // PORT: the tonic channel closes its connection when the last clone is dropped.
             self.inner.shutdown.store(true, Ordering::SeqCst);
             // deallocate(): dynamicConnectionPool.close()

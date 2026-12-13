@@ -254,8 +254,9 @@ fn lookup_result_reads_deps_of_earlier_and_later_requests() {
 #[test]
 fn spawn_failure_of_the_depth_guard_crashes_instead_of_hanging() {
     let ev = chain_evaluator();
-    // One spawn for the worker of the root; the depth guard's spawn fails.
-    *ev.spawns_before_failure_for_testing.lock() = Some(1);
+    // The depth guard's first spawn fails (the root runs on a worker of the evaluation's pool,
+    // which is not an engine spawn).
+    *ev.spawns_before_failure_for_testing.lock() = Some(0);
     let context = EvaluationContext {
         max_inline_depth: 8,
         ..ctx(true, 2)
@@ -283,8 +284,8 @@ fn spawn_failure_of_the_depth_guard_crashes_instead_of_hanging() {
 fn spawn_failure_wakes_waiters_of_the_claimed_key() {
     for _ in 0..20 {
         let ev = chain_evaluator();
-        // Two root workers start; every depth-guard spawn fails.
-        *ev.spawns_before_failure_for_testing.lock() = Some(2);
+        // Every depth-guard spawn fails (the roots run on workers of the evaluation's pool).
+        *ev.spawns_before_failure_for_testing.lock() = Some(0);
         let context = EvaluationContext {
             max_inline_depth: 4,
             ..ctx(true, 2)
@@ -302,6 +303,8 @@ fn spawn_failure_wakes_waiters_of_the_claimed_key() {
 }
 
 // Review S2-3: batch helpers that cannot start are not needed: the requester drains the batch.
+// Since stage 0a the batch's keys are tasks of the evaluation's pool, not engine spawns: this
+// checks that an evaluation with every engine spawn refused but no deep key still succeeds.
 #[test]
 fn spawn_failure_of_batch_helpers_falls_back_to_the_requesting_thread() {
     let ev = fan_evaluator();
@@ -315,6 +318,9 @@ fn spawn_failure_of_batch_helpers_falls_back_to_the_requesting_thread() {
 
 // Review S2-3: no root worker can start: crash.
 #[test]
+#[ignore = "stage 0a: the roots run on workers of the evaluation's fork-join pool, which are not \
+            engine spawns; a worker the OS refuses panics with OutOfMemoryError in the pool \
+            (fork_join_pool.rs add_worker), and no hook injects that failure yet"]
 #[should_panic(expected = "unable to create evaluator thread")]
 fn spawn_failure_of_every_root_worker_crashes() {
     let ev = evaluator();

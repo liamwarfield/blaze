@@ -79,6 +79,11 @@ impl BinaryFileWriteAction {
 }
 
 impl Action for BinaryFileWriteAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/BinaryFileWriteAction.java:38 BinaryFileWriteAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.BinaryFileWriteAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

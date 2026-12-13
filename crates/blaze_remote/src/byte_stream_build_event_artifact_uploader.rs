@@ -4,9 +4,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
+use blaze_bep::buildeventstream::artifact_uploader::ReferenceCount;
 use blaze_bep::buildeventstream::{
     BuildEventArtifactUploader, LocalFile, LocalFileType, NoConversion, PathConverter,
     PathConverterFuture,
@@ -57,7 +58,7 @@ static BUILD_LOG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 pub struct ByteStreamBuildEventArtifactUploader {
     inner: Arc<Inner>,
     /// `AbstractReferenceCounted.refCnt`.
-    ref_cnt: AtomicI32,
+    ref_cnt: ReferenceCount,
     shutdown: AtomicBool,
 }
 
@@ -153,14 +154,14 @@ impl ByteStreamBuildEventArtifactUploader {
                 remote_bytestream_uri_prefix,
                 remote_build_event_upload_mode,
             }),
-            ref_cnt: AtomicI32::new(1),
+            ref_cnt: ReferenceCount::new(),
             shutdown: AtomicBool::new(false),
         }
     }
 
     /// `refCnt()`.
     pub fn ref_cnt(&self) -> i32 {
-        self.ref_cnt.load(Ordering::SeqCst)
+        self.ref_cnt.ref_cnt()
     }
 
     /// `upload(files).get()`: uploads and waits for the path converter.
@@ -555,41 +556,12 @@ impl BuildEventArtifactUploader for ByteStreamBuildEventArtifactUploader {
     // PORT: skipped, a Netty leak-detection hint; nothing records it: ByteStreamBuildEventArtifactUploader.touch
     // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
     fn retain(&self) {
-        let mut ref_cnt = self.ref_cnt.load(Ordering::SeqCst);
-        loop {
-            if ref_cnt <= 0 {
-                panic!("IllegalReferenceCountException: refCnt: {ref_cnt}, increment: 1");
-            }
-            match self.ref_cnt.compare_exchange(
-                ref_cnt,
-                ref_cnt + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return,
-                Err(actual) => ref_cnt = actual,
-            }
-        }
+        self.ref_cnt.retain();
     }
 
     // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.release
     fn release(&self) {
-        let mut ref_cnt = self.ref_cnt.load(Ordering::SeqCst);
-        loop {
-            if ref_cnt <= 0 {
-                panic!("IllegalReferenceCountException: refCnt: {ref_cnt}, decrement: 1");
-            }
-            match self.ref_cnt.compare_exchange(
-                ref_cnt,
-                ref_cnt - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => break,
-                Err(actual) => ref_cnt = actual,
-            }
-        }
-        if ref_cnt == 1 {
+        if self.ref_cnt.release() {
             self.deallocate();
         }
     }

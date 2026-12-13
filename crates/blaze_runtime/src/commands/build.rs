@@ -314,11 +314,16 @@ pub(crate) fn run_build(
         metrics.command_precomplete();
     }
     let mut module_exit_code: Option<DetailedExitCode> = None;
-    // RemoteModule.afterCommand and its BlockWaitingModule task (reports its own error).
-    // BlockWaitingModule's executor is replaced by running its one submitter's task
-    // (RemoteModule.afterCommandTask) inline, in the module order Java's afterCommand waits in.
-    // PORT: skipped, replaced by an inline call: BlockWaitingModule.beforeCommand, BlockWaitingModule.submit
-    // PORT: skipped, replaced by an inline call: BlockWaitingModule.call
+    // Run by the dispatcher, the modules' afterCommand runs in its loop, in module order
+    // (RemoteModule, ..., BlockWaitingModule, BazelBuildEventServiceModule): the build hands its
+    // remote module back, and the BEP's afterCommand is the BES module's.
+    if build_remote::dispatcher_ran() {
+        build_remote::hand_back(remote.clone());
+        return result;
+    }
+    // PORT: without the dispatcher (a build run directly, as in tests) no module's afterCommand
+    // runs; the remote module's (with its afterCommandTask inline) and the BEP's run here, in
+    // module order.
     let remote_exit = match &remote {
         Some(remote) => remote.after_command(env.get_reporter().as_ref()),
         None => {
@@ -981,7 +986,9 @@ fn run_build_with_bep(
         &post_processor,
         env.tracks_state_for_incrementality(),
     )
-    .with_execution_phase(&execution_phase);
+    .with_execution_phase(&execution_phase)
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:409 AnalysisPhaseRunner.runAnalysisPhase
+    .with_quiescing_executors(env.get_quiescing_executors());
     // BuildTool.dumpSkyframeStateAfterBuild (--experimental_aquery_dump_after_build_format).
     let aquery_dump_after_build = aquery_dump_after_build(env, options, remote, reporter.clone());
     let build_tool = build_tool.with_aquery_dump_after_build(&aquery_dump_after_build);

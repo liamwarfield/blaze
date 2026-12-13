@@ -66,10 +66,12 @@ pub enum JavaObject {
     StarlarkList(Vec<JavaObject>),
     /// A Starlark `Tuple` (also a `java.util.List`, but never equal to a list).
     Tuple(Vec<JavaObject>),
-    /// A Java `Map` (`Dict` from Starlark).
+    /// A Starlark `Dict` (also a `java.util.Map`). Its only source is [`to_java_object`] of a
+    /// dict: no option value converts to it ([`JavaObject::from_option_value`]).
     Map(Vec<(JavaObject, JavaObject)>),
     /// A `StarlarkSet` (a `set` from Starlark, or a `string_set` setting's value, which
-    /// `Starlark.fromJava` turns into a `StarlarkSet`): elements in insertion order.
+    /// `Starlark.fromJava` turns into a `StarlarkSet`): elements in insertion order. Either way
+    /// its elements are valid Starlark values (strings for a `string_set` setting).
     Set(Vec<JavaObject>),
     /// An option value whose Java class implements `StarlarkValue` (enums such as
     /// `CompilationMode` and `TriState`): Starlark sees the object itself.
@@ -623,19 +625,27 @@ fn from_java_with<'v>(
             }
             Some(heap.alloc(starlark::values::tuple::AllocTuple(elems)))
         }
+        // A Dict is a StarlarkValue: Starlark.fromJava returns it unchanged (its int values are
+        // StarlarkInts, valid; Dict.copyOf's checkValid is not reached).
         JavaObject::Map(m) => {
             let mut entries = Vec::with_capacity(m.len());
             for (k, v) in m {
-                entries.push((check_valid(k, heap)?, check_valid(v, heap)?));
+                entries.push((
+                    from_java_with(k, heap, module)?,
+                    from_java_with(v, heap, module)?,
+                ));
             }
             Some(heap.alloc(AllocDict(entries)))
         }
+        // A StarlarkSet is a StarlarkValue: Starlark.fromJava returns it unchanged (Starlark.java:201
+        // `valid(x)`), its int elements included. A string_set setting's Java Set goes through
+        // StarlarkSet.copyOf (Starlark.java:218), whose checkValid passes its strings: the same
+        // set.
         // Java: net/starlark/java/eval/Starlark.java:198 Starlark.fromJava
-        // (StarlarkSet.copyOf(mutability, set)).
         JavaObject::Set(l) => {
             let mut elems = Vec::with_capacity(l.len());
             for e in l {
-                elems.push(check_valid(e, heap)?);
+                elems.push(from_java_with(e, heap, module)?);
             }
             starlark::values::set::alloc_set(heap, elems).ok()
         }
@@ -695,8 +705,12 @@ fn is_from_java_convertible(x: &JavaObject) -> bool {
         JavaObject::Tuple(l) | JavaObject::StarlarkList(l) => {
             l.iter().all(is_from_java_convertible)
         }
-        JavaObject::Map(m) => m.iter().all(|(k, v)| is_valid(k) && is_valid(v)),
-        JavaObject::Set(l) => l.iter().all(is_valid),
+        // A Dict is a StarlarkValue (see from_java).
+        JavaObject::Map(m) => m
+            .iter()
+            .all(|(k, v)| is_from_java_convertible(k) && is_from_java_convertible(v)),
+        // A StarlarkSet is a StarlarkValue (see from_java).
+        JavaObject::Set(l) => l.iter().all(is_from_java_convertible),
         JavaObject::Other(_) => false,
         // A StarlarkValue.
         JavaObject::StarlarkObject { .. } => true,
@@ -1273,7 +1287,7 @@ impl StarlarkDefinedConfigTransition {
             return Err(format!(
                 "Input build setting {} is of type {}, which is unreadable in Starlark. Please submit a feature request.",
                 name,
-                java_class_of(value)
+                java_class_of(value, option_def.field_info().java_type_name)
             ));
         }
         if option_def.allows_multiple() {
@@ -1850,9 +1864,37 @@ pub fn class_cast_exception_message(from: &str, to: &str) -> String {
 }
 
 /// `value.getClass()` for the unreadable-setting error.
-/// `Class.toString()` of a value's class: `class <binary name>`.
-fn java_class_of(value: &JavaObject) -> String {
-    format!("class {}", java_class_name(value))
+/// `Class.toString()` of a value's class: `class <binary name>`. `declared_type` is the binary
+/// name of the option field's declared type (`FieldType::JAVA_TYPE_NAME`).
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:494 RegularTransition.getTransitionSafeString
+fn java_class_of(value: &JavaObject, declared_type: &str) -> String {
+    format!(
+        "class {}",
+        option_value_java_class_name(value, declared_type)
+    )
+}
+
+/// `value.getClass().getName()` of a native option's value object, `declared_type` being the
+/// binary name of the option field's declared type.
+fn option_value_java_class_name(value: &JavaObject, declared_type: &str) -> String {
+    let (JavaObject::Other(v) | JavaObject::StarlarkValue(v)) = value else {
+        return java_class_name(value);
+    };
+    if let Some(class) = listed_option_value_class(v) {
+        return class;
+    }
+    // PORT: the declared type stands for `getClass()`. That is exact when the declared type is a
+    // final class, a record or an enum without constant bodies; every product option value whose
+    // class differs from its field's declared type (a subclass, an implementation of an
+    // interface, an enum constant with a body) is listed in `listed_option_value_class`, and the
+    // test `every_product_option_default_reads_or_names_its_java_class` checks that no product
+    // option reaches this line. Only options outside the product (tests' fragments, such as
+    // `DummyTestFragment.DummyTestOptions.UnreadableStringBox`, a record) do.
+    blaze_util::check_state!(
+        declared_type.contains('.'),
+        "an option field type without its Java binary name: {declared_type} (value {v:?})"
+    );
+    declared_type.to_owned()
 }
 
 /// `getClass().getName()` of the Java object an option value is, for the values that reach
@@ -1861,67 +1903,10 @@ fn java_class_of(value: &JavaObject) -> String {
 /// reading each option): `--define` (one and two entries), `--run_under` (a label and a command),
 /// `--test_sharding_strategy` (`explicit`, `disabled`, `forced=3`), `--test_timeout`.
 pub(crate) fn java_class_name(value: &JavaObject) -> String {
-    use blaze_optdefs::common::test_timeout::TestTimeoutMap;
-    use blaze_optdefs::fragment::run_under::RunUnder;
-    use blaze_optdefs::fragment::test_sharding_strategy::TestShardingStrategy;
     match value {
         JavaObject::Other(v) | JavaObject::StarlarkValue(v) => {
-            if let Some(class) = java_starlark_class(v) {
-                return class.binary_name.to_owned();
-            }
-            // Java: com/google/devtools/build/lib/analysis/test/TestTimeout.java TestTimeout.TestTimeoutConverter.convert
-            // (an `EnumMap` of `TestTimeout` to `Duration`).
-            if v.downcast_ref::<TestTimeoutMap>().is_some() {
-                return "java.util.EnumMap".to_owned();
-            }
-            if let Some(r) = v.downcast_ref::<RunUnder>() {
-                return match r {
-                    RunUnder::LabelRunUnder { .. } => {
-                        "com.google.devtools.build.lib.analysis.config.RunUnder$LabelRunUnder"
-                    }
-                    RunUnder::CommandRunUnder { .. } => {
-                        "com.google.devtools.build.lib.analysis.config.RunUnder$CommandRunUnder"
-                    }
-                }
-                .to_owned();
-            }
-            // The constants of `TestShardingStrategyNotForced` have bodies, so each is an
-            // anonymous class, numbered in declaration order.
-            if let Some(s) = v.downcast_ref::<TestShardingStrategy>() {
-                return match s {
-                    TestShardingStrategy::EXPLICIT => {
-                        "com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$1"
-                    }
-                    TestShardingStrategy::DISABLED => {
-                        "com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$2"
-                    }
-                    TestShardingStrategy::Forced(_) => {
-                        "com.google.devtools.build.lib.analysis.test.TestShardingStrategyForced"
-                    }
-                }
-                .to_owned();
-            }
-            // Plain enums (no constant bodies, not `StarlarkValue`): the enum class itself.
-            // Oracle: a transition reading `apk_signing_method` fails with "is of type class
-            // com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod".
-            // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:116 AndroidConfiguration.ApkSigningMethod
-            if v
-                .downcast_ref::<blaze_optdefs::fragment::android_configuration::AndroidConfigurationApkSigningMethod>()
-                .is_some()
-            {
-                return "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod"
-                    .to_owned();
-            }
-            // Nested in `TestOptions`. An `--experimental_*` option, so `transition()` rejects it
-            // as an input (oracle: "Cannot transition on --experimental_* or --incompatible_*
-            // options") and no transition reads it; named for `classType` all the same.
-            // Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:297 TestConfiguration.TestOptions.CancelConcurrentTests
-            if v
-                .downcast_ref::<blaze_optdefs::fragment::test_configuration::TestConfigurationTestOptionsCancelConcurrentTests>()
-                .is_some()
-            {
-                return "com.google.devtools.build.lib.analysis.test.TestConfiguration$TestOptions$CancelConcurrentTests"
-                    .to_owned();
+            if let Some(class) = listed_option_value_class(v) {
+                return class;
             }
             // PORT: invariant (survey of every option of
             // `all_known_fragment_options_classes`, 2026-12-12; the test
@@ -1929,7 +1914,9 @@ pub(crate) fn java_class_name(value: &JavaObject) -> String {
             // other value class of a native option whose converter is not Starlark-convertible is
             // a String, Boolean, Integer, Label, List, `StarlarkValue` class, `RegexFilter` or
             // `PathFragment` (both converted by `getTransitionSafeString` before any class is
-            // named), so no other option value object reaches here.
+            // named), so no other option value object reaches here. (The unreadable-setting
+            // error, which also sees tests' options, names the field's declared type:
+            // `option_value_java_class_name`.)
             blaze_util::check_state!(
                 false,
                 "an option value of a class outside Bazel 9.3.2's fragment options: {v:?}"
@@ -1959,6 +1946,81 @@ pub(crate) fn java_class_name(value: &JavaObject) -> String {
             },
         },
     }
+}
+
+/// `getClass().getName()` of the option value objects whose class is listed: a `StarlarkValue`
+/// class, and the product's value classes that differ from their field's declared type or whose
+/// declared type has no binary name here (`option_enum!` types).
+fn listed_option_value_class(v: &OptionValue) -> Option<String> {
+    use blaze_optdefs::common::test_timeout::TestTimeoutMap;
+    use blaze_optdefs::fragment::android_configuration::AndroidConfigurationApkSigningMethod;
+    use blaze_optdefs::fragment::run_under::RunUnder;
+    use blaze_optdefs::fragment::test_configuration::TestConfigurationTestOptionsCancelConcurrentTests;
+    use blaze_optdefs::fragment::test_sharding_strategy::TestShardingStrategy;
+    if let Some(class) = java_starlark_class(v) {
+        return Some(class.binary_name.to_owned());
+    }
+    // Java: com/google/devtools/build/lib/analysis/test/TestTimeout.java TestTimeout.TestTimeoutConverter.convert
+    // (an `EnumMap` of `TestTimeout` to `Duration`).
+    if v.downcast_ref::<TestTimeoutMap>().is_some() {
+        return Some("java.util.EnumMap".to_owned());
+    }
+    if let Some(r) = v.downcast_ref::<RunUnder>() {
+        return Some(
+            match r {
+                RunUnder::LabelRunUnder { .. } => {
+                    "com.google.devtools.build.lib.analysis.config.RunUnder$LabelRunUnder"
+                }
+                RunUnder::CommandRunUnder { .. } => {
+                    "com.google.devtools.build.lib.analysis.config.RunUnder$CommandRunUnder"
+                }
+            }
+            .to_owned(),
+        );
+    }
+    // The constants of `TestShardingStrategyNotForced` have bodies, so each is an
+    // anonymous class, numbered in declaration order.
+    if let Some(s) = v.downcast_ref::<TestShardingStrategy>() {
+        return Some(
+            match s {
+                TestShardingStrategy::EXPLICIT => {
+                    "com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$1"
+                }
+                TestShardingStrategy::DISABLED => {
+                    "com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$2"
+                }
+                TestShardingStrategy::Forced(_) => {
+                    "com.google.devtools.build.lib.analysis.test.TestShardingStrategyForced"
+                }
+            }
+            .to_owned(),
+        );
+    }
+    // Plain enums (no constant bodies, not `StarlarkValue`): the enum class itself.
+    // Oracle: a transition reading `apk_signing_method` fails with "is of type class
+    // com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod".
+    // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:116 AndroidConfiguration.ApkSigningMethod
+    if v.downcast_ref::<AndroidConfigurationApkSigningMethod>()
+        .is_some()
+    {
+        return Some(
+            "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod"
+                .to_owned(),
+        );
+    }
+    // Nested in `TestOptions`. An `--experimental_*` option, so `transition()` rejects it
+    // as an input (oracle: "Cannot transition on --experimental_* or --incompatible_*
+    // options") and no transition reads it; named for `classType` all the same.
+    // Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:297 TestConfiguration.TestOptions.CancelConcurrentTests
+    if v.downcast_ref::<TestConfigurationTestOptionsCancelConcurrentTests>()
+        .is_some()
+    {
+        return Some(
+            "com.google.devtools.build.lib.analysis.test.TestConfiguration$TestOptions$CancelConcurrentTests"
+                .to_owned(),
+        );
+    }
+    None
 }
 
 #[cfg(test)]
@@ -2033,7 +2095,7 @@ mod tests {
             ),
         ];
         for (value, class) in cases {
-            assert_eq!(java_class_of(&value), class);
+            assert_eq!(java_class_of(&value, "java.lang.Object"), class);
         }
     }
 
@@ -2105,9 +2167,25 @@ mod tests {
         }
     }
 
+    /// An option value object of a class not listed is named by its field's declared type
+    /// (Java `value.getClass()` of a record, `DummyTestOptions.UnreadableStringBox`); a declared
+    /// type without a binary name fails loudly.
+    #[test]
+    fn unlisted_option_value_is_named_by_its_declared_type() {
+        let value = JavaObject::Other(OptionValue::new(String::from("x")));
+        let declared = "com.google.devtools.build.lib.analysis.util.DummyTestFragment$DummyTestOptions$UnreadableStringBox";
+        assert_eq!(java_class_of(&value, declared), format!("class {declared}"));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            java_class_of(&value, "UnreadableStringBox")
+        }));
+        assert!(caught.is_err());
+    }
+
     /// Every native option of the product, at its default value, either reads in Starlark or
-    /// fails with the unreadable-setting error naming its class: no option value reaches the
-    /// `check_state` of [`java_class_name`].
+    /// fails with the unreadable-setting error naming its class, and no product option value
+    /// is named by its field's declared type (each one whose class differs from it is listed in
+    /// `listed_option_value_class`): no option value reaches the `check_state` of
+    /// [`java_class_name`] or the declared-type line of `option_value_java_class_name`.
     #[test]
     fn every_product_option_default_reads_or_names_its_java_class() {
         let classes = crate::fragment_options_class::all_known_fragment_options_classes();
@@ -2131,6 +2209,12 @@ mod tests {
                     message.contains(", which is unreadable in Starlark."),
                     "{message}"
                 );
+                if let JavaObject::Other(v) | JavaObject::StarlarkValue(v) = &value {
+                    assert!(
+                        listed_option_value_class(v).is_some(),
+                        "{name}: a product option value named by its declared type"
+                    );
+                }
                 unreadable += 1;
             }
         }
@@ -2140,6 +2224,40 @@ mod tests {
     /// A float a transition set as a Starlark setting's value reaches the next transition of a
     /// composition as the float itself (oracle: `t1.and_then(t2)` with `t1` returning 1.5, `t2`
     /// prints `1.5 (float)`); a struct is kept as its repr only.
+    /// A dict a transition returned, as the next reader sees it: Starlark.fromJava returns the
+    /// Dict itself (Starlark.java:201 `valid(x)`), its int values included (oracle: the A10
+    /// probe, `f_dict` reads `{"x": 1, "y": 2}` as a dict).
+    #[test]
+    fn dict_with_int_values_round_trips_through_from_java() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let dict = starlark::values::dict::AllocDict([("x", 1), ("y", 2)]);
+            let java = to_java_object(heap.alloc(dict));
+            assert!(is_from_java_convertible(&java));
+            let back = from_java(&java, heap).expect("a dict");
+            assert_eq!(back.to_repr(), "{\"x\": 1, \"y\": 2}");
+            assert_eq!(back.get_type(), "dict");
+        });
+    }
+
+    /// A set a transition returned, as the next transition of a composition reads it:
+    /// Starlark.fromJava returns the StarlarkSet itself, its int elements included (oracle:
+    /// config-cluster/set-probe/oracle.err, `t1.and_then(t2)` with `t1` returning `set([1, 2])`:
+    /// `SEE set_ints repr=set([1, 2]) type=set`).
+    #[test]
+    fn set_with_int_elements_round_trips_through_from_java() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let set = starlark::values::set::alloc_set(heap, vec![heap.alloc(1), heap.alloc(2)])
+                .expect("hashable");
+            let java = to_java_object(set);
+            assert!(is_from_java_convertible(&java));
+            let back = from_java(&java, heap).expect("a set");
+            assert_eq!(back.to_repr(), "set([1, 2])");
+            assert_eq!(back.get_type(), "set");
+        });
+    }
+
     #[test]
     fn float_object_round_trips_through_from_java() {
         starlark::environment::Module::with_temp_heap(|module| {

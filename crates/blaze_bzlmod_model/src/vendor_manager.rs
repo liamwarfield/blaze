@@ -169,45 +169,9 @@ pub fn uri_host(url: &JavaUri) -> Option<String> {
     Some(host.to_string())
 }
 
-/// `URLDecoder.decode(s, "UTF-8")`: `+` is a space and each run of `%XX` escapes is decoded as
-/// UTF-8 (malformed input becomes U+FFFD); a malformed escape is an
-/// `IllegalArgumentException`.
-// Java (JDK): java/net/URLDecoder.java URLDecoder.decode
+/// `URLDecoder.decode(s, UTF_8)`.
 fn url_decode_utf8(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '+' => {
-                out.push(' ');
-                i += 1;
-            }
-            '%' => {
-                let mut bytes = Vec::new();
-                while i < chars.len() && chars[i] == '%' {
-                    let hex: String = chars.get(i + 1..i + 3).map(|c| c.iter().collect()).unwrap_or_else(|| {
-                        panic!(
-                            "IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern"
-                        )
-                    });
-                    let byte = u8::from_str_radix(&hex, 16).unwrap_or_else(|_| {
-                        panic!(
-                            "IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern"
-                        )
-                    });
-                    bytes.push(byte);
-                    i += 3;
-                }
-                out.push_str(&String::from_utf8_lossy(&bytes));
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    out
+    crate::java_uri::url_decoder_decode_utf8(s)
 }
 
 #[cfg(test)]

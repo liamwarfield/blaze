@@ -735,6 +735,12 @@ mod tests {
     }
 
     impl Action for TestAction {
+        // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust
+        // type).
+        fn java_class_name(&self) -> &'static str {
+            "blaze_remote::TestAction"
+        }
+
         fn abstract_action(&self) -> &AbstractAction {
             &self.base
         }

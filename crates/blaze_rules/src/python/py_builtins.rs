@@ -654,8 +654,8 @@ impl fmt::Debug for CopyWithoutCachingAction {
 }
 
 impl Action for CopyWithoutCachingAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.rules.python.PyBuiltins$CopyWithoutCachingAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.rules.python.PyBuiltins$CopyWithoutCachingAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {
@@ -725,17 +725,33 @@ impl AbstractFileWriteAction for CopyWithoutCachingAction {
     // Java: com/google/devtools/build/lib/rules/python/PyBuiltins.java:318 CopyWithoutCachingAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
-        _ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
+        ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
-        // Java: out -> ctx.getInputPath(getPrimaryInput()).getInputStream().transferTo(out);
-        // needs the ActionExecutionContext. Not reached: this action's `execute` (below) builds
-        // the writer with the context; the context-free method is only called by the default
-        // `execute_file_write` path, and the action is no FileContentsProvider (aquery never
-        // asks it for contents).
-        blaze_util::unported!(
-            "CopyWithoutCachingAction.newDeterministicWriter",
-            "the writer without an ActionExecutionContext"
-        )
+        // Invariant: Java's parameter `ActionExecutionContext ctx` is never null here: its only
+        // caller is AbstractFileWriteAction.execute (AbstractFileWriteAction.java:64), with the
+        // action's context. The calls without a context in Blaze are each on another action
+        // class: the tests of FileWriteAction, BinaryFileWriteAction, the non-ASCII action keys,
+        // InstrumentedFileManifestAction and BaselineCoverageAction; this action is no
+        // FileContentsProvider, so aquery never asks it for contents.
+        let Some(ctx) = ctx else {
+            unreachable!(
+                "CopyWithoutCachingAction.newDeterministicWriter without an ActionExecutionContext \
+                 (Java's ctx is non-null: AbstractFileWriteAction.java:64)"
+            )
+        };
+        // out -> ctx.getInputPath(getPrimaryInput()).getInputStream().transferTo(out)
+        //
+        // PORT: the input path is resolved when the writer is made, not when it writes: the
+        // writer outlives the borrow of `ctx`, and `getInputPath` (the path resolver's `toPath`)
+        // gives the same path at either time.
+        let input_path = ctx.get_input_path(&self.primary_input());
+        Ok(Box::new(abstract_file_write_action::FnDeterministicWriter(
+            move |out: &mut dyn std::io::Write| -> std::io::Result<()> {
+                let mut input = input_path.get_input_stream()?;
+                std::io::copy(&mut input, out)?;
+                Ok(())
+            },
+        )))
     }
 }
 
@@ -750,21 +766,17 @@ impl blaze_exec::actions::ExecutableAction for CopyWithoutCachingAction {
         blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write(
             self,
             ctx,
-            |_ctx| {
-                // Java: com/google/devtools/build/lib/rules/python/PyBuiltins.java:318 CopyWithoutCachingAction.newDeterministicWriter
-                // out -> ctx.getInputPath(getPrimaryInput()).getInputStream().transferTo(out)
-                let primary_input = self.primary_input();
-                let writer: Box<dyn DeterministicWriter + '_> =
-                    Box::new(abstract_file_write_action::FnDeterministicWriter(
-                        move |out: &mut dyn std::io::Write| -> std::io::Result<()> {
-                            let mut input =
-                                blaze_exec::analysis::actions::get_input_path(ctx, &primary_input)
-                                    .get_input_stream()?;
-                            std::io::copy(&mut input, out)?;
-                            Ok(())
-                        },
-                    ));
-                Ok(writer)
+            |ctx| {
+                self.new_deterministic_writer(ctx).map_err(|e| match e {
+                    NewDeterministicWriterError::Interrupted => {
+                        blaze_exec::actions::ExecException::Interrupted
+                    }
+                    // Invariant: the override (PyBuiltins.java:318) declares no checked
+                    // exception, so Java cannot throw an ExecException here.
+                    NewDeterministicWriterError::Exec(message) => unreachable!(
+                        "CopyWithoutCachingAction.newDeterministicWriter threw {message}"
+                    ),
+                })
             },
         )
     }
@@ -808,6 +820,84 @@ fn java_string_matches(subject: &str, pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts of an `ActionExecutionContext` the writer reads: `getInputPath` through the
+    /// identity path resolver (`ArtifactPathResolver.IDENTITY`).
+    struct IdentityContext {
+        events: blaze_events::StoredEventHandler,
+    }
+
+    impl blaze_actions::actions::action::InputMetadataProvider for IdentityContext {
+        fn get_tree_children(&self, _tree: &Artifact) -> Option<Vec<Artifact>> {
+            None
+        }
+    }
+
+    impl blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext
+        for IdentityContext
+    {
+        fn get_input_metadata_provider(
+            &self,
+        ) -> &dyn blaze_actions::actions::action::InputMetadataProvider {
+            self
+        }
+
+        fn get_event_handler(&self) -> &dyn blaze_events::ExtendedEventHandler {
+            &self.events
+        }
+
+        fn get_input_path(&self, input: &Artifact) -> blaze_vfs::Path {
+            input.get_path()
+        }
+    }
+
+    /// `CopyWithoutCachingAction.newDeterministicWriter(ctx)` writes the bytes of the primary
+    /// input at the path the context gives (PyBuiltins.java:318).
+    #[test]
+    fn copy_without_caching_writer_copies_the_primary_input() {
+        use blaze_actions::{ArtifactOwner, ArtifactRoot};
+        use blaze_vfs::{DigestHashFunction, Path, Root, UnixFileSystem};
+        let dir =
+            std::env::temp_dir().join(format!("blaze-copy-without-caching-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::write(dir.join("pkg/in.txt"), b"line 1\n\x00\xffend").unwrap();
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let root = ArtifactRoot::as_source_root(Root::from_path(Path::create(
+            PathFragment::create(dir.to_str().unwrap()),
+            &fs,
+        )));
+        let artifact = |exec_path: &str| {
+            Artifact::new_source_artifact(
+                root.clone(),
+                PathFragment::create(exec_path),
+                ArtifactOwner::NullOwner,
+            )
+        };
+        let owner = ActionOwner::create_dummy(
+            Some(Label::parse_canonical("//null/action:owner").unwrap()),
+            blaze_events::location::Location::new("dummy-file", 0, 0),
+            "dummy-kind",
+            "dummy-configuration-mnemonic",
+            "dummy-configuration",
+            None,
+            false,
+            Some(blaze_actions::actions::platform_info::empty_platform_info()),
+            Vec::new(),
+            indexmap::IndexMap::new(),
+        );
+        let action =
+            CopyWithoutCachingAction::new(owner, artifact("pkg/in.txt"), artifact("pkg/out.txt"));
+        let ctx = IdentityContext {
+            events: blaze_events::StoredEventHandler::new(),
+        };
+        let bytes = action
+            .new_deterministic_writer(Some(&ctx))
+            .unwrap()
+            .get_bytes()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(bytes, b"line 1\n\x00\xffend");
+    }
 
     /// `String.matches` of the JDK Bazel 9.3.2 embeds (25.0.2), applied to Bazel's internal form
     /// of each subject (its UTF-8 bytes as Latin-1 characters): the expected values were printed

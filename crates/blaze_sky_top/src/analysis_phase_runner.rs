@@ -35,6 +35,7 @@ pub fn execute(
     request: &BuildRequest,
     target_pattern_phase_value: &TargetPatternPhaseValue,
     build_options: &Arc<BuildOptions>,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
 ) -> Result<Option<AnalysisResult>, BuildToolError> {
     let patched_build_options = compute_heuristic_instrumentation_filter(
         skyframe_executor,
@@ -51,6 +52,7 @@ pub fn execute(
         request,
         target_pattern_phase_value,
         build_options,
+        executors,
     )
 }
 
@@ -120,6 +122,7 @@ fn execute_after_instrumentation_filter(
     request: &BuildRequest,
     target_pattern_phase_value: &TargetPatternPhaseValue,
     build_options: &Arc<BuildOptions>,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
 ) -> Result<Option<AnalysisResult>, BuildToolError> {
     // PORT: env.throwPendingException() (an exit requested by a module while the command runs)
     // is checked by the command dispatcher.
@@ -138,6 +141,7 @@ fn execute_after_instrumentation_filter(
                 request,
                 target_pattern_phase_value,
                 build_options,
+                executors,
             )?
         };
 
@@ -184,6 +188,7 @@ fn run_analysis_phase(
     request: &BuildRequest,
     loading_result: &TargetPatternPhaseValue,
     target_options: &Arc<BuildOptions>,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
 ) -> Result<AnalysisResult, BuildToolError> {
     // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:380 AnalysisPhaseRunner.runAnalysisPhase
     let timer = std::time::Instant::now();
@@ -231,6 +236,8 @@ fn run_analysis_phase(
             coverage_artifacts: request.coverage_artifacts.clone(),
         },
         &aspects_parameters,
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:409 AnalysisPhaseRunner.runAnalysisPhase
+        executors,
         reporter.clone(),
     )
     .map_err(|e| match e {

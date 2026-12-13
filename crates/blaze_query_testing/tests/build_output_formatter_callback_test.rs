@@ -13,12 +13,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_cquery::cquery::build_output_formatter_callback::BuildOutputFormatterCallback;
+use blaze_cquery::cquery::configured_target_query_environment::CqueryNode;
 use blaze_cquery::cquery::cquery_threadsafe_callback::CqueryThreadsafeCallback;
 use blaze_optdefs::command::aspect_resolver::AspectResolverMode;
 use blaze_optdefs::command::cquery_options::CqueryOptions;
 use blaze_packages::target::LabelPrinter;
 use blaze_packages::types::{FileTypeSet, Type};
-use blaze_query_engine::Setting;
+use blaze_query_engine::callback::{
+    IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
+};
+use blaze_query_engine::{
+    Callback, OutputFormatterCallback, QueryError, Setting, ThreadSafeOutputFormatterCallback,
+};
 use blaze_query_testing::{EnvironmentKind, collect_target_patterns_with_default_functions};
 use blaze_sky_top::testing::test_rule_class_provider::{MockRule, attribute};
 use common::{AbstractQueryTest, Suite};
@@ -329,4 +335,125 @@ config_setting(
         ],
     );
     assert_eq!(get_output(&mut t, &options, "//test:output.txt"), expected);
+}
+
+/// A stream that keeps what it is given and the size of each write.
+#[derive(Default)]
+struct RecordingStream {
+    bytes: Vec<u8>,
+    write_sizes: Vec<usize>,
+}
+
+impl std::io::Write for RecordingStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(buf);
+        self.write_sizes.push(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Collects the nodes a query yields.
+#[derive(Default)]
+struct Collector {
+    nodes: RefCell<Vec<CqueryNode>>,
+    io_exception: IoExceptionSlot,
+}
+
+impl Callback<CqueryNode> for Collector {
+    fn process(&self, partial_result: &[CqueryNode]) -> Result<(), QueryError> {
+        output_formatter_callback_process(self, partial_result)
+    }
+}
+
+impl OutputFormatterCallback<CqueryNode> for Collector {
+    fn process_output(&self, partial_result: &[CqueryNode]) -> Result<(), OutputFormatterError> {
+        self.nodes.borrow_mut().extend_from_slice(partial_result);
+        Ok(())
+    }
+
+    fn io_exception_slot(&self) -> &IoExceptionSlot {
+        &self.io_exception
+    }
+}
+
+impl ThreadSafeOutputFormatterCallback<CqueryNode> for Collector {}
+
+// Not a Java test. Java's callback prints everything through its one `printStream`
+// (CqueryThreadsafeCallback.java:74, `new BufferedWriter(new OutputStreamWriter(out))`), and
+// each `processOutput` builds a `TargetOutputter` over that same writer
+// (BuildOutputFormatterCallback.java:98); `close` flushes it (CqueryThreadsafeCallback.java:97).
+// So however many `processOutput` calls there are (the environment batches 10,000 results per
+// call, so the test makes two itself), the stream sees what the JDK's layers hand on
+// (BufferedWriter's 8,192 chars into StreamEncoder's 8,192-byte buffer): full 8,192-byte writes,
+// then the rest at close.
+#[test]
+fn print_stream_is_shared_by_every_process_output() {
+    let (mut t, options) = set_up();
+    let names: Vec<String> = (0..60)
+        .map(|i| format!("a_rule_with_a_rather_long_name_to_fill_the_buffers_{i:03}"))
+        .collect();
+    let build: Vec<String> = names
+        .iter()
+        .map(|n| format!("my_rule(name = '{n}')"))
+        .collect();
+    let build: Vec<&str> = build.iter().map(String::as_str).collect();
+    t.write_file("test/BUILD", &build);
+
+    let query_expression = "//test:all";
+    let target_pattern_set =
+        collect_target_patterns_with_default_functions(EnvironmentKind::Cquery, query_expression);
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    let env = t
+        .helper
+        .get_configured_target_query_environment(&target_pattern_set, &[])
+        .unwrap_or_else(|e| panic!("getPostAnalysisQueryEnvironment threw: {e:?}"));
+    let expression = blaze_query_engine::QueryExpression::parse(query_expression, &env)
+        .unwrap_or_else(|e| panic!("QuerySyntaxException: {}", e.get_message()));
+    let collector = Collector::default();
+    env.evaluate_query(&expression, &collector)
+        .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
+    let nodes = collector.nodes.take();
+    assert_eq!(nodes.len(), names.len());
+
+    let stream = Rc::new(RefCell::new(RecordingStream::default()));
+    let reporter = t.helper.t.event_handler();
+    {
+        let executor = t.helper.t.skyframe_executor();
+        let callback = BuildOutputFormatterCallback::new(
+            CqueryThreadsafeCallback::new(
+                reporter,
+                &options,
+                Some(stream.clone()),
+                executor,
+                &env,
+                /* uniquify_results= */ false,
+            ),
+            LabelPrinter::legacy(),
+        );
+        let (first, second) = nodes.split_at(nodes.len() / 2);
+        callback.process_output(first).expect("processOutput threw");
+        callback
+            .process_output(second)
+            .expect("processOutput threw");
+        OutputFormatterCallback::close(&callback, false).expect("close threw");
+    }
+    let stream = stream.borrow();
+    let total = stream.bytes.len();
+    assert!(total > 2 * 8192, "output of {total} bytes is too short");
+    let mut expected = vec![8192; total / 8192];
+    if total % 8192 != 0 {
+        expected.push(total % 8192);
+    }
+    assert_eq!(stream.write_sizes, expected);
+    let output = String::from_utf8(stream.bytes.clone()).expect("UTF-8 output");
+    for n in &names {
+        assert!(
+            output.contains(&format!("  name = \"{n}\",\n")),
+            "{n} missing"
+        );
+    }
 }

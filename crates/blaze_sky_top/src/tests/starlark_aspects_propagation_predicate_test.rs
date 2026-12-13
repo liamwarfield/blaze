@@ -98,6 +98,7 @@ fn update_with_aspects_parameters(
         &build_options,
         &options,
         &parameters,
+        &*crate::testing::quiescing_executors_for_testing::for_testing(),
         handler,
     );
     // failFastHandler.

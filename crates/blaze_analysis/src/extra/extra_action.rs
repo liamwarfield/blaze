@@ -123,8 +123,8 @@ pub(crate) fn create_inputs(
 }
 
 impl Action for ExtraAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.analysis.extra.ExtraAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.extra.ExtraAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

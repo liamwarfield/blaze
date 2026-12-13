@@ -14,6 +14,7 @@ pub mod feature_flag_setter_rule;
 pub mod mock_cc_support;
 pub mod mock_java_python_support;
 pub mod mock_tools_config;
+pub mod quiescing_executors_for_testing;
 pub mod rule_context_for_testing;
 pub mod scratch;
 pub mod test_aspects;

@@ -77,7 +77,8 @@ impl AbruptExitException {
 // PORT: skipped, dispatched statically: BlazeModule.coverageArtifactsKnown, BlazeModule.getCoverageReportFactory
 // PORT: skipped, dispatched statically: BlazeModule.postsBuildMetricsEvent, BlazeModule.getQueryRuntimeHelperFactory
 // PORT: skipped, dispatched statically: BlazeModule.toString
-pub trait BlazeModule: Send + Sync {
+/// `Any` lets the runtime find a module by its type (`BlazeRuntime::get_blaze_module`).
+pub trait BlazeModule: std::any::Any + Send + Sync {
     /// The Java class name (used in `toString()` and logs).
     fn name(&self) -> &'static str;
 

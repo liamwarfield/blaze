@@ -414,9 +414,17 @@ pub fn do_query(
         query_output_utils::lexicographically_sort_output(query_options, formatter)
             && !expr.is_top_level_some_path_function();
 
-    // PORT: formatter.canBeBuffered() wraps the stream in a 16 KiB BufferedOutputStream; the
-    // bytes written are the same.
-    let out: OutputStream = env.output.clone();
+    // There is no particular reason for the 16384 constant here, except its a multiple of the
+    // gRPC buffer size. We mainly don't want to send each label individually because the output
+    // stream is connected to gRPC, and every write gets converted to one gRPC call.
+    let out: OutputStream = if formatter.can_be_buffered() {
+        Rc::new(RefCell::new(BufferedOutputStream::new(
+            env.output.clone(),
+            16384,
+        )))
+    } else {
+        env.output.clone()
+    };
 
     let callback: QueryCallback = if stream_results {
         // disableAnsiCharactersFiltering(env): PORT: UI, see the module documentation.
@@ -450,30 +458,43 @@ pub fn do_query(
         )
     };
 
-    let result = match query_env.evaluate_query(&expr, callback.as_callback()) {
-        Ok(result) => result,
+    // try { ... } finally { if (!catastrophe) out.flush(); }: every outcome below is not a
+    // catastrophe, so the stream is flushed after it, and an IOException of that flush replaces
+    // what the outcome returns (the outer catch, QueryCommand.java:202).
+    let evaluated = match query_env.evaluate_query(&expr, callback.as_callback()) {
+        Ok(result) => Ok(result),
         Err(EvaluateQueryError::Query(e)) => {
             env.reporter
                 .handle(&Event::error(e.get_message().to_owned()));
-            return Err(finalize_blaze_command_result(ANALYSIS_FAILURE, &e));
+            Err(finalize_blaze_command_result(ANALYSIS_FAILURE, &e))
         }
-        Err(EvaluateQueryError::Interrupted(_)) => {
+        Err(EvaluateQueryError::Interrupted(e)) => {
             let io_exception = callback.as_callback().get_io_exception();
-            return Err(match io_exception {
+            Err(match io_exception {
                 // PORT: ClosedByInterruptException cannot occur here.
                 None => report_and_create_interrupted_result(env),
-                Some(io_exception) => {
-                    report_and_create_io_exception_result(env, &io_exception.to_string())
+                // Java passes the InterruptedException's message ("I/O error: " + null is
+                // "I/O error: null"). An IOException of the formatter's processOutput is kept by
+                // EmptinessSensingCallback, not by this callback, so streamed output that fails
+                // to write ends in "query interrupted" (tests/query_command_test.rs).
+                // Java: com/google/devtools/build/lib/runtime/commands/QueryCommand.java:170 QueryCommand.doQuery
+                Some(_) => {
+                    report_and_create_io_exception_result(env, e.get_message().unwrap_or("null"))
                 }
-            });
+            })
         }
         Err(EvaluateQueryError::Io(e)) => {
-            return Err(report_and_create_io_exception_result(env, &e.to_string()));
+            Err(report_and_create_io_exception_result(env, &io_message(&e)))
         }
     };
+    // Java: com/google/devtools/build/lib/runtime/commands/QueryCommand.java:176 QueryCommand.doQuery
     if let Err(e) = out.borrow_mut().flush() {
-        return Err(report_and_create_flush_failure_result(env, &e.to_string()));
+        return Err(report_and_create_flush_failure_result(
+            env,
+            &blaze_util::io::io_exception_message(&e),
+        ));
     }
+    let result = evaluated?;
 
     if !stream_results || lexicographically_sort_output {
         // ((AggregateAllOutputFormatterCallback<Target, ?>) callback).getResult()
@@ -496,26 +517,34 @@ pub fn do_query(
             env.hash_function,
             query_env.get_label_printer(),
         );
-        let flush_result = out.borrow_mut().flush();
-        match output_result {
-            Ok(()) => {}
+        let output_failure = match output_result {
+            Ok(()) => None,
             Err(blaze_query_engine::OutputFormatterError::Interrupted(_)) => {
-                return Err(report_and_create_interrupted_result(env));
+                Some(report_and_create_interrupted_result(env))
             }
             Err(blaze_query_engine::OutputFormatterError::Io(e)) => {
-                return Err(report_and_create_io_exception_result(env, &io_message(&e)));
+                Some(report_and_create_io_exception_result(env, &io_message(&e)))
             }
+        };
+        // finally { out.flush(); }: an IOException of the flush replaces the outcome above.
+        // Java: com/google/devtools/build/lib/runtime/commands/QueryCommand.java:199 QueryCommand.doQuery
+        if let Err(e) = out.borrow_mut().flush() {
+            return Err(report_and_create_flush_failure_result(
+                env,
+                &blaze_util::io::io_exception_message(&e),
+            ));
         }
-        if let Err(e) = flush_result {
-            return Err(report_and_create_flush_failure_result(env, &e.to_string()));
+        if let Some(failure) = output_failure {
+            return Err(failure);
         }
     }
 
     Ok(result)
 }
 
+/// `IOException.getMessage()`: the error's text without std's ` (os error N)` suffix.
 fn io_message(e: &IoException) -> String {
-    e.to_string()
+    blaze_util::io::io_exception_message(e)
 }
 
 fn event_handler_arc(env: &QueryCommandEnvironment) -> Arc<dyn EventHandler> {
@@ -587,7 +616,83 @@ fn finalize_blaze_command_result(exit_code: i32, e: &QueryException) -> Detailed
     DetailedExitCode::of_exit_code(exit_code, e.get_failure_detail().clone())
 }
 
+/// `java.io.BufferedOutputStream` over the query output stream: bytes reach the stream when the
+/// buffer would overflow, for a write as large as the buffer, and on `flush`; a failed write keeps
+/// the buffered bytes.
+// Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream
+struct BufferedOutputStream {
+    out: OutputStream,
+    buf: Vec<u8>,
+    size: usize,
+}
+
+impl BufferedOutputStream {
+    // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.<init>(OutputStream, int)
+    fn new(out: OutputStream, size: usize) -> BufferedOutputStream {
+        BufferedOutputStream {
+            out,
+            buf: Vec::with_capacity(size),
+            size,
+        }
+    }
+
+    /// Flush the internal buffer (`count = 0` only after a successful write).
+    // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.flushBuffer
+    fn flush_buffer(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            self.out.borrow_mut().write_all(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Write for BufferedOutputStream {
+    // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.write(byte[], int, int)
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if b.len() >= self.size {
+            // If the request length exceeds the size of the output buffer, flush the output
+            // buffer and then write the data directly. In this way buffered streams will
+            // cascade harmlessly.
+            self.flush_buffer()?;
+            self.out.borrow_mut().write_all(b)?;
+            return Ok(b.len());
+        }
+        if b.len() > self.size - self.buf.len() {
+            self.flush_buffer()?;
+        }
+        self.buf.extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.flush
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_buffer()?;
+        self.out.borrow_mut().flush()
+    }
+}
+
 /// A shared, in-memory output stream (for tests and the dev binary).
 pub fn new_output_stream<W: std::io::Write + 'static>(w: W) -> OutputStream {
     Rc::new(RefCell::new(w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Java prints `e.getMessage()` of the IOException in "I/O error: ..." and "Failed to flush
+    // query results: ..." (QueryCommand.java:170/:173/:197/:221): the OS error's text, without
+    // an error number.
+    #[test]
+    fn io_message_is_the_io_exception_message() {
+        assert_eq!(
+            io_message(&Arc::new(std::io::Error::from_raw_os_error(32))),
+            "Broken pipe"
+        );
+        assert_eq!(
+            io_message(&Arc::new(std::io::Error::other("stream closed"))),
+            "stream closed"
+        );
+    }
 }

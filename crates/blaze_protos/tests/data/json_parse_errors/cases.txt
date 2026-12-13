@@ -1,0 +1,328 @@
+# JsonFormat.parser() inputs that reach Gson's JsonElement.getAsString on something other than a
+# primitive, and ParserImpl.parseFieldValue's JsonObject check. One case per line:
+# <message type>\t<json>. Each runs twice, without and with ignoringUnknownFields().
+# Expected results: expected.txt, recorded on the oracle's JDK and server jar by
+# scripts/json-parse-errors/record.
+TestSummary	{"overallStatus": {}}
+TestSummary	{"overallStatus": {"a":1}}
+TestSummary	{"overallStatus": []}
+TestSummary	{"overallStatus": ["PASSED"]}
+TestSummary	{"overallStatus": [["PASSED"]]}
+TestSummary	{"overallStatus": [1,2]}
+TestSummary	{"overallStatus": 1e0}
+TestSummary	{"overallStatus": null}
+TestSummary	{"overallStatus": "PASSED"}
+TestSummary	{"overallStatus": "NO_SUCH"}
+TestSummary	{"overallStatus": ["NO_SUCH"]}
+TestSummary	{"overallStatus": 99}
+TestSummary	{"overallStatus": true}
+TestSummary	{"overallStatus": [[]]}
+TestSummary	{"overallStatus": [{}]}
+TestSummary	{"overallStatus": [null]}
+TestSummary	null
+TestSummary	[]
+ActionExecuted	{"success": []}
+ActionExecuted	{"success": ["true"]}
+ActionExecuted	{"success": {}}
+ActionExecuted	{"success": [{}]}
+ActionExecuted	{"success": [null]}
+ActionExecuted	{"success": "yes"}
+ActionExecuted	{"type": []}
+ActionExecuted	{"type": ["x"]}
+ActionExecuted	{"type": {}}
+ActionExecuted	{"type": [1]}
+ActionExecuted	{"type": true}
+ActionExecuted	{"type": [[1,2]]}
+ActionExecuted	{"exitCode": ["5"]}
+ActionExecuted	{"exitCode": [5]}
+ActionExecuted	{"exitCode": []}
+ActionExecuted	{"exitCode": {}}
+ActionExecuted	{"exitCode": [{}]}
+ActionExecuted	{"startTime": []}
+ActionExecuted	{"startTime": ["1970-01-01T00:00:01Z"]}
+ActionExecuted	{"startTime": [{}]}
+ActionExecuted	{"startTime": {}}
+ActionExecuted	{"startTime": [null]}
+ActionExecuted	{"startTime": [1,2]}
+ActionExecuted	{"commandLine": [["a"]]}
+ActionExecuted	{"commandLine": [{}]}
+ActionExecuted	{"commandLine": [[]]}
+ActionExecuted	{"commandLine": [[null]]}
+ActionExecuted	{"strategyDetails": [{"@type": {}}]}
+ActionExecuted	{"strategyDetails": [{"@type": []}]}
+ActionExecuted	{"strategyDetails": [{"@type": null}]}
+ActionExecuted	{"strategyDetails": [{"@type": ["type.googleapis.com/tools.protos.SpawnExec"]}]}
+File	{"contents": []}
+File	{"contents": ["AAEC"]}
+File	{"contents": {}}
+File	{"contents": [{}]}
+File	{"uri": [7]}
+FieldMask	{}
+FieldMask	[]
+FieldMask	["a,fooBar"]
+FieldMask	"a,fooBar"
+FieldMask	[{}]
+FieldMask	null
+Any	{"@type": {}}
+Any	{"@type": []}
+Any	{"@type": null}
+Any	{"@type": [{}]}
+Any	{"@type": ["type.googleapis.com/tools.protos.SpawnExec"]}
+Int32Value	{}
+Int32Value	[]
+Int32Value	["7"]
+Int32Value	[[7]]
+Int32Value	null
+BoolValue	["true"]
+BoolValue	[]
+BoolValue	{}
+BoolValue	"true"
+StringValue	[]
+StringValue	["s"]
+StringValue	[1,2]
+StringValue	{}
+BytesValue	["AAEC"]
+BytesValue	[]
+BytesValue	{}
+Timestamp	[]
+Timestamp	["1970-01-01T00:00:01Z"]
+Timestamp	{}
+Timestamp	[{}]
+Timestamp	null
+Timestamp	"bad"
+# F11/F12: float (Double.parseDouble), double (new BigDecimal) and bytes (java.util.Base64) texts.
+FloatValue	"1d"
+FloatValue	"1D"
+FloatValue	"1f"
+FloatValue	"1.5F"
+FloatValue	"2.5e1d"
+FloatValue	"0x1p3"
+FloatValue	"0x1.8p1"
+FloatValue	"0X1P-2f"
+FloatValue	"0x1p"
+FloatValue	"0x1.p1"
+FloatValue	"0x.8p1"
+FloatValue	"0xp1"
+FloatValue	"0x1g"
+FloatValue	"0x1p3x"
+FloatValue	"+Infinity"
+FloatValue	"-Infinity"
+FloatValue	"Infinity"
+FloatValue	"NaN"
+FloatValue	"+NaN"
+FloatValue	"-NaN"
+FloatValue	"\u0020NaN"
+FloatValue	"NaN\u0020"
+FloatValue	"inf"
+FloatValue	"infinity"
+FloatValue	"nan"
+FloatValue	"-inf"
+FloatValue	"\u00201.5\u0020"
+FloatValue	"\t2\n"
+FloatValue	"\u00001\u001f"
+FloatValue	""
+FloatValue	"\u0020\u0020"
+FloatValue	"1.2.3"
+FloatValue	".."
+FloatValue	"1e"
+FloatValue	"1e+"
+FloatValue	"1e-x"
+FloatValue	"e5"
+FloatValue	"."
+FloatValue	"+"
+FloatValue	".5"
+FloatValue	"5."
+FloatValue	"+.5e1"
+FloatValue	"--1"
+FloatValue	"+-1"
+FloatValue	"1_000"
+FloatValue	"\uff11"
+FloatValue	"1e5.5"
+FloatValue	"1ee5"
+FloatValue	"1e5f"
+FloatValue	"1e5fd"
+FloatValue	"1x"
+FloatValue	"0x"
+FloatValue	"3.4028235e38"
+FloatValue	"3.4028236e38"
+FloatValue	"3.402826869208755e38"
+FloatValue	"3.402826869208756e38"
+FloatValue	"-3.402826869208755e38"
+FloatValue	"-3.402826869208756e38"
+FloatValue	"1e39"
+FloatValue	"1e999"
+FloatValue	"-1e999"
+FloatValue	"1e-50"
+FloatValue	"4.9e-324"
+FloatValue	"-0"
+FloatValue	"1e2147483648"
+FloatValue	"1e-99999999999"
+FloatValue	"00001.5000"
+FloatValue	"0.0000000000000000000000000000000000000000000001e46"
+FloatValue	1.5
+FloatValue	1e39
+FloatValue	true
+DoubleValue	"1d"
+DoubleValue	"0x1p3"
+DoubleValue	"+Infinity"
+DoubleValue	"Infinity"
+DoubleValue	"-Infinity"
+DoubleValue	"NaN"
+DoubleValue	"+NaN"
+DoubleValue	"\u00201"
+DoubleValue	"1\u0020"
+DoubleValue	"1."
+DoubleValue	".5"
+DoubleValue	"+.5"
+DoubleValue	"-.5"
+DoubleValue	"+1"
+DoubleValue	"-0"
+DoubleValue	"-0.0"
+DoubleValue	"0e5"
+DoubleValue	"-1e-400"
+DoubleValue	"1e-400"
+DoubleValue	"1e2147483647"
+DoubleValue	"-1e2147483647"
+DoubleValue	"1e2147483648"
+DoubleValue	"1e-2147483648"
+DoubleValue	"1e-2147483647"
+DoubleValue	"0.1e-2147483647"
+DoubleValue	"10e2147483647"
+DoubleValue	"1e00000000000000000005"
+DoubleValue	"1e0000000000000000000000000000000002147483647"
+DoubleValue	"1e12345678901"
+DoubleValue	"\u0661"
+DoubleValue	"\u0661.\u0662"
+DoubleValue	"1e\u0661"
+DoubleValue	"\uff11\uff12e\uff13"
+DoubleValue	"1.7976931348623157e308"
+DoubleValue	"1.7976931348623158e308"
+DoubleValue	"1.7976931348623159e308"
+DoubleValue	"1.7976949325554505623157e308"
+DoubleValue	"1.7976949325554505623158e308"
+DoubleValue	"17976949325554505623157e292"
+DoubleValue	"17976949325554505623158e292"
+DoubleValue	"-1.7976949325554505623157e308"
+DoubleValue	"-1.7976949325554505623158e308"
+DoubleValue	"1.8e308"
+DoubleValue	"4.9e-324"
+DoubleValue	"2.4703282292062327e-324"
+DoubleValue	"2.4703282292062328e-324"
+DoubleValue	""
+DoubleValue	"-"
+DoubleValue	"e5"
+DoubleValue	"1e"
+DoubleValue	"1.2.3"
+DoubleValue	"1e5.5"
+DoubleValue	"."
+DoubleValue	"+."
+DoubleValue	"1E+5"
+DoubleValue	"1E-5"
+DoubleValue	"1e+-5"
+DoubleValue	"NaN\u0020"
+DoubleValue	"１"
+DoubleValue	1.5
+DoubleValue	-0
+DoubleValue	true
+BytesValue	""
+BytesValue	"A"
+BytesValue	"AA"
+BytesValue	"AA=="
+BytesValue	"AA="
+BytesValue	"AAA"
+BytesValue	"AAA="
+BytesValue	"AAAA"
+BytesValue	"AB=="
+BytesValue	"AB"
+BytesValue	"A==="
+BytesValue	"A=="
+BytesValue	"===="
+BytesValue	"="
+BytesValue	"=="
+BytesValue	"AA==AA"
+BytesValue	"AA=A"
+BytesValue	"AA==\u003d"
+BytesValue	"AAAA===="
+BytesValue	"AAAA="
+BytesValue	"-_8"
+BytesValue	"+/8"
+BytesValue	"-_8="
+BytesValue	"+/-_"
+BytesValue	"-_+/"
+BytesValue	"a b"
+BytesValue	"A\u00e9AA"
+BytesValue	"AA\u00e9"
+BytesValue	"\u00ffAAA"
+BytesValue	"A\u0100AA"
+BytesValue	"AA==\u0100"
+BytesValue	"\ud83d\ude00AA"
+BytesValue	"AA==\ud83d\ude00x"
+BytesValue	"AA\n"
+BytesValue	"AAA*"
+BytesValue	"*AAA"
+BytesValue	"AAAAA"
+BytesValue	"AAAAAA"
+BytesValue	"AAAAAAA"
+BytesValue	"AQID"
+BytesValue	"AQIDBA"
+BytesValue	"AQIDBA=="
+BytesValue	"AQIDBA="
+BytesValue	"AQIDBA=x"
+BytesValue	"AQIDBA==x"
+BytesValue	"_w=="
+BytesValue	"/w=="
+BytesValue	"_w"
+BytesValue	"/w"
+BytesValue	"AQIDBAUGBwgJ"
+BytesValue	"AQIDBAUGBwgJCg"
+BytesValue	"AQIDBAUGBwgJCg==x"
+BytesValue	"AQIDBAUGBwgJCg=x"
+BytesValue	"AQIDB=UGBwgJ"
+File	{"contents": "AQID-_"}
+File	{"contents": "AQ"}
+File	{"contents": "A"}
+FloatValue	" x "
+FloatValue	" 0x1p "
+FloatValue	" + "
+FloatValue	" 1.2.3 "
+FloatValue	"-0x1p3"
+FloatValue	"0x1.8"
+FloatValue	"0x1P+3D"
+FloatValue	"0x1p１"
+FloatValue	"N"
+FloatValue	"Inf"
+FloatValue	"NaNa"
+FloatValue	"1e99999999999999999999"
+FloatValue	"0e99999999999999999999"
+BytesValue	"😀"
+BytesValue	"Ā"
+BytesValue	" "
+BytesValue	"A😀"
+BytesValue	"AA==A😀"
+# FloatingDecimal (JDK 25.0.1): the scanner of readJavaFormatString, hexadecimal values, cut messages
+FloatValue	"0x1.2.3p1"
+FloatValue	"0x1.2p3.5"
+FloatValue	"1.2.3e5"
+FloatValue	"0x.p1"
+FloatValue	"0x.8.p1"
+FloatValue	"0x1p-1075"
+FloatValue	"-0x0p0"
+FloatValue	"0x1.fffffffffffff8p1023"
+FloatValue	"0x1.fffffep127"
+FloatValue	"0x1.ffffffp127"
+FloatValue	" 0x1p3 "
+FloatValue	"0x1p3 x"
+FloatValue	"Infinity "
+FloatValue	" -Infinity"
+FloatValue	"NaNx"
+FloatValue	"-NaN"
+FloatValue	"0x1e3"
+FloatValue	"0X1E3P0"
+FloatValue	"111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111x"
+FloatValue	"1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111x"
+FloatValue	"111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111x"
+FloatValue	"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+FloatValue	"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffg"
+FloatValue	"111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111.222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222."
+FloatValue	"1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111😀111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111x"
+FloatValue	"x111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111😀11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"

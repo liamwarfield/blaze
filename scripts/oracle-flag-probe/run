@@ -1,0 +1,28 @@
+#!/bin/bash
+# usage: run WORKDIR CASES
+#   Runs the oracle (bazel 9.3.2) once per line of CASES in one server, in WORKDIR/ws (an empty
+#   MODULE.bazel is written there if it is missing), with --output_user_root=WORKDIR/ur and
+#   --max_idle_secs=60, then shuts the server down. A line of CASES is
+#     <name> <tab> <bazel command and arguments, separated by tabs>
+#   ('#' lines are comments). For each case it writes WORKDIR/<name>.out, .err and .exit.
+#   Meant for option-parsing probes (no targets, nothing fetched). Run it under systemd-run with
+#   absolute paths, e.g.
+#     systemd-run --user --collect --wait -P -p MemoryMax=12G -p MemorySwapMax=0 \
+#       $PWD/scripts/oracle-flag-probe/run WORKDIR CASES
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+work=$(realpath -m "$1"); cases=$(realpath "$2")
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+mkdir -p "$work/ws"
+[ -e "$work/ws/MODULE.bazel" ] || : > "$work/ws/MODULE.bazel"
+cd "$work/ws"
+while IFS= read -r line; do
+  case "$line" in ''|'#'*) continue ;; esac
+  name=${line%%$'\t'*}
+  IFS=$'\t' read -r -a args <<< "${line#*$'\t'}"
+  "$oracle" --output_user_root="$work/ur" --max_idle_secs=60 "${args[@]}" \
+    > "$work/$name.out" 2> "$work/$name.err"
+  echo $? > "$work/$name.exit"
+  echo "$name: exit $(cat "$work/$name.exit")"
+done < "$cases"
+"$oracle" --output_user_root="$work/ur" --max_idle_secs=60 shutdown

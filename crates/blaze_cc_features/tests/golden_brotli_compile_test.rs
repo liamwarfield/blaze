@@ -56,9 +56,12 @@ fn read_json(name: &str) -> serde_json::Value {
 const TOOLS_DIRECTORY: &str = "external/rules_cc++cc_configure_extension+local_config_cc";
 
 fn toolchain_features() -> CcToolchainFeatures {
-    let info = match StarlarkInfoValue::from_json_like(&to_json_like(&read_json(
+    // The recorded JSON has no creation locations; no test here compares an error text that
+    // would print one, so the fixture names its file.
+    let info = match StarlarkInfoValue::from_json_like(
+        &to_json_like(&read_json("local_config_cc_k8.json")),
         "local_config_cc_k8.json",
-    ))) {
+    ) {
         StarlarkInfoValue::Info(i) => i,
         other => panic!("{other:?}"),
     };

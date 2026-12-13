@@ -12,7 +12,8 @@ use blaze_vfs::path_transforming_delegate_file_system::{
     PathTransformer, PathTransformingDelegateFileSystem,
 };
 use blaze_vfs::{
-    DigestHashFunction, Dirent, FileStatus, FileSystem, FileSystemRef, PathFragment, StatMetadata,
+    DigestHashFunction, Dirent, FileStatus, FileSystem, FileSystemRef, PathFragment,
+    SeekableByteChannel, StatMetadata,
 };
 
 /// `mock(FileSystem.class)`: records each call with its path arguments and answers with
@@ -229,6 +230,14 @@ impl FileSystem for RecordingFileSystem {
         self.record("getOutputStream", &[path]);
         Ok(Box::new(io::sink()))
     }
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn SeekableByteChannel>> {
+        self.record("createReadWriteByteChannel", &[path]);
+        // Mockito's default answer is null; the test reads only the recorded call.
+        Err(io::Error::other("mock"))
+    }
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
         self.record("renameTo", &[source_path, target_path]);
         Ok(())
@@ -408,6 +417,9 @@ fn simple_path_methods() -> Vec<(&'static str, Call)> {
         }),
         ("getOutputStream", |fs, a| {
             let _ = fs.get_output_stream(&path_arg(a, 0), false, false);
+        }),
+        ("createReadWriteByteChannel", |fs, a| {
+            let _ = fs.create_read_write_byte_channel(&path_arg(a, 0));
         }),
         ("renameTo", |fs, a| {
             let _ = fs.rename_to(&path_arg(a, 0), &path_arg(a, 1));

@@ -398,7 +398,7 @@ fn idn_to_ascii_std3(input: &str) -> Result<String, String> {
     Ok(out)
 }
 
-// Java: java/net/IDN.java IDN.toASCIIInternal (USE_STD3_ASCII_RULES set)
+// Java (JDK 25.0.1): java.base/java/net/IDN.java:274 IDN.toASCIIInternal (USE_STD3_ASCII_RULES set)
 fn idn_to_ascii_label(label: &str) -> Result<String, String> {
     // step 1: check if the input contains only ASCII
     let is_ascii = label.is_ascii();
@@ -460,7 +460,7 @@ fn idn_to_ascii_label(label: &str) -> Result<String, String> {
 }
 
 /// Punycode (RFC 3492) of `input`'s code points, without the ACE prefix.
-// Java (JDK): sun/net/idn/Punycode.java Punycode.encode
+// Java (JDK 25.0.1): java.base/jdk/internal/icu/impl/Punycode.java:165 Punycode.encode (sun/net/idn/Punycode.java until JDK 11)
 fn punycode_encode(input: &str) -> String {
     const BASE: u32 = 36;
     const TMIN: u32 = 1;

@@ -3,16 +3,16 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_events::ExtendedEventHandler;
 use blaze_optdefs::command::cquery_options::CqueryOptions;
-use blaze_query::query::output::output_formatter::OutputStream;
+use blaze_query::query::output::output_formatter::{OutputStream, TextWriter};
 use blaze_query_engine::callback::IoExceptionSlot;
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
-use blaze_util::string_encoding::latin1_encode_lossy;
 use indexmap::IndexSet;
 
 use crate::cquery::configured_target_query_environment::ConfiguredTargetQueryEnvironment;
@@ -27,10 +27,11 @@ use crate::cquery::cquery_options::CommonQueryOptionsView;
 pub struct CqueryThreadsafeCallback<'a> {
     pub event_handler: Arc<dyn ExtendedEventHandler>,
     pub options: &'a CqueryOptions,
-    /// Java `outputStream`. Java's `printStream` is a `BufferedWriter(OutputStreamWriter(out))`
-    /// with the default charset, ISO-8859-1 on Bazel's server: text written through it is
-    /// encoded with [`print_stream_bytes`].
+    /// Java `outputStream`.
     pub out: Option<OutputStream>,
+    /// Java `printStream`: one `BufferedWriter(OutputStreamWriter(out))` (default charset,
+    /// ISO-8859-1 on Bazel's server) over `out`, shared by everything the callback prints.
+    pub print_stream: Option<Rc<TextWriter>>,
     // Skyframe calls incur a performance cost, even on cache hits. Consider this before exposing
     // direct executor access to child classes.
     skyframe_executor: &'a SkyframeExecutor,
@@ -51,10 +52,15 @@ impl<'a> CqueryThreadsafeCallback<'a> {
         accessor: &'a ConfiguredTargetQueryEnvironment,
         uniquify_results: bool,
     ) -> Self {
+        // This code intentionally uses the platform default encoding.
+        let print_stream = out
+            .as_ref()
+            .map(|out| Rc::new(TextWriter::new(out.clone())));
         CqueryThreadsafeCallback {
             event_handler,
             options,
             out,
+            print_stream,
             skyframe_executor,
             config_cache: RefCell::new(HashMap::new()),
             accessor,
@@ -77,7 +83,7 @@ impl<'a> CqueryThreadsafeCallback<'a> {
     // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:91 CqueryThreadsafeCallback.close
     pub fn close(&self, fail_fast: bool) -> std::io::Result<()> {
         if !fail_fast {
-            if let Some(out) = &self.out {
+            if let Some(print_stream) = &self.print_stream {
                 let result = self.result.borrow();
                 let results_to_print: Vec<&String> = if self.uniquify_results {
                     let set: IndexSet<&String> = result.iter().collect();
@@ -85,11 +91,9 @@ impl<'a> CqueryThreadsafeCallback<'a> {
                 } else {
                     result.iter().collect()
                 };
-                let mut print_stream = out.borrow_mut();
                 let line_terminator = self.options.get_line_terminator();
                 for s in results_to_print {
-                    print_stream.write_all(&print_stream_bytes(s))?;
-                    print_stream.write_all(&print_stream_bytes(line_terminator))?;
+                    print_stream.append(s)?.append(line_terminator)?;
                 }
                 print_stream.flush()?;
             }
@@ -121,14 +125,6 @@ impl<'a> CqueryThreadsafeCallback<'a> {
     }
 }
 
-/// The bytes Java's `printStream` (`new BufferedWriter(new OutputStreamWriter(out))`, default
-/// charset ISO-8859-1) writes for `s`: an internal string leaves as its raw bytes, a Unicode
-/// char above U+00FF (from `internalToUnicode` or a proto printer) as `?`.
-// Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:74 CqueryThreadsafeCallback.<init>
-pub fn print_stream_bytes(s: &str) -> std::borrow::Cow<'_, [u8]> {
-    latin1_encode_lossy(s)
-}
-
 /// Returns a user-friendly configuration identifier, using special IDs for null configurations.
 // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:117 CqueryThreadsafeCallback.shortId
 pub fn short_id(config: Option<&Arc<BuildConfigurationValue>>) -> String {
@@ -142,6 +138,16 @@ pub fn short_id(config: Option<&Arc<BuildConfigurationValue>>) -> String {
 mod tests {
     use super::*;
 
+    /// The bytes `printStream` writes for `s`.
+    fn print_stream_bytes(s: &str) -> Vec<u8> {
+        let bytes = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let out: OutputStream = bytes.clone();
+        let print_stream = TextWriter::new(out);
+        print_stream.append(s).unwrap();
+        print_stream.flush().unwrap();
+        bytes.take()
+    }
+
     // The oracle's `cquery //:all --output=jsonproto` on the byte-strings workspace
     // (~/.cache/blaze/work/bytes-out/cquery_jsonproto.txt): the JSON holds
     // `internalToUnicode("//:fg_é")` = "//:fg_é" (U+00E9), which the default-charset writer
@@ -149,10 +155,10 @@ mod tests {
     // string's chars as its raw bytes.
     #[test]
     fn print_stream_bytes_is_latin1() {
-        assert_eq!(&*print_stream_bytes("//:fg_\u{e9}"), b"//:fg_\xe9");
-        assert_eq!(&*print_stream_bytes("\u{e9}\u{1f437}\u{fffd}"), b"\xe9??");
+        assert_eq!(print_stream_bytes("//:fg_\u{e9}"), b"//:fg_\xe9");
+        assert_eq!(print_stream_bytes("\u{e9}\u{1f437}\u{fffd}"), b"\xe9??");
         assert_eq!(
-            &*print_stream_bytes("//:fg_\u{c3}\u{a9} (a7a71fd)"),
+            print_stream_bytes("//:fg_\u{c3}\u{a9} (a7a71fd)"),
             b"//:fg_\xc3\xa9 (a7a71fd)"
         );
     }

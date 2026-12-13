@@ -122,6 +122,11 @@ impl LazyWriteNestedSetOfTupleAction {
 }
 
 impl Action for LazyWriteNestedSetOfTupleAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/LazyWriteNestedSetOfTupleAction.java:38 LazyWriteNestedSetOfTupleAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.LazyWriteNestedSetOfTupleAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

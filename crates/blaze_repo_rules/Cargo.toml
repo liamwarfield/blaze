@@ -44,7 +44,19 @@ regex.workspace = true
 num-bigint.workspace = true
 wasmi.workspace = true
 
+[features]
+# blaze-fetch-dev: the loading-only Starlark environment (RuleSetObjects::stand_ins).
+testing = ["blaze_packages/testing"]
+
+[[bin]]
+name = "blaze-fetch-dev"
+path = "src/bin/blaze-fetch-dev.rs"
+required-features = ["testing"]
+
 [dev-dependencies]
+# RuleSetObjects::stand_ins (tests/common); so that `--all-targets` builds blaze-fetch-dev.
+blaze_packages = { path = "../blaze_packages", features = ["testing"] }
+blaze_repo_rules = { path = ".", features = ["testing"] }
 tempfile.workspace = true
 # The analysis test harness (BuildViewTestCase, FakeRegistry); blaze_sky_top depends on this
 # crate, so only integration tests (tests/) use it.

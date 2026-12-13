@@ -604,7 +604,7 @@ impl RemoteModule {
     ) -> Arc<dyn blaze_bep::buildeventstream::BuildEventArtifactUploader> {
         use blaze_bep::runtime::BuildEventArtifactUploaderFactory;
         match &self.build_event_artifact_uploader_factory {
-            None => Arc::new(blaze_bep::buildeventstream::LocalFilesArtifactUploader),
+            None => Arc::new(blaze_bep::buildeventstream::LocalFilesArtifactUploader::new()),
             Some(uploader_factory) => uploader_factory.create(),
         }
     }
@@ -1345,31 +1345,30 @@ impl RemoteModule {
         self.remote_downloader.as_ref()
     }
 
-    /// `afterCommand()`: shuts the services down (waiting for background uploads), deletes the
-    /// download temp directory and closes the gRPC log (`afterCommandTask`).
+    /// `afterCommand()`: takes what `afterCommandTask` needs, records the last remote output
+    /// checker and resets the command's fields. The task is `None` when Java submits nothing
+    /// (no action context provider, remote downloader, temp path generator or gRPC log). The
+    /// caller submits it to the `BlockWaitingModule`, which runs it once every module's
+    /// `afterCommand` has run.
     ///
-    /// PORT: Java runs `afterCommandTask` through the `BlockWaitingModule` once every module's
-    /// `afterCommand` has run; the integrator calls this at that point. A crash (an `unported!`
-    /// panic) skips it, as a Java crash skips `afterCommand` (`BlazeRuntime.cleanUpForCrash`).
-    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1097 RemoteModule.afterCommand
-    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1139 RemoteModule.afterCommandTask
-    pub fn after_command(&mut self) -> Result<(), AbruptExitException> {
-        if let Some(provider) = self.action_context_provider.take() {
-            provider.after_command();
-        }
+    /// A crash (an `unported!` panic) skips it, as a Java crash skips `afterCommand`
+    /// (`BlazeRuntime.cleanUpForCrash`).
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1098 RemoteModule.afterCommand
+    pub fn after_command(&mut self) -> Option<AfterCommandTask> {
+        // Some cleanup tasks must wait until every other BlazeModule's afterCommand() has run, as
+        // otherwise we might interfere with asynchronous remote downloads that are in progress.
+        let task = AfterCommandTask {
+            action_context_provider: self.action_context_provider.take(),
+            remote_downloader: self.remote_downloader.take(),
+            temp_path_generator: self.temp_path_generator.take(),
+            rpc_log_file: self.rpc_log_file.take(),
+        };
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1107 RemoteModule.afterCommand
+        let submit = task.action_context_provider.is_some()
+            || task.remote_downloader.is_some()
+            || task.temp_path_generator.is_some()
+            || task.rpc_log_file.is_some();
 
-        // remoteDownloader.close() (afterCommandTask).
-        if let Some(remote_downloader) = self.remote_downloader.take() {
-            remote_downloader.close();
-        }
-
-        if let Some(temp_path_generator) = self.temp_path_generator.take() {
-            let temp_dir = temp_path_generator.get_temp_dir();
-            // Intentionally ignored.
-            let _ = temp_dir.delete_tree();
-        }
-
-        let rpc_log_file = self.rpc_log_file.take();
         // lastRemoteOutputChecker = remoteOutputChecker
         // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1120 RemoteModule.afterCommand
         {
@@ -1383,8 +1382,40 @@ impl RemoteModule {
         self.output_service = None;
         // buildEventArtifactUploaderFactoryDelegate.reset()
         self.build_event_artifact_uploader_factory = None;
+        submit.then_some(task)
+    }
+}
 
-        if let Some(rpc_log_file) = rpc_log_file
+/// What `RemoteModule.afterCommand` hands to `afterCommandTask`, which the `BlockWaitingModule`
+/// runs once every module's `afterCommand` has run ([`AfterCommandTask::call`]).
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:1140 RemoteModule.afterCommandTask
+pub struct AfterCommandTask {
+    action_context_provider: Option<RemoteActionContextProvider>,
+    remote_downloader: Option<Arc<RemoteDownloaderFactory>>,
+    temp_path_generator: Option<Arc<TempPathGenerator>>,
+    rpc_log_file: Option<Arc<dyn LogEntrySink>>,
+}
+
+impl AfterCommandTask {
+    /// Shuts the services down (waiting for background uploads), closes the remote downloader,
+    /// deletes the download temp directory and closes the gRPC log.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1140 RemoteModule.afterCommandTask
+    pub fn call(self) -> Result<(), AbruptExitException> {
+        if let Some(provider) = self.action_context_provider {
+            provider.after_command();
+        }
+
+        if let Some(remote_downloader) = self.remote_downloader {
+            remote_downloader.close();
+        }
+
+        if let Some(temp_path_generator) = self.temp_path_generator {
+            let temp_dir = temp_path_generator.get_temp_dir();
+            // Intentionally ignored.
+            let _ = temp_dir.delete_tree();
+        }
+
+        if let Some(rpc_log_file) = self.rpc_log_file
             && rpc_log_file.close().is_err()
         {
             return Err(create_exit_exception(
@@ -1932,5 +1963,98 @@ impl RemoteActionContextProvider {
         if let Some(bazel_output_service) = &self.env.output_service {
             bazel_output_service.shutdown();
         }
+    }
+}
+
+// PORT: no Java counterpart (tests of the split of afterCommand and afterCommandTask).
+#[cfg(test)]
+mod after_command_tests {
+    use super::*;
+    use crate::logging::IllegalStateException;
+    use crate::reapi::remote_logging::LogEntry;
+
+    /// A gRPC log whose close blocks until released: the task is still running.
+    #[derive(Default)]
+    struct BlockingSink {
+        released: parking_lot::Mutex<bool>,
+        condvar: parking_lot::Condvar,
+    }
+
+    impl BlockingSink {
+        fn release(&self) {
+            *self.released.lock() = true;
+            self.condvar.notify_all();
+        }
+    }
+
+    impl LogEntrySink for BlockingSink {
+        fn write(&self, _m: &LogEntry) -> Result<(), IllegalStateException> {
+            Ok(())
+        }
+
+        fn close(&self) -> io::Result<()> {
+            let mut released = self.released.lock();
+            while !*released {
+                self.condvar.wait(&mut released);
+            }
+            Ok(())
+        }
+    }
+
+    fn module_of_one_command(
+        remote_output_checker: Option<Arc<RemoteOutputChecker>>,
+        rpc_log_file: Option<Arc<dyn LogEntrySink>>,
+    ) -> RemoteModule {
+        RemoteModule {
+            action_context_provider: None,
+            remote_output_checker,
+            temp_path_generator: None,
+            rpc_log_file,
+            cache_available: false,
+            remote_output_tree: None,
+            action_input_fetcher: None,
+            rewind_lost_inputs: false,
+            rewound_action_synchronizer: None,
+            exec_root: None,
+            build_request_id: String::new(),
+            command_id: String::new(),
+            build_event_artifact_uploader_factory: None,
+            disk_cache_gc_idle_task: None,
+            remote_downloader: None,
+            output_service: None,
+        }
+    }
+
+    /// RemoteModule.java:1107: nothing for afterCommandTask, nothing submitted.
+    #[test]
+    fn no_task_when_nothing_needs_it() {
+        assert!(module_of_one_command(None, None).after_command().is_none());
+    }
+
+    /// The synchronous half (RemoteModule.java:1120) records the last remote output checker
+    /// before the next command reads it (`end_command_for_last_remote_output_checker` at the end
+    /// of the command, then `beforeCommand`'s read, RemoteModule.java:574), even while the
+    /// submitted task (here: closing the gRPC log) still runs.
+    #[test]
+    fn the_last_remote_output_checker_is_recorded_while_the_task_still_runs() {
+        let checker = Arc::new(RemoteOutputChecker::new(
+            "build",
+            blaze_optdefs::misc::remote_outputs_mode::RemoteOutputsMode::ALL,
+            Vec::new(),
+        ));
+        let sink = Arc::new(BlockingSink::default());
+        let mut module = module_of_one_command(Some(checker.clone()), Some(sink.clone()));
+        let task = module
+            .after_command()
+            .expect("the gRPC log is open: a task");
+        let running = std::thread::spawn(move || task.call());
+
+        end_command_for_last_remote_output_checker();
+        let last = LAST_REMOTE_OUTPUT_CHECKER.lock().checker.clone();
+        assert!(last.is_some_and(|last| Arc::ptr_eq(&last, &checker)));
+        assert!(!running.is_finished());
+
+        sink.release();
+        assert!(running.join().expect("the task does not panic").is_ok());
     }
 }

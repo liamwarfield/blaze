@@ -5,9 +5,8 @@
 //! `TestRuleClassProvider.addStandardRules` plus the test rule `feature_flag_setter`
 //! (`FeatureFlagSetterRule`) and the configuration fragment `DummyTestOptionsFragment`, which
 //! requires the options class `DummyTestOptions` (`--internal_option`, `--allow_multiple_option`,
-//! `--new_option_name` with old name `--old_option_name`, `--non_configurable_option`). The
-//! harness analyzes with Bazel's rule class provider and cannot register either, so the tests that
-//! use them are ignored.
+//! `--new_option_name` with old name `--old_option_name`, `--non_configurable_option`). Every
+//! test here builds its `BuildViewTestCase` with that provider ([`new_test_case`]).
 //!
 //! Java runs the parameterized tests (`@TestParameters` / `@TestParameter`) once per value; each
 //! value is one Rust test here, named after the Java method with the value as a suffix.
@@ -24,7 +23,127 @@ use blaze_packages::types::LicenseType;
 use blaze_packages::types::type_::Type;
 use blaze_rules::config::config_setting;
 
+use std::any::Any;
+use std::sync::Arc;
+
+use blaze_build_config::build_options::BuildOptions;
+use blaze_build_config::fragment::{
+    Fragment, FragmentClass, FragmentClassInfo, InvalidConfigurationException,
+};
+use blaze_build_config::fragment_options_class::FragmentOptionsClassInfo;
+use blaze_optdefs::fragment::FragmentOptions;
+use blaze_options::{CommaSeparatedOptionListConverter, options};
+
+use crate::testing::feature_flag_setter_rule::FeatureFlagSetterRule;
+use crate::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+};
 use crate::testing::{BuildViewTestCase, assert_contains_exactly};
+
+/// `ConfigSettingTest.DummyTestOptions.class`: extra options for this test.
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigSettingTest.java:52 ConfigSettingTest.DummyTestOptions
+static DUMMY_TEST_OPTIONS: FragmentOptionsClassInfo =
+    FragmentOptionsClassInfo::of::<DummyTestOptions>(
+        "com.google.devtools.build.lib.rules.config.ConfigSettingTest$DummyTestOptions",
+    );
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigSettingTest.java:52 ConfigSettingTest.DummyTestOptions
+options! {
+    /// Extra options for this test.
+    pub struct DummyTestOptions {
+        #[option(
+            name = "internal_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "super secret",
+            metadata_tags = [INTERNAL],
+        )]
+        pub internal_option: String,
+
+        #[option(
+            name = "allow_multiple_option",
+            default_value = "null",
+            converter = CommaSeparatedOptionListConverter,
+            allow_multiple = true,
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+        )]
+        pub allow_multiple_option: Vec<String>,
+
+        #[option(
+            name = "new_option_name",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "",
+            old_name = "old_option_name",
+        )]
+        pub option_with_old_name: String,
+
+        #[option(
+            name = "non_configurable_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "non-configurable",
+            metadata_tags = [NON_CONFIGURABLE],
+        )]
+        pub non_configurable_option: String,
+    }
+}
+
+impl FragmentOptions for DummyTestOptions {}
+
+/// `ConfigSettingTest.DummyTestOptionsFragment.class`.
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigSettingTest.java:91 ConfigSettingTest.DummyTestOptionsFragment
+static DUMMY_TEST_OPTIONS_FRAGMENT: FragmentClassInfo = FragmentClassInfo {
+    java_name: "com.google.devtools.build.lib.rules.config.ConfigSettingTest$DummyTestOptionsFragment",
+    starlark_name: None,
+    // @RequiresOptions(options = {DummyTestOptions.class})
+    required_options: || vec![&DUMMY_TEST_OPTIONS],
+    requires_starlark_options: false,
+    constructor: create_dummy_test_options_fragment,
+};
+
+fn create_dummy_test_options_fragment(
+    options: &BuildOptions,
+) -> Result<Arc<dyn Fragment>, InvalidConfigurationException> {
+    let fragment: Arc<dyn Fragment> = Arc::new(DummyTestOptionsFragment::new(options));
+    Ok(fragment)
+}
+
+/// Test fragment. Java keeps the `BuildOptions` only for a getter that AutoCodec needs (Java's
+/// own comment); no test reads it, so this holds nothing.
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigSettingTest.java:91 ConfigSettingTest.DummyTestOptionsFragment
+#[derive(Debug)]
+struct DummyTestOptionsFragment;
+
+impl DummyTestOptionsFragment {
+    // Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigSettingTest.java:94 ConfigSettingTest.DummyTestOptionsFragment.<init>
+    fn new(_build_options: &BuildOptions) -> DummyTestOptionsFragment {
+        DummyTestOptionsFragment
+    }
+}
+
+impl Fragment for DummyTestOptionsFragment {
+    fn fragment_class(&self) -> FragmentClass {
+        &DUMMY_TEST_OPTIONS_FRAGMENT
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Java `BuildViewTestCase` with this class's `createRuleClassProvider()`.
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigSettingTest.java:104 ConfigSettingTest.createRuleClassProvider
+fn new_test_case() -> BuildViewTestCase {
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.add_rule_definition(FeatureFlagSetterRule);
+    builder.add_configuration_fragment(&DUMMY_TEST_OPTIONS_FRAGMENT);
+    let mut t = BuildViewTestCase::new();
+    t.use_rule_class_provider(builder.build());
+    t
+}
 
 // Java: ConfigSettingTest.writeSimpleExample
 fn write_simple_example(t: &BuildViewTestCase) {
@@ -102,7 +221,7 @@ fn is_under_tools_package() {
 // Java: ConfigSettingTest.matchingCriteria
 #[test]
 fn matching_criteria() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     write_simple_example(&t);
 
     // First flag mismatches:
@@ -138,7 +257,7 @@ fn matching_criteria() {
 // Java: ConfigSettingTest.labelGetter
 #[test]
 fn label_getter() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     write_simple_example(&t);
     assert_eq!(
         get_config_matching_provider(&mut t, "//pkg:foo").label(),
@@ -150,7 +269,7 @@ fn label_getter() {
 // Java: ConfigSettingTest.unknownOption
 #[test]
 fn unknown_option() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "badoption",
@@ -166,9 +285,8 @@ fn unknown_option() {
 /// Tests that rule analysis fails on internal options.
 // Java: ConfigSettingTest.internalOption
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --internal_option)"]
 fn internal_option() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "badoption",
@@ -183,9 +301,8 @@ fn internal_option() {
 
 // Java: ConfigSettingTest.oldNameReference
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn old_name_reference() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -202,7 +319,7 @@ fn old_name_reference() {
 // Java: ConfigSettingTest.invalidOptionValue
 #[test]
 fn invalid_option_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "badvalue",
@@ -220,7 +337,7 @@ fn invalid_option_value() {
 // Java: ConfigSettingTest.invalidOptionFartherDown
 #[test]
 fn invalid_option_farther_down() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "badoption",
@@ -240,7 +357,7 @@ fn invalid_option_farther_down() {
 // Java: ConfigSettingTest.noneValueInSetting
 #[test]
 fn none_value_in_setting() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     let expected = t.ws("ERROR /workspace/foo/BUILD:1:15: //foo:none: \
          expected value of type 'string' for dict value element, but got None (NoneType)");
     t.check_error(
@@ -259,7 +376,7 @@ fn none_value_in_setting() {
 // Java: ConfigSettingTest.emptySettings
 #[test]
 fn empty_settings() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "empty",
@@ -273,7 +390,7 @@ fn empty_settings() {
 // Java: ConfigSettingTest.multiValueDict
 #[test]
 fn multi_value_dict() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -324,7 +441,7 @@ fn multi_value_dict() {
 // Java: ConfigSettingTest.invalidDefineProducesError
 #[test]
 fn invalid_define_produces_error() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -345,7 +462,7 @@ fn invalid_define_produces_error() {
 // Java: ConfigSettingTest.multipleDefines
 #[test]
 fn multiple_defines() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -386,7 +503,7 @@ fn multiple_defines() {
 // Java: ConfigSettingTest.multiValueDictSettingAlwaysSingleEntry
 #[test]
 fn multi_value_dict_setting_always_single_entry() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -433,7 +550,7 @@ fn multi_value_dict_setting_always_single_entry() {
 // Java: ConfigSettingTest.definesCrossAttributes
 #[test]
 fn defines_cross_attributes() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -475,7 +592,7 @@ fn defines_cross_attributes() {
 // Java: ConfigSettingTest.multiValueListSingleExpectedValue
 #[test]
 fn multi_value_list_single_expected_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -522,7 +639,7 @@ fn multi_value_list_single_expected_value() {
 /// single entry ["a,b"], while "--extra_platforms=a,b" produces ["a", "b"].
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues
 fn multi_value_list_multiple_expected_values(flags: &[&str], match_expected: bool) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -543,28 +660,24 @@ fn multi_value_list_multiple_expected_values(flags: &[&str], match_expected: boo
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: [''], matchExpected: false}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_no_flag() {
     multi_value_list_multiple_expected_values(&[""], false);
 }
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'one'], matchExpected: false}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_one() {
     multi_value_list_multiple_expected_values(&["--allow_multiple_option", "one"], false);
 }
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'two'], matchExpected: false}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_two() {
     multi_value_list_multiple_expected_values(&["--allow_multiple_option", "two"], false);
 }
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'one', '--allow_multiple_option', 'two'], matchExpected: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_one_then_two() {
     multi_value_list_multiple_expected_values(
         &[
@@ -579,7 +692,6 @@ fn multi_value_list_multiple_expected_values_one_then_two() {
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'two', '--allow_multiple_option', 'one'], matchExpected: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_two_then_one() {
     multi_value_list_multiple_expected_values(
         &[
@@ -594,21 +706,18 @@ fn multi_value_list_multiple_expected_values_two_then_one() {
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'one,two'], matchExpected: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_one_comma_two() {
     multi_value_list_multiple_expected_values(&["--allow_multiple_option", "one,two"], true);
 }
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'two,one'], matchExpected: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_two_comma_one() {
     multi_value_list_multiple_expected_values(&["--allow_multiple_option", "two,one"], true);
 }
 
 // Java: ConfigSettingTest.multiValueListMultipleExpectedValues {flags: ['--allow_multiple_option', 'ten', '--allow_multiple_option', 'two', '--allow_multiple_option', 'three', '--allow_multiple_option', 'one'], matchExpected: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --allow_multiple_option)"]
 fn multi_value_list_multiple_expected_values_superset() {
     multi_value_list_multiple_expected_values(
         &[
@@ -627,9 +736,8 @@ fn multi_value_list_multiple_expected_values_superset() {
 
 // Java: ConfigSettingTest.flagWithOldName_NoMatch
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn flag_with_old_name_no_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -649,9 +757,8 @@ fn flag_with_old_name_no_match() {
 
 // Java: ConfigSettingTest.flagWithOldName_Match
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn flag_with_old_name_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -674,7 +781,7 @@ fn flag_with_old_name_match() {
 // Java: ConfigSettingTest.multiValueListSingleValueThatLooksLikeMultiple
 #[test]
 fn multi_value_list_single_value_that_looks_like_multiple() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -721,7 +828,7 @@ fn multi_value_list_single_value_that_looks_like_multiple() {
 // Java: ConfigSettingTest.selectForDefaultGrteTop
 #[test]
 fn select_for_default_grte_top() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch_configured_target(
         "a",
         "a",
@@ -735,7 +842,7 @@ fn select_for_default_grte_top() {
 // Java: ConfigSettingTest.requiredConfigFragmentMatcher
 #[test]
 fn required_config_fragment_matcher() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -762,7 +869,7 @@ fn required_config_fragment_matcher() {
 // Java: ConfigSettingTest.matchesIfFlagValuesAndValuesBothMatch
 #[test]
 fn matches_if_flag_values_and_values_both_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--enforce_transitive_configs_for_config_feature_flag",
@@ -796,7 +903,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.matchesIfFlagValuesMatchAndValuesAreEmpty
 #[test]
 fn matches_if_flag_values_match_and_values_are_empty() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--enforce_transitive_configs_for_config_feature_flag",
@@ -828,7 +935,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.matchesIfValuesMatchAndFlagValuesAreEmpty
 #[test]
 fn matches_if_values_match_and_flag_values_are_empty() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--copt=-Dright"]);
     t.scratch.file(
         "test/BUILD",
@@ -850,7 +957,7 @@ fn matches_if_values_match_and_flag_values_are_empty() {
 // Java: ConfigSettingTest.doesNotMatchIfNeitherFlagValuesNorValuesMatches
 #[test]
 fn does_not_match_if_neither_flag_values_nor_values_matches() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--enforce_transitive_configs_for_config_feature_flag",
@@ -887,7 +994,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.doesNotMatchIfFlagValuesDoNotMatchAndValuesAreEmpty
 #[test]
 fn does_not_match_if_flag_values_do_not_match_and_values_are_empty() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.scratch.file(
         "test/BUILD",
@@ -919,7 +1026,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.doesNotMatchIfFlagValuesDoNotMatchButValuesDo
 #[test]
 fn does_not_match_if_flag_values_do_not_match_but_values_do() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--enforce_transitive_configs_for_config_feature_flag",
@@ -956,7 +1063,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.doesNotMatchIfValuesDoNotMatchAndFlagValuesAreEmpty
 #[test]
 fn does_not_match_if_values_do_not_match_and_flag_values_are_empty() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--copt=-Dright"]);
     t.scratch.file(
         "test/BUILD",
@@ -978,7 +1085,7 @@ fn does_not_match_if_values_do_not_match_and_flag_values_are_empty() {
 // Java: ConfigSettingTest.doesNotMatchIfValuesDoNotMatchButFlagValuesDo
 #[test]
 fn does_not_match_if_values_do_not_match_but_flag_values_do() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--enforce_transitive_configs_for_config_feature_flag",
@@ -1015,7 +1122,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.doesNotMatchIfEvenOneFlagValueDoesNotMatch
 #[test]
 fn does_not_match_if_even_one_flag_value_does_not_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.scratch.file(
         "test/BUILD",
@@ -1059,9 +1166,8 @@ config_feature_flag(
 
 // Java: ConfigSettingTest.matchesIfNonDefaultIsSpecifiedAndFlagValueIsThatValue
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn matches_if_non_default_is_specified_and_flag_value_is_that_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.scratch.file(
         "test/BUILD",
@@ -1099,9 +1205,8 @@ config_feature_flag(
 
 // Java: ConfigSettingTest.doesNotMatchIfDefaultIsSpecifiedAndFlagValueIsNotDefault
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn does_not_match_if_default_is_specified_and_flag_value_is_not_default() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.scratch.file(
         "test/BUILD",
@@ -1141,7 +1246,7 @@ config_feature_flag(
 /// "--enforce_transitive_configs_for_config_feature_flag")` and `test/BUILD` with `build_file`,
 /// then whether `//test:<refined>` refines `//test:<other>` (the body of the `*Refine*` tests).
 fn refines_with_flags(build_file: &str, refined: &str, other: &str) -> bool {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--javacopt=-Dgood",
@@ -1658,7 +1763,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.doesNotRefineSettingIfThereIsNoOverlap
 #[test]
 fn does_not_refine_setting_if_there_is_no_overlap() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&[
         "--copt=-Dright",
         "--javacopt=-Dgood",
@@ -1939,7 +2044,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.refinesSettingWithSubsetConstraintValues
 #[test]
 fn refines_setting_with_subset_constraint_values() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"constraint_setting(name = "setting_a")
@@ -2007,7 +2112,7 @@ config_setting(
 // Java: ConfigSettingTest.refinesSettingWithRefinedConstraintValue
 #[test]
 fn refines_setting_with_refined_constraint_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "libc/BUILD",
         &[r#"constraint_setting(name = "libc")
@@ -2064,7 +2169,7 @@ config_setting(
 // Java: ConfigSettingTest.matchesAliasedFlagsInFlagValues
 #[test]
 fn matches_aliased_flags_in_flag_values() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.scratch.file(
         "test/BUILD",
@@ -2101,7 +2206,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.aliasedFlagsAreCountedInRefining
 #[test]
 fn aliased_flags_are_counted_in_refining() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.scratch.file(
         "test/BUILD",
@@ -2158,7 +2263,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.referencingSameFlagViaMultipleAliasesFails
 #[test]
 fn referencing_same_flag_via_multiple_aliases_fails() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.check_error(
         "test",
@@ -2191,7 +2296,7 @@ fn referencing_same_flag_via_multiple_aliases_fails() {
 // Java: ConfigSettingTest.requiresValidValueForFlagValues
 #[test]
 fn requires_valid_value_for_flag_values() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.check_error(
         "test",
@@ -2218,7 +2323,7 @@ fn requires_valid_value_for_flag_values() {
 // Java: ConfigSettingTest.usesAliasLabelWhenReportingErrorInFlagValues
 #[test]
 fn uses_alias_label_when_reporting_error_in_flag_values() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t.check_error(
         "test",
@@ -2250,7 +2355,7 @@ fn uses_alias_label_when_reporting_error_in_flag_values() {
 // Java: ConfigSettingTest.buildsettings_matchesFromDefault
 #[test]
 fn buildsettings_matches_from_default() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2285,7 +2390,7 @@ string_flag(
 // Java: ConfigSettingTest.buildsettings_matchesFromCommandLine
 #[test]
 fn buildsettings_matches_from_command_line() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2324,7 +2429,7 @@ string_flag(
 // Java: ConfigSettingTest.buildsettings_convertedType
 #[test]
 fn buildsettings_converted_type() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2359,7 +2464,7 @@ bool_flag(
 // Java: ConfigSettingTest.buildsettings_doesntMatch
 #[test]
 fn buildsettings_doesnt_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2396,7 +2501,7 @@ string_flag(
 // Java: ConfigSettingTest.buildsettings_badType
 #[test]
 fn buildsettings_bad_type() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2431,7 +2536,7 @@ int_flag(
 // Java: ConfigSettingTest.buildsettings_allowMultipleWorks
 #[test]
 fn buildsettings_allow_multiple_works() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2470,7 +2575,7 @@ string_flag(
 // Java: ConfigSettingTest.buildsettings_repeatableWorks
 #[test]
 fn buildsettings_repeatable_works() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2513,7 +2618,7 @@ string_list_flag(
 // Java: ConfigSettingTest.buildsettings_repeatableWithoutFlagErrors
 #[test]
 fn buildsettings_repeatable_without_flag_errors() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -2544,7 +2649,7 @@ string_list_setting(
 // Java: ConfigSettingTest.notBuildSettingOrFeatureFlag
 #[test]
 fn not_build_setting_or_feature_flag() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/rules.bzl",
         &[r#"def _impl(ctx):
@@ -2578,7 +2683,7 @@ default_info_rule(name = "cheese")
 // Java: ConfigSettingTest.buildsettingsMatch_featureFlagsMatch
 #[test]
 fn buildsettings_match_feature_flags_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
 
     t.scratch.file(
@@ -2623,7 +2728,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.buildsettingsMatch_featureFlagsDontMatch
 #[test]
 fn buildsettings_match_feature_flags_dont_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
 
     t.scratch.file(
@@ -2671,7 +2776,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.buildsettingsDontMatch_featureFlagsMatch
 #[test]
 fn buildsettings_dont_match_feature_flags_match() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
 
     t.scratch.file(
@@ -2716,7 +2821,7 @@ config_feature_flag(
 // Java: ConfigSettingTest.constraintValue
 #[test]
 fn constraint_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"constraint_setting(name = "notable_building")
@@ -2768,7 +2873,7 @@ config_setting(
 // Java: ConfigSettingTest.multipleConstraintValues
 #[test]
 fn multiple_constraint_values() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"constraint_setting(name = "notable_building")
@@ -2843,7 +2948,7 @@ config_setting(
 // Java: ConfigSettingTest.definesAndConstraints
 #[test]
 fn defines_and_constraints() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"constraint_setting(name = "notable_building")
@@ -2918,7 +3023,7 @@ config_setting(
 // Java: ConfigSettingTest.multipleValuesPerSetting
 #[test]
 fn multiple_values_per_setting() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "bad",
@@ -2952,7 +3057,7 @@ fn multiple_values_per_setting() {
 // Java: ConfigSettingTest.notAConstraintValue
 #[test]
 fn not_a_constraint_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "test",
         "match",
@@ -2995,7 +3100,7 @@ fn get_licenses(t: &mut BuildViewTestCase, label: &str) -> BTreeSet<LicenseType>
 // Java: ConfigSettingTest.licensesDefault
 #[test]
 fn licenses_default() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -3018,7 +3123,7 @@ fn licenses_default() {
 // Java: ConfigSettingTest.thirdPartyLicenseRequirement
 #[test]
 fn third_party_license_requirement() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "third_party/test/BUILD",
         &[r#"config_setting(
@@ -3041,7 +3146,7 @@ fn third_party_license_requirement() {
 // Java: ConfigSettingTest.packageLicensesIgnored
 #[test]
 fn package_licenses_ignored() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"licenses(["restricted"])
@@ -3066,7 +3171,7 @@ config_setting(
 // Java: ConfigSettingTest.ruleLicensesUsed
 #[test]
 fn rule_licenses_used() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -3089,7 +3194,7 @@ fn rule_licenses_used() {
 // Java: ConfigSettingTest.aliasedStarlarkFlag
 #[test]
 fn aliased_starlark_flag() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/flagdef.bzl",
         &[r#"def _impl(ctx):
@@ -3138,7 +3243,7 @@ config_setting(
 // Java: ConfigSettingTest.labelStarlarkFlag
 #[test]
 fn label_starlark_flag() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"
@@ -3176,7 +3281,7 @@ config_setting(
 // Java: ConfigSettingTest.simpleStarlarkFlag
 #[test]
 fn simple_starlark_flag() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/flagdef.bzl",
         &[r#"def _impl(ctx):
@@ -3225,7 +3330,7 @@ config_setting(
 // Java: ConfigSettingTest.starlarkListFlagSingleValue
 #[test]
 fn starlark_list_flag_single_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     // When a list-typed Starlark flag has value ["foo"], the config_setting's expected value
     // "foo" must match exactly.
     t.scratch.file(
@@ -3276,7 +3381,7 @@ config_setting(
 // Java: ConfigSettingTest.starlarkListFlagMultiValue
 #[test]
 fn starlark_list_flag_multi_value() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     // When a list-typed Starlark flag has value ["foo", "bar"], the config_setting's expected
     // value "foo" must match *any* entry in the list.
     t.scratch.file(
@@ -3340,7 +3445,7 @@ config_setting(
 
 // Java: ConfigSettingTest.canOnlyMatchSingleValueInMultiValueFlags
 fn can_only_match_single_value_in_multi_value_flags(repeatable: bool) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[&format!(
@@ -3402,7 +3507,7 @@ fn can_only_match_single_value_in_multi_value_flags_repeatable_false() {
 // Java: ConfigSettingTest.singleValueThatLooksLikeMultiValueIsOkay
 #[test]
 fn single_value_that_looks_like_multi_value_is_okay() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -3445,7 +3550,7 @@ filegroup(
 // Java: ConfigSettingTest.labelInValuesError
 #[test]
 fn label_in_values_error() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -3465,7 +3570,7 @@ fn label_in_values_error() {
 
 // Java: ConfigSettingTest.selectOnDeprecatedFlagEmitsWarning
 fn select_on_deprecated_flag_emits_warning(flag: &str) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[&format!(
@@ -3506,7 +3611,7 @@ fn select_on_deprecated_flag_emits_warning_crosstool_top() {
 
 // Java: ConfigSettingTest.selectOnDisabledFlagFails
 fn select_on_disabled_flag_fails(flag: &str) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[&format!(
@@ -3550,7 +3655,7 @@ fn select_on_disabled_flag_fails_crosstool_top() {
 // Java: ConfigSettingTest.selectDisabledOnNonPlatformsFlag
 #[test]
 fn select_disabled_on_non_platforms_flag() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[r#"config_setting(
@@ -3580,7 +3685,7 @@ fn select_on_disabled_flagwith_old_name(
     disabled_name: &str,
     expect_success: bool,
 ) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/BUILD",
         &[&format!(
@@ -3610,28 +3715,24 @@ fn select_on_disabled_flagwith_old_name(
 
 // Java: ConfigSettingTest.selectOnDisabledFlagwithOldName {configSettingName: new_option_name, disabledName: new_option_name, expectSuccess: false}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn select_on_disabled_flagwith_old_name_new_disabled_new() {
     select_on_disabled_flagwith_old_name("new_option_name", "new_option_name", false);
 }
 
 // Java: ConfigSettingTest.selectOnDisabledFlagwithOldName {configSettingName: old_option_name, disabledName: old_option_name, expectSuccess: false}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn select_on_disabled_flagwith_old_name_old_disabled_old() {
     select_on_disabled_flagwith_old_name("old_option_name", "old_option_name", false);
 }
 
 // Java: ConfigSettingTest.selectOnDisabledFlagwithOldName {configSettingName: new_option_name, disabledName: old_option_name, expectSuccess: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn select_on_disabled_flagwith_old_name_new_disabled_old() {
     select_on_disabled_flagwith_old_name("new_option_name", "old_option_name", true);
 }
 
 // Java: ConfigSettingTest.selectOnDisabledFlagwithOldName {configSettingName: old_option_name, disabledName: new_option_name, expectSuccess: true}
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --new_option_name/--old_option_name)"]
 fn select_on_disabled_flagwith_old_name_old_disabled_new() {
     select_on_disabled_flagwith_old_name("old_option_name", "new_option_name", true);
 }
@@ -3644,7 +3745,7 @@ fn flag_alias(
     expect_match: bool,
     expected_error: &str,
 ) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[r#"def _impl(ctx):
@@ -3765,9 +3866,8 @@ fn flag_alias_and_actual_flag_conflict() {
 
 // Java: ConfigSettingTest.nonConfigurableOption
 #[test]
-#[ignore = "needs DummyTestOptionsFragment (the test's custom rule class provider registering DummyTestOptions' --non_configurable_option)"]
 fn non_configurable_option() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.check_error(
         "foo",
         "non_configurable_option",
@@ -3782,7 +3882,7 @@ fn non_configurable_option() {
 
 // Java: ConfigSettingTest.stringSet_singleValue_works
 fn string_set_single_value_works(flag_default: bool) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     let match_value = if flag_default {
         "default_value"
     } else {
@@ -3853,7 +3953,7 @@ fn string_set_single_value_works_flag_default_false() {
 
 // Java: ConfigSettingTest.stringSet_multipleValues_works
 fn string_set_multiple_values_works(values_src: &str) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     let default_value = if values_src == "default" {
         "'v2', 'v1', 'v3'"
     } else {
@@ -3954,7 +4054,7 @@ fn string_set_multiple_values_works_repeatable() {
 
 // Java: ConfigSettingTest.canOnlyMatchSingleValueWithSetFlags
 fn can_only_match_single_value_with_set_flags(repeatable: bool) {
-    let mut t = BuildViewTestCase::new();
+    let mut t = new_test_case();
     t.scratch.file(
         "test/build_settings.bzl",
         &[&format!(

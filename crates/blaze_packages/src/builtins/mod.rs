@@ -25,5 +25,5 @@ pub mod stubs;
 pub use autoload_symbols::AutoloadSymbols;
 pub use bazel_starlark_environment::{BazelStarlarkEnvironment, InjectionException};
 pub use env::{EnvEntry, Guard, StarlarkEnv};
-pub use registered::RuleClassProviderRegistrations;
+pub use registered::{RuleClassProviderRegistrations, RuleSetObjects};
 pub use starlark_globals::{StarlarkGlobals, StarlarkGlobalsFns};

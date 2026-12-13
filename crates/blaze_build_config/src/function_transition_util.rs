@@ -28,6 +28,7 @@ use crate::options_diff::{OptionInfo, OptionsDiff};
 pub use crate::starlark_transition::TransitionAttrObject;
 use crate::starlark_transition::{
     JavaObject, PATCH_TRANSITION_KEY, StarlarkDefinedConfigTransition, ValidationException,
+    to_java_object_owned,
 };
 
 // Java: com/google/devtools/build/lib/analysis/starlark/FunctionTransitionUtil.java:100 FunctionTransitionUtil.applyAndValidate
@@ -633,9 +634,86 @@ pub fn starlark_option_to_java(v: &StarlarkOptionValue) -> JavaObject {
     }
 }
 
+/// The elements of a stored Starlark object that is a Java `Iterable` (`for (Object elem :
+/// iterable)`), in their `BuildOptions` form: a `Dict`'s keys, a `RangeList`'s ints. `None` for
+/// an object that is no `Iterable`.
+///
+/// The `StarlarkValue` classes at the pin that implement `Iterable` are `StarlarkList`, `Tuple`
+/// and `RangeList` (`Sequence`), `Dict`, `StarlarkSet` and `OutputGroupInfo` (grep of
+/// src/main/java for `StarlarkIterable`, `Sequence<` and `Iterable<`); lists, tuples and sets
+/// are [`StarlarkOptionValue::List`]s, not stored objects.
+// Java: net/starlark/java/eval/Dict.java:109 Dict
+// Java: net/starlark/java/eval/RangeList.java:54 RangeList
+pub(crate) fn starlark_object_iterable(java: &JavaObject) -> Option<Vec<StarlarkOptionValue>> {
+    match java {
+        // Dict implements StarlarkIterable<K>: its keys, in insertion order.
+        JavaObject::Map(entries) => Some(
+            entries
+                .iter()
+                .map(|(k, _)| java_to_starlark_option(k).expect("never fails"))
+                .collect(),
+        ),
+        JavaObject::StarlarkObject {
+            type_name,
+            object: Some(object),
+            ..
+        } => match type_name.as_str() {
+            "range" => Some(starlark::values::Heap::temp(|heap| {
+                object
+                    .value()
+                    .unpack_frozen()
+                    .expect("a frozen object")
+                    .to_value()
+                    .iterate(heap)
+                    .expect("a range is iterable")
+                    .map(|e| {
+                        java_to_starlark_option(&to_java_object_owned(e, Some(object)))
+                            .expect("never fails")
+                    })
+                    .collect()
+            })),
+            // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:75 OutputGroupInfo
+            "OutputGroupInfo" => blaze_util::unported!(
+                "OutputGroupInfo.iterator",
+                "an OutputGroupInfo a transition stored for a list setting"
+            ),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `((Depset) x).toList()` of a stored `Depset`, in `BuildOptions` form; `None` for any other
+/// object.
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:245 Depset.toList
+pub(crate) fn depset_elements(java: &JavaObject) -> Option<Vec<StarlarkOptionValue>> {
+    let JavaObject::StarlarkObject {
+        object: Some(object),
+        ..
+    } = java
+    else {
+        return None;
+    };
+    let depset = blaze_starlark::depset::Depset::from_value(object.value())?;
+    Some(
+        depset
+            .to_list()
+            // A depset's elements are hashable (depset() checks them), the only failure.
+            .expect("the elements of a depset")
+            .into_iter()
+            .map(|e| {
+                java_to_starlark_option(&to_java_object_owned(e, Some(object)))
+                    .expect("never fails")
+            })
+            .collect(),
+    )
+}
+
 /// The `BuildOptions` form of a value a transition function returned: Java stores the Starlark
 /// object itself (`StarlarkList`, `Tuple`, `String`, `StarlarkInt`, `Boolean`, `Label`).
-fn java_to_starlark_option(v: &JavaObject) -> Result<StarlarkOptionValue, ValidationException> {
+pub(crate) fn java_to_starlark_option(
+    v: &JavaObject,
+) -> Result<StarlarkOptionValue, ValidationException> {
     Ok(match v {
         JavaObject::Bool(b) => StarlarkOptionValue::Bool(*b),
         JavaObject::Int(i) => StarlarkOptionValue::Int(*i),

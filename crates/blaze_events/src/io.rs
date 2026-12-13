@@ -88,45 +88,70 @@ impl<W: Write + Send> OutputStream for WriteOutputStream<W> {
     }
 }
 
-/// Called when a write to this process's stdout or stderr through [`OutErr::system_out_err`]
-/// fails with EPIPE (set once, by the binary: the client's `signal_handler::note_broken_pipe`).
-static BROKEN_PIPE_LISTENER: OnceLock<fn()> = OnceLock::new();
+/// Called with `to_stdout` when a write to this process's stdout or stderr through
+/// [`OutErr::system_out_err`] fails with EPIPE (set once, by the binary: the client's
+/// `blaze::in_process_broken_pipe`).
+static BROKEN_PIPE_LISTENER: OnceLock<fn(bool)> = OnceLock::new();
 
-/// Sets the function called when a write to this process's stdout or stderr through
-/// [`OutErr::system_out_err`] fails with EPIPE.
+/// Sets the function called, with `to_stdout`, when a write to this process's stdout or stderr
+/// through [`OutErr::system_out_err`] fails with EPIPE.
 ///
 /// PORT: in Bazel the server's output goes over the command stream (`RpcOutputStream`) to the
-/// client, whose `fwrite` to its stdout or stderr gets EPIPE and SIGPIPE; the client's handler
-/// records the signal and the client ends by it (`SignalHandler::PropagateSignalOrExit`). With
-/// the server in the client's process these streams are the client's stdout and stderr, so
-/// their EPIPE is reported to the client here.
-pub fn set_broken_pipe_listener(listener: fn()) {
+/// client, whose `fwrite` to its stdout or stderr gets EPIPE and SIGPIPE; the client prints
+/// "Cannot write to standard output; exiting...", cancels the command and ends by SIGPIPE
+/// (blaze.cc:2101-2124, `SignalHandler::PropagateSignalOrExit`). With the server in the
+/// client's process these streams are the client's stdout and stderr, so their EPIPE is handed
+/// to the client here.
+pub fn set_broken_pipe_listener(listener: fn(bool)) {
     let _ = BROKEN_PIPE_LISTENER.set(listener);
 }
 
-/// This process's stdout or stderr: a write or flush that fails with EPIPE calls the
-/// [`set_broken_pipe_listener`] listener and returns the error unchanged.
-struct StdOutErrWriter<W: Write>(W);
+/// This process's stdout or stderr, standing for both ends of Bazel's command stream: the
+/// server's `RpcOutputStream` and the client's write to its descriptor. A failed write or flush
+/// is the client's: EPIPE goes to the [`set_broken_pipe_listener`] listener, any other error is
+/// dropped (`WriteToStdOutErr`'s OTHER_ERROR, which the client ignores), and the server's write
+/// succeeds, as `RpcOutputStream.write` does once the chunk is handed to the stream (also after
+/// the client has cancelled the command: the client keeps reading the stream and drops what it
+/// cannot write).
+// Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:272 RpcOutputStream.write
+// Java: src/main/cpp/blaze.cc:2101 BlazeServer::Communicate
+struct StdOutErrWriter<W: Write> {
+    inner: W,
+    to_stdout: bool,
+}
 
 impl<W: Write> StdOutErrWriter<W> {
-    fn note<T>(r: io::Result<T>) -> io::Result<T> {
-        if let Err(e) = &r
-            && e.kind() == io::ErrorKind::BrokenPipe
+    fn new(inner: W, to_stdout: bool) -> Self {
+        StdOutErrWriter { inner, to_stdout }
+    }
+
+    /// The client's side of a failed write: `WriteToStdOutErr(...) == BROKEN_PIPE` calls the
+    /// listener; other errors are dropped.
+    fn hand_over(&self, e: &io::Error) {
+        if e.kind() == io::ErrorKind::BrokenPipe
             && let Some(listener) = BROKEN_PIPE_LISTENER.get()
         {
-            listener();
+            listener(self.to_stdout);
         }
-        r
     }
 }
 
 impl<W: Write> Write for StdOutErrWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        Self::note(self.0.write(buf))
+        match self.inner.write(buf) {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                self.hand_over(&e);
+                Ok(buf.len())
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Self::note(self.0.flush())
+        if let Err(e) = self.inner.flush() {
+            self.hand_over(&e);
+        }
+        Ok(())
     }
 }
 
@@ -144,8 +169,14 @@ impl OutErr {
     pub fn system_out_err() -> &'static OutErr {
         static SYSTEM_OUT_ERR: LazyLock<OutErr> = LazyLock::new(|| {
             OutErr::create(
-                Arc::new(WriteOutputStream::new(StdOutErrWriter(io::stdout()))),
-                Arc::new(WriteOutputStream::new(StdOutErrWriter(io::stderr()))),
+                Arc::new(WriteOutputStream::new(StdOutErrWriter::new(
+                    io::stdout(),
+                    true,
+                ))),
+                Arc::new(WriteOutputStream::new(StdOutErrWriter::new(
+                    io::stderr(),
+                    false,
+                ))),
             )
         });
         &SYSTEM_OUT_ERR
@@ -684,25 +715,48 @@ mod tests {
     use super::*;
 
     static BROKEN_PIPES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static BROKEN_STDOUT_PIPES: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
 
-    fn count_broken_pipe() {
+    fn count_broken_pipe(to_stdout: bool) {
         BROKEN_PIPES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if to_stdout {
+            BROKEN_STDOUT_PIPES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// A write to a pipe whose reader is gone fails with EPIPE (SIGPIPE is ignored in a Rust
-    /// process) and reaches the listener; the error is returned unchanged. Other errors do not.
+    /// process) and reaches the listener with the stream it was written to; the server's write
+    /// succeeds (`RpcOutputStream.write`). Other errors are dropped without the listener.
     #[test]
     fn std_out_err_writer_reports_broken_pipe() {
         set_broken_pipe_listener(count_broken_pipe);
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let before = BROKEN_PIPES.load(std::sync::atomic::Ordering::SeqCst);
-        let stream = WriteOutputStream::new(StdOutErrWriter(writer));
-        let e = stream.write(b"x").unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+        let before_stdout = BROKEN_STDOUT_PIPES.load(std::sync::atomic::Ordering::SeqCst);
+        let stream = WriteOutputStream::new(StdOutErrWriter::new(writer, true));
+        stream.write(b"x").unwrap();
+        stream.flush().unwrap();
         assert_eq!(
             BROKEN_PIPES.load(std::sync::atomic::Ordering::SeqCst),
             before + 1
+        );
+        assert_eq!(
+            BROKEN_STDOUT_PIPES.load(std::sync::atomic::Ordering::SeqCst),
+            before_stdout + 1
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let stream = WriteOutputStream::new(StdOutErrWriter::new(writer, false));
+        stream.write(b"x").unwrap();
+        assert_eq!(
+            BROKEN_PIPES.load(std::sync::atomic::Ordering::SeqCst),
+            before + 2
+        );
+        assert_eq!(
+            BROKEN_STDOUT_PIPES.load(std::sync::atomic::Ordering::SeqCst),
+            before_stdout + 1
         );
 
         struct Failing;
@@ -714,11 +768,11 @@ mod tests {
                 Ok(())
             }
         }
-        let stream = WriteOutputStream::new(StdOutErrWriter(Failing));
-        assert!(stream.write(b"x").is_err());
+        let stream = WriteOutputStream::new(StdOutErrWriter::new(Failing, true));
+        stream.write(b"x").unwrap();
         assert_eq!(
             BROKEN_PIPES.load(std::sync::atomic::Ordering::SeqCst),
-            before + 1
+            before + 2
         );
     }
 

@@ -107,6 +107,12 @@ struct MockAction {
 }
 
 impl Action for MockAction {
+    // PORT: no Java counterpart (the Java test's Mockito mock, whose class Mockito generates at run
+    // time; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_buildtool::MockAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

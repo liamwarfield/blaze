@@ -445,6 +445,7 @@ dependencies = [
  "blaze_events",
  "blaze_exec",
  "blaze_protos",
+ "blaze_repo_rules",
  "blaze_runtime",
  "blaze_server",
  "blaze_shell",
@@ -712,6 +713,7 @@ dependencies = [
  "blaze_config",
  "blaze_events",
  "blaze_optdefs",
+ "blaze_packages",
  "blaze_query_engine",
  "blaze_shell",
  "blaze_starlark",
@@ -756,6 +758,7 @@ dependencies = [
  "blaze_options",
  "blaze_packages",
  "blaze_protos",
+ "blaze_query",
  "blaze_query_engine",
  "blaze_sky_loading",
  "blaze_skyframe",
@@ -795,6 +798,7 @@ dependencies = [
  "blaze_cquery",
  "blaze_events",
  "blaze_optdefs",
+ "blaze_options",
  "blaze_packages",
  "blaze_protos",
  "blaze_query",
@@ -808,6 +812,7 @@ dependencies = [
  "indexmap",
  "parking_lot",
  "prost",
+ "starlark",
 ]
 
 [[package]]
@@ -916,6 +921,7 @@ dependencies = [
  "blaze_protos",
  "blaze_query_engine",
  "blaze_repo_fetch",
+ "blaze_repo_rules",
  "blaze_shell",
  "blaze_sky_loading",
  "blaze_sky_top",

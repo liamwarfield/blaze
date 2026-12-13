@@ -235,14 +235,18 @@ pub enum StarlarkOptionValue {
     FeatureFlag(crate::feature_flag_value::FeatureFlagValue),
     /// Any other Starlark object a transition function returned for a Starlark setting
     /// (`Starlark.NONE`, a `StarlarkFloat`, a `Dict`, a struct, ...): Java stores the object as
-    /// it is (`FunctionTransitionUtil.applyTransition`) and `StarlarkTransition.validate` then
-    /// rejects it with the build setting type's conversion error.
+    /// it is (`FunctionTransitionUtil.applyTransition`) and `StarlarkTransition.validate`
+    /// converts it only to compare it with the default: it rejects it with the build setting
+    /// type's conversion error, or keeps the object itself. A list setting's type takes any Java
+    /// `Iterable` or a `Depset` (`Type.ListType.convert`), so a `Dict`, a `RangeList` or a
+    /// `Depset` stays in the configuration as it is (oracle: probe-pa a10.txt,
+    /// `ctx.build_setting_value` is the dict, the depset).
     ///
     /// PORT: the object is kept as its `Starlark.repr` and `Starlark.type`, which is all that
-    /// error and `toString` read; two of them are equal when both are equal. Such a value never
-    /// reaches a configuration (validation fails first), but within a composed transition
-    /// (`t1.and_then(t2)`, validated once at the end) the next transition reads it: `java` keeps
-    /// the object for that (see [`StarlarkObjectJava`]).
+    /// error and `toString` read (a `RangeList`'s `toString` reads its elements, from `java`);
+    /// two of them are equal when both are equal. Within a composed transition (`t1.and_then(t2)`,
+    /// validated once at the end) the next transition reads it, and the list conversion iterates
+    /// it: `java` keeps the object for that (see [`StarlarkObjectJava`]).
     StarlarkObject {
         repr: String,
         type_name: String,
@@ -332,9 +336,17 @@ impl StarlarkOptionValue {
             StarlarkOptionValue::Str(s) => s.clone(),
             StarlarkOptionValue::Label(l) => l.to_string(),
             StarlarkOptionValue::FeatureFlag(v) => v.to_string(),
-            // PORT: the object's own toString is not kept; it is never printed, as the value never
-            // reaches a configuration (see the variant).
-            StarlarkOptionValue::StarlarkObject { repr, .. } => repr.clone(),
+            // The objects that stay in a configuration (see the variant): a `Dict` and a `Depset`
+            // print their repr, a `RangeList` is an `AbstractList` (`[0, 1, 2]`).
+            // Java: net/starlark/java/eval/Dict.java:649 Dict.toString
+            // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:305 Depset.toString
+            // Java: java/util/AbstractCollection.java AbstractCollection.toString
+            StarlarkOptionValue::StarlarkObject { repr, .. } => match self.range_list_elements() {
+                Some(elements) => {
+                    java_list_to_string(elements.iter().map(StarlarkOptionValue::java_to_string))
+                }
+                None => repr.clone(),
+            },
             StarlarkOptionValue::List(l) => match l.class() {
                 // Java: java/util/AbstractCollection.java AbstractCollection.toString
                 JavaCollectionClass::List | JavaCollectionClass::Set => {
@@ -456,7 +468,64 @@ impl StarlarkOptionValue {
 
     /// `value instanceof List<?> && ((List<?>) value).isEmpty()`.
     fn is_empty_java_list(&self) -> bool {
-        matches!(self, StarlarkOptionValue::List(l) if l.is_java_list() && l.is_empty())
+        match self {
+            StarlarkOptionValue::List(l) => l.is_java_list() && l.is_empty(),
+            // A `RangeList` is a `java.util.List` (`range(0)` is empty).
+            StarlarkOptionValue::StarlarkObject { .. } => self
+                .range_list_elements()
+                .is_some_and(|elements| elements.is_empty()),
+            _ => false,
+        }
+    }
+
+    /// The elements of a `RangeList` (a `range(...)` a transition stored), `None` for any other
+    /// value.
+    fn range_list_elements(&self) -> Option<Vec<StarlarkOptionValue>> {
+        match self {
+            StarlarkOptionValue::StarlarkObject {
+                type_name,
+                java: StarlarkObjectJava(Some(java)),
+                ..
+            } if type_name == "range" => {
+                crate::function_transition_util::starlark_object_iterable(java)
+            }
+            _ => None,
+        }
+    }
+
+    /// The elements of the value if it is a `java.util.List` (`x instanceof List<?>`): a Java
+    /// list, a `StarlarkList`, a `Tuple`, or a stored `RangeList`; `None` otherwise (a set, a
+    /// `Dict`, a `Depset`, any other object).
+    pub fn java_list_elements(&self) -> Option<Vec<StarlarkOptionValue>> {
+        match self {
+            StarlarkOptionValue::List(l) if l.is_java_list() => Some(l.iter().cloned().collect()),
+            StarlarkOptionValue::StarlarkObject { .. } => self.range_list_elements(),
+            _ => None,
+        }
+    }
+
+    /// The elements `Type.ListType.convert` iterates: those of `x` if it is a Java `Iterable` (a
+    /// Java collection, a `StarlarkList`, a `Tuple`, a `StarlarkSet`, a `Dict` (its keys), a
+    /// `RangeList`), or `toList()` of a `Depset`; `None` for any other object (the conversion
+    /// fails).
+    // Java: com/google/devtools/build/lib/packages/Type.java:734 Type.ListType.convert
+    pub fn java_iterable_elements(&self) -> Option<Vec<StarlarkOptionValue>> {
+        match self {
+            StarlarkOptionValue::List(l) => Some(l.iter().cloned().collect()),
+            StarlarkOptionValue::StarlarkObject {
+                java, type_name, ..
+            } => match &java.0 {
+                Some(java) => crate::function_transition_util::starlark_object_iterable(java)
+                    .or_else(|| crate::function_transition_util::depset_elements(java)),
+                // PORT: invariant (root's ruling, 2026-12-04), Blaze's own: every StarlarkObject
+                // of a configuration is made by applyTransition, which keeps the Java object.
+                None => {
+                    blaze_util::check_state!(false, "a {} without its Java object", type_name);
+                    unreachable!()
+                }
+            },
+            _ => None,
+        }
     }
 
     /// The `BuildOptions` form of a value an `OptionsProvider` reports as a Starlark option
@@ -1187,3 +1256,107 @@ impl<'a> BuildOptionsView<'a> {
 /// Starlark options parsed from text, keyed by label string (Java
 /// `OptionsProvider.getStarlarkOptions`).
 pub type StarlarkOptionsByName = BTreeMap<String, StarlarkOptionValue>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `BuildOptions` form of `expr` as a transition function returns it (frozen with the
+    /// function's result, `FunctionTransitionUtil.applyTransition`).
+    fn returned(expr: &str) -> StarlarkOptionValue {
+        use starlark::environment::LibraryExtension;
+        use starlark::environment::{GlobalsBuilder, Module};
+        use starlark::eval::Evaluator;
+        use starlark::syntax::{AstModule, Dialect};
+        let globals =
+            GlobalsBuilder::extended_by(&[LibraryExtension::StructType, LibraryExtension::SetType])
+                .with(blaze_starlark::depset::register_depset)
+                .build();
+        let frozen = Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            let ast = AstModule::parse("t.bzl", format!("x = {expr}"), &Dialect::Extended)
+                .expect("parses");
+            eval.eval_module(ast, &globals).expect("evaluates");
+            drop(eval);
+            module.freeze().expect("freezes")
+        });
+        let owned = frozen.get("x").expect("x");
+        let java = crate::starlark_transition::to_java_object_owned(owned.value(), Some(&owned));
+        crate::function_transition_util::java_to_starlark_option(&java).expect("never fails")
+    }
+
+    fn strs(items: &[&str]) -> Vec<StarlarkOptionValue> {
+        items
+            .iter()
+            .map(|s| StarlarkOptionValue::Str((*s).to_owned()))
+            .collect()
+    }
+
+    /// `Type.ListType.convert` iterates any Java `Iterable` and a `Depset` (Type.java:734):
+    /// the five values of oracle probe-pa a10.txt (a dict gives its keys) and a range; a struct
+    /// is no `Iterable`.
+    #[test]
+    fn list_conversion_iterates_what_java_iterates() {
+        let cases = [
+            ("{\"x\": 1, \"y\": 2}", Some(strs(&["x", "y"]))),
+            ("set([\"x\", \"y\"])", Some(strs(&["x", "y"]))),
+            ("depset([\"x\", \"y\"])", Some(strs(&["x", "y"]))),
+            ("(\"x\", \"y\")", Some(strs(&["x", "y"]))),
+            ("[\"x\", \"y\"]", Some(strs(&["x", "y"]))),
+            (
+                "range(3)",
+                Some(vec![
+                    StarlarkOptionValue::Int(0),
+                    StarlarkOptionValue::Int(1),
+                    StarlarkOptionValue::Int(2),
+                ]),
+            ),
+            ("struct(x = 1)", None),
+            ("1.5", None),
+        ];
+        for (expr, elements) in cases {
+            assert_eq!(returned(expr).java_iterable_elements(), elements, "{expr}");
+        }
+    }
+
+    /// `toString()` of the stored objects that stay in a configuration, as
+    /// `OptionsBase.mapToCacheKey` prints them for the checksum: `Dict` and `Depset` print their
+    /// repr (Dict.java:649, Depset.java:305); a `RangeList` is an `AbstractList`, and an empty one
+    /// is `EMPTY`.
+    #[test]
+    fn stored_iterable_objects_print_their_java_to_string() {
+        assert_eq!(
+            returned("{\"x\": 1, \"y\": 2}").java_to_string(),
+            "{\"x\": 1, \"y\": 2}"
+        );
+        assert_eq!(
+            returned("depset([\"x\", \"y\"])").java_to_string(),
+            "depset([\"x\", \"y\"])"
+        );
+        assert_eq!(returned("range(3)").java_to_string(), "[0, 1, 2]");
+        assert_eq!(returned("range(3)").starlark_repr(), "range(0, 3)");
+        assert!(returned("range(0)").is_empty_java_list());
+        assert!(!returned("range(1)").is_empty_java_list());
+        assert!(!returned("{}").is_empty_java_list());
+    }
+
+    /// `x instanceof List<?>` (StarlarkTransition.java:240, an allow-multiple setting): lists,
+    /// tuples and a `RangeList` are; a set, a `Dict` and a `Depset` are not.
+    #[test]
+    fn java_list_elements_of_the_java_lists() {
+        for (expr, is_list) in [
+            ("[\"x\"]", true),
+            ("(\"x\",)", true),
+            ("range(1)", true),
+            ("set([\"x\"])", false),
+            ("{\"x\": 1}", false),
+            ("depset([\"x\"])", false),
+        ] {
+            assert_eq!(
+                returned(expr).java_list_elements().is_some(),
+                is_list,
+                "{expr}"
+            );
+        }
+    }
+}

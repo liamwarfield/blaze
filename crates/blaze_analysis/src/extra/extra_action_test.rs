@@ -108,6 +108,11 @@ impl SpecifiedInfoAction {
 }
 
 impl Action for SpecifiedInfoAction {
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/extra/ExtraActionTest.java:83 ExtraActionTest.SpecifiedInfoAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.extra.ExtraActionTest$SpecifiedInfoAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

@@ -11,6 +11,7 @@
 //! and streams the command's output; only `--batch` still runs in-process.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use blaze_options::rc::option_processor::{
@@ -590,8 +591,9 @@ impl BlazeServer {
         // command's ExecRequest) drops them, as Bazel's client has by then.
 
         // PORT: in-process, the server runs the request here and writes to this process's
-        // stdout/stderr itself; broken-pipe handling and the abrupt-exit paths of the response
-        // loop belong to the gRPC client (W8). The cancel thread runs while the command does
+        // stdout/stderr itself; a broken pipe there is handed to [`in_process_broken_pipe`]
+        // (blaze.cc:2101-2124), and the abrupt-exit paths of the response loop belong to the
+        // gRPC client (W8). The cancel thread runs while the command does
         // (Ctrl-C: `signal_handler`) and is joined when it returns, as SendAction(JOIN) and
         // cancel_thread.join() do before the ExecRequest is handled.
         // PORT: no Java counterpart (one process per command: the client holds the lock for the
@@ -601,6 +603,8 @@ impl BlazeServer {
         // lock interrupts it (`platform::acquire_lock`), through the cancel thread.
         let preemptible = self.preemptible_;
         let output_base_lock = self.output_base_.get_relative("lock");
+        // `bool pipe_broken = false;` (blaze.cc:2077), for the writes of this command.
+        IN_PROCESS_PIPE.store(IN_PROCESS_PIPE_OPEN, Ordering::SeqCst);
         let final_response = crate::signal_handler::with_cancel_thread(server.canceller(), || {
             let _preemptible_marker = if preemptible {
                 crate::signal_handler::install_preemption_handler();
@@ -610,6 +614,8 @@ impl BlazeServer {
             };
             server.run_command(startup, request)
         });
+        let pipe_broken =
+            IN_PROCESS_PIPE.swap(IN_PROCESS_PIPE_IDLE, Ordering::SeqCst) == IN_PROCESS_PIPE_BROKEN;
 
         // Java: src/main/cpp/blaze.cc:2166 BlazeServer::Communicate
         if let Some(code) = execute_exec_request_if_requested(&final_response) {
@@ -625,11 +631,13 @@ impl BlazeServer {
             );
         }
 
-        // PORT: in-process, the server writes to this process's stdout and stderr itself; a
-        // broken pipe there is recorded by the listener `blaze_events::io` calls
-        // (`signal_handler::note_broken_pipe`), and `propagate_signal_or_exit` then ends the
-        // process by SIGPIPE, as the C++ does after "Cannot write to standard output".
-        final_response.exit_code
+        // We'll exit with exit code SIGPIPE on Unixes due to PropagateSignalOnExit()
+        // Java: src/main/cpp/blaze.cc:2204 BlazeServer::Communicate
+        if pipe_broken {
+            exit_code::LOCAL_ENVIRONMENTAL_ERROR
+        } else {
+            final_response.exit_code
+        }
     }
 
     // Java: src/main/cpp/blaze.cc:2018 BlazeServer::Communicate
@@ -869,6 +877,55 @@ impl BlazeServer {
 /// `BlazeServer::SendAction` (the signal handler's and the main thread's side of the pipe).
 fn send_action(action: CancelThreadAction) {
     crate::signal_handler::send_action(action);
+}
+
+/// [`IN_PROCESS_PIPE`]: no in-process command is running.
+const IN_PROCESS_PIPE_IDLE: u8 = 0;
+/// [`IN_PROCESS_PIPE`]: an in-process command is running; `pipe_broken` is false.
+const IN_PROCESS_PIPE_OPEN: u8 = 1;
+/// [`IN_PROCESS_PIPE`]: an in-process command is running; `pipe_broken` is true.
+const IN_PROCESS_PIPE_BROKEN: u8 = 2;
+
+/// `pipe_broken` of the in-process `Communicate` (blaze.cc:2077), set by
+/// [`in_process_broken_pipe`] on the command's writing thread.
+static IN_PROCESS_PIPE: AtomicU8 = AtomicU8::new(IN_PROCESS_PIPE_IDLE);
+
+/// The client's side of a write of the command's output that failed with EPIPE, in-process: the
+/// server writes to this process's stdout (`to_stdout`) or stderr itself, and the writer
+/// (`blaze_events::io::set_broken_pipe_listener`) hands the failure here, as the response
+/// loop's `WriteToStdOutErr(...) == BROKEN_PIPE` does. The SIGPIPE of that write is recorded
+/// ([`crate::signal_handler::note_broken_pipe`]); during an in-process command the first such
+/// failure prints "Cannot write to standard output; exiting..." (or "standard error") and
+/// cancels the command, and `communicate` then returns LOCAL_ENVIRONMENTAL_ERROR.
+// Java: src/main/cpp/blaze.cc:2101 BlazeServer::Communicate
+pub fn in_process_broken_pipe(to_stdout: bool) {
+    // The SIGPIPE the C++ client's handler records at this write.
+    crate::signal_handler::note_broken_pipe();
+    let broken_pipe_name = if to_stdout {
+        "standard output"
+    } else {
+        "standard error"
+    };
+    // `if (broken_pipe_name != nullptr && !pipe_broken)`: only while `communicate` runs the
+    // command (batch mode has no response loop).
+    if IN_PROCESS_PIPE
+        .compare_exchange(
+            IN_PROCESS_PIPE_OPEN,
+            IN_PROCESS_PIPE_BROKEN,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_ok()
+    {
+        bazel_log(
+            LogLevel::User,
+            BLAZE_CC,
+            2122,
+            format!("\nCannot write to {}; exiting...\n", broken_pipe_name),
+        );
+        // Java: src/main/cpp/blaze.cc:2216 BlazeServer::Cancel
+        send_action(CancelThreadAction::Cancel);
+    }
 }
 
 /// `blaze_util::CreatePipe()` for `BlazeServer::pipe_`: (read end, write end).

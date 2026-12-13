@@ -7,11 +7,14 @@
 //!
 //! PORT: character validation is a simplified version of `URI.Parser` (illegal characters are
 //! rejected with Java's message shape `Illegal character in <component> at index <i>: <input>`);
-//! IPv6 literals are accepted without validating their contents.
+//! IPv6 literals are accepted without validating their contents. Host names and IPv4 addresses
+//! follow `URI.Parser.parseServer`; user info and the port keep a simplified check (see
+//! `parse_server_authority`).
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+use blaze_bzlmod_model::java_uri::exceptions_trim;
 use blaze_util::string_encoding::java_new_string_utf8;
 
 /// Java `URISyntaxException` (the message is `getMessage()`: `<reason>: <input>` or
@@ -44,7 +47,12 @@ pub struct JavaUri {
     raw_fragment: Option<String>,
 }
 
-/// `index` is a byte offset into `input`; Java's index counts chars (UTF-16 units).
+/// `index` is a byte offset into `input`; Java's index counts chars (UTF-16 units) of the input
+/// before it is trimmed.
+// Java (JDK): java/net/URI.java:2995 URI.Parser.fail, :2999 (JDK 25.0.1 source): the input is
+// `Exceptions.formatMsg("%s", filterNonSocketInfo(input))`. The oracle's
+// conf/security/java.security:1309 sets `jdk.includeInExceptions=hostInfoExclSocket`, so the
+// input and the index are kept and the input is trimmed (`exceptions_trim`).
 fn fail(reason: &str, input: &str, index: Option<usize>) -> UriSyntaxException {
     UriSyntaxException {
         message: match index {
@@ -52,9 +60,9 @@ fn fail(reason: &str, input: &str, index: Option<usize>) -> UriSyntaxException {
                 "{} at index {}: {}",
                 reason,
                 input.get(..i).map_or(i, |p| p.encode_utf16().count()),
-                input
+                exceptions_trim(input)
             ),
-            None => format!("{}: {}", reason, input),
+            None => format!("{}: {}", reason, exceptions_trim(input)),
         },
     }
 }
@@ -129,39 +137,147 @@ fn decode(s: &str) -> String {
     java_new_string_utf8(&out)
 }
 
-/// RFC 2396 hostname (with Java's rule that the top label starts with a letter) or IPv4.
-fn is_server_host(host: &str) -> bool {
-    if host.starts_with('[') {
-        return host.ends_with(']') && host.len() > 2;
+/// `URI.Parser.scan(start, n, lowMask, highMask)` for a mask without escapes: the end of the run
+/// of bytes from `start` that `pred` accepts. Non-ASCII bytes match no such mask.
+fn scan_while(s: &[u8], start: usize, n: usize, pred: impl Fn(u8) -> bool) -> usize {
+    let mut p = start;
+    while p < n && pred(s[p]) {
+        p += 1;
     }
-    if host.is_empty() {
-        return false;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    // IPv4address = 1*digit "." 1*digit "." 1*digit "." 1*digit
-    if labels.len() == 4
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit()))
-    {
-        return true;
-    }
-    // A trailing dot is allowed ("example.com.").
-    let labels: &[&str] = if labels.len() > 1 && labels.last() == Some(&"") {
-        &labels[..labels.len() - 1]
+    p
+}
+
+/// `URI.Parser.scan(start, n, c)`: one `c` at `start`.
+fn scan_char(s: &[u8], start: usize, n: usize, c: u8) -> usize {
+    if start < n && s[start] == c {
+        start + 1
     } else {
-        &labels[..]
-    };
-    for l in labels {
-        if l.is_empty()
-            || !l.chars().all(|c| is_alnum(c) || c == '-')
-            || !is_alnum(l.chars().next().unwrap())
-            || !is_alnum(l.chars().last().unwrap())
-        {
-            return false;
+        start
+    }
+}
+
+/// A run of decimal digits whose value fits in a byte.
+// Java (JDK): java/net/URI.java:3431 URI.Parser.scanByte (JDK 25.0.1 source)
+fn scan_byte(s: &[u8], start: usize, n: usize) -> usize {
+    let p = start;
+    let q = scan_while(s, p, n, |c| c.is_ascii_digit());
+    if q <= p {
+        return q;
+    }
+    // Handle leading zeros.
+    let i = scan_while(s, p, q, |c| c == b'0');
+    // The number of significant digits (after leading zeros).
+    let significant_digits_num = q - i;
+    if significant_digits_num < 3 {
+        // Definitely < 255.
+        return q;
+    }
+    // If more than 3 significant digits, it's definitely > 255.
+    if significant_digits_num > 3 {
+        return p;
+    }
+    // `Integer.parseInt(input, p, q, 10)`; the leading zeros do not change the value.
+    let v: u32 = std::str::from_utf8(&s[i..q])
+        .expect("ASCII digits")
+        .parse()
+        .expect("three digits");
+    if v > 255 {
+        return p;
+    }
+    q
+}
+
+/// `scanIPv4Address(start, n, false)`: the end of an IPv4 address at the start of
+/// `s[start..n]`; `None` stands for Java's -1.
+// Java (JDK): java/net/URI.java:3469 URI.Parser.scanIPv4Address (JDK 25.0.1 source)
+fn scan_ipv4_address(s: &[u8], start: usize, n: usize) -> Option<usize> {
+    let mut p = start;
+    let m = scan_while(s, p, n, |c| c.is_ascii_digit() || c == b'.');
+    if m <= p {
+        return None;
+    }
+    for byte in 0..4 {
+        if byte > 0 {
+            let q = scan_char(s, p, m, b'.');
+            if q <= p {
+                return None;
+            }
+            p = q;
+        }
+        let q = scan_byte(s, p, m);
+        if q <= p {
+            return None;
+        }
+        p = q;
+    }
+    if p < m {
+        return None;
+    }
+    Some(p)
+}
+
+/// The end of an IPv4 address that is all of `s[start..n]` or is followed by `:`; `None`
+/// stands for Java's -1.
+// Java (JDK): java/net/URI.java:3510 URI.Parser.parseIPv4Address (JDK 25.0.1 source)
+fn parse_ipv4_address(s: &[u8], start: usize, n: usize) -> Option<usize> {
+    let p = scan_ipv4_address(s, start, n)?;
+    if p > start && p < n {
+        // An IPv4 address may only be followed by ":".
+        if s[p] != b':' {
+            return None;
         }
     }
-    is_alpha(labels.last().unwrap().chars().next().unwrap())
+    Some(p)
+}
+
+/// The end of the host name at the start of `s[start..n]`, or the reason and index Java fails
+/// with. Where Java's `skipParseException` returns `p` in place of the first failure (an
+/// illegal char after the name), the caller treats both alike: the authority is not a server.
+//
+// hostname      = domainlabel [ "." ] | 1*( domainlabel "." ) toplabel [ "." ]
+// domainlabel   = alphanum | alphanum *( alphanum | "-" ) alphanum
+// toplabel      = alpha | alpha *( alphanum | "-" ) alphanum
+// Java (JDK): java/net/URI.java:3542 URI.Parser.parseHostname (JDK 25.0.1 source)
+fn parse_hostname(s: &[u8], start: usize, n: usize) -> Result<usize, (&'static str, usize)> {
+    let mut p = start;
+    // Start of the last parsed label.
+    let mut l: Option<usize> = None;
+    loop {
+        // domainlabel = alphanum [ *( alphanum | "-" ) alphanum ]
+        let q = scan_while(s, p, n, |c| c.is_ascii_alphanumeric());
+        if q <= p {
+            break;
+        }
+        l = Some(p);
+        p = q;
+        let q = scan_while(s, p, n, |c| c.is_ascii_alphanumeric() || c == b'-');
+        if q > p {
+            if s[q - 1] == b'-' {
+                return Err(("Illegal character in hostname", q - 1));
+            }
+            p = q;
+        }
+        let q = scan_char(s, p, n, b'.');
+        if q <= p {
+            break;
+        }
+        p = q;
+        if p >= n {
+            break;
+        }
+    }
+    if p < n && s[p] != b':' {
+        return Err(("Illegal character in hostname", p));
+    }
+    let Some(l) = l else {
+        return Err(("Expected hostname", start));
+    };
+    // For a fully qualified hostname check that the rightmost label starts with an alpha
+    // character.
+    if l > start && !s[l].is_ascii_alphabetic() {
+        return Err(("Illegal character in hostname", l));
+    }
+    Ok(p)
 }
 
 impl JavaUri {
@@ -283,6 +399,17 @@ impl JavaUri {
         Ok(uri)
     }
 
+    /// `[<userinfo>@]<host>[:<port>]`. When a server-based authority is not required, an
+    /// authority that does not parse as a server is registry-based (host, port and user info
+    /// stay undefined).
+    // Java (JDK): java/net/URI.java:3362 URI.Parser.parseServer (JDK 25.0.1 source), called from
+    // URI.Parser.parseAuthority
+    // PORT: user info is split at the last '@' and must hold no other '@' (Java splits at the
+    // first '@' and checks the user-info chars), and the port must be ':' and digits after the
+    // host (Java checks the port chars up to '/'). Both decide registry-based authorities as
+    // Java does; for a required server they fail with "Illegal character in hostname" at the
+    // start of the authority, not with Java's message and index. Host names and IPv4 addresses
+    // fail with Java's message and index.
     fn parse_server_authority(
         &mut self,
         authority: &str,
@@ -290,50 +417,70 @@ impl JavaUri {
         offset: usize,
         require_server_authority: bool,
     ) -> Result<(), UriSyntaxException> {
-        let (user_info, host_port) = match authority.rfind('@') {
-            Some(a) => (Some(&authority[..a]), &authority[a + 1..]),
-            None => (None, authority),
+        let simplified_failure = ("Illegal character in hostname", offset);
+        let (user_info, host_port, host_offset) = match authority.rfind('@') {
+            Some(a) => (Some(&authority[..a]), &authority[a + 1..], offset + a + 1),
+            None => (None, authority, offset),
         };
-        let (host, port) = if host_port.starts_with('[') {
-            match host_port.find(']') {
-                Some(e) => (&host_port[..=e], &host_port[e + 1..]),
-                None => (host_port, ""),
-            }
-        } else {
-            match host_port.rfind(':') {
-                Some(c) => (&host_port[..c], &host_port[c..]),
-                None => (host_port, ""),
-            }
-        };
-        let port_ok = port.is_empty()
-            || (port.starts_with(':') && port[1..].chars().all(|c| c.is_ascii_digit()));
         let user_info_ok = user_info.is_none_or(|u| !u.contains('@'));
-        if is_server_host(host) && port_ok && user_info_ok {
-            self.raw_user_info = user_info.map(str::to_string);
-            self.host = Some(host.to_string());
-            if port.len() > 1 {
-                self.port = match port[1..].parse::<i32>() {
-                    Ok(p) => p,
-                    Err(_) => {
-                        return Err(fail(
-                            "Malformed port number",
-                            input,
-                            Some(offset + authority.len() - port.len() + 1),
-                        ));
-                    }
-                };
+        // hostname, IPv4 address, or IPv6 address
+        let hp = host_port.as_bytes();
+        let host_end = if !user_info_ok {
+            Err(simplified_failure)
+        } else if host_port.starts_with('[') {
+            // IPv6 literal: its contents are not validated (see the module PORT note).
+            match host_port.find(']') {
+                Some(e) if e > 1 => Ok(e + 1),
+                _ => Err(simplified_failure),
             }
-            Ok(())
-        } else if require_server_authority {
-            Err(fail("Illegal character in hostname", input, Some(offset)))
         } else {
+            match parse_ipv4_address(hp, 0, hp.len()) {
+                Some(q) => Ok(q),
+                None => {
+                    parse_hostname(hp, 0, hp.len()).map_err(|(reason, i)| (reason, host_offset + i))
+                }
+            }
+        };
+        let host_end = host_end.and_then(|e| {
+            let port = &host_port[e..];
+            let port_ok = port.is_empty()
+                || (port.starts_with(':') && port[1..].chars().all(|c| c.is_ascii_digit()));
+            if port_ok {
+                Ok(e)
+            } else {
+                Err(simplified_failure)
+            }
+        });
+        match host_end {
+            Ok(e) => {
+                let (host, port) = host_port.split_at(e);
+                self.raw_user_info = user_info.map(str::to_string);
+                self.host = Some(host.to_string());
+                if port.len() > 1 {
+                    self.port = match port[1..].parse::<i32>() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            return Err(fail(
+                                "Malformed port number",
+                                input,
+                                Some(offset + authority.len() - port.len() + 1),
+                            ));
+                        }
+                    };
+                }
+                Ok(())
+            }
+            Err((reason, index)) if require_server_authority => {
+                Err(fail(reason, input, Some(index)))
+            }
             // Registry-based authority: host, port and user info stay undefined.
-            Ok(())
+            Err(_) => Ok(()),
         }
     }
 
     /// The 7-argument `URI` constructor: builds the string (quoting illegal characters) and
     /// parses it with a server-based authority required.
+    // Java (JDK): java/net/URI.java:727 URI.<init> (JDK 25.0.1 source)
     pub fn from_components(
         scheme: Option<&str>,
         user_info: Option<&str>,
@@ -343,16 +490,6 @@ impl JavaUri {
         query: Option<&str>,
         fragment: Option<&str>,
     ) -> Result<JavaUri, UriSyntaxException> {
-        // Java: java/net/URI.java URI.checkPath
-        if scheme.is_some()
-            && let Some(p) = path
-            && !p.is_empty()
-            && !p.starts_with('/')
-        {
-            return Err(UriSyntaxException {
-                message: format!("Relative path in absolute URI: {}", p),
-            });
-        }
         let mut sb = String::new();
         if let Some(s) = scheme {
             sb.push_str(s);
@@ -387,6 +524,18 @@ impl JavaUri {
         if let Some(f) = fragment {
             sb.push('#');
             sb.push_str(&quote(f, ";/?:@&=+$,[]"));
+        }
+        // The path is checked after the string is built (URI.java:735), and the message echoes
+        // the whole built string, trimmed as `Exceptions.formatMsg` does.
+        // Java (JDK): java/net/URI.java:2034 URI.checkPath (JDK 25.0.1 source)
+        if scheme.is_some()
+            && let Some(p) = path
+            && !p.is_empty()
+            && !p.starts_with('/')
+        {
+            return Err(UriSyntaxException {
+                message: format!("Relative path in absolute URI: {}", exceptions_trim(&sb)),
+            });
         }
         Self::parse(&sb, true)
     }
@@ -606,6 +755,189 @@ mod tests {
         assert_eq!(
             JavaUri::create("HTTP://Example.COM/x").unwrap(),
             JavaUri::create("http://example.com/x").unwrap()
+        );
+    }
+
+    // Expected values in the tests below: the oracle's `java.net.URI`, JDK 25.0.2 (oracle), probe
+    // 2026-12-13 (scripts/jdk-probe; records in ~/.cache/blaze/work/server-5/jdk25/).
+
+    // The message echoes the input with its U+0020 runs trimmed and collapsed (tabs are kept);
+    // the index counts the original input.
+    #[test]
+    fn syntax_error_input_is_trimmed_of_spaces() {
+        let message = |s: &str| JavaUri::create(s).unwrap_err().message;
+        assert_eq!(
+            message("http://a.com/b  c"),
+            "Illegal character in path at index 14: http://a.com/b c"
+        );
+        assert_eq!(
+            message(" http://a.com/b"),
+            "Illegal character in scheme name at index 0: http://a.com/b"
+        );
+        assert_eq!(
+            message("http://a.com/b "),
+            "Illegal character in path at index 14: http://a.com/b"
+        );
+        assert_eq!(message("   "), "Illegal character in path at index 0: ");
+        assert_eq!(
+            message("http://a.com/b    c  d"),
+            "Illegal character in path at index 14: http://a.com/b c d"
+        );
+        assert_eq!(
+            message("  http://a  .com/  "),
+            "Illegal character in scheme name at index 0: http://a .com/"
+        );
+        assert_eq!(
+            message("http://a.com:80x/  z"),
+            "Illegal character in path at index 17: http://a.com:80x/ z"
+        );
+        assert_eq!(message(":  foo"), "Expected scheme name at index 0: : foo");
+        assert_eq!(
+            message("http://a.com/b\tc"),
+            "Illegal character in path at index 14: http://a.com/b\tc"
+        );
+        assert_eq!(
+            message("\thttp://a.com/b"),
+            "Illegal character in scheme name at index 0: \thttp://a.com/b"
+        );
+        assert_eq!(
+            message("http://a.com/b \t c"),
+            "Illegal character in path at index 14: http://a.com/b \t c"
+        );
+    }
+
+    // `new URI(s)`: an authority whose host is neither an IPv4 address (each byte at most three
+    // significant digits and at most 255) nor a host name is registry-based.
+    #[test]
+    fn server_host_follows_parse_server() {
+        let host = |s: &str| JavaUri::create(s).unwrap().get_host().map(str::to_string);
+        for s in [
+            "http://1.2.3.4444/x",
+            "http://1.2.3.999/x",
+            "http://1.2.3.256/x",
+            "http://1.2.3/x",
+            "http://1.2.3.4.5/x",
+            "http://1.2.3.4./x",
+            "http://1.2.3.4444:80/x",
+            "http://a..b/x",
+            "http://a_b/x",
+            "http://a-/x",
+            "http://-a/x",
+            "http://u@1.2.3.4444/x",
+        ] {
+            assert_eq!(host(s), None, "{s}");
+            let authority = &s["http://".len()..s.len() - "/x".len()];
+            assert_eq!(
+                JavaUri::create(s).unwrap().get_raw_authority(),
+                Some(authority)
+            );
+        }
+        for (s, h) in [
+            ("http://123/x", "123"),
+            ("http://example.com./x", "example.com."),
+            ("http://1.2.3.0004/x", "1.2.3.0004"),
+            ("http://1.2.3.0255/x", "1.2.3.0255"),
+            ("http://1.2.3.4/x", "1.2.3.4"),
+            ("http://01.2.3.4/x", "01.2.3.4"),
+            ("http://1.2.3.4:80/x", "1.2.3.4"),
+        ] {
+            assert_eq!(host(s).as_deref(), Some(h), "{s}");
+        }
+        assert_eq!(
+            JavaUri::create("http://1.2.3.4:80/x").unwrap().get_port(),
+            80
+        );
+    }
+
+    // `new URI("http", userInfo, host, port, "/x", null, null)`: a host that is not a server
+    // fails at Java's index into the built string.
+    #[test]
+    fn from_components_host_errors_name_the_hostname_index() {
+        let build = |u: Option<&str>, h: &str, port: i32| {
+            JavaUri::from_components(Some("http"), u, Some(h), port, Some("/x"), None, None)
+        };
+        for (u, h, port, message) in [
+            (
+                None,
+                "1.2.3.4444",
+                -1,
+                "Illegal character in hostname at index 13: http://1.2.3.4444/x",
+            ),
+            (
+                None,
+                "1.2.3.999",
+                -1,
+                "Illegal character in hostname at index 13: http://1.2.3.999/x",
+            ),
+            (
+                None,
+                "a..b",
+                -1,
+                "Illegal character in hostname at index 9: http://a..b/x",
+            ),
+            (
+                None,
+                "-a",
+                -1,
+                "Illegal character in hostname at index 7: http://-a/x",
+            ),
+            (
+                None,
+                "a-",
+                -1,
+                "Illegal character in hostname at index 8: http://a-/x",
+            ),
+            (
+                None,
+                "a-b.c-",
+                -1,
+                "Illegal character in hostname at index 12: http://a-b.c-/x",
+            ),
+            (
+                None,
+                "a.1b",
+                -1,
+                "Illegal character in hostname at index 9: http://a.1b/x",
+            ),
+            (
+                Some("u"),
+                "1.2.3.999",
+                -1,
+                "Illegal character in hostname at index 15: http://u@1.2.3.999/x",
+            ),
+            (
+                None,
+                "1.2.3.999",
+                80,
+                "Illegal character in hostname at index 13: http://1.2.3.999:80/x",
+            ),
+        ] {
+            assert_eq!(build(u, h, port).unwrap_err().message, message, "{h}");
+        }
+        for (h, s) in [
+            ("1.2.3.0004", "http://1.2.3.0004/x"),
+            ("123", "http://123/x"),
+            ("example.com.", "http://example.com./x"),
+        ] {
+            assert_eq!(build(None, h, -1).unwrap().as_str(), s);
+        }
+    }
+
+    // The relative path is checked on the built string, which the message echoes whole.
+    #[test]
+    fn from_components_relative_path_echoes_the_built_string() {
+        let message = |p: &str| {
+            JavaUri::from_components(Some("http"), None, Some("a.com"), -1, Some(p), None, None)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(
+            message("rel  path"),
+            "Relative path in absolute URI: http://a.comrel%20%20path"
+        );
+        assert_eq!(
+            message("  rel"),
+            "Relative path in absolute URI: http://a.com%20%20rel"
         );
     }
 }

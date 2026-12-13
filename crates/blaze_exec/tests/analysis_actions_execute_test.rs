@@ -110,7 +110,10 @@ mod file_write_action_test {
     }
 
     /// A write failure becomes `EnvironmentalExecException(e, FILE_WRITE_IO_EXCEPTION)` and then
-    /// `ActionExecutionException.fromExecException`.
+    /// `ActionExecutionException.fromExecException`. The message is the cause's `toString()`: the
+    /// output stream's open fails in `java.io.FileOutputStream` (DiskBackedFileSystem.java:102-103),
+    /// whose `FileNotFoundException` reads "<path> (No such file or directory)" (JDK
+    /// FileOutputStream.open0). Before (io-error row, 2026-12-13): "java.io.IOException: ...".
     #[test]
     fn write_failure_is_file_write_io_exception() {
         let dirs = TestDirs::new();
@@ -120,11 +123,14 @@ mod file_write_action_test {
         let ctx = dirs.context();
         let e = execute(&ctx, &action).unwrap_err();
         assert!(
-            e.get_message().starts_with("java.io.IOException: "),
+            e.get_message()
+                .starts_with("java.io.FileNotFoundException: ")
+                && e.get_message()
+                    .ends_with("/missing/destination.txt (No such file or directory)"),
             "{}",
             e.get_message()
         );
-        let detail = e.get_failure_detail().unwrap();
+        let detail = e.get_failure_detail();
         assert_eq!(
             detail.message,
             format!("{} failed: {}", action.describe(), e.get_message())
@@ -955,7 +961,7 @@ mod spawn_action_test {
             format!("{} failed: {}", action.describe(), e.get_message()),
             "Executing genrule //:x failed: (Exit 1): bash failed: error executing Genrule command (from target //:x) /bin/bash -c 'exit 1'"
         );
-        assert_eq!(e.get_failure_detail(), Some(&spawn_failure_detail()));
+        assert_eq!(e.get_failure_detail(), &spawn_failure_detail());
         assert!(!e.is_catastrophe());
         let root_causes = e.get_root_causes();
         assert_eq!(root_causes.len(), 1);
@@ -1150,7 +1156,7 @@ mod starlark_action_unused_inputs_list_test {
         let e = execute(&context(&dirs), &action).unwrap_err();
         assert_eq!(
             e.get_failure_detail(),
-            Some(&expected_detail(&dirs, "No such file or directory"))
+            &expected_detail(&dirs, "No such file or directory")
         );
     }
 
@@ -1167,7 +1173,7 @@ mod starlark_action_unused_inputs_list_test {
         let e = execute(&context(&dirs), &action).unwrap_err();
         assert_eq!(
             e.get_failure_detail(),
-            Some(&expected_detail(&dirs, "Is a directory"))
+            &expected_detail(&dirs, "Is a directory")
         );
     }
 }

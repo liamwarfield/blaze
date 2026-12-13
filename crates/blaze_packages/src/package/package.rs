@@ -457,6 +457,10 @@ struct DeclarationsInner {
     /// owns them for its targets; analysis references them from its own heaps
     /// ([`PackageDeclarations::get_module_heaps`]). Each module's heap references the heaps of its
     /// own loads, so the direct loads suffice. Java's collector keeps them through the objects.
+    /// When the BUILD thread handed model objects cells for values it made (the rule class of a
+    /// `testing.analysis_test`), the frozen heap of the BUILD module itself is one of them
+    /// (`blaze_starlark::eval::exec_build_module`, added by `PackageFactory`'s BUILD execution).
+    /// Every packageoid of the package keeps them: `copy_for_packageoid` copies the field.
     module_heaps: Option<starlark::values::FrozenHeapRef>,
 }
 

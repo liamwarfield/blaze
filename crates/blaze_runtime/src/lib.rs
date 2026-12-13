@@ -44,6 +44,7 @@ pub mod options_result;
 pub mod process_memory;
 pub mod profiler_init;
 pub mod project_options;
+pub mod quiescing_executors_impl;
 pub mod runtime;
 pub mod workspace;
 

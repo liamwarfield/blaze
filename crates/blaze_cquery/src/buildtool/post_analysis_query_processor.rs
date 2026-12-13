@@ -40,7 +40,10 @@ impl From<EvaluateQueryError> for PostAnalysisQueryError {
         match e {
             EvaluateQueryError::Query(e) => PostAnalysisQueryError::Query(e),
             EvaluateQueryError::Interrupted(_) => PostAnalysisQueryError::Interrupted,
-            EvaluateQueryError::Io(e) => PostAnalysisQueryError::Io(e.to_string()),
+            // IOException.getMessage() (PostAnalysisQueryProcessor.java:125).
+            EvaluateQueryError::Io(e) => {
+                PostAnalysisQueryError::Io(blaze_util::io::io_exception_message(&e))
+            }
         }
     }
 }
@@ -122,11 +125,11 @@ where
     }
     callback
         .start()
-        .map_err(|e| PostAnalysisQueryError::Io(e.to_string()))?;
+        .map_err(|e| PostAnalysisQueryError::Io(blaze_util::io::io_exception_message(&e)))?;
     match callback.process(&aggregate_results_callback.get_result()) {
         Ok(()) => {}
         // OutputFormatterCallback.process turns an IOException of processOutput into
-        // `new InterruptedException("Interrupting due to a failure in the output formatter")`
+        // `new InterruptedException("Interrupting due to a IOException in the OutputFormatter")`
         // and keeps the IOException for getIoException(). Unlike
         // OutputFormatterCallback.processAllTargets, doPostAnalysisQuery never asks for it, and
         // PostAnalysisQueryProcessor.process does not catch InterruptedException: BuildTool
@@ -142,7 +145,7 @@ where
         .close(/* fail_fast= */ !result.get_success())
         .map_err(|e| match e {
             blaze_query_engine::OutputFormatterError::Io(e) => {
-                PostAnalysisQueryError::Io(e.to_string())
+                PostAnalysisQueryError::Io(blaze_util::io::io_exception_message(&e))
             }
             blaze_query_engine::OutputFormatterError::Interrupted(_) => {
                 PostAnalysisQueryError::Interrupted

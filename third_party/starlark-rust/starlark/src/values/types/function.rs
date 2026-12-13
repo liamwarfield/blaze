@@ -867,6 +867,14 @@ pub(crate) fn java_positional_index(function: Value, name: &str) -> Option<usize
     f.params.pos_only.iter().chain(&f.params.pos_or_named).position(|p| p.name == name) // BLAZE PATCH 0082
 } // BLAZE PATCH 0082
 
+/// BLAZE PATCH 0102: whether `v` is a `def` or `lambda` value, live or frozen (Java's // BLAZE PATCH 0102
+/// `StarlarkFunction`; an embedder's own callables that also have the Starlark type `function` // BLAZE PATCH 0102
+/// are other Java classes). // BLAZE PATCH 0102
+pub fn is_def(v: Value) -> bool { // BLAZE PATCH 0102
+    v.downcast_ref::<crate::eval::compiler::def::Def>().is_some() // BLAZE PATCH 0102
+        || v.downcast_ref::<crate::eval::compiler::def::FrozenDef>().is_some() // BLAZE PATCH 0102
+} // BLAZE PATCH 0102
+
 /// BLAZE PATCH 0100: the key of the method descriptor Java's `BuiltinFunction` of `function` // BLAZE PATCH 0100
 /// holds (net/starlark/java/eval/BuiltinFunction.java:59 `getStarlarkType` returns // BLAZE PATCH 0100
 /// `desc.getStarlarkType()`, MethodDescriptor.java:390, built from the `@StarlarkMethod` and // BLAZE PATCH 0100

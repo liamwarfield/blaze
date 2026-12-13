@@ -567,6 +567,8 @@ fn connect_tunnel(
     read_timeout_ms: i32,
 ) -> Result<TcpStream, IoException> {
     let (proxy_host, proxy_port) = proxy_address(proxy)?;
+    // `connectRequestURI(url)` and `HTTP_CONNECT`: what a Digest answer is computed for.
+    let connect_request_uri = format!("{host}:{port}");
     let mut proxy_authentication: Option<AuthenticationInfo> = None;
     let mut status_line = String::new();
     for _ in 0..MAX_REDIRECTS {
@@ -585,7 +587,12 @@ fn connect_tunnel(
         );
         let authorization = match &proxy_authentication {
             Some(a) => Some(a.clone()),
-            None => state.preemptive_proxy_authentication(proxy_host, proxy.port),
+            None => state.preemptive_proxy_authentication(
+                proxy_host,
+                proxy.port,
+                &connect_request_uri,
+                "CONNECT",
+            ),
         };
         if let Some(a) = &authorization {
             request.push_str(&format!("{PROXY_AUTHORIZATION}: {}\r\n", a.header_value()));
@@ -607,12 +614,14 @@ fn connect_tunnel(
                 return Ok(stream);
             }
             407 => {
-                state.reset_proxy_authentication(proxy_authentication.as_ref());
-                proxy_authentication = state.get_http_proxy_authentication(
+                proxy_authentication = state.reset_proxy_authentication(
+                    proxy_authentication.as_ref(),
                     &head.header_values("proxy-authenticate"),
                     proxy_host,
                     proxy.port,
                     true,
+                    &connect_request_uri,
+                    "CONNECT",
                 );
                 if proxy_authentication.is_none() {
                     break;
@@ -842,13 +851,18 @@ fn open_connection(
     // `Proxy-Authorization` that `HttpConnector` set as a request property, until the JDK has an
     // answer of its own (after a 407, or cached from an earlier one to this proxy).
     let (proxy_host, proxy_port) = proxy_address(proxy)?;
+    // `getRequestURI()` (the absolute form through the proxy) and the method: what a Digest
+    // answer is computed for.
+    let request_uri = request_target(url, true);
     let mut proxy_authentication: Option<AuthenticationInfo> = None;
     let mut requests = 0;
     loop {
         requests += 1;
         let authorization = match &proxy_authentication {
             Some(a) => Some(a.clone()),
-            None => state.preemptive_proxy_authentication(proxy_host, proxy.port),
+            None => {
+                state.preemptive_proxy_authentication(proxy_host, proxy.port, &request_uri, "GET")
+            }
         };
         let request = request_head(
             url,
@@ -861,12 +875,14 @@ fn open_connection(
         let tcp = connect_tcp(proxy_host, proxy_port, connect_timeout_ms, read_timeout_ms)?;
         let (reader, head) = send_request(host, false, tcp, &request, None)?;
         if head.code == 407 {
-            state.reset_proxy_authentication(proxy_authentication.as_ref());
-            proxy_authentication = state.get_http_proxy_authentication(
+            proxy_authentication = state.reset_proxy_authentication(
+                proxy_authentication.as_ref(),
                 &head.header_values("proxy-authenticate"),
                 proxy_host,
                 proxy.port,
                 false,
+                &request_uri,
+                "GET",
             );
             if proxy_authentication.is_some() && requests < MAX_REDIRECTS {
                 // The next try goes on a new connection; this one is dropped.
@@ -1008,6 +1024,8 @@ mod tests {
                     "127.0.0.1",
                     3128,
                     true,
+                    "origin.example:443",
+                    "CONNECT",
                 )
                 .unwrap()
                 .header_value()

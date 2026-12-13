@@ -179,31 +179,34 @@ fn real_main() -> i32 {
         &platform_to_internal(workspace.as_os_str()),
     );
 
-    let fetch = match create_evaluator(FetchSetup {
-        workspace: &workspace,
-        working_directory: &cwd,
-        output_base: &output_base,
-        install_base: &install_base,
-        repo_options: &repo_options,
-        starlark_semantics: semantics,
-        client_env: client_env.clone(),
-        repo_env,
-        nonstrict_repo_env,
-        precomputed: RepoPrecomputedValues {
-            force_fetch: if fetch_options.force {
-                uuid_string()
-            } else {
-                String::new()
+    let fetch = match create_evaluator(
+        FetchSetup {
+            workspace: &workspace,
+            working_directory: &cwd,
+            output_base: &output_base,
+            install_base: &install_base,
+            repo_options: &repo_options,
+            starlark_semantics: semantics,
+            client_env: client_env.clone(),
+            repo_env,
+            nonstrict_repo_env,
+            precomputed: RepoPrecomputedValues {
+                force_fetch: if fetch_options.force {
+                    uuid_string()
+                } else {
+                    String::new()
+                },
+                force_fetch_configure: if fetch_options.configure {
+                    uuid_string()
+                } else {
+                    String::new()
+                },
+                ..RepoPrecomputedValues::default()
             },
-            force_fetch_configure: if fetch_options.configure {
-                uuid_string()
-            } else {
-                String::new()
-            },
-            ..RepoPrecomputedValues::default()
+            reporter: reporter.clone(),
         },
-        reporter: reporter.clone(),
-    }) {
+        blaze_packages::builtins::RuleSetObjects::stand_ins(),
+    ) {
         Ok(f) => f,
         Err(message) => {
             reporter.handle(&Event::error(message));
@@ -355,19 +358,22 @@ fn mod_main(
         &common_options,
         &platform_to_internal(workspace.as_os_str()),
     );
-    let fetch = match create_evaluator(FetchSetup {
-        workspace: &workspace,
-        working_directory: cwd,
-        output_base: &output_base,
-        install_base,
-        repo_options: &repo_options,
-        starlark_semantics: semantics,
-        client_env: client_env.clone(),
-        repo_env,
-        nonstrict_repo_env,
-        precomputed: RepoPrecomputedValues::default(),
-        reporter: reporter.clone(),
-    }) {
+    let fetch = match create_evaluator(
+        FetchSetup {
+            workspace: &workspace,
+            working_directory: cwd,
+            output_base: &output_base,
+            install_base,
+            repo_options: &repo_options,
+            starlark_semantics: semantics,
+            client_env: client_env.clone(),
+            repo_env,
+            nonstrict_repo_env,
+            precomputed: RepoPrecomputedValues::default(),
+            reporter: reporter.clone(),
+        },
+        blaze_packages::builtins::RuleSetObjects::stand_ins(),
+    ) {
         Ok(f) => f,
         Err(message) => {
             reporter.handle(&Event::error(message));

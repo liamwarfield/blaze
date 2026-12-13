@@ -446,7 +446,125 @@ fn java_to_string_of_value(v: Value) -> Option<String> {
         // Java: com/google/devtools/build/lib/packages/StructImpl.java:165 StructImpl.toString
         return Some(v.to_repr());
     }
+    if let Some(range) = v.downcast_ref::<starlark::values::range::Range>() {
+        return Some(range_java_to_string(range));
+    }
+    // SelectorList.toString and SelectorValue.toString are Starlark.repr.
+    // Java: com/google/devtools/build/lib/packages/SelectorList.java:218 SelectorList.toString
+    // Java: com/google/devtools/build/lib/packages/SelectorValue.java:79 SelectorValue.toString
+    if matches!(v.get_type(), "select" | "selector") {
+        return Some(v.to_repr());
+    }
+    // StarlarkProvider.toString is Starlark.repr, `<provider>` (StarlarkProvider.java:528).
+    // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:533 StarlarkProvider.toString
+    if v.downcast_ref::<super::provider::StarlarkProviderGen<Value>>()
+        .is_some()
+        || v.downcast_ref::<super::provider::StarlarkProviderGen<FrozenValue>>()
+            .is_some()
+    {
+        return Some(v.to_repr());
+    }
+    if v.downcast_ref::<super::rule_class_functions::StarlarkRuleFunctionGen<Value>>()
+        .is_some()
+        || v.downcast_ref::<super::rule_class_functions::StarlarkRuleFunctionGen<FrozenValue>>()
+            .is_some()
+    {
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:2021 StarlarkRuleClassFunctions.StarlarkRuleFunction.toString
+        return Some("rule(...)".to_owned());
+    }
+    if let Some(rule) =
+        v.downcast_ref::<crate::native_rules::builtin_rule_function::BuiltinRuleFunctionValue>()
+    {
+        // Java: com/google/devtools/build/lib/packages/RuleFactory.java:347 RuleFactory.BuiltinRuleFunction.toString
+        return Some(format!("{}(...)", rule.get_name()));
+    }
+    if v.downcast_ref::<super::macro_function::MacroFunctionGen<Value>>()
+        .is_some()
+        || v.downcast_ref::<super::macro_function::MacroFunctionGen<FrozenValue>>()
+            .is_some()
+    {
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1705 StarlarkRuleClassFunctions.MacroFunction.toString
+        return Some("macro(...)".to_owned());
+    }
+    if let Some(exec_group) = v.downcast_ref::<super::rule_class_functions::ExecGroupValue>() {
+        return Some(declared_exec_group_java_to_string(&exec_group.0));
+    }
+    if let Some(requirement) =
+        v.downcast_ref::<super::config_common::StarlarkToolchainTypeRequirement>()
+    {
+        return Some(toolchain_type_requirement_java_to_string(&requirement.0));
+    }
     None
+}
+
+/// `RangeList.toString`: `AbstractCollection.toString` of its elements, `[0, 1, 2]` (RangeList
+/// extends AbstractList and has no toString of its own).
+// Java: net/starlark/java/eval/RangeList.java:54 RangeList
+// Java (JDK): java/util/AbstractCollection.java AbstractCollection.toString
+fn range_java_to_string(range: &starlark::values::range::Range) -> String {
+    // The range's start, stop and step are private; its repr (BLAZE PATCH 0099, Java's
+    // RangeList.repr) is `range(start, stop)` or `range(start, stop, step)`.
+    let repr = range.to_string();
+    let bounds: Vec<i64> = repr
+        .strip_prefix("range(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map(|args| args.split(", ").map(|n| n.parse().unwrap()).collect())
+        .unwrap_or_else(|| panic!("the repr of a range: {repr}"));
+    let (start, stop, step) = match bounds[..] {
+        [start, stop] => (start, stop, 1),
+        [start, stop, step] => (start, stop, step),
+        _ => panic!("the repr of a range: {repr}"),
+    };
+    let mut elements = Vec::new();
+    let mut x = start;
+    while (step > 0 && x < stop) || (step < 0 && x > stop) {
+        elements.push(x.to_string());
+        x += step;
+    }
+    format!("[{}]", elements.join(", "))
+}
+
+/// The record `toString` of `ToolchainTypeRequirement`.
+// Java: com/google/devtools/build/lib/analysis/config/ToolchainTypeRequirement.java:35 ToolchainTypeRequirement
+// Java (JDK): java/lang/Record.java Record.toString
+fn toolchain_type_requirement_java_to_string(
+    requirement: &crate::rule_class::declared_exec_group::ToolchainTypeRequirement,
+) -> String {
+    format!(
+        "ToolchainTypeRequirement[toolchainType={}, mandatory={}, ignoreIfInvalid={}]",
+        requirement.toolchain_type, requirement.mandatory, requirement.ignore_if_invalid
+    )
+}
+
+/// The record `toString` of `DeclaredExecGroup` (`ImmutableMap` as `{k=v, ...}`, `ImmutableSet`
+/// as `[a, b]`).
+// Java: com/google/devtools/build/lib/packages/DeclaredExecGroup.java:43 DeclaredExecGroup
+// Java (JDK): java/lang/Record.java Record.toString
+fn declared_exec_group_java_to_string(
+    exec_group: &crate::rule_class::declared_exec_group::DeclaredExecGroup,
+) -> String {
+    let toolchain_types_map = exec_group
+        .toolchain_types_map
+        .iter()
+        .map(|(label, requirement)| {
+            format!(
+                "{label}={}",
+                toolchain_type_requirement_java_to_string(requirement)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let exec_compatible_with = exec_group
+        .exec_compatible_with
+        .iter()
+        .map(|label| label.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "DeclaredExecGroup[toolchainTypesMap={{{toolchain_types_map}}}, \
+         execCompatibleWith=[{exec_compatible_with}], copyFromDefault={}]",
+        exec_group.copy_from_default
+    )
 }
 
 /// `toString` of a function: `StarlarkFunction.toString` is `name(param, ...)`

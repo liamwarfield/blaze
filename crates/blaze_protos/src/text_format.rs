@@ -18,12 +18,12 @@
 //! PORT: Java's `CharSequence` is UTF-16; the tokenizer works on the UTF-16 code units of the
 //! input, so line and column numbers in errors count what Java counts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::JavaMessage;
 use crate::build::bazel::remote::execution::v2::Platform;
-use crate::descriptors::{Descriptor, FieldDescriptor, JavaType, Type, pool};
+use crate::descriptors::{Descriptor, FieldDescriptor, FileDescriptor, JavaType, Type, pool};
 pub use crate::dynamic_message::{
     DynamicMessage, UnknownField as UnknownFieldSetField, UnknownFieldSet, Value,
 };
@@ -103,7 +103,8 @@ impl std::error::Error for InvalidEscapeSequenceException {}
 /// `java.lang.NumberFormatException` from `parseInteger` and the JDK number parsers it calls.
 ///
 /// The messages of `Long.parseLong`, `Integer.parseInt` and `new BigInteger(String, int)` are
-/// JDK 21's; they reach a user through `Couldn't parse integer: ...`.
+/// JDK 25.0.1's (java.base/java/lang/Long.java:553, java/lang/Integer.java:518,
+/// java/math/BigInteger.java:526); they reach a user through `Couldn't parse integer: ...`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumberFormatException(pub String);
 
@@ -121,7 +122,8 @@ impl fmt::Display for NumberFormatException {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypeRegistry {
     /// `types`: full name to descriptor.
-    types: BTreeSet<String>,
+    // Java: com/google/protobuf/TypeRegistry.java:54 TypeRegistry.types
+    types: BTreeMap<String, &'static Descriptor>,
 }
 
 impl TypeRegistry {
@@ -134,7 +136,7 @@ impl TypeRegistry {
     pub fn new_builder() -> TypeRegistryBuilder {
         TypeRegistryBuilder {
             files: BTreeSet::new(),
-            types: BTreeSet::new(),
+            types: BTreeMap::new(),
         }
     }
 
@@ -145,10 +147,7 @@ impl TypeRegistry {
     /// `find(name)`.
     // Java: com/google/protobuf/TypeRegistry.java:42 TypeRegistry.find
     pub fn find(&self, name: &str) -> Option<&'static Descriptor> {
-        self.types
-            .contains(name)
-            .then(|| printer::find_message_type(name))
-            .flatten()
+        self.types.get(name).copied()
     }
 
     /// Find a type by its typeUrl. Returns `None` if it cannot be found in this registry.
@@ -183,32 +182,34 @@ fn get_type_name(type_url: &str) -> Result<String, InvalidProtocolBufferExceptio
 // Java: com/google/protobuf/TypeRegistry.java TypeRegistry.Builder
 #[derive(Clone, Debug)]
 pub struct TypeRegistryBuilder {
+    // Java: com/google/protobuf/TypeRegistry.java:132 TypeRegistry.Builder.files
     files: BTreeSet<String>,
-    types: BTreeSet<String>,
+    // Java: com/google/protobuf/TypeRegistry.java:133 TypeRegistry.Builder.types
+    types: BTreeMap<String, &'static Descriptor>,
 }
 
 impl TypeRegistryBuilder {
     /// `add(Descriptor)`: adds the type's file, its dependencies, and all their messages.
     pub fn add<M: JavaMessage>(mut self) -> Self {
         let descriptor = descriptor_of::<M>();
-        self.add_file(&descriptor.get_file().name);
+        self.add_file(descriptor.get_file());
         self
     }
 
-    /// `add(Descriptor)` of a pool descriptor.
+    /// `add(Descriptor)` of a descriptor of any pool.
+    // Java: com/google/protobuf/TypeRegistry.java:76 TypeRegistry.Builder.add
     pub fn add_descriptor(mut self, descriptor: &Descriptor) -> Self {
-        self.add_file(&descriptor.get_file().name);
+        self.add_file(descriptor.get_file());
         self
     }
 
-    // Java: com/google/protobuf/TypeRegistry.java TypeRegistry.Builder.addFile
-    fn add_file(&mut self, name: &str) {
+    // Java: com/google/protobuf/TypeRegistry.java:106 TypeRegistry.Builder.addFile
+    fn add_file(&mut self, file: &'static FileDescriptor) {
         // Skip the file if it's already added.
-        if !self.files.insert(name.to_string()) {
+        if !self.files.insert(file.name.clone()) {
             return;
         }
-        let file = pool().find_file_by_name(name).expect("file of the pool");
-        for dependency in &file.dependencies {
+        for dependency in file.get_dependencies() {
             self.add_file(dependency);
         }
         for message in file.get_message_types() {
@@ -216,18 +217,18 @@ impl TypeRegistryBuilder {
         }
     }
 
-    // Java: com/google/protobuf/TypeRegistry.java TypeRegistry.Builder.addMessage
+    // Java: com/google/protobuf/TypeRegistry.java:119 TypeRegistry.Builder.addMessage
     fn add_message(&mut self, message: &'static Descriptor) {
         for nested_type in message.get_nested_types() {
             self.add_message(nested_type);
         }
 
-        if self.types.contains(&message.full_name) {
+        if self.types.contains_key(&message.full_name) {
             // logger.warning("Type " + message.getFullName() + " is added multiple times.")
             return;
         }
 
-        self.types.insert(message.full_name.clone());
+        self.types.insert(message.full_name.clone(), message);
     }
 
     /// `build()`.
@@ -660,7 +661,7 @@ impl<'a> Tokenizer<'a> {
 
     /// If the next token is a boolean, consume it and return its value. Otherwise, throw a
     /// [`ParseException`].
-    // Java: com/google/protobuf/TextFormat.java:1591 TextFormat.Tokenizer.consumeBoolean
+    // Java: com/google/protobuf/TextFormat.java:1593 TextFormat.Tokenizer.consumeBoolean
     fn consume_boolean(&mut self) -> Result<bool, ParseException> {
         if self.token_equals("true")
             || self.token_equals("True")
@@ -818,7 +819,7 @@ struct UnknownField {
 }
 
 /// Determines if repeated values for non-repeated fields and oneofs are permitted.
-// Java: com/google/protobuf/TextFormat.java:1879 TextFormat.Parser.SingularOverwritePolicy
+// Java: com/google/protobuf/TextFormat.java:1892 TextFormat.Parser.SingularOverwritePolicy
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SingularOverwritePolicy {
     /// Later values are merged with earlier values. For primitive fields or conflicting oneofs,
@@ -834,12 +835,13 @@ pub enum SingularOverwritePolicy {
 /// Use [`get_parser`] to obtain the default parser, or [`ParserBuilder`] to control the parser
 /// behavior.
 ///
-/// PORT: `parseInfoTreeBuilder` (`TextFormatParseInfoTree`) and extension registries are not
-/// ported: Blaze registers no extension, so `[name]` fields are always unknown extensions, as
-/// with `ExtensionRegistry.getEmptyRegistry()`. `detectSilentMarker` is empty in this version.
-/// The warnings Java logs (`java.util.logging`) when unknown fields or enum values are allowed
-/// are not written anywhere.
-// Java: com/google/protobuf/TextFormat.java:1859 TextFormat.Parser
+/// PORT: not applicable (root, 2026-12-13, docs/not-ported.md; no Bazel caller):
+/// `parseInfoTreeBuilder` (`TextFormatParseInfoTree`), extension registries, and the warnings
+/// Java logs (`java.util.logging`) when unknown fields, enum values or extensions are allowed
+/// (they are not written anywhere). Blaze registers no extension, so `[name]` fields are always
+/// unknown extensions, as with `ExtensionRegistry.getEmptyRegistry()`. `detectSilentMarker` is
+/// empty in this version.
+// Java: com/google/protobuf/TextFormat.java:1867 TextFormat.Parser
 #[derive(Clone, Debug)]
 pub struct Parser {
     type_registry: TypeRegistry,
@@ -908,13 +910,13 @@ impl ParserBuilder {
 
 /// Return a [`Parser`] instance which can parse text-format messages
 /// (`Parser.newBuilder().build()`).
-// Java: com/google/protobuf/TextFormat.java:1790 TextFormat.getParser
+// Java: com/google/protobuf/TextFormat.java:1789 TextFormat.getParser
 pub fn get_parser() -> Parser {
     Parser::new_builder().build()
 }
 
 /// Parse a text-format message from `input` and merge the contents into `builder`.
-// Java: com/google/protobuf/TextFormat.java:1801 TextFormat.merge
+// Java: com/google/protobuf/TextFormat.java:1799 TextFormat.merge
 pub fn merge<M: JavaMessage>(input: &str, builder: &mut M) -> Result<(), ParseException> {
     get_parser().merge(input, builder)
 }
@@ -923,7 +925,7 @@ pub fn merge<M: JavaMessage>(input: &str, builder: &mut M) -> Result<(), ParseEx
 ///
 /// `builder.build()` throws the unchecked `UninitializedMessageException` when a required field
 /// is missing; that is a panic here.
-// Java: com/google/protobuf/TextFormat.java:1811 TextFormat.parse
+// Java: com/google/protobuf/TextFormat.java:1809 TextFormat.parse
 pub fn parse<M: JavaMessage>(input: &str) -> Result<M, ParseException> {
     let descriptor = descriptor_of::<M>();
     let mut target = DynamicMessage::new(descriptor);
@@ -1327,7 +1329,7 @@ impl Parser {
         Ok(())
     }
 
-    // Java: com/google/protobuf/TextFormat.java:2548 TextFormat.Parser.mergeAnyFieldValue
+    // Java: com/google/protobuf/TextFormat.java:2550 TextFormat.Parser.mergeAnyFieldValue
     fn merge_any_field_value(
         &self,
         tokenizer: &mut Tokenizer<'_>,
@@ -1871,7 +1873,8 @@ fn parse_integer(text: &str, is_signed: bool, is_long: bool) -> Result<i64, Numb
     Ok(result)
 }
 
-/// `NumberFormatException.forInputString(s, radix)` (JDK 21).
+/// `NumberFormatException.forInputString(s, radix)` (JDK 25.0.1
+/// java.base/java/lang/NumberFormatException.java:63).
 fn for_input_string(s: &str, radix: u32) -> NumberFormatException {
     NumberFormatException(if radix == 10 {
         format!("For input string: \"{s}\"")
@@ -1880,7 +1883,8 @@ fn for_input_string(s: &str, radix: u32) -> NumberFormatException {
     })
 }
 
-/// `Long.parseLong(s, radix)` for a string shorter than 16 characters (which cannot overflow).
+/// `Long.parseLong(s, radix)` (JDK 25.0.1 java.base/java/lang/Long.java:553) for a string shorter
+/// than 16 characters (which cannot overflow).
 ///
 /// PORT: `Character.digit` also accepts non-ASCII digits; a number token holds only
 /// `[0-9A-Za-z_.+-]`, so ASCII digits are all that can reach this.
@@ -1909,8 +1913,9 @@ fn java_parse_long(s: &str, radix: u32) -> Result<i64, NumberFormatException> {
     Ok(if negative { -result } else { result })
 }
 
-/// `new BigInteger(s, radix)` (JDK 21): (negative, magnitude), the magnitude `None` when it does
-/// not fit in 128 bits (its bit length is then above 64 in any case). The digits are read in
+/// `new BigInteger(s, radix)` (JDK 25.0.1 java.base/java/math/BigInteger.java:526): (negative,
+/// magnitude), the magnitude `None` when it does not fit in 128 bits (its bit length is then
+/// above 64 in any case). The digits are read in
 /// groups of `digitsPerInt[radix]` with `Integer.parseInt`, whose message names the group.
 fn java_parse_big_integer(
     val: &str,
@@ -1996,7 +2001,8 @@ fn big_integer_bit_length(negative: bool, magnitude: Option<u128>) -> u32 {
 }
 
 /// A literal `Double.parseDouble(s)` / `Float.parseFloat(s)` accept
-/// (`jdk.internal.math.FloatingDecimal.readJavaFormatString`; the two share the grammar).
+/// (`jdk.internal.math.FloatingDecimal.readJavaFormatString`, JDK 25.0.1
+/// java.base/jdk/internal/math/FloatingDecimal.java:1838; the two share the grammar).
 enum JavaFloatingLiteral {
     NaN,
     Infinity {
@@ -2009,24 +2015,22 @@ enum JavaFloatingLiteral {
     Hex(String),
 }
 
-/// `Double.parseDouble(s)`.
+/// `Double.parseDouble(s)`: [`crate::jdk::double_parse_double`], the port of JDK 25.0.1's
+/// `FloatingDecimal.readJavaFormatString(s, BINARY_64_IX).doubleValue()`.
+// Java: jdk/internal/math/FloatingDecimal.java:109 FloatingDecimal.parseDouble (JDK 25.0.1)
 fn java_parse_double(s: &str) -> Result<f64, NumberFormatException> {
-    Ok(match java_parse_floating(s)? {
-        JavaFloatingLiteral::NaN => f64::NAN,
-        JavaFloatingLiteral::Infinity { negative } => {
-            if negative {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            }
-        }
-        JavaFloatingLiteral::Decimal(d) => d.parse::<f64>().expect("validated decimal"),
-        JavaFloatingLiteral::Hex(h) => parse_hex_string(&h, &DOUBLE_FORMAT),
-    })
+    crate::jdk::double_parse_double(s).map_err(NumberFormatException)
 }
 
-/// `Float.parseFloat(s)`.
+/// `Float.parseFloat(s)`: `readJavaFormatString(s, BINARY_32_IX).floatValue()`.
+///
+/// PORT: the scanner of `readJavaFormatString` does not depend on the format (`ix` is read only
+/// by the conversions after it), so whether `s` is accepted, and the error text when it is not,
+/// come from [`crate::jdk::double_parse_double`]; the binary32 value comes from
+/// [`java_parse_floating`] and [`parse_hex_string`] below.
+// Java: jdk/internal/math/FloatingDecimal.java:121 FloatingDecimal.parseFloat (JDK 25.0.1)
 fn java_parse_float(s: &str) -> Result<f32, NumberFormatException> {
+    crate::jdk::double_parse_double(s).map_err(NumberFormatException)?;
     Ok(match java_parse_floating(s)? {
         JavaFloatingLiteral::NaN => f32::NAN,
         JavaFloatingLiteral::Infinity { negative } => {
@@ -2052,24 +2056,23 @@ struct BinaryFormat {
     max_exponent: i64,
 }
 
-const DOUBLE_FORMAT: BinaryFormat = BinaryFormat {
-    significand_width: 53,
-    min_exponent: -1022,
-    max_exponent: 1023,
-};
-
 const FLOAT_FORMAT: BinaryFormat = BinaryFormat {
     significand_width: 24,
     min_exponent: -126,
     max_exponent: 127,
 };
 
-/// `FloatingDecimal.parseHexString(s).doubleValue()` (or `floatValue()` with
-/// [`FLOAT_FORMAT`]; the result is then exactly a float): the value of a literal that matches
-/// `HexFloatPattern.VALUE`, rounded to nearest even in `format`. An exponent that overflows
-/// `int` (`Integer.parseInt`) gives an infinity (positive exponent) or a zero (negative one),
-/// signed like the significand.
-// Java: jdk/internal/math/FloatingDecimal.java FloatingDecimal.parseHexString (JDK)
+/// The hexadecimal branch of `FloatingDecimal.readJavaFormatString(s, BINARY_32_IX).floatValue()`
+/// with [`FLOAT_FORMAT`] (the result is then exactly a float; doubles go through
+/// [`crate::jdk::double_parse_double`]): the value of a
+/// literal [`is_java_hex_float`] accepts, rounded to nearest even in `format`. A significand of
+/// only zeros is a zero signed like the literal; otherwise an exponent outside the `int` range
+/// gives an infinity (positive exponent) or a zero (negative one), signed like the significand.
+///
+/// PORT: JDK 25.0.1 clamps the exponent at 10^10 (`appendDecDigit`, FloatingDecimal.java:2265)
+/// and then adds the point adjustment; outside the `int` range that gives the same infinity or
+/// zero unless the significand has about 2^29 digits or more.
+// Java: jdk/internal/math/FloatingDecimal.java:2044 FloatingDecimal.readJavaFormatString (JDK 25.0.1; the hexadecimal branch, which replaced JDK 21's parseHexString)
 fn parse_hex_string(s: &str, format: &BinaryFormat) -> f64 {
     let b = s.as_bytes();
     let mut i = 0;
@@ -2191,8 +2194,11 @@ fn parse_hex_string(s: &str, format: &BinaryFormat) -> f64 {
     if is_negative { -magnitude } else { magnitude }
 }
 
-/// Whether `Double.parseDouble(s)` / `Float.parseFloat(s)` accept `s`
-/// (`jdk.internal.math.FloatingDecimal.readJavaFormatString`), and what it is.
+/// For [`java_parse_float`], after [`crate::jdk::double_parse_double`] has accepted `s` (its own
+/// errors are JDK 21's texts and are not reached): whether `Double.parseDouble(s)` /
+/// `Float.parseFloat(s)` accept `s`
+/// (`jdk.internal.math.FloatingDecimal.readJavaFormatString`, JDK 25.0.1
+/// java.base/jdk/internal/math/FloatingDecimal.java:1838), and what it is.
 fn java_parse_floating(s: &str) -> Result<JavaFloatingLiteral, NumberFormatException> {
     let err = || NumberFormatException(format!("For input string: \"{s}\""));
     // `in.trim()`
@@ -2273,7 +2279,9 @@ fn java_parse_floating(s: &str) -> Result<JavaFloatingLiteral, NumberFormatExcep
     Ok(JavaFloatingLiteral::Decimal(t[..end].to_string()))
 }
 
-/// The part after `0x` of `FloatingDecimal.HEX_FLOAT_PATTERN`:
+/// The hexadecimal grammar of `FloatingDecimal.readJavaFormatString` after `0x` (JDK 25.0.1
+/// FloatingDecimal.java:1838 scans it; JDK 21 matched the same language with
+/// `HexFloatPattern.VALUE`):
 /// `((\p{XDigit}+)\.?)|((\p{XDigit}*)\.(\p{XDigit}+)))[pP]([-+])?(\p{Digit}+)[fFdD]?`.
 fn is_java_hex_float(b: &[u8]) -> bool {
     let mut i = 0;

@@ -369,14 +369,20 @@ fn parse_encoded_type(text: &str) -> StarlarkType {
 
 /// `BuiltinFunction.getStarlarkType()`: `desc.getStarlarkType()`, the callable type of the method
 /// descriptor the function holds, looked up by patch 0100's key: `(Some(receiver), method)` for a
-/// method bound to a value, `(None, name)` for a global function (receiver "" in the table). A
-/// builtin without a row fails loudly, naming it.
+/// method bound to a value or a function of a module registered with patch 0101's
+/// `GlobalsBuilder::java_receiver` (`native.glob` and BUILD `glob` are `("native", "glob")`),
+/// `(None, name)` for a global function (receiver "" in the table).
+///
+/// The table is Java's (`java_callable_types_table_is_regenerated` compares it with the
+/// generator's output), so a key with a Java receiver always has exactly one row. A global
+/// function without a row is a builtin Blaze registers that Java does not have (a test-only
+/// builtin), and has no Java type to give.
 // Java: net/starlark/java/eval/BuiltinFunction.java:59 BuiltinFunction.getStarlarkType
 fn builtin_function_type(value: Value) -> StarlarkType {
     let Some((receiver, method)) = starlark::values::function::java_builtin_key(value) else {
-        blaze_util::unported!(
-            "BuiltinFunction.getStarlarkType: a builtin_function_or_method value without a \
-             descriptor key (patch 0100)"
+        unreachable!(
+            "BuiltinFunction.getStarlarkType: every builtin_function_or_method value (patch \
+             0009) is a NativeFunction or a bound method, which have a key (patch 0100)"
         )
     };
     let receiver = receiver.unwrap_or_default();
@@ -385,15 +391,18 @@ fn builtin_function_type(value: Value) -> StarlarkType {
         .map(Vec::as_slice)
     {
         Some([t]) => t.clone(),
-        Some(ts) => blaze_util::unported!(
-            "BuiltinFunction.getStarlarkType",
-            "{receiver}.{method} has {} types in java_callable_types.tsv",
+        Some(ts) => unreachable!(
+            "BuiltinFunction.getStarlarkType: ({receiver:?}, {method:?}) has {} rows in \
+             java_callable_types.tsv; the generator prints one per method descriptor (see \
+             java_callable_types_table_is_regenerated)",
             ts.len()
         ),
-        Option::None => blaze_util::unported!(
-            "BuiltinFunction.getStarlarkType",
-            "no row for ({receiver:?}, {method:?}) in java_callable_types.tsv"
+        Option::None if !receiver.is_empty() => unreachable!(
+            "BuiltinFunction.getStarlarkType: no row for ({receiver:?}, {method:?}) in \
+             java_callable_types.tsv, which holds every method of a Java receiver (see \
+             java_callable_types_table_is_regenerated)"
         ),
+        Option::None => panic!("Blaze-only builtin, no Java counterpart: {method}"),
     }
 }
 
@@ -457,6 +466,10 @@ pub fn type_of(value: Value) -> StarlarkType {
         return if dict.len() == 0 {
             types::dict(StarlarkType::Any, StarlarkType::Any)
         } else {
+            // `keySet()`: a key-tracking dict (`ctx.var` when required fragments are tracked)
+            // records every key as accessed (Dict.java:822 ImmutableKeyTrackingDict.keySet);
+            // `isEmpty()` and `values()` record nothing.
+            starlark::values::dict::dict_record_all_keys_accessed(value);
             types::dict(union_of_types(dict.keys()), union_of_types(dict.values()))
         };
     }
@@ -548,6 +561,82 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    /// A module of its own: the test module's `use StarlarkType::*` would shadow names the macro
+    /// expands to.
+    mod blaze_only {
+        #[starlark::starlark_module]
+        pub(super) fn blaze_only_test_globals(builder: &mut starlark::environment::GlobalsBuilder) {
+            fn blaze_only_test_builtin() -> starlark::Result<starlark::values::none::NoneType> {
+                Ok(starlark::values::none::NoneType)
+            }
+        }
+    }
+
+    /// A global builtin that is not in Java's table (here one registered only by this test) has
+    /// no Java type: it fails loudly, naming it. Blaze-only test (root's ruling on the
+    /// reclassification of builtin_function_type).
+    #[test]
+    #[should_panic(expected = "Blaze-only builtin, no Java counterpart: blaze_only_test_builtin")]
+    fn a_blaze_only_global_builtin_has_no_java_type() {
+        use starlark::environment::{GlobalsBuilder, Module};
+        use starlark::eval::Evaluator;
+        use starlark::syntax::{AstModule, Dialect};
+
+        let globals = GlobalsBuilder::new()
+            .with(blaze_only::blaze_only_test_globals)
+            .build();
+        let ast = AstModule::parse(
+            "t.bzl",
+            "b = blaze_only_test_builtin\n".to_owned(),
+            &Dialect::Extended,
+        )
+        .unwrap();
+        Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            type_of(module.get("b").unwrap());
+            starlark::Result::Ok(())
+        })
+        .unwrap();
+    }
+
+    /// `TypeChecker.type` of a key-tracking dict (`ctx.var`) reads it through `keySet()`
+    /// (Dict.java:147 Dict.getStarlarkType), which records every key as accessed
+    /// (Dict.java:822 ImmutableKeyTrackingDict.keySet); an empty one is read through `isEmpty()`
+    /// and records nothing. Blaze-only test: Java has no unit test of this path.
+    #[test]
+    fn type_of_a_key_tracking_dict_records_all_keys() {
+        use starlark::collections::SmallMap;
+        use starlark::environment::Module;
+        use starlark::values::dict::{Dict, alloc_immutable_key_tracking_dict, dict_accessed_keys};
+        Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let mut content = SmallMap::new();
+            for (k, v) in [("CC", "gcc"), ("COMPILATION_MODE", "fastbuild")] {
+                content.insert_hashed(
+                    heap.alloc_str(k).to_value().get_hashed().unwrap(),
+                    heap.alloc_str(v).to_value(),
+                );
+            }
+            let vars = alloc_immutable_key_tracking_dict(heap, Dict::new(content));
+            assert!(dict_accessed_keys(vars).unwrap().is_empty());
+            assert_eq!(type_of(vars), types::dict(Str, Str));
+            let accessed: Vec<String> = dict_accessed_keys(vars)
+                .unwrap()
+                .iter()
+                .map(|k| k.unpack_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(accessed, ["CC", "COMPILATION_MODE"]);
+
+            let empty = alloc_immutable_key_tracking_dict(heap, Dict::new(SmallMap::new()));
+            assert_eq!(type_of(empty), types::dict(Any, Any));
+            assert!(dict_accessed_keys(empty).unwrap().is_empty());
+            starlark::Result::Ok(())
+        })
+        .unwrap();
     }
 
     /// `name: type` as DynamicTypeCheckTest prints a type: a callable type by its

@@ -138,6 +138,11 @@ struct MockAction {
 }
 
 impl Action for MockAction {
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:519 ActionsTestUtil.MockAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.actions.util.ActionsTestUtil$MockAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

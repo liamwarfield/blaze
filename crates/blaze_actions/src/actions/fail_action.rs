@@ -76,8 +76,8 @@ impl Action for FailAction {
         self
     }
 
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.actions.FailAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.actions.FailAction"
     }
 
     // Java: com/google/devtools/build/lib/actions/FailAction.java:50 FailAction.getPrimaryInput

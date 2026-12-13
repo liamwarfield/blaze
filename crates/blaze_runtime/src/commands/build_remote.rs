@@ -107,8 +107,8 @@ pub(crate) fn before_command(
     options: &OptionsParsingResult,
 ) -> Result<Option<RemoteSupport>, AbruptExitException> {
     // The dispatcher already ran RemoteModule.beforeCommand for the command (see
-    // dispatcher_before_command); its module (if any) is this command's, and
-    // dispatcher_after_command then has nothing left to do for it. Without the dispatcher (a
+    // dispatcher_before_command); its module (if any) is this command's, and the build hands
+    // it back at its end (hand_back). Without the dispatcher (a
     // build run directly, as in tests) the module is set up here.
     let module = if DISPATCHER_RAN.load(std::sync::atomic::Ordering::SeqCst) {
         DISPATCHER_MODULE.lock().take()
@@ -469,17 +469,34 @@ fn init_repo_helpers_and_overlay_fs(
     }
 }
 
+/// What `RemoteModule.afterCommand` reads of the command's `env`: its command id and the overlay
+/// file system of the output base (`env.getDirectories().getOutputBase().getFileSystem()`).
+pub(crate) struct RemoteAfterCommandState {
+    command_id: String,
+    overlay_fs: Option<
+        Arc<blaze_remote::remote_external_overlay_file_system::RemoteExternalOverlayFileSystem>,
+    >,
+}
+
+/// [`RemoteAfterCommandState`] of `env`, taken by `RemoteModule.beforeCommand`.
+pub(crate) fn remote_after_command_state(env: &CommandEnvironment) -> RemoteAfterCommandState {
+    RemoteAfterCommandState {
+        command_id: env.get_command_id().to_string(),
+        overlay_fs: remote_external_overlay_file_system(env),
+    }
+}
+
 /// The part of `RemoteModule.afterCommand` that every command runs:
 /// `repositoryRemoteHelpersFactoryDelegate.reset()` and `remoteFs.afterCommand()`.
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1098 RemoteModule.afterCommand
-pub(crate) fn reset_repo_helpers_and_overlay_fs(env: &CommandEnvironment) {
+pub(crate) fn reset_repo_helpers_and_overlay_fs(state: RemoteAfterCommandState) {
     blaze_remote::remote_module::end_command_for_last_remote_output_checker();
     // lastBuildId = env.getCommandId().toString()
-    blaze_remote::remote_module::set_last_build_id(&env.get_command_id().to_string());
+    blaze_remote::remote_module::set_last_build_id(&state.command_id);
     blaze_repo_rules::repository::remote_helpers::reset_repository_remote_helpers_factory();
     // The command's DelegatingDownloader ends with the command.
     blaze_repo_rules::repository::remote_helpers::set_remote_downloader(None);
-    if let Some(remote_fs) = remote_external_overlay_file_system(env) {
+    if let Some(remote_fs) = state.overlay_fs {
         remote_fs.after_command();
     }
 }
@@ -588,25 +605,51 @@ pub(crate) fn dispatcher_bazel_output_service()
         .and_then(|module| module.get_bazel_output_service().cloned())
 }
 
-/// `RemoteModule.afterCommand` for a command [`dispatcher_before_command`] set up: the module's
-/// `afterCommand` (its `AbruptExitException`, which the dispatcher reports as it reports the
-/// other modules'), or, with the placeholder provider, `afterCommandTask`'s deletion of the
-/// `tempPathGenerator` directory, ignoring failures.
+/// The module a build took over in [`before_command`] and handed back at its end
+/// ([`hand_back`]), for the dispatcher's `RemoteModule.afterCommand`.
+static HANDED_BACK: Mutex<Option<Arc<RemoteSupport>>> = Mutex::new(None);
+
+/// Whether the dispatcher runs the modules' hooks for the current command
+/// ([`dispatcher_before_command`]); without it (a build run directly, as in tests) the build
+/// runs the remote module's and the BEP's `afterCommand` itself.
+pub(crate) fn dispatcher_ran() -> bool {
+    DISPATCHER_RAN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The end of a build run by the dispatcher: the build's remote module goes back to the
+/// dispatcher's `RemoteModule`, whose `afterCommand` runs in module order.
+pub(crate) fn hand_back(remote: Option<Arc<RemoteSupport>>) {
+    *HANDED_BACK.lock() = remote;
+}
+
+/// `RemoteModule.afterCommand`'s own part for the command's module (the one a build handed back,
+/// or the one [`dispatcher_before_command`] set up), and the `afterCommandTask` it submits to the
+/// `BlockWaitingModule`: the module's task, or, with the placeholder provider, the deletion of
+/// the `tempPathGenerator` directory, ignoring failures. `None` when Java submits nothing.
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1098 RemoteModule.afterCommand
-// Java: com/google/devtools/build/lib/remote/RemoteModule.java:1113 RemoteModule.afterCommandTask
-pub(crate) fn dispatcher_after_command() -> Option<crate::module::AbruptExitException> {
-    if let Some(mut module) = DISPATCHER_MODULE.lock().take() {
-        return module.after_command().err().map(|e| {
-            crate::module::AbruptExitException::new(
-                crate::commands::build::abrupt_exit_detailed_exit_code(e),
-            )
-        });
-    }
-    if let Some(temp_dir) = DISPATCHER_TEMP_DIR.lock().take() {
-        // Intentionally ignored.
-        let _ = temp_dir.delete_tree();
-    }
-    None
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:1140 RemoteModule.afterCommandTask
+pub(crate) fn take_after_command_task() -> Option<crate::bazel_modules::BlockWaitingTask> {
+    let to_module_exception = |e: AbruptExitException| {
+        crate::module::AbruptExitException::new(
+            crate::commands::build::abrupt_exit_detailed_exit_code(e),
+        )
+    };
+    let handed_back = HANDED_BACK.lock().take();
+    let task = match handed_back {
+        Some(remote) => remote.module.lock().after_command(),
+        None => match DISPATCHER_MODULE.lock().take() {
+            Some(mut module) => module.after_command(),
+            None => {
+                let temp_dir = DISPATCHER_TEMP_DIR.lock().take()?;
+                return Some(Box::new(move || {
+                    // Intentionally ignored.
+                    let _ = temp_dir.delete_tree();
+                    Ok(())
+                }));
+            }
+        },
+    }?;
+    Some(Box::new(move || task.call().map_err(to_module_exception)))
 }
 
 /// The runtime's `BuildEventArtifactUploaderFactoryMap` (`BlazeRuntime
@@ -661,7 +704,7 @@ impl BuildEventArtifactUploaderFactory for BuildEventArtifactUploaderFactoryDele
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1360 BuildEventArtifactUploaderFactoryDelegate.create
     fn create(&self) -> Arc<dyn BuildEventArtifactUploader> {
         match &self.remote {
-            None => Arc::new(LocalFilesArtifactUploader),
+            None => Arc::new(LocalFilesArtifactUploader::new()),
             Some(remote) => remote.module.lock().create_build_event_artifact_uploader(),
         }
     }
@@ -1219,12 +1262,13 @@ impl RemoteSupport {
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1098 RemoteModule.afterCommand
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:750 BlazeRuntime.afterCommand
     pub(crate) fn after_command(&self, reporter: &dyn EventHandler) -> Option<AbruptExitException> {
-        match self.module.lock().after_command() {
-            Ok(()) => None,
-            Err(e) => {
+        let task = self.module.lock().after_command();
+        match task.map(blaze_remote::remote_module::AfterCommandTask::call) {
+            Some(Err(e)) => {
                 reporter.handle(&Event::error(e.get_message().to_owned()));
                 Some(e)
             }
+            _ => None,
         }
     }
 }

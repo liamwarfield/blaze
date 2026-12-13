@@ -184,6 +184,11 @@ impl SymlinkTreeAction {
 }
 
 impl Action for SymlinkTreeAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/SymlinkTreeAction.java:48 SymlinkTreeAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.SymlinkTreeAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

@@ -261,12 +261,14 @@ fn java_parse_float(s: &str) -> Option<f32> {
     t.parse::<f32>().ok()
 }
 
-/// `NumberFormatException.getMessage()` of `Float.parseFloat`.
+/// `NumberFormatException.getMessage()` of `Float.parseFloat` for an `s` [`java_parse_float`]
+/// rejected: the text of JDK 25.0.1's scanner, [`blaze_protos::jdk::double_parse_double`] (the
+/// scanner of `readJavaFormatString` is the same for `float` and `double`).
+// Java: jdk/internal/math/FloatingDecimal.java:121 FloatingDecimal.parseFloat (JDK 25.0.1)
 fn java_number_format_message(s: &str) -> String {
-    if s.trim_matches(|c: char| c <= ' ').is_empty() {
-        "empty String".to_string()
-    } else {
-        format!("For input string: \"{}\"", s)
+    match blaze_protos::jdk::double_parse_double(s) {
+        Err(message) => message,
+        Ok(_) => unreachable!("Float.parseFloat accepts {s:?}"),
     }
 }
 
@@ -350,7 +352,7 @@ pub fn guava_doubles_try_parse(s: &str) -> Option<f64> {
 /// `0x`), then `Double.parseDouble`: the exact value `significand * 2^exponent`, rounded to the
 /// nearest double (ties to even), with overflow to infinity and underflow to zero.
 // Java (Guava 33): com/google/common/primitives/Doubles.java Doubles.fpPattern
-// Java (JDK): jdk/internal/math/FloatingDecimal.java FloatingDecimal.parseHexString
+// Java (JDK 25.0.1): java.base/jdk/internal/math/FloatingDecimal.java:2044 FloatingDecimal.readJavaFormatString (the hexadecimal branch, which replaced JDK 21's parseHexString)
 fn parse_hex_double(hex: &str) -> Option<f64> {
     let b = hex.as_bytes();
     let mut i = 0;
@@ -406,8 +408,9 @@ fn parse_hex_double(hex: &str) -> Option<f64> {
     };
     bits.drain(..first_one);
     // value = M * 2^e, M = bits as an integer.
-    // An exponent too large for any double saturates (Java: the exponent overflows an int and
-    // the value becomes infinity or zero).
+    // An exponent too large for any double saturates (JDK 25.0.1 clamps it at 10^10 in
+    // FloatingDecimal.java:2265 appendDecDigit, which gives the same infinity or zero; JDK 21's
+    // parseHexString overflowed an int to the same result).
     let exp_value: i64 = match exp_digits.parse::<i64>() {
         Ok(v) if v <= 1 << 40 => {
             if exp_negative {
@@ -1098,5 +1101,23 @@ mod tests {
         for bad in ["", "+1", "*1.", "*.5.5"] {
             assert!(!is_expression(bad), "{}", bad);
         }
+    }
+
+    /// The cause of `'<operand> is not a float`: `Float.parseFloat`'s message. Expected texts: the
+    /// oracle's JDK (`java.runtime.version=25.0.2+10-LTS`), recorded with
+    /// `scripts/jdk-float-probe/run` on 2026-12-13 (`f 1x`, and `flong 1100 1  x`: shortened around
+    /// `" ... "`, as JDK 25 does past 1000 characters).
+    #[test]
+    fn float_parse_error_message_is_jdk_25s() {
+        assert_eq!(java_number_format_message("1x"), "For input string: \"1x\"");
+        let long = format!("{}x", "1".repeat(1100));
+        assert_eq!(
+            java_number_format_message(&long),
+            format!(
+                "For input string: \"{} ... {}\"",
+                &long[..497],
+                &long[long.len() - 498..]
+            )
+        );
     }
 }

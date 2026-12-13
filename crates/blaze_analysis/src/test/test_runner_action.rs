@@ -701,8 +701,8 @@ impl fmt::Debug for TestRunnerAction {
 }
 
 impl Action for TestRunnerAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.analysis.test.TestRunnerAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.test.TestRunnerAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

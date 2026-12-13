@@ -108,15 +108,7 @@ pub fn compute_test_completion(
 
 /// `e.getDetailedExitCode().getExitCode().equals(ExitCode.BUILD_FAILURE)`.
 fn is_build_failure(e: &ActionExecutionException) -> bool {
-    match e.get_failure_detail() {
-        Some(failure_detail) => {
-            DetailedExitCode::get_exit_code_of(failure_detail) == ExitCode::BUILD_FAILURE
-        }
-        // PORT: Java's ActionExecutionException always carries a DetailedExitCode; Blaze's may
-        // lack one. Such an exception is BUILD_FAILURE unless it is a catastrophe (the
-        // exit-code rule `ActionExecutionException` applies when it builds its own code).
-        None => !e.is_catastrophe(),
-    }
+    DetailedExitCode::get_exit_code_of(e.get_failure_detail()) == ExitCode::BUILD_FAILURE
 }
 
 /// Posts events for test actions that could not run despite the fact that the test target built
@@ -147,8 +139,7 @@ fn post_test_result_events_for_built_test_that_could_not_be_run(
     e: &ActionExecutionException,
 ) -> Result<bool, ComputeError> {
     let mut status = BlazeTestStatus::FailedToBuild;
-    if let Some(failure_detail) = e.get_failure_detail()
-        && let Some(failure_detail::Category::Execution(execution)) = &failure_detail.category
+    if let Some(failure_detail::Category::Execution(execution)) = &e.get_failure_detail().category
         && execution.code == execution::Code::ActionNotUpToDate as i32
     {
         status = BlazeTestStatus::NoStatus;
@@ -178,7 +169,7 @@ fn post_test_result_events_for_built_test_that_could_not_be_run(
         Vec::new(),
         /* cached= */ false,
         /* exec_root= */ None,
-        e.get_failure_detail().cloned(),
+        Some(e.get_failure_detail().clone()),
     )));
     Ok(true)
 }

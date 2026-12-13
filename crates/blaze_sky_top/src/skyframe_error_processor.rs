@@ -1674,13 +1674,9 @@ impl<'a> ExecutionExceptionCause<'a> {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:621 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
     pub fn get_execution_detailed_exit_code(&self) -> blaze_util::DetailedExitCode {
         match self {
-            ExecutionExceptionCause::ActionExecution(e) => match e.get_failure_detail() {
-                Some(failure_detail) => blaze_util::DetailedExitCode::of(failure_detail.clone()),
-                None => panic!(
-                    "NullPointerException: detailedExitCode of {}",
-                    e.get_message()
-                ),
-            },
+            ExecutionExceptionCause::ActionExecution(e) => {
+                blaze_util::DetailedExitCode::of(e.get_failure_detail().clone())
+            }
             ExecutionExceptionCause::InputFileError(e) => e.detailed_exit_code.clone(),
             ExecutionExceptionCause::TopLevelOutput(e) => e.detailed_exit_code.clone(),
             ExecutionExceptionCause::ArtifactNestedSetEval(e) => {

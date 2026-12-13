@@ -9,19 +9,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use blaze_actions::actions::runfiles_tree_action::RunfilesTreeAction;
-use blaze_actions::analysis::actions::binary_file_write_action::BinaryFileWriteAction;
-use blaze_actions::analysis::actions::build_info_file_write_action::BuildInfoFileWriteAction;
-use blaze_actions::analysis::actions::file_write_action::FileWriteAction;
-use blaze_actions::analysis::actions::lazy_write_nested_set_of_tuple_action::LazyWriteNestedSetOfTupleAction;
-use blaze_actions::analysis::actions::lazy_write_paths_file_action::LazyWritePathsFileAction;
-use blaze_actions::analysis::actions::parameter_file_write_action::ParameterFileWriteAction;
-use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
-use blaze_actions::analysis::actions::symlink_tree_action::SymlinkTreeAction;
-use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionAction;
-use blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingManifestAction;
-use blaze_actions::analysis::source_manifest_action::SourceManifestAction;
-use blaze_actions::analysis::starlark::unresolved_symlink_action::UnresolvedSymlinkAction;
 use blaze_actions::{ActionKeyContext, ActionRef, Artifact};
 use blaze_cmdline::Label;
 use blaze_events::{Event, EventHandler};
@@ -356,58 +343,9 @@ fn pretty_print_artifact_diffs(sb: &mut String, diff: &[Artifact]) {
 }
 
 /// `action.getClass().toString()`: `class <binary name of the Java class>`.
-///
-/// The action names its Java class ([`blaze_actions::Action::java_class_name`]: native
-/// `SpawnAction`s carry theirs, e.g. `GenRuleAction`); the classes of `blaze_actions` that do not
-/// are listed here.
 // Java: com/google/devtools/build/lib/actions/ActionConflictException.java:245 ActionConflictException.debugSuffix
 fn java_action_class(action: &ActionRef) -> String {
-    const ANALYSIS_ACTIONS: &str = "com.google.devtools.build.lib.analysis.actions";
-    if let Some(name) = action.java_class_name() {
-        return format!("class {name}");
-    }
-    let any = action.as_any();
-    let name = if let Some(file_write_action) = any.downcast_ref::<FileWriteAction>() {
-        // FileWriteAction is abstract; `FileWriteAction.create` instantiates one of its two
-        // nested classes.
-        // Java: com/google/devtools/build/lib/analysis/actions/FileWriteAction.java:196 FileWriteAction.createInternal
-        if file_write_action.is_compressed() {
-            format!("{ANALYSIS_ACTIONS}.FileWriteAction$CompressedFileWriteAction")
-        } else {
-            format!("{ANALYSIS_ACTIONS}.FileWriteAction$RegularFileWriteAction")
-        }
-    } else if any.is::<SymlinkAction>() {
-        format!("{ANALYSIS_ACTIONS}.SymlinkAction")
-    } else if any.is::<TemplateExpansionAction>() {
-        format!("{ANALYSIS_ACTIONS}.TemplateExpansionAction")
-    } else if any.is::<ParameterFileWriteAction>() {
-        format!("{ANALYSIS_ACTIONS}.ParameterFileWriteAction")
-    } else if any.is::<BinaryFileWriteAction>() {
-        format!("{ANALYSIS_ACTIONS}.BinaryFileWriteAction")
-    } else if any.is::<SymlinkTreeAction>() {
-        format!("{ANALYSIS_ACTIONS}.SymlinkTreeAction")
-    } else if any.is::<LazyWritePathsFileAction>() {
-        format!("{ANALYSIS_ACTIONS}.LazyWritePathsFileAction")
-    } else if any.is::<LazyWriteNestedSetOfTupleAction>() {
-        format!("{ANALYSIS_ACTIONS}.LazyWriteNestedSetOfTupleAction")
-    } else if any.is::<BuildInfoFileWriteAction>() {
-        format!("{ANALYSIS_ACTIONS}.BuildInfoFileWriteAction")
-    } else if any.is::<SourceManifestAction>() {
-        "com.google.devtools.build.lib.analysis.SourceManifestAction".to_owned()
-    } else if any.is::<RepoMappingManifestAction>() {
-        "com.google.devtools.build.lib.analysis.RepoMappingManifestAction".to_owned()
-    } else if any.is::<UnresolvedSymlinkAction>() {
-        "com.google.devtools.build.lib.analysis.starlark.UnresolvedSymlinkAction".to_owned()
-    } else if any.is::<RunfilesTreeAction>() {
-        "com.google.devtools.build.lib.actions.RunfilesTreeAction".to_owned()
-    } else {
-        blaze_util::unported!(
-            "ActionAnalysisMetadata.getClass",
-            "the Java class of the action with mnemonic {}",
-            action.get_mnemonic()
-        )
-    };
-    format!("class {name}")
+    format!("class {}", action.java_class_name())
 }
 
 /// See also `Actions.canBeShared()`.

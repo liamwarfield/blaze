@@ -214,18 +214,38 @@ pub fn java_class_identity_hash_code(class: BzlLoadKeyClass) -> i32 {
 ///
 /// PORT: java-hash-order, not replicable (see [`java_class_identity_hash_code`]). Blaze takes one
 /// fixed value per native aspect class. Bazel 9.3.2 registers one native aspect class,
-/// `ValidateTarget` (`CoreRules`), which gets 0xBAF; no other class exists at the pin.
+/// `ValidateTarget` (`CoreRules`), which gets 0xBAF.
+///
+/// PORT: java-identity-hash (decisions 2026-12-03 (2), root 2026-12-13). Any other name is a
+/// native aspect class a test registers (`TestAspects`); it gets an address-derived value that
+/// is stable for the process, as a JVM identity hash is stable for one server. Java's order
+/// among such keys differs from run to run, so no test may depend on it.
 // Java (JDK): java/lang/Object.java Object.hashCode
 pub fn native_aspect_class_identity_hash_code(name: &str) -> i32 {
     match name {
         "ValidateTarget" => 0xBAF,
-        // PORT: an invariant (ruling 2026-12-04): the one native aspect class at the pin is
-        // ValidateTarget (CoreRules.java:41 `addNativeAspectClass(new ValidateTarget())`;
-        // StarlarkNativeAspect, the other NativeAspectClass, has no subclass at the pin).
-        other => panic!(
-            "IllegalStateException: native aspect class {other}, which Bazel 9.3.2 does not \
-             register"
-        ),
+        other => test_native_aspect_class_identity_hash_code(other),
+    }
+}
+
+/// The address-derived stand-in of [`native_aspect_class_identity_hash_code`] for a native
+/// aspect class outside the pin's registry: the address of one byte leaked per name, as 31 bits
+/// (HotSpot's identity hash width on 64-bit), with 0xBAD in place of 0 as HotSpot's generator
+/// does.
+fn test_native_aspect_class_identity_hash_code(name: &str) -> i32 {
+    static ADDRESSES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    > = std::sync::OnceLock::new();
+    let mut addresses = ADDRESSES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let address = *addresses
+        .entry(name.to_owned())
+        .or_insert_with(|| Box::leak(Box::new(0u8)) as *const u8 as usize);
+    match ((address >> 3) & 0x7fff_ffff) as i32 {
+        0 => 0xBAD,
+        hash => hash,
     }
 }
 

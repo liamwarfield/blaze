@@ -109,16 +109,6 @@ impl WorkspaceBuilder {
     }
 }
 
-// BlazeWorkspace's QuiescingExecutors: Blaze's evaluator runs each evaluation on its own scoped
-// worker threads, sized by the evaluation's `parallelism` (`blaze_skyframe::EvaluationContext`,
-// from --jobs, --loading_phase_threads or `SkyframeExecutor::DEFAULT_THREAD_COUNT`).
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.forTesting, QuiescingExecutorsImpl.createDefault
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.resetParameters
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.analysisParallelism
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.executionParallelism
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.globbingParallelism
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.getAnalysisExecutor
-// PORT: skipped, replaced by EvaluationContext.parallelism: QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor
 // LineBufferedOutputStream has no user at the pin.
 // PORT: skipped, unused at the pin: LineBufferedOutputStream.flushBuffer, LineBufferedOutputStream.write
 // PORT: skipped, unused at the pin: LineBufferedOutputStream.flush, LineBufferedOutputStream.close

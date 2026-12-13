@@ -864,7 +864,9 @@ fn remote_downloader_separate_endpoint_channels_are_closed_after_command() {
         get_from_future(created_channels[1].get_authority_async()).unwrap()
     );
 
-    remote_module.after_command().unwrap();
+    if let Some(task) = remote_module.after_command() {
+        task.call().unwrap();
+    }
 
     for channel in &created_channels {
         assert!(channel.is_shutdown());
@@ -901,7 +903,9 @@ fn remote_downloader_shared_endpoint_channel_is_closed_once_cache_is_released() 
         .unwrap()
         .clone();
     combined_cache.retain();
-    remote_module.after_command().unwrap();
+    if let Some(task) = remote_module.after_command() {
+        task.call().unwrap();
+    }
 
     // Closing the downloader must not shut down the channel it shares with the cache.
     assert!(!channel.is_shutdown());
@@ -1367,7 +1371,9 @@ fn after_command_shuts_the_action_input_fetcher_down() {
         fetcher.as_ref();
     assert!(!prefetcher.get_download_cache().is_shutdown());
 
-    remote_module.after_command().unwrap();
+    if let Some(task) = remote_module.after_command() {
+        task.call().unwrap();
+    }
 
     assert!(prefetcher.get_download_cache().is_shutdown());
 }

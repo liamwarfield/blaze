@@ -9,12 +9,11 @@ use blaze_optdefs::command::query_options::{OrderOutput, QueryOptions};
 use blaze_packages::target::LabelPrinter;
 use blaze_query_engine::callback::OutputFormatterError;
 use blaze_util::graph::NodeId;
-use blaze_util::string_encoding::latin1_encode_lossy;
 use blaze_vfs::DigestHashFunction;
 
 use crate::query::aspectresolvers::aspect_resolver::AspectResolver;
 use crate::query::blaze_query_environment::TargetDigraph;
-use crate::query::output::output_formatter::{OutputFormatter, OutputStream};
+use crate::query::output::output_formatter::{OutputFormatter, OutputStream, PrintStream};
 use crate::query::output::query_options::get_line_terminator;
 use crate::query::output::rank_and_label::RankAndLabel;
 
@@ -28,46 +27,31 @@ use crate::query::output::rank_and_label::RankAndLabel;
 // Java: com/google/devtools/build/lib/query2/query/output/MinrankOutputFormatter.java:47 MinrankOutputFormatter
 pub struct MinrankOutputFormatter;
 
-/// Java `new PrintStream(out)`: the default charset (ISO-8859-1 on Bazel's server).
-pub(crate) fn print(buffer: &mut Vec<u8>, s: &str) {
-    buffer.extend_from_slice(&latin1_encode_lossy(s));
-}
-
 // Java: com/google/devtools/build/lib/query2/query/output/MinrankOutputFormatter.java:54 MinrankOutputFormatter.outputToStreamOrSave
 fn output_to_stream_or_save(
     rank: i32,
     label: &Label,
-    out: &mut Vec<u8>,
+    out: &PrintStream,
     to_save: Option<&mut Vec<RankAndLabel>>,
     line_terminator: &str,
     label_printer: &LabelPrinter,
 ) {
     match to_save {
         Some(to_save) => to_save.push(RankAndLabel::new(rank, label.clone())),
-        None => print(
-            out,
-            &format!(
-                "{} {}{}",
-                rank,
-                label_printer.to_string(label),
-                line_terminator
-            ),
-        ),
+        None => out.print(&format!(
+            "{} {}{}",
+            rank,
+            label_printer.to_string(label),
+            line_terminator
+        )),
     }
 }
 
-/// Writes the printed bytes; `PrintStream` reports a failed write through `checkError`.
 // Java: com/google/devtools/build/lib/query2/query/output/MinrankOutputFormatter.java:121 MinrankOutputFormatter.flushAndCheckError
 pub(crate) fn flush_and_check_error(
-    out: &OutputStream,
-    bytes: &[u8],
+    print_stream: &PrintStream,
 ) -> Result<(), OutputFormatterError> {
-    let mut stream = out.borrow_mut();
-    if stream
-        .write_all(bytes)
-        .and_then(|()| stream.flush())
-        .is_err()
-    {
+    if print_stream.check_error() {
         return Err(OutputFormatterError::Io(
             std::io::Error::other("PrintStream encountered an error").into(),
         ));
@@ -92,7 +76,7 @@ impl OutputFormatter for MinrankOutputFormatter {
         _hash_function: DigestHashFunction,
         label_printer: &LabelPrinter,
     ) -> Result<(), OutputFormatterError> {
-        let mut print_stream: Vec<u8> = Vec::new();
+        let print_stream = PrintStream::new(out);
         // getRoots() isn't defined for cyclic graphs, so in order to handle cycles correctly, we
         // need work on the strong component graph, as cycles should be treated a "clump" of
         // nodes all on the same rank. Graphs may contain cycles because there are errors in BUILD
@@ -119,7 +103,7 @@ impl OutputFormatter for MinrankOutputFormatter {
                     output_to_stream_or_save(
                         rank,
                         result.get_label(*x).0.get_label(),
-                        &mut print_stream,
+                        &print_stream,
                         output_to_order.as_mut(),
                         line_term,
                         label_printer,
@@ -142,13 +126,10 @@ impl OutputFormatter for MinrankOutputFormatter {
         if let Some(mut output_to_order) = output_to_order {
             output_to_order.sort();
             for item in &output_to_order {
-                print(
-                    &mut print_stream,
-                    &format!("{}{}", item.to_string(label_printer), line_term),
-                );
+                print_stream.print(&format!("{}{}", item.to_string(label_printer), line_term));
             }
         }
 
-        flush_and_check_error(&out, &print_stream)
+        flush_and_check_error(&print_stream)
     }
 }

@@ -167,6 +167,11 @@ impl ParameterFileWriteAction {
 }
 
 impl Action for ParameterFileWriteAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/ParameterFileWriteAction.java:58 ParameterFileWriteAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.ParameterFileWriteAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

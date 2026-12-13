@@ -45,6 +45,7 @@ pub fn execute(
     loading_result: &TargetPatternPhaseValue,
     execution_phase: &dyn ExecutionPhase,
     throw_pending_exception: &dyn Fn() -> Result<(), BuildToolError>,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
 ) -> Result<Option<AnalysisResult>, AnalysisAndExecutionError> {
     // Compute the heuristic instrumentation filter if needed.
     let patched_build_options =
@@ -77,6 +78,7 @@ pub fn execute(
                 loading_result,
                 build_options,
                 execution_phase,
+                executors,
             );
             execution_phase.close_top_level_target_analysis_watcher();
             result?
@@ -134,6 +136,7 @@ fn run_analysis_and_execution_phase(
     loading_result: &TargetPatternPhaseValue,
     target_options: &Arc<BuildOptions>,
     execution_phase: &dyn ExecutionPhase,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
 ) -> Result<AnalysisResult, AnalysisAndExecutionError> {
     reporter.handle(&Event::progress("Loading complete.  Analyzing..."));
 
@@ -179,6 +182,8 @@ fn run_analysis_and_execution_phase(
         },
         &aspects_parameters,
         Some(&execution_args),
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:216 AnalysisAndExecutionPhaseRunner.runAnalysisAndExecutionPhase
+        executors,
         reporter.clone(),
     )
     .map_err(|e| match e {

@@ -7,6 +7,9 @@
 //! connection objects (`HttpURLConnection`s: one per HttpConnector attempt) must equal the
 //! oracle's first requests byte for byte, in order.
 //!
+//! A Digest answer carries a random cnonce, and so a response that differs per run: see
+//! [`normalize_digest`].
+//!
 //! Not compared: the TLS ClientHello inside a tunnel and its error text (rustls, not the JDK);
 //! which connection a request goes on (the JDK reuses a keep-alive connection after a 200 through
 //! the proxy, Blaze opens one per request; every request after a 407 is on a new connection in
@@ -190,6 +193,109 @@ fn read_body(mut c: UrlConnection) -> Result<Vec<u8>, IoException> {
     }
 }
 
+/// The user and password of the scenario's proxy URL (`http://user:pass@...`), as written.
+fn proxy_credentials(proxy_url: &str) -> Option<(String, String)> {
+    let rest = proxy_url.split_once("://")?.1;
+    let (userinfo, _) = rest.split_once('@')?;
+    let (user, pass) = userinfo.split_once(':')?;
+    Some((user.to_string(), pass.to_string()))
+}
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The `key=value` / `key="value"` fields of a Digest header value (after `Digest `).
+fn digest_fields(v: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = v;
+    while !rest.is_empty() {
+        let (key, after) = rest.split_once('=').unwrap();
+        let (value, after) = if let Some(quoted) = after.strip_prefix('"') {
+            let end = quoted.find('"').unwrap();
+            (&quoted[..end], &quoted[end + 1..])
+        } else {
+            match after.find(',') {
+                Some(i) => (&after[..i], &after[i..]),
+                None => (after, ""),
+            }
+        };
+        out.push((key.trim().to_string(), value.to_string()));
+        rest = after.trim_start_matches([',', ' ']);
+    }
+    out
+}
+
+/// Request heads as text, with each Digest answer made comparable: its `response` is checked
+/// against its own cnonce (RFC 7616 with `qop=auth` and SHA-256, the only Digest the recordings
+/// answer; the same check runs on the oracle's requests, which shows the formula is the JDK's),
+/// then replaced by a mark, and its `cnonce` is replaced by its number in order of first use in
+/// the run, which keeps visible which requests share a cnonce.
+fn normalize_digest(requests: &[Vec<u8>], credentials: Option<&(String, String)>) -> Vec<String> {
+    let mut cnonces: Vec<String> = Vec::new();
+    requests
+        .iter()
+        .map(|r| {
+            let text = String::from_utf8_lossy(r).into_owned();
+            let method = text.split(' ').next().unwrap().to_string();
+            let mut out = String::new();
+            for line in text.split_inclusive("\r\n") {
+                let lower = line.to_ascii_lowercase();
+                if !lower.starts_with("proxy-authorization: digest ") {
+                    out.push_str(line);
+                    continue;
+                }
+                let (name, value) = line.split_once(": ").unwrap();
+                let value = value.trim_end_matches("\r\n");
+                let fields = digest_fields(&value["Digest ".len()..]);
+                let get = |k: &str| {
+                    fields
+                        .iter()
+                        .find(|(f, _)| f == k)
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or_else(|| panic!("no {k} in {value}"))
+                };
+                assert_eq!(get("algorithm"), "SHA-256", "{value}");
+                assert_eq!(get("qop"), "auth", "{value}");
+                let (user, pass) = credentials.expect("a Digest scenario has credentials");
+                assert_eq!(get("username"), user);
+                let ha1 = sha256_hex(&format!("{user}:{}:{pass}", get("realm")));
+                let ha2 = sha256_hex(&format!("{method}:{}", get("uri")));
+                let expected = sha256_hex(&format!(
+                    "{ha1}:{}:{}:{}:auth:{ha2}",
+                    get("nonce"),
+                    get("nc"),
+                    get("cnonce")
+                ));
+                assert_eq!(get("response"), expected, "{value}");
+                let cnonce = get("cnonce").to_string();
+                let n = match cnonces.iter().position(|c| *c == cnonce) {
+                    Some(i) => i + 1,
+                    None => {
+                        cnonces.push(cnonce.clone());
+                        cnonces.len()
+                    }
+                };
+                let value = value
+                    .replace(
+                        &format!("response=\"{}\"", get("response")),
+                        "response=\"<checked>\"",
+                    )
+                    .replace(
+                        &format!("cnonce=\"{cnonce}\""),
+                        &format!("cnonce=\"<cnonce {n}>\""),
+                    );
+                out.push_str(&format!("{name}: {value}\r\n"));
+            }
+            out
+        })
+        .collect()
+}
+
 /// Runs `opens` connection objects for each URL of the scenario (in a fresh JVM state, after a
 /// direct connection first when `direct_first`), and checks the requests against the oracle.
 fn run(name: &str, opens: usize, direct_first: bool, expected_requests: usize) -> Vec<Outcome> {
@@ -237,11 +343,8 @@ fn run(name: &str, opens: usize, direct_first: bool, expected_requests: usize) -
         }
     }
     let got = requests.lock().unwrap().clone();
-    let show = |r: &[Vec<u8>]| -> Vec<String> {
-        r.iter()
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .collect()
-    };
+    let credentials = proxy_credentials(&s.proxy_url);
+    let show = |r: &[Vec<u8>]| -> Vec<String> { normalize_digest(r, credentials.as_ref()) };
     assert_eq!(got.len(), expected_requests, "{:#?}", show(&got));
     assert!(s.oracle_requests.len() >= got.len());
     assert_eq!(show(&got), show(&s.oracle_requests[..got.len()]));
@@ -362,6 +465,41 @@ fn https_enc_raw_utf8() {
     assert_tls_after_tunnel(&o[0]);
 }
 
+/// Two Basic challenges: the later one (`charset="UTF-8"`) is answered, in UTF-8.
+#[test]
+fn https_407basic_dup() {
+    let o = run("https-407basic-dup", 2, false, 3);
+    assert_tls_after_tunnel(&o[0]);
+    assert_tls_after_tunnel(&o[1]);
+}
+
+/// Two Basic challenges, the UTF-8 one first: the later one (no charset) is answered, in
+/// ISO-8859-1.
+#[test]
+fn https_407basic_dup_rev() {
+    let o = run("https-407basic-dup-rev", 2, false, 3);
+    assert_tls_after_tunnel(&o[0]);
+    assert_tls_after_tunnel(&o[1]);
+}
+
+/// Two Digest challenges, SHA-256 first: the later one (MD5) is chosen and gives no answer.
+#[test]
+fn https_407digest_dup() {
+    let o = run("https-407digest-dup", 3, false, 3);
+    assert_tunnel_failed(&o[0]);
+    assert_tunnel_failed(&o[1]);
+    assert_tunnel_failed(&o[2]);
+}
+
+/// Two Digest challenges, MD5 first: the later one (SHA-256) is answered, 20 requests per
+/// connection object as in https-407digest256.
+#[test]
+fn https_407digest_dup_rev() {
+    let o = run("https-407digest-dup-rev", 2, false, 40);
+    assert_tunnel_failed(&o[0]);
+    assert_tunnel_failed(&o[1]);
+}
+
 /// The CONNECT `Host` has the port when it is not 443.
 #[test]
 fn https_port() {
@@ -369,18 +507,35 @@ fn https_port() {
     assert_tls_after_tunnel(&o[0]);
 }
 
-/// The oracle sends nothing for Digest with MD5 (disabled in the JDK); Blaze does not port the
-/// Digest algorithm checks and stops where the JDK decides.
+/// The oracle sends nothing for Digest with MD5 (disabled in the JDK,
+/// `http.auth.digest.disabledAlgorithms`): one CONNECT per connection object, then the tunnel
+/// fails.
 #[test]
 fn https_407digest() {
-    let o = run("https-407digest", 1, false, 1);
-    assert_unported(&o[0], "DigestAuthentication");
+    let o = run("https-407digest", 3, false, 3);
+    assert_tunnel_failed(&o[0]);
+    assert_tunnel_failed(&o[1]);
+    assert_tunnel_failed(&o[2]);
 }
 
+/// Digest SHA-256, refused every time: 20 requests per connection object (the first without
+/// credentials, then a new answer each time: nc=00000001 and a new cnonce), then the tunnel
+/// fails.
 #[test]
 fn https_407digest256() {
-    let o = run("https-407digest256", 1, false, 1);
-    assert_unported(&o[0], "DigestAuthentication");
+    let o = run("https-407digest256", 2, false, 40);
+    assert_tunnel_failed(&o[0]);
+    assert_tunnel_failed(&o[1]);
+}
+
+/// Digest SHA-256 accepted: the answer is cached and every later CONNECT sends it first, with the
+/// count going up and a new cnonce after five uses.
+#[test]
+fn https_407digest256_ok() {
+    let o = run("https-407digest256-ok", 8, false, 9);
+    for outcome in &o {
+        assert_tls_after_tunnel(outcome);
+    }
 }
 
 #[test]
@@ -410,24 +565,34 @@ fn https_407ntlm_basic() {
     assert_unported(&o[0], "NTLMAuthentication");
 }
 
-/// Digest (MD5) is preferred to Basic; the oracle then sends nothing at all.
+/// Digest (MD5) is preferred to Basic; the oracle then sends nothing at all. The proxy answers
+/// 200 from its second CONNECT on, so the later attempts get through the tunnel (and fail at TLS).
 #[test]
 fn https_407digestmd5_basic() {
-    let o = run("https-407digestmd5-basic", 1, false, 1);
-    assert_unported(&o[0], "DigestAuthentication");
+    let o = run("https-407digestmd5-basic", 3, false, 3);
+    assert_tunnel_failed(&o[0]);
+    assert_tls_after_tunnel(&o[1]);
+    assert_tls_after_tunnel(&o[2]);
 }
 
-/// The oracle has no Kerberos and sends nothing; whether the JDK can is not ported.
+/// The oracle has no Kerberos credentials: Negotiate is skipped, nothing else is offered, the
+/// CONNECT goes out without credentials once per connection object and the tunnel fails.
 #[test]
 fn https_407negotiate() {
-    let o = run("https-407negotiate", 1, false, 1);
-    assert_unported(&o[0], "NegotiateAuthentication.isSupported");
+    let o = run("https-407negotiate", 3, false, 3);
+    assert_tunnel_failed(&o[0]);
+    assert_tunnel_failed(&o[1]);
+    assert_tunnel_failed(&o[2]);
 }
 
+/// Negotiate is skipped (no Kerberos credentials); Digest (MD5) is chosen next and cannot answer;
+/// nothing falls back to NTLM or Basic.
 #[test]
 fn https_407multi() {
-    let o = run("https-407multi", 1, false, 1);
-    assert_unported(&o[0], "NegotiateAuthentication.isSupported");
+    let o = run("https-407multi", 3, false, 3);
+    assert_tunnel_failed(&o[0]);
+    assert_tunnel_failed(&o[1]);
+    assert_tunnel_failed(&o[2]);
 }
 
 // --- http through the proxy ------------------------------------------------------------------
@@ -464,16 +629,27 @@ fn http_407basic_nocreds() {
     assert_response(&o[0], 407);
 }
 
+/// Digest MD5 (disabled): Bazel's Basic only, and the 407 is the response.
 #[test]
 fn http_407digest() {
     let o = run("http-407digest", 1, false, 1);
-    assert_unported(&o[0], "DigestAuthentication");
+    assert_response(&o[0], 407);
 }
 
+/// Digest SHA-256: the JDK's answer replaces the value of Bazel's `Proxy-Authorization` in place.
 #[test]
 fn http_407digest256() {
-    let o = run("http-407digest256", 1, false, 1);
-    assert_unported(&o[0], "DigestAuthentication");
+    let o = run("http-407digest256", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// The second download sends the cached Digest answer first, for its own URI, with nc=00000002
+/// and the same cnonce.
+#[test]
+fn http_407digest256_twice() {
+    let o = run("http-407digest256-twice", 1, false, 3);
+    assert_response(&o[0], 200);
+    assert_response(&o[1], 200);
 }
 
 #[test]
@@ -482,10 +658,12 @@ fn http_407ntlm() {
     assert_unported(&o[0], "NTLMAuthentication");
 }
 
+/// Negotiate is skipped (no Kerberos credentials); Digest (MD5) is chosen next and cannot answer:
+/// the 407 is the response.
 #[test]
 fn http_407multi() {
     let o = run("http-407multi", 1, false, 1);
-    assert_unported(&o[0], "NegotiateAuthentication.isSupported");
+    assert_response(&o[0], 407);
 }
 
 #[test]

@@ -251,11 +251,23 @@ toolchain_type(name = "workspace_suffix_toolchain")
     /// `requestToolchainsFromSkyframe` and the tests' `invokeToolchainResolution` /
     /// `requestExecutionPlatformsFromSkyframe`: evaluates `key` with `keepGoing = false`.
     ///
-    /// PORT: `enableAnalysis` has no Rust equivalent (the evaluator always allows analysis).
+    /// Analysis is enabled for the evaluation, as Java's tests do
+    /// (`getSkyframeBuildView().enableAnalysis(true)`, then `false` in `finally`).
     // Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:310 ToolchainTestCase.requestToolchainsFromSkyframe
     pub fn evaluate_key<K: Key + Clone>(&mut self, key: &K) -> EvaluationResult {
-        self.base
-            .evaluate(&[SkyKey::new(key.clone())], /* keep_going= */ false)
+        let services = self
+            .base
+            .skyframe_executor()
+            .get_analysis_services()
+            .cloned()
+            .expect("analysis services");
+        services.enable_analysis(true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.base
+                .evaluate(&[SkyKey::new(key.clone())], /* keep_going= */ false)
+        }));
+        services.enable_analysis(false);
+        result.unwrap_or_else(|e| std::panic::resume_unwind(e))
     }
 
     /// `moduleRoot`, the fake registry's directory.

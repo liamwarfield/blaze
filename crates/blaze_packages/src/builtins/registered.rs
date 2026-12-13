@@ -22,7 +22,55 @@ use starlark::starlark_simple_value;
 use starlark::values::{NoSerialize, StarlarkValue, Value, starlark_value};
 
 use crate::builtins::env::{EnvEntry, Guard, StarlarkEnv, freeze_value};
+#[cfg(any(test, feature = "testing"))]
 use crate::builtins::stubs;
+
+/// The objects Bazel's rule sets register on the rule class provider for `@_builtins` and as
+/// .bzl toplevels (Java `addStarlarkBuiltinsInternal` / `addBzlToplevel` arguments), which
+/// work at loading and at analysis time.
+///
+/// PORT: Java's rule sets construct these objects themselves. Blaze's analysis
+/// implementations are in `blaze_rules`, which `blaze_packages`, `blaze_sky_loading` and
+/// `blaze_repo_rules` cannot see, so the objects are passed in: `blaze_rules::bazel_environment::
+/// rule_set_objects()` for the binary, [`RuleSetObjects::stand_ins`] for tests and dev tools.
+#[derive(Clone)]
+pub struct RuleSetObjects {
+    /// `cc_internal` (Java `CcStarlarkInternal`, BAZEL_SETUP).
+    pub cc_internal: starlark::values::OwnedFrozenValue,
+    /// `_builtins.internal.cc_common` (Java `BazelCcModule`, CcRules).
+    pub cc_common: starlark::values::OwnedFrozenValue,
+    /// `java_common_internal_do_not_use` (Java `JavaStarlarkCommon`, JavaRules).
+    pub java_common_internal: starlark::values::OwnedFrozenValue,
+    /// `android_common` (Java `AndroidStarlarkCommon`, ANDROID_RULES).
+    pub android_common: starlark::values::OwnedFrozenValue,
+    /// `py_builtins` (Java `BazelPyBuiltins`, PYTHON_RULES).
+    pub py_builtins: starlark::values::OwnedFrozenValue,
+    /// `_builtins.internal.apple_common` (Java `AppleStarlarkCommon`, ObjcRules).
+    pub apple_common: starlark::values::OwnedFrozenValue,
+}
+
+impl RuleSetObjects {
+    /// The loading-only stand-ins of `blaze_packages` (`stubs`, `cc_internal`, `java_common`),
+    /// whose analysis-time members fail loudly.
+    // PORT: test stand-in for the rule sets' objects; the binary uses blaze_rules
+    // bazel_environment.rs rule_set_objects().
+    #[cfg(any(test, feature = "testing"))]
+    pub fn stand_ins() -> RuleSetObjects {
+        RuleSetObjects {
+            cc_internal: freeze_value(|m| {
+                m.heap().alloc(crate::builtins::cc_internal::cc_internal())
+            }),
+            cc_common: freeze_value(|m| m.heap().alloc(stubs::cc_common())),
+            java_common_internal: freeze_value(|m| {
+                m.heap()
+                    .alloc(crate::builtins::java_common::java_common_internal())
+            }),
+            android_common: freeze_value(|m| m.heap().alloc(stubs::android_common())),
+            py_builtins: freeze_value(|m| m.heap().alloc(stubs::py_builtins())),
+            apple_common: freeze_value(|m| m.heap().alloc(stubs::apple_common())),
+        }
+    }
+}
 
 /// The registration data of the rule class provider (Java `ConfiguredRuleClassProvider` fields
 /// `registeredBuildFileToplevels`, `registeredBzlToplevels`, `starlarkBuiltinsInternals`).
@@ -54,7 +102,7 @@ impl RuleClassProviderRegistrations {
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:324 ConfiguredRuleClassProvider.Builder.addStarlarkBootstrap
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:341 ConfiguredRuleClassProvider.Builder.addStarlarkBuiltinsInternal
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:814 ConfiguredRuleClassProvider.createRegisteredBzlToplevels
-    pub fn bazel() -> RuleClassProviderRegistrations {
+    pub fn bazel(objects: RuleSetObjects) -> RuleClassProviderRegistrations {
         let mut build_file = StarlarkEnv::new();
         let mut bzl = StarlarkEnv::new();
         let mut internals = StarlarkEnv::new();
@@ -63,9 +111,7 @@ impl RuleClassProviderRegistrations {
         // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:240
         internals.insert(
             "cc_internal".to_owned(),
-            EnvEntry::plain(freeze_value(|m| {
-                m.heap().alloc(crate::builtins::cc_internal::cc_internal())
-            })),
+            EnvEntry::plain(objects.cc_internal),
         );
         // Add the package() function: Starlark.addMethods(symbols, PackageCallable.INSTANCE), each
         // entry an addBuildFileToplevel. Being a registered BUILD toplevel, it is both a BUILD
@@ -128,10 +174,7 @@ impl RuleClassProviderRegistrations {
             );
         }
         // Java: com/google/devtools/build/lib/bazel/rules/CcRules.java:70
-        internals.insert(
-            "cc_common".to_owned(),
-            EnvEntry::plain(freeze_value(|m| m.heap().alloc(stubs::cc_common()))),
-        );
+        internals.insert("cc_common".to_owned(), EnvEntry::plain(objects.cc_common));
         // CcBootstrap
         // Java: com/google/devtools/build/lib/starlarkbuildapi/cpp/CcBootstrap.java:50 CcBootstrap.addBindingsToBuilder
         // PORT: skipped, the constructor takes the cc module and keeps nothing (an empty body at the pin): CcBootstrap.<init>
@@ -161,10 +204,7 @@ impl RuleClassProviderRegistrations {
         bzl.insert("java_common".to_owned(), EnvEntry::plain(none()));
         internals.insert(
             "java_common_internal_do_not_use".to_owned(),
-            EnvEntry::plain(freeze_value(|m| {
-                m.heap()
-                    .alloc(crate::builtins::java_common::java_common_internal())
-            })),
+            EnvEntry::plain(objects.java_common_internal),
         );
 
         // ANDROID_RULES
@@ -172,7 +212,7 @@ impl RuleClassProviderRegistrations {
         bzl.insert(
             "android_common".to_owned(),
             EnvEntry::guarded(
-                freeze_value(|m| m.heap().alloc(stubs::android_common())),
+                objects.android_common,
                 Guard::InAllowedReposOrWhenIncompatibleFlagIsFalse {
                     flag: "incompatible_stop_exporting_language_modules",
                     get: stop_exporting_language_modules,
@@ -199,14 +239,14 @@ impl RuleClassProviderRegistrations {
         );
         internals.insert(
             "py_builtins".to_owned(),
-            EnvEntry::plain(freeze_value(|m| m.heap().alloc(stubs::py_builtins()))),
+            EnvEntry::plain(objects.py_builtins),
         );
 
         // ObjcRules
         // Java: com/google/devtools/build/lib/bazel/rules/ObjcRules.java:45
         internals.insert(
             "apple_common".to_owned(),
-            EnvEntry::plain(freeze_value(|m| m.heap().alloc(stubs::apple_common()))),
+            EnvEntry::plain(objects.apple_common),
         );
         // AppleBootstrap
         // Java: com/google/devtools/build/lib/starlarkbuildapi/objc/AppleBootstrap.java:48 AppleBootstrap.addBindingsToBuilder
@@ -257,9 +297,11 @@ impl RuleClassProviderRegistrations {
 
 /// A repository rule, module extension or tag class defined at .bzl top level.
 ///
-/// PORT: Java `StarlarkRepositoryModule` (blaze_bzlmod, not ported yet) builds real
-/// `RepositoryRuleFunction` / `ModuleExtension` / `TagClass` objects; loading only needs the
-/// definitions to evaluate, so this placeholder records the kind and fails loudly when used.
+/// PORT: a stand-in for Java's `StarlarkRepositoryModule` objects (`RepositoryRuleFunction` /
+/// `ModuleExtension` / `TagClass`), ported in blaze_repo_rules, which this crate cannot see. The
+/// binary's environment replaces these (blaze_repo_rules registration.rs
+/// add_repository_module_toplevels); loading-only test and dev-tool environments keep them,
+/// where defining is all that happens.
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct RepositoryModuleObject {
     kind: &'static str,
@@ -281,7 +323,14 @@ impl<'v> StarlarkValue<'v> for RepositoryModuleObject {
         _args: &Arguments<'v, '_>,
         _eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
-        blaze_util::unported!(format!("StarlarkRepositoryModule ({} call)", self.kind))
+        let _ = (_args, _eval);
+        unreachable!(
+            "{} placeholder called: the binary's environment holds blaze_repo_rules' \
+             StarlarkRepositoryModule (registration.rs add_repository_module_toplevels, installed \
+             by blaze_sky_top skyframe_executor.rs); this placeholder is in loading-only test \
+             and dev-tool environments, which evaluate no module extension",
+            self.kind
+        )
     }
 }
 

@@ -2612,16 +2612,7 @@ impl SkyframeActionExecutor {
                     }
                 }
                 Err(e) => {
-                    // Java: com/google/devtools/build/lib/actions/EnvironmentalExecException.java:33 EnvironmentalExecException.<init>
-                    let exec_exception: ExecException = EnvironmentalExecException {
-                        message: format!("java.io.IOException: {e}"),
-                        failure_detail: execution_failure(
-                            String::new(),
-                            execution::Code::InputDirectoryCheckIoException,
-                        ),
-                        lost_inputs: None,
-                    }
-                    .into();
+                    let exec_exception = input_directory_check_io_exception(&e);
                     return Err(ActionExecutionException::from_exec_exception(
                         &exec_exception,
                         None,
@@ -3300,6 +3291,22 @@ fn setup_action_fs_file_out_err(
     Ok(())
 }
 
+/// `new EnvironmentalExecException(e, INPUT_DIRECTORY_CHECK_IO_EXCEPTION)`: `Exception(Throwable
+/// cause)` makes the message `cause.toString()`, the class Bazel's file system layer throws for
+/// the error, then its message.
+// Java: com/google/devtools/build/lib/actions/EnvironmentalExecException.java:33 EnvironmentalExecException.<init>
+fn input_directory_check_io_exception(e: &std::io::Error) -> ExecException {
+    EnvironmentalExecException {
+        message: blaze_vfs::java_exception_class::vfs_exception_to_string(e),
+        failure_detail: execution_failure(
+            String::new(),
+            execution::Code::InputDirectoryCheckIoException,
+        ),
+        lost_inputs: None,
+    }
+    .into()
+}
+
 fn create_detailed_exit_code(message: &str, detailed_code: execution::Code) -> FailureDetail {
     execution_failure(message.to_string(), detailed_code)
 }
@@ -3316,9 +3323,13 @@ static ARCHIVED_TREE_NOT_CREATED_RATE_LIMIT: blaze_util::rate_limit::RateLimitPe
 /// `RemoteOutputService.finalizeAction` and `AbstractActionInputPrefetcher.finalizeAction`
 /// (download failures such as `BulkTransferException`). Blaze's `SpawnCacheError::Io` keeps no
 /// class, so `java.io.IOException` is printed; only the cause of a `java.log` warning differs
-/// (root's ruling of 2026-12-12: text, for the end).
+/// (root's ruling of 2026-12-12: text, for the end). The message is `getMessage()`: an OS error
+/// (a prefetcher's failed write) is its `strerror` text alone.
 fn io_exception_to_string(e: &std::io::Error) -> String {
-    format!("java.io.IOException: {e}")
+    format!(
+        "java.io.IOException: {}",
+        blaze_util::io::io_exception_message(e)
+    )
 }
 
 /// `IOException.getMessage()`: blaze_vfs keeps Java's `<path> (<strerror>)` message.
@@ -4153,6 +4164,18 @@ fn try_get_digest(
     }
 }
 
+/// The `InconsistentFilesystemException` of a digest that fails after `stat` said "file".
+/// PORT: Java's `e.getMessage() == null` ("an error") has no `io::Error` form; every error here
+/// has a message.
+// Java: com/google/devtools/build/lib/actions/FileStateValue.java:173 FileStateValue.createRegularFileStateValueFromPath
+fn no_longer_a_file_exception(path: &Path, e: &std::io::Error) -> std::io::Error {
+    let error_message = format!("error '{}'", blaze_util::io::io_exception_message(e));
+    std::io::Error::other(format!(
+        "'stat' said {path} is a file but then we later encountered {error_message} which \
+         indicates that {path} is no longer a file. Did you delete it during the build?"
+    ))
+}
+
 // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:566 ActionOutputMetadataStore.fileArtifactValueFromStat
 fn file_artifact_value_from_stat(
     path: &Path,
@@ -4185,15 +4208,8 @@ fn file_artifact_value_from_stat(
         // has no digest.
         // Java: com/google/devtools/build/lib/actions/FileStateValue.java:147 FileStateValue.createRegularFileStateValueFromPath
         if !stat.is_special_file()
-            && let Some(digest) = try_get_digest(path, xattr_provider).map_err(|e| {
-                // InconsistentFilesystemException
-                let error_message = format!("error '{e}'");
-                std::io::Error::other(format!(
-                    "'stat' said {path} is a file but then we later encountered {error_message} \
-                     which indicates that {path} is no longer a file. Did you delete it during \
-                     the build?"
-                ))
-            })?
+            && let Some(digest) = try_get_digest(path, xattr_provider)
+                .map_err(|e| no_longer_a_file_exception(path, &e))?
         {
             // We are careful here to avoid putting the value ID into FileMetadata if we already
             // have a digest. Arbitrary filesystems may do weird things with the value ID; a
@@ -7072,4 +7088,56 @@ pub fn is_missing_dep_exec_exception(e: &std::io::Error) -> bool {
     e.get_ref()
         .and_then(|inner| inner.downcast_ref::<ExecException>())
         .is_some_and(|inner| matches!(inner, ExecException::MissingDep))
+}
+
+#[cfg(test)]
+mod io_exception_text_tests {
+    use std::io;
+
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, UnixFileSystem};
+
+    /// The input directory check's `IOException` as the action's message: `cause.toString()`
+    /// with the class the native layer throws (ENOENT: `FileNotFoundException`, unix_jni.cc
+    /// PostException). Before: "java.io.IOException: /ws/in (No such file or directory)".
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1755 SkyframeActionExecutor.checkForUnsoundDirectoryInputs
+    #[test]
+    fn input_directory_check_io_exception_is_the_cause_to_string() {
+        let e = super::input_directory_check_io_exception(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "[unix_jni.cc:345] /ws/in (No such file or directory)",
+        ));
+        assert_eq!(
+            e.get_message(),
+            "java.io.FileNotFoundException: [unix_jni.cc:345] /ws/in (No such file or directory)"
+        );
+    }
+
+    /// `Throwable.toString()` of an output service's `IOException` from an OS error: the JDK's
+    /// message is the `strerror` text alone. Before: "java.io.IOException: No space left on
+    /// device (os error 28)".
+    #[test]
+    fn io_exception_to_string_of_an_os_error() {
+        assert_eq!(
+            super::io_exception_to_string(&io::Error::from_raw_os_error(28)),
+            "java.io.IOException: No space left on device"
+        );
+    }
+
+    /// `"error '" + e.getMessage() + "'"` (FileStateValue.java:174). Before: "error
+    /// 'Input/output error (os error 5)'".
+    // Java: com/google/devtools/build/lib/actions/FileStateValue.java:173 FileStateValue.createRegularFileStateValueFromPath
+    #[test]
+    fn no_longer_a_file_exception_has_the_exception_message() {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let e = super::no_longer_a_file_exception(
+            &fs.get_path("/out/f"),
+            &io::Error::from_raw_os_error(5),
+        );
+        assert_eq!(
+            e.to_string(),
+            "'stat' said /out/f is a file but then we later encountered error 'Input/output \
+             error' which indicates that /out/f is no longer a file. Did you delete it during \
+             the build?"
+        );
+    }
 }

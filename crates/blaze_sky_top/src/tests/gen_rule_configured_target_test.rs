@@ -1,12 +1,14 @@
 //! Port of
 //! `src/test/java/com/google/devtools/build/lib/bazel/rules/genrule/GenRuleConfiguredTargetTest.java`.
 //!
-//! PORT: the Java class overrides `createRuleClassProvider` to add
-//! `TestRuleClassProvider.MakeVariableTesterRule`; the harness uses Bazel's rule class provider,
-//! so the one test using `make_variable_tester` is ignored.
+//! Every test runs on the class's `createRuleClassProvider` ([`set_up`]):
+//! `TestRuleClassProvider.addStandardRules` plus `TestRuleClassProvider.MakeVariableTesterRule`.
 
 use std::sync::Arc;
 
+use crate::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, MakeVariableTesterRule, TestRuleClassProvider,
+};
 use crate::testing::{BuildViewTestCase, base_artifact_names, get_executable, get_files_to_build};
 use blaze_actions::actions::action::CommandAction;
 use blaze_actions::analysis::actions::spawn_action::SpawnAction;
@@ -20,6 +22,17 @@ use blaze_vfs::PathFragment;
 const GENRULE_SETUP: &str = "@bazel_tools//tools/genrule:genrule-setup.sh";
 /// `TestConstants.GENRULE_SETUP_PATH`.
 const GENRULE_SETUP_PATH: &str = "genrule-setup.sh";
+
+/// The test case on the class's rule class provider.
+// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/genrule/GenRuleConfiguredTargetTest.java:79 GenRuleConfiguredTargetTest.createRuleClassProvider
+fn set_up() -> BuildViewTestCase {
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.add_rule_definition(MakeVariableTesterRule);
+    let mut t = BuildViewTestCase::new();
+    t.use_rule_class_provider(builder.build());
+    t
+}
 
 /// `SETUP_COMMAND_PATTERN` (`.*/genrule-setup.sh;\s+(?<command>.*)`) with `Matcher.matches()`:
 /// the `command` group, or `None` when the whole command does not match. Java's `.` matches
@@ -286,9 +299,8 @@ fn get_genfiles_artifact(
 
 // Java: GenRuleConfiguredTargetTest.testToolchainOverridesJavabase
 #[test]
-#[ignore = "needs TestRuleClassProvider's test rules (make_variable_tester, MakeVariableTesterRule)"]
 fn test_toolchain_overrides_javabase() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "a/BUILD",
         &[r#"genrule(
@@ -313,7 +325,7 @@ make_variable_tester(
 // Java: GenRuleConfiguredTargetTest.testD
 #[test]
 fn test_d() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     create_files(&t);
     let z = t.get_configured_target("//hello:z").unwrap();
     let y = get_files_to_build(&z).get_singleton().clone();
@@ -326,7 +338,7 @@ fn test_d() {
 // Java: GenRuleConfiguredTargetTest.testDMultiOutput
 #[test]
 fn test_d_multi_output() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     create_files(&t);
     let z = t.get_configured_target("//hello:w").unwrap();
     let files = get_files_to_build(&z).to_list();
@@ -344,7 +356,7 @@ fn test_d_multi_output() {
 // Java: GenRuleConfiguredTargetTest.testOutsWithSameNameAsRule
 #[test]
 fn test_outs_with_same_name_as_rule() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     // The error was demoted to a warning.
     // Re-enable after June 1 2008 when we make it an error again.
     t.check_warning(
@@ -363,7 +375,7 @@ fn test_outs_with_same_name_as_rule() {
 // Java: GenRuleConfiguredTargetTest.testFilesToBuildIsOuts
 #[test]
 fn test_files_to_build_is_outs() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "genrule1/BUILD",
         &[r#"genrule(
@@ -385,7 +397,7 @@ fn test_files_to_build_is_outs() {
 // Java: GenRuleConfiguredTargetTest.testActionIsShellCommand
 #[test]
 fn test_action_is_shell_command() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "genrule1/BUILD",
         &[r#"genrule(
@@ -430,7 +442,7 @@ fn test_action_is_shell_command() {
 // Java: GenRuleConfiguredTargetTest.testDependentGenrule
 #[test]
 fn test_dependent_genrule() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "genrule1/BUILD",
         &[r#"genrule(
@@ -494,7 +506,7 @@ fn test_dependent_genrule() {
 /// chain of generated files backward.
 #[test]
 fn test_dependencies_via_files() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "foo/BUILD",
         &[r#"genrule(
@@ -538,7 +550,7 @@ genrule(
 /// Ensure that variable $(@D) gets expanded correctly in the genrule cmd.
 #[test]
 fn test_output_dir_expansion() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "foo/BUILD",
         &[r#"genrule(
@@ -615,7 +627,7 @@ genrule(
 /// Ensure that variable $(RULE_DIR) gets expanded correctly in the genrule cmd.
 #[test]
 fn test_rule_dir_expansion() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "foo/BUILD",
         &[r#"genrule(
@@ -646,7 +658,7 @@ genrule(
 // Java: GenRuleConfiguredTargetTest.testMessage
 #[test]
 fn test_message() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "genrule3/BUILD",
         &[r#"genrule(
@@ -683,7 +695,7 @@ genrule(
 /// Ensure that labels from binary targets expand to the executable
 #[test]
 fn test_binary_targets_expand_to_executable() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "genrule3/BUILD",
         &[r#"load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -709,7 +721,7 @@ cc_binary(
 // Java: GenRuleConfiguredTargetTest.testOutputToBindir
 #[test]
 fn test_output_to_bindir() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "x/BUILD",
         &[r#"genrule(
@@ -743,7 +755,7 @@ genrule(
 // Java: GenRuleConfiguredTargetTest.testMultipleOutputsToBindir
 #[test]
 fn test_multiple_outputs_to_bindir() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "x/BUILD",
         &[r#"genrule(
@@ -789,7 +801,7 @@ genrule(
 // Java: GenRuleConfiguredTargetTest.testMultipleOutsPreservesOrdering
 #[test]
 fn test_multiple_outs_preserves_ordering() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "multiple/outs/BUILD",
         &[r#"genrule(
@@ -820,7 +832,7 @@ fn get_direct_prerequisites(
 #[test]
 #[ignore = "needs getDirectPrerequisites (BuildViewForTesting.getDirectPrerequisitesForTesting) in the harness"]
 fn test_tools_are_exec_configuration() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "config/BUILD",
         &[r#"genrule(
@@ -888,7 +900,7 @@ genrule(
 // Java: GenRuleConfiguredTargetTest.testLabelsContainingAtDAreExpanded
 #[test]
 fn test_labels_containing_at_d_are_expanded() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "puck/BUILD",
         &[r#"genrule(
@@ -906,7 +918,7 @@ fn test_labels_containing_at_d_are_expanded() {
 // Java: GenRuleConfiguredTargetTest.testGetExecutable
 #[test]
 fn test_get_executable() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     let turtle = t
         .scratch_configured_target(
             "java/com/google/turtle",
@@ -932,7 +944,7 @@ fn test_get_executable() {
 // Java: GenRuleConfiguredTargetTest.testGetExecutableForNonExecutableOut
 #[test]
 fn test_get_executable_for_non_executable_out() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     let turtle = t
         .scratch_configured_target(
             "java/com/google/turtle",
@@ -951,7 +963,7 @@ fn test_get_executable_for_non_executable_out() {
 // Java: GenRuleConfiguredTargetTest.testGetExecutableForMultipleOuts
 #[test]
 fn test_get_executable_for_multiple_outs() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     let turtle = t
         .scratch_configured_target(
             "java/com/google/turtle",
@@ -970,7 +982,7 @@ fn test_get_executable_for_multiple_outs() {
 // Java: GenRuleConfiguredTargetTest.testGetExecutableFailsForMultipleOutputs
 #[test]
 fn test_get_executable_fails_for_multiple_outputs() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     // Multiple output files are invalid when executable=1.
     t.check_error(
         "bad",
@@ -991,7 +1003,7 @@ fn test_get_executable_fails_for_multiple_outputs() {
 // Java: GenRuleConfiguredTargetTest.testEmptyOutsError
 #[test]
 fn test_empty_outs_error() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.check_error(
         "x",
         "x",
@@ -1003,7 +1015,7 @@ fn test_empty_outs_error() {
 // Java: GenRuleConfiguredTargetTest.testGenruleSetup
 #[test]
 fn test_genrule_setup() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "foo/BUILD",
         &[r#"genrule(
@@ -1100,7 +1112,7 @@ fn assert_not_stamped_ct(t: &mut BuildViewTestCase, target: &ConfiguredTarget) {
 #[test]
 #[ignore = "needs AnalysisTestUtil.DummyWorkspaceStatusActionFactory in the harness (stamped inputs build-info.txt/build-changelist.txt; the harness has Bazel's stable-status.txt/volatile-status.txt)"]
 fn test_stamping_with_no_stamp() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.use_configuration(&["--nostamp"]);
     create_stamping_targets(&t);
     assert_stamped(&mut t, "//u:foo_stamp");
@@ -1119,7 +1131,7 @@ fn test_stamping_with_no_stamp() {
 #[test]
 #[ignore = "needs AnalysisTestUtil.DummyWorkspaceStatusActionFactory in the harness (stamped inputs build-info.txt/build-changelist.txt; the harness has Bazel's stable-status.txt/volatile-status.txt)"]
 fn test_stamping_with_stamp() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.use_configuration(&["--stamp"]);
     create_stamping_targets(&t);
     assert_stamped(&mut t, "//u:foo_stamp");
@@ -1137,7 +1149,7 @@ fn test_stamping_with_stamp() {
 // Java: GenRuleConfiguredTargetTest.testRequiresDarwin
 #[test]
 fn test_requires_darwin() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "foo/BUILD",
         &["genrule(name='darwin', srcs=[], outs=['macout'], cmd='', tags=['requires-darwin'])"],
@@ -1162,7 +1174,7 @@ fn test_requires_darwin() {
 // Java: GenRuleConfiguredTargetTest.testJarError
 #[test]
 fn test_jar_error() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.check_error(
         "foo",
         "grj",
@@ -1175,7 +1187,7 @@ fn test_jar_error() {
 /// Regression test for b/15589451.
 #[test]
 fn test_duplicate_local_flags() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "foo/BUILD",
         &["genrule(name='g',      srcs = [],      outs = ['grj'],      cmd ='echo g',      local = 1,      tags = ['local'])"],
@@ -1187,7 +1199,7 @@ fn test_duplicate_local_flags() {
 // Java: GenRuleConfiguredTargetTest.testToolsHaveExecOutputDir
 #[test]
 fn test_tools_have_exec_output_dir() {
-    let mut t = BuildViewTestCase::new();
+    let mut t = set_up();
     t.scratch.file(
         "config/BUILD",
         &[r#"genrule(

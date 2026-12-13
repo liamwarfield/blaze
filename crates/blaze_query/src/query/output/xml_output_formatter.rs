@@ -153,12 +153,7 @@ impl OutputFormatterCallback<Target> for XmlCallback {
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
         if !fail_fast {
             let doc = self.query_elem.borrow();
-            let text = serialize_document(doc.as_ref().expect("start() was not called"));
-            // StreamResult(out): the transformer writes the UTF-8 bytes and does not close.
-            self.out
-                .borrow_mut()
-                .write_all(text.as_bytes())
-                .map_err(|e| OutputFormatterError::Io(e.into()))?;
+            transform(doc.as_ref().expect("start() was not called"), &self.out);
         }
         Ok(())
     }
@@ -690,6 +685,37 @@ impl Element {
     }
 }
 
+/// `transformer.transform(new DOMSource(doc), new StreamResult(out))` in `close`, with its catch.
+///
+/// The identity transformer writes the document through a `WriterToUTF8Buffered` over `out`
+/// (ToStream.java:698) and, at `endDocument` (DOM2TO.java:93, :137), flushes that writer and
+/// `out` (ToXMLStream.java:227 -> ToStream.flushWriter -> WriterToUTF8Buffered.java:469-473); it
+/// does not close `out`. An `IOException` from `out` becomes a `SAXException` in the serializer
+/// (ToStream.java:286 for the flush; :225, :336, :364 and the other `catch (IOException e)`
+/// sites for the writes). `TransformerImpl.transform` posts its message to the error listener
+/// and throws `TransformerException` (TransformerImpl.java:791-793). The default listener,
+/// `TransformErrorListener` (TransformerImpl.java:141, :146), rethrows from `error`
+/// (TransformErrorListener.java:60) and `postErrorToListener` ignores that (:846-853), so nothing
+/// is printed. `close` turns the `TransformerException` into
+/// `IllegalStateException("XML output failed", e)`, which nothing catches before the command's
+/// crash handler.
+///
+/// PORT: the serializer hands `out` the bytes in pieces of its 16 KiB buffer
+/// (`WriterToUTF8Buffered.BYTES_MAX`, :49); here the document is written with one `write_all`.
+// Java: com/google/devtools/build/lib/query2/query/output/XmlOutputFormatter.java:127 XmlOutputFormatter.createPostFactoStreamCallback.close
+// Java: (JDK 25.0.1 sources; the oracle runs 25.0.2) java.xml com/sun/org/apache/xalan/internal/xsltc/trax/TransformerImpl.java:732 TransformerImpl.transform, :846 TransformerImpl.postErrorToListener; java.xml jdk/xml/internal/TransformErrorListener.java:60 TransformErrorListener.error
+fn transform(root: &Element, out: &OutputStream) {
+    let text = serialize_document(root);
+    let mut out = out.borrow_mut();
+    if out
+        .write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        panic!("java.lang.IllegalStateException: XML output failed");
+    }
+}
+
 /// `TransformerFactory.newInstance().newTransformer()` with `INDENT=yes` writing the document
 /// (XML version 1.1) to a `StreamResult`: the JDK's Xalan serializer (`ToXMLStream`). The
 /// result is a string of chars, each written as UTF-8 (the internal strings' chars, so non-ASCII
@@ -759,6 +785,8 @@ fn escape_attribute_value(value: &str, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
 
     // Oracle: `query //n:nul --output=xml` on genrule(name = "nul", outs = ["n"],
@@ -783,6 +811,76 @@ mod tests {
             out,
             "echo 'a&lt;b&gt;&amp;&quot;c' &#10;&#9;&#1;\u{7f} x \u{c3}\u{a9} &#13; end"
         );
+    }
+
+    /// A stream that records what reaches it, and whose write or flush can fail.
+    struct RecordingStream {
+        bytes: Vec<u8>,
+        flushes: usize,
+        fail_write: bool,
+        fail_flush: bool,
+    }
+
+    impl std::io::Write for RecordingStream {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                return Err(std::io::Error::from_raw_os_error(28));
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                return Err(std::io::Error::from_raw_os_error(28));
+            }
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    fn recording(fail_write: bool, fail_flush: bool) -> Rc<RefCell<RecordingStream>> {
+        Rc::new(RefCell::new(RecordingStream {
+            bytes: Vec::new(),
+            flushes: 0,
+            fail_write,
+            fail_flush,
+        }))
+    }
+
+    // WriterToUTF8Buffered.flush (JDK 25 java.xml, WriterToUTF8Buffered.java:469) flushes the stream
+    // at endDocument.
+    #[test]
+    fn transform_writes_the_document_and_flushes_out() {
+        let stream = recording(false, false);
+        let out: OutputStream = stream.clone();
+        transform(&Element::new("query"), &out);
+        let stream = stream.borrow();
+        assert_eq!(
+            String::from_utf8(stream.bytes.clone()).unwrap(),
+            "<?xml version=\"1.1\" encoding=\"UTF-8\" standalone=\"no\"?>\n<query/>\n"
+        );
+        assert_eq!(stream.flushes, 1);
+    }
+
+    // XmlOutputFormatter.java:130-132: the TransformerException becomes
+    // IllegalStateException("XML output failed", e). A unit test with a failing writer: the path
+    // cannot be reached end to end (the oracle's server never sees a failing stdout; it exits 0
+    // on `> /dev/full`), so there is no oracle comparison for it.
+    #[test]
+    #[should_panic(expected = "java.lang.IllegalStateException: XML output failed")]
+    fn transform_crashes_when_out_fails_to_write() {
+        let out: OutputStream = recording(true, false);
+        transform(&Element::new("query"), &out);
+    }
+
+    // ToStream.flushWriter (JDK 25, ToStream.java:286) wraps the flush's IOException too. A unit test
+    // with a failing writer, for the same reason as above; no oracle comparison.
+    #[test]
+    #[should_panic(expected = "java.lang.IllegalStateException: XML output failed")]
+    fn transform_crashes_when_out_fails_to_flush() {
+        let out: OutputStream = recording(false, true);
+        transform(&Element::new("query"), &out);
     }
 
     #[test]

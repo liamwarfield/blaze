@@ -214,7 +214,9 @@ pub fn minimal_starlark_environment() -> Arc<BazelStarlarkEnvironment> {
         StarlarkGlobals::new(&fns),
         "9.3.2",
         StarlarkEnv::new(),
-        &RuleClassProviderRegistrations::bazel(),
+        &RuleClassProviderRegistrations::bazel(
+            blaze_packages::builtins::RuleSetObjects::stand_ins(),
+        ),
     ))
 }
 
@@ -290,7 +292,11 @@ impl TestSetup {
             output_base: scratch.dir("output_base"),
             install_base: scratch.dir("install_base"),
         };
-        let mut config = LoadingFunctionsConfig::for_bazel_default(directories, Arc::new(repos));
+        let mut config = LoadingFunctionsConfig::for_bazel_default(
+            directories,
+            Arc::new(repos),
+            blaze_packages::builtins::RuleSetObjects::stand_ins(),
+        );
         // Java: each test executor owns its PackageProgressReceiver.
         config.package_progress =
             Arc::new(crate::package_progress_receiver::PackageProgressReceiver::new());

@@ -64,7 +64,7 @@ pub fn create_from<'v>(actions: &[CreatedAction], heap: Heap<'v>) -> Value<'v> {
         let action = *values[index].get_or_insert_with(|| match &actions[index] {
             CreatedAction::Action(action) => action_value(action, heap),
             CreatedAction::PendingMapDirectoryTemplate { outputs } => action_template_value(
-                Some("com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate"),
+                "com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate",
                 crate::actions::starlark_map_action_template::pretty_print(outputs.iter()),
                 heap,
             ),

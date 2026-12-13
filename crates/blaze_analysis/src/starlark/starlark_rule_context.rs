@@ -1319,24 +1319,24 @@ fn symlink_entries(
 }
 
 /// `Dict.cast(x, String.class, Artifact.class, what)`.
+// Java: net/starlark/java/eval/Dict.java:659 Dict.cast
 fn dict_cast_string_artifact(x: Value, what: &str) -> starlark::Result<Vec<(String, Artifact)>> {
-    // A key-tracking dict (`ctx.var`) records every key: Java Dict.cast: `entrySet()`.
-    starlark::values::dict::dict_record_all_keys_accessed(x);
-    let d = DictRef::from_value(x).expect("dict");
-    let mut result = Vec::new();
-    for (k, v) in d.iter() {
-        match (k.unpack_str(), artifact_from_value(v)) {
-            (Some(k), Some(a)) => result.push((k.to_owned(), a)),
-            _ => {
-                return Err(errorf(format!(
-                    "got dict<{}, {}> for '{what}', want dict<string, File>",
-                    k.get_type(),
-                    v.get_type()
-                )));
-            }
-        }
-    }
-    Ok(result)
+    Ok(blaze_packages::starlark_defs::util::dict_cast(
+        x,
+        "string",
+        |k| k.unpack_str().is_some(),
+        "File",
+        |v| artifact_from_value(v).is_some(),
+        what,
+    )?
+    .into_iter()
+    .map(|(k, v)| {
+        (
+            k.unpack_str().unwrap().to_owned(),
+            artifact_from_value(v).unwrap(),
+        )
+    })
+    .collect())
 }
 
 /// `StarlarkRuleContext.makeLabelMap(knownLabels, locationsPrefersExecutable)`.
@@ -1449,11 +1449,59 @@ fn starlark_option_to_value<'v>(v: &StarlarkOptionValue, heap: Heap<'v>) -> Valu
              com.google.devtools.build.lib.rules.config.FeatureFlagValue${}",
             feature_flag_value_class(v)
         ),
-        // A transition's invalid value fails StarlarkTransition.validate before any
-        // configuration holds it.
+        // A Starlark object a transition stored and StarlarkTransition.validate kept (a list
+        // setting takes any Iterable or a Depset: a Dict, a RangeList, a Depset; oracle
+        // probe-pa a10.txt). Starlark.fromJava passes a StarlarkValue through: the transition's
+        // frozen object, one object for every reader of the configuration.
+        // Java: net/starlark/java/eval/Starlark.java:198 Starlark.fromJava
+        StarlarkOptionValue::StarlarkObject {
+            java: blaze_build_config::build_options::StarlarkObjectJava(Some(java)),
+            ..
+        } if matches!(
+            **java,
+            blaze_build_config::starlark_transition::JavaObject::StarlarkObject {
+                object: Some(_),
+                ..
+            }
+        ) =>
+        {
+            // A Depset, a RangeList: the transition's frozen value itself (so a depset keeps its
+            // identity: Depset.equals compares the NestedSet's node, Depset.java:559).
+            let blaze_build_config::starlark_transition::JavaObject::StarlarkObject {
+                object: Some(object),
+                ..
+            } = &**java
+            else {
+                unreachable!("matched above")
+            };
+            heap.access_owned_frozen_value(object)
+        }
+        StarlarkOptionValue::StarlarkObject {
+            java: blaze_build_config::build_options::StarlarkObjectJava(Some(java)),
+            ..
+        } if matches!(
+            **java,
+            blaze_build_config::starlark_transition::JavaObject::Map(_)
+        ) =>
+        {
+            // A Dict, stored as its entries (`JavaObject::Map` keeps no frozen handle).
+            //
+            // PORT: Blaze rebuilds an equal dict per read and freezes it, where Java hands every
+            // reader the transition's one frozen Dict; Dict equality is by content (Dict.java
+            // `equals` of a Map) and a frozen dict cannot be mutated or hashed, so the copy is
+            // not told apart from the object in Starlark.
+            let frozen = starlark::environment::Module::with_temp_heap(|module| {
+                let value = blaze_build_config::starlark_transition::from_java_in(java, &module)
+                    .expect("a stored dict");
+                module.set("value", value);
+                module.freeze().expect("freezes")
+            });
+            heap.access_owned_frozen_value(&frozen.get("value").expect("the frozen value"))
+        }
+        // Anything else is no StarlarkValue a transition stored.
         StarlarkOptionValue::StarlarkObject { type_name, .. } => blaze_util::unported!(
             "Starlark.fromJava",
-            "a {} kept as its repr (it never reaches a configuration)",
+            "a stored {} that is no Starlark object of a transition",
             type_name
         ),
         StarlarkOptionValue::List(items) => {

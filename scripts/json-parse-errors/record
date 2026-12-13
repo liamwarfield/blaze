@@ -1,0 +1,43 @@
+#!/bin/bash
+# Records, in crates/blaze_protos/tests/data/json_parse_errors/, expected.txt (what the oracle's
+# JsonFormat parser, protobuf-java-util and Gson in the oracle's A-server.jar on the oracle's
+# embedded JDK, makes of each case in cases.txt) and doubles.txt (Double.parseDouble, its float,
+# and BigDecimal.doubleValue of each string gen-doubles.py writes). Run it under systemd-run
+# with an absolute path (see AGENTS.md).
+# Usage: scripts/json-parse-errors/record [help] [--cases FILE] [--gen FILE] [--out DIR]
+#   --cases FILE  the cases to record (default: cases.txt in the data directory)
+#   --gen FILE    the generator of the doubles strings (default: gen-doubles.py beside this)
+#   --out DIR     where expected.txt and doubles.txt go (default: the data directory)
+set -euo pipefail
+if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+data=$repo/crates/blaze_protos/tests/data/json_parse_errors
+cases=$data/cases.txt
+gen=$here/gen-doubles.py
+out=$data
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cases) cases=$2; shift 2 ;;
+    --gen) gen=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    *) echo "record: unknown argument $1 (see: record help)" >&2; exit 2 ;;
+  esac
+done
+I=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
+work=$HOME/.cache/blaze/work/json-parse-errors
+mkdir -p "$work/classes"
+/usr/bin/javac -d "$work/classes" "$here/JsonParseErrors.java"
+"$I/embedded_tools/jdk/bin/java" -cp "$work/classes:$I/A-server.jar" JsonParseErrors \
+  "$cases" > "$work/expected.txt" 2> "$work/stderr.txt"
+test -s "$work/expected.txt"
+python3 -I "$gen" > "$work/doubles-in.txt"
+"$I/embedded_tools/jdk/bin/java" -cp "$work/classes" JsonParseErrors doubles "$work/doubles-in.txt" \
+  > "$work/doubles.txt" 2>> "$work/stderr.txt"
+test -s "$work/doubles.txt"
+mv "$work/expected.txt" "$out/expected.txt"
+mv "$work/doubles.txt" "$out/doubles.txt"
+wc -l "$out/expected.txt" "$out/doubles.txt"

@@ -72,6 +72,11 @@ impl RunfilesTreeAction {
 }
 
 impl Action for RunfilesTreeAction {
+    // Java: com/google/devtools/build/lib/actions/RunfilesTreeAction.java:38 RunfilesTreeAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.actions.RunfilesTreeAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

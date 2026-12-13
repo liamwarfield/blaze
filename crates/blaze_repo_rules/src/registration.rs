@@ -11,6 +11,7 @@ use blaze_bzlmod::skyframe::keys::SingleExtensionEvalKey;
 use blaze_bzlmod::skyframe::keys::SingleExtensionKey;
 use blaze_packages::builtins::BazelStarlarkEnvironment;
 use blaze_packages::builtins::RuleClassProviderRegistrations;
+use blaze_packages::builtins::RuleSetObjects;
 use blaze_packages::builtins::StarlarkGlobals;
 use blaze_packages::builtins::env::env_from_registration;
 use blaze_packages::native_rules::RuleClassProvider;
@@ -36,13 +37,14 @@ use crate::services::RepoServices;
 /// Bazel's `BazelStarlarkEnvironment` (as `blaze_sky_loading::environment::
 /// bazel_starlark_environment` builds it) with the real `repository_rule`, `module_extension`
 /// and `tag_class` (Java `BazelRepositoryModule.initializeRuleClasses`) in place of
-/// `blaze_packages`' placeholders.
+/// `blaze_packages`' placeholders, and the rule sets' objects `rule_set_objects`.
 pub fn bazel_starlark_environment(
     rule_class_provider: &RuleClassProvider,
+    rule_set_objects: RuleSetObjects,
 ) -> Arc<BazelStarlarkEnvironment> {
     let rule_functions =
         env_from_registration(&|b| add_rule_functions(b, rule_class_provider.get_rule_functions()));
-    let mut registrations = RuleClassProviderRegistrations::bazel();
+    let mut registrations = RuleClassProviderRegistrations::bazel(rule_set_objects);
     add_repository_module_toplevels(&mut registrations);
     Arc::new(BazelStarlarkEnvironment::new(
         StarlarkGlobals::new(&blaze_sky_loading::environment::bazel_starlark_globals_fns()),

@@ -35,6 +35,9 @@ fn registry() -> NativeRegistry {
         &[FileKind::Bzl],
         super::register_rule_class_provider_bzl_toplevels,
     );
+    // `select` is a global of .bzl files too (SelectorList.SelectLibrary, @GlobalMethods
+    // environment BUILD and BZL, SelectorList.java:245).
+    r.register(&[FileKind::Bzl], crate::build::register_select);
     r
 }
 
@@ -398,6 +401,64 @@ fn test_attr_values_of_other_types() {
             s("1.5")
         ),
         "has to be one of 'x', '1.5', or 'None' instead of '1.5'"
+    );
+}
+
+// More elements of `values`, each printed with its class's toString. Reasons from the oracle
+// (query-6 probe np/ws/pkg3, 2026-12-13): a range as its elements (AbstractCollection.toString),
+// a select as its repr, a Starlark provider as `<provider>`, a rule as `rule(...)`, a native rule
+// as `genrule(...)`, a macro as `macro(...)`, an exec_group and a toolchain_type as records.
+#[test]
+fn test_attr_values_java_to_string_of_more_types() {
+    let reason = |file: &str, prelude: &str, expr: &str| {
+        let attr = allowed_values_of(file, prelude, expr);
+        let predicate = attr.get_allowed_values().unwrap();
+        let value = AttrValue::String("zz".to_owned());
+        assert!(!predicate.apply(&value), "{expr}");
+        predicate.get_error_reason(&value)
+    };
+    assert_eq!(
+        reason(
+            "tv10.bzl",
+            "P = provider()\n\
+             def _impl(ctx):\n    pass\n\
+             r0 = rule(implementation = _impl)\n\
+             def _mimpl(name, visibility):\n    pass\n\
+             m0 = macro(implementation = _mimpl)\n",
+            "attr.string(values = [range(3), range(0), range(1, 7, 2), \
+             select({'//conditions:default': 1}), \
+             select({'//conditions:default': [1]}) + [2], P, r0, m0, 'ok'])"
+        ),
+        "has to be one of '[0, 1, 2]', '[]', '[1, 3, 5]', \
+         'select({\"//conditions:default\": 1})', \
+         'select({\"//conditions:default\": [1]}) + [2]', '<provider>', 'rule(...)', \
+         'macro(...)', or 'ok' instead of 'zz'"
+    );
+    assert_eq!(
+        reason(
+            "tv11.bzl",
+            "",
+            "attr.string(values = [exec_group(), config_common.toolchain_type('//x:y'), 'ok'])"
+        ),
+        "has to be one of 'DeclaredExecGroup[toolchainTypesMap={}, execCompatibleWith=[], \
+         copyFromDefault=false]', 'ToolchainTypeRequirement[toolchainType=//x:y, \
+         mandatory=true, ignoreIfInvalid=false]', or 'ok' instead of 'zz'"
+    );
+    assert_eq!(
+        reason(
+            "tv12.bzl",
+            "",
+            "attr.string(values = [exec_group(toolchains = ['//x:y', \
+             config_common.toolchain_type('//x:z', mandatory = False)], \
+             exec_compatible_with = ['//c:a', '//c:b']), \
+             config_common.toolchain_type('@@other//x:y', mandatory = False), 'ok'])"
+        ),
+        "has to be one of 'DeclaredExecGroup[toolchainTypesMap={//x:y=ToolchainTypeRequirement\
+         [toolchainType=//x:y, mandatory=true, ignoreIfInvalid=false], \
+         //x:z=ToolchainTypeRequirement[toolchainType=//x:z, mandatory=false, \
+         ignoreIfInvalid=false]}, execCompatibleWith=[//c:a, //c:b], copyFromDefault=false]', \
+         'ToolchainTypeRequirement[toolchainType=@@other//x:y, mandatory=false, \
+         ignoreIfInvalid=false]', or 'ok' instead of 'zz'"
     );
 }
 

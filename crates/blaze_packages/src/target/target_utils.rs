@@ -248,12 +248,16 @@ fn java_to_string(value: &AttrValue) -> String {
             "a select() as a value of getAttrAsString: AggregatingAttributeMapper.visitAttribute \
              yields the resolved values (AggregatingAttributeMapper.java:403)"
         ),
+        // The mapper resolves a computed default to its possible values and a late-bound or
+        // materializer default to null; a template never stays a rule's value.
+        // Java: com/google/devtools/build/lib/packages/AbstractAttributeMapper.java:61 AbstractAttributeMapper.get
+        // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:434 AggregatingAttributeMapper.getPossibleValues
         AttrValue::ComputedDefault(_)
         | AttrValue::StarlarkComputedDefaultTemplate(_)
         | AttrValue::LateBound(_)
-        | AttrValue::Materializer(_) => {
-            blaze_util::unported!("TargetUtils.convertAttributeValue toString", "{value:?}")
-        }
+        | AttrValue::Materializer(_) => unreachable!(
+            "a value of getAttrAsString is resolved (the attribute mapper resolves {value:?})"
+        ),
     }
 }
 
@@ -309,6 +313,37 @@ pub fn get_execution_info_with_propagation(
     } else {
         BTreeMap::new()
     }
+}
+
+/// `TargetUtils.getFilteredExecutionInfo(executionRequirementsUnchecked, rule,
+/// allowTagsPropagation)`: the `ImmutableSortedMap` of the legal execution requirements, plus
+/// the rule's tags when tags propagation is allowed.
+// Java: com/google/devtools/build/lib/packages/TargetUtils.java:285 TargetUtils.getFilteredExecutionInfo
+pub fn get_filtered_execution_info(
+    execution_requirements_unchecked: Option<starlark::values::Value>,
+    rule: &Rule,
+    allow_tags_propagation: bool,
+) -> starlark::Result<BTreeMap<String, String>> {
+    let mut execution_info: BTreeMap<String, String> = match execution_requirements_unchecked {
+        None => BTreeMap::new(),
+        // Java: net/starlark/java/eval/Dict.java:687 Dict.noneableCast
+        Some(x) if x.is_none() => BTreeMap::new(),
+        Some(x) => {
+            crate::starlark_defs::util::dict_cast_string_string(x, "execution_requirements")?
+                .into_iter()
+                // Java: com/google/devtools/build/lib/packages/TargetUtils.java:312 TargetUtils.filter
+                .filter(|(k, _)| legal_exec_info_keys(k))
+                .collect()
+        }
+    };
+    if allow_tags_propagation {
+        let checked_tags = get_execution_info(rule);
+        // merging filtered tags to the execution info map avoiding duplicates
+        for (k, v) in checked_tags {
+            execution_info.entry(k).or_insert(v);
+        }
+    }
+    Ok(execution_info)
 }
 
 /// The language part of a rule class name (e.g. "foo" for foo_test).
@@ -484,6 +519,24 @@ pub fn sort_tags_by_sense<S: AsRef<str>>(tag_list: &[S]) -> (HashSet<String>, Ha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Not a Java test: the key filter of TargetUtils.legalExecInfoKeys (TargetUtils.java:58),
+    // moved here from blaze_analysis starlark/util.rs with getFilteredExecutionInfo.
+    #[test]
+    fn legal_exec_info_keys_matches_java() {
+        assert!(legal_exec_info_keys("no-sandbox"));
+        assert!(legal_exec_info_keys("requires-network"));
+        assert!(legal_exec_info_keys("supports-workers"));
+        assert!(legal_exec_info_keys("local"));
+        assert!(legal_exec_info_keys("worker-key-mnemonic"));
+        assert!(legal_exec_info_keys("cpu:4"));
+        assert!(legal_exec_info_keys("resources:gpu:1"));
+        assert!(legal_exec_info_keys("block-network"));
+        assert!(legal_exec_info_keys("disable-foo"));
+        assert!(!legal_exec_info_keys("manual"));
+        assert!(!legal_exec_info_keys("exclusive"));
+        assert!(!legal_exec_info_keys("flaky"));
+    }
 
     fn set(items: &[&str]) -> HashSet<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

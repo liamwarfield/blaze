@@ -19,8 +19,9 @@ mod char_tables;
 #[allow(dead_code)]
 pub(crate) mod engine;
 // `UnicodeScript.name` is used by the engine's tests only.
+// `java_character`'s tests check its digit table against `get_type`.
 #[allow(dead_code)]
-mod java_char;
+pub(crate) mod java_char;
 // `NORMALIZATION_TESTS` is used by the engine's tests only.
 #[allow(dead_code)]
 mod normalization_table;

@@ -11,7 +11,7 @@ use blaze_actions::analysis::actions::template::Template;
 use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionContextTemplateMetadata;
 use blaze_actions::analysis::workspace_status_action::parse_values_in_insertion_order;
 use blaze_protos::failure_details::execution::Code;
-use blaze_util::profiler::java_hash_order::{Insertion, java_hash_map_order, string_hash_code};
+use blaze_util::java_hash_map::JavaHashMap;
 
 use super::template_expansion_action::execute_template_expansion;
 use super::{execution_category, failure_detail, get_input_path};
@@ -126,32 +126,141 @@ fn non_action_failure(
 }
 
 /// The iteration order of `values` in Java: `parseValues` puts the entries into a `HashMap`
-/// (`new HashMap<>()`, keys in file order), `ImmutableMap.copyOf` keeps that order, and
-/// `execute` copies them with `putAll` into another `new HashMap<>()`, which presizes its table
-/// to `tableSizeFor((int) (n / 0.75f + 1))` and so may iterate in another order; `Dict
-/// .immutableCopyOf` keeps the second map's order.
+/// (`new HashMap<>()`, keys in file order) and returns `ImmutableMap.copyOf` of it, which keeps
+/// that order; `execute` copies them with `putAll` into another `new HashMap<>()`, which sizes its
+/// table for the entry count before the first put (`putMapEntries`) and so may iterate in another
+/// order; `Dict.immutableCopyOf` keeps the second map's order.
 ///
-/// PORT: java-hash-order. Treeified buckets (8 or more colliding keys) are not modelled.
+/// PORT: java-hash-order, through the shared `HashMap` model (`blaze_util::java_hash_map`).
+// Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteAction.java:99 BuildInfoFileWriteAction.execute
+// Java: com/google/devtools/build/lib/analysis/WorkspaceStatusAction.java:120 WorkspaceStatusAction.parseValues
+// JDK: java/util/HashMap.java:503 HashMap.putMapEntries (read from the JDK 25.0.1 source)
 fn java_hash_map_iteration_order(entries: Vec<(String, String)>) -> Vec<(String, String)> {
-    let n = entries.len();
-    if n == 0 {
-        return entries;
+    // parseValues: `result.put(key, value)` per line.
+    let mut parsed = JavaHashMap::new();
+    for (key, value) in entries {
+        parsed.put(key, value);
     }
-    let hash = |(k, _): &(String, String)| string_hash_code(k);
-    let first = java_hash_map_order(&entries, hash, Insertion::Put);
-    // HashMap.putAll on an empty map: threshold = tableSizeFor((int) (s / loadFactor + 1.0F)),
-    // and the first put allocates a table of that size.
-    let t = (n as f32 / 0.75f32 + 1.0f32) as usize;
-    let capacity = t.max(1).next_power_of_two();
-    let mut keyed: Vec<(usize, usize, (String, String))> = first
-        .into_iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let h = string_hash_code(&e.0);
-            let spread = h ^ ((h as u32) >> 16) as i32;
-            ((spread as u32 as usize) & (capacity - 1), i, e)
-        })
-        .collect();
-    keyed.sort_by_key(|(bucket, i, _)| (*bucket, *i));
-    keyed.into_iter().map(|(_, _, e)| e).collect()
+    // execute: `values.putAll(...)` into `new HashMap<>()`.
+    let mut values = JavaHashMap::new();
+    values.put_map_entries(&parsed.into_entries());
+    values.into_entries()
+}
+
+/// Expected orders: `new HashMap<>()` filled with the keys in the given order, then `putAll` into
+/// another `new HashMap<>()`, run on the oracle's embedded JDK (`java.runtime.version=25.0.2+10-LTS`;
+/// probe `~/.cache/blaze/work/exec-6/jprobe/src/PutAllProbe.java`, output `out-oracle-jdk.txt`,
+/// 2026-12-13). The three-, six- and the `key`/`STABLE_n` twelve-key cases are ones where the table
+/// size of JDK 18 and older (`(int) (n / 0.75f + 1)`) gives another order.
+///
+/// Before: `java_hash_map_iteration_order` sized the second table with that older formula and gave
+/// `BUILD_EMBED_LABEL, BUILD_HOST, BUILD_USER` for the default three keys (review F1).
+#[cfg(test)]
+mod tests {
+    use super::java_hash_map_iteration_order;
+
+    /// Entries for `keys`, each with a value of its own, and the keys of the order computed for
+    /// them.
+    fn order(keys: &[&str]) -> Vec<String> {
+        let entries: Vec<(String, String)> = keys
+            .iter()
+            .map(|k| (k.to_string(), format!("value of {k}")))
+            .collect();
+        let result = java_hash_map_iteration_order(entries);
+        for (k, v) in &result {
+            assert_eq!(v, &format!("value of {k}"));
+        }
+        result.into_iter().map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    fn default_stable_status_keys() {
+        assert_eq!(
+            order(&["BUILD_EMBED_LABEL", "BUILD_HOST", "BUILD_USER"]),
+            ["BUILD_HOST", "BUILD_EMBED_LABEL", "BUILD_USER"]
+        );
+    }
+
+    #[test]
+    fn default_volatile_status_key() {
+        assert_eq!(order(&["BUILD_TIMESTAMP"]), ["BUILD_TIMESTAMP"]);
+    }
+
+    #[test]
+    fn six_keys() {
+        assert_eq!(
+            order(&["k1", "k2", "k3", "k4", "k5", "k6"]),
+            ["k3", "k4", "k5", "k6", "k1", "k2"]
+        );
+        assert_eq!(
+            order(&[
+                "BUILD_EMBED_LABEL",
+                "BUILD_HOST",
+                "BUILD_USER",
+                "STABLE_GIT_COMMIT",
+                "STABLE_GIT_BRANCH",
+                "STABLE_VERSION",
+            ]),
+            [
+                "STABLE_GIT_COMMIT",
+                "BUILD_EMBED_LABEL",
+                "STABLE_GIT_BRANCH",
+                "STABLE_VERSION",
+                "BUILD_HOST",
+                "BUILD_USER",
+            ]
+        );
+    }
+
+    #[test]
+    fn twelve_keys() {
+        assert_eq!(
+            order(&[
+                "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11", "k12",
+            ]),
+            [
+                "k1", "k2", "k3", "k4", "k5", "k11", "k6", "k10", "k7", "k8", "k12", "k9",
+            ]
+        );
+        assert_eq!(
+            order(&[
+                "key1", "key2", "key3", "key4", "key5", "key6", "key7", "key8", "key9", "key10",
+                "key11", "key12",
+            ]),
+            [
+                "key1", "key2", "key12", "key5", "key6", "key3", "key4", "key9", "key7", "key8",
+                "key11", "key10",
+            ]
+        );
+        assert_eq!(
+            order(&[
+                "BUILD_EMBED_LABEL",
+                "BUILD_HOST",
+                "BUILD_USER",
+                "STABLE_1",
+                "STABLE_2",
+                "STABLE_3",
+                "STABLE_4",
+                "STABLE_5",
+                "STABLE_6",
+                "STABLE_7",
+                "STABLE_8",
+                "STABLE_9",
+            ]),
+            [
+                "STABLE_1",
+                "BUILD_EMBED_LABEL",
+                "STABLE_3",
+                "STABLE_2",
+                "BUILD_HOST",
+                "STABLE_9",
+                "STABLE_8",
+                "STABLE_5",
+                "STABLE_4",
+                "STABLE_7",
+                "BUILD_USER",
+                "STABLE_6",
+            ]
+        );
+    }
 }

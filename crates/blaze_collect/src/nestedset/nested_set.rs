@@ -549,6 +549,12 @@ impl<E> NestedSet<E> {
     /// A new set object of `order` over the children of `other`: Java's constructor when it
     /// wraps exactly one other set ("dereference it", NestedSet.java:253-256), whose children it
     /// takes whatever that set's order. No order check.
+    ///
+    /// PORT: Java leaves the new set's `cached` non-null whenever the wrapped set's children are
+    /// an array (`shallow = false`, NestedSet.java:237 and :269), also a flat one; here
+    /// `with_children` derives `has_transitive` from the children, so a set over a flat array
+    /// does not cache its list. Not observable: the cache only memoizes the expansion
+    /// (NestedSet.java:582 expandWithCaching), whose result is equal either way.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:253 NestedSet.<init>
     pub fn over_children_of(order: Order, depth: i32, other: &NestedSet<E>) -> NestedSet<E>
     where

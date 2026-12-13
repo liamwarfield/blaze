@@ -157,6 +157,17 @@ impl BlazeRuntime {
         &self.blaze_modules
     }
 
+    /// Returns the first module that is a `T` (`None`: Java's null).
+    ///
+    /// PORT: Java's argument may also be an interface; Blaze's callers ask for a module type.
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:591 BlazeRuntime.getBlazeModule
+    pub fn get_blaze_module<T: BlazeModule>(&self) -> Option<Arc<T>> {
+        self.blaze_modules.iter().find_map(|module| {
+            let module: Arc<dyn std::any::Any + Send + Sync> = module.clone();
+            module.downcast::<T>().ok()
+        })
+    }
+
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:862 BlazeRuntime.getStartupOptionsProvider
     pub fn get_startup_options_provider(&self) -> &OptionsParsingResult {
         &self.startup_options_provider

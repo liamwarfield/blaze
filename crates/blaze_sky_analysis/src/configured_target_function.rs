@@ -444,6 +444,11 @@ impl ConfiguredTargetFunction {
             toolchain_contexts.as_ref(),
             &exec_group_collection_builder,
             state.transitive_state.transitive_packages(),
+            // `!remoteCachingDependencies.isRetrievalEnabled()`: remote analysis caching is out
+            // of scope (see `compute`), so retrieval is never enabled.
+            // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:382 ConfiguredTargetFunction.compute
+            /* crash_if_execution_phase= */
+            true,
         );
         if let Ok(Some(_)) = &ans {
             crate::analysis_progress_receiver::ANALYSIS_PROGRESS.done_configure_target();
@@ -555,6 +560,7 @@ fn create_configured_target(
             blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
         >,
     >,
+    crash_if_execution_phase: bool,
 ) -> Result<Option<Arc<ConfiguredTargetValue>>, CaughtException> {
     let target = ctg_value.get_target();
     let configuration: Option<&Arc<BuildConfigurationValue>> = ctg_value.get_configuration();
@@ -592,7 +598,7 @@ fn create_configured_target(
         allow_analysis_failures,
         events.clone(),
         starlark_builtins_value.starlark_semantics.clone(),
-        Some(Arc::new(starlark_defined_builtins)),
+        Arc::new(starlark_defined_builtins),
         services.main_repo_mapping.read().clone(),
         // PORT: Java requests WorkspaceStatusValue.BUILD_INFO_KEY on demand.
         Some(services.get_workspace_status_artifacts().clone()),
@@ -650,6 +656,12 @@ fn create_configured_target(
     let factory_transitive_packages = transitive_packages.clone();
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1365 SkyframeBuildView.createConfiguredTarget
+    blaze_util::check_state!(
+        services.is_analysis_enabled() || !crash_if_execution_phase,
+        "Already in execution phase {} {}",
+        target,
+        configuration.map_or_else(|| "null".to_owned(), |c| c.checksum().to_owned())
+    );
     // PORT: the Starlark exec transition is not loaded here (the bundled exec transition is
     // applied by function_transition_util), so StarlarkExecTransitionLoadingException cannot
     // occur.

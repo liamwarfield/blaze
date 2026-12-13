@@ -335,6 +335,7 @@ pub fn update(
     loading_result: &TargetPatternPhaseValue,
     target_options: &Arc<BuildOptions>,
     options: &BuildViewUpdateOptions,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
     event_handler: Arc<dyn ExtendedEventHandler>,
 ) -> Result<AnalysisResult, BuildViewError> {
     update_with_aspects_parameters(
@@ -343,6 +344,7 @@ pub fn update(
         target_options,
         options,
         &IndexMap::new(),
+        executors,
         event_handler,
     )
 }
@@ -360,6 +362,7 @@ pub fn update_with_aspects_parameters(
     target_options: &Arc<BuildOptions>,
     options: &BuildViewUpdateOptions,
     aspects_parameters: &IndexMap<String, String>,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
     event_handler: Arc<dyn ExtendedEventHandler>,
 ) -> Result<AnalysisResult, BuildViewError> {
     update_with_execution(
@@ -369,6 +372,7 @@ pub fn update_with_aspects_parameters(
         options,
         aspects_parameters,
         /* execution= */ None,
+        executors,
         event_handler,
     )
 }
@@ -385,6 +389,7 @@ pub fn update_with_execution(
     options: &BuildViewUpdateOptions,
     aspects_parameters: &IndexMap<String, String>,
     execution: Option<&skyframe_build_view::MergedAnalysisAndExecutionArgs<'_>>,
+    executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
     event_handler: Arc<dyn ExtendedEventHandler>,
 ) -> Result<AnalysisResult, BuildViewError> {
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:247 BuildView.update
@@ -606,6 +611,7 @@ pub fn update_with_execution(
             options.keep_going,
             options.skip_incompatible_explicit_targets,
             options.check_for_action_conflicts,
+            executors,
             execution,
         )
         .map_err(|e| match e {
@@ -638,6 +644,7 @@ pub fn update_with_execution(
             &aspect_keys,
             options.keep_going,
             options.check_for_action_conflicts,
+            executors,
         )?;
         // Java: com/google/devtools/build/lib/analysis/BuildView.java:434 BuildView.update
         set_artifact_roots(skyframe_executor);

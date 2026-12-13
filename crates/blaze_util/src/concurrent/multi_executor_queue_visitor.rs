@@ -230,6 +230,24 @@ impl QuiescingExecutor for MultiExecutorQueueVisitor {
     fn get_interruption_latch_for_testing_only(&self) -> Arc<CountDownLatch> {
         self.visitor.get_interruption_latch_for_testing_only()
     }
+
+    // PORT: Java's `instanceof MultiThreadPoolsQuiescingExecutor` (see the trait).
+    fn as_multi_thread_pools(&self) -> Option<&dyn MultiThreadPoolsQuiescingExecutor> {
+        Some(self)
+    }
+
+    // PORT: no Java counterpart (blocking engine, deleted in stage 7; see the trait).
+    fn executor_services(&self) -> Vec<Arc<dyn ExecutorService>> {
+        let pools = &self.pools;
+        let mut services = vec![
+            Arc::clone(&pools.regular_pool_executor_service),
+            Arc::clone(&pools.cpu_heavy_pool_executor_service),
+        ];
+        if let Some(execution) = &pools.execution_phase_executor_service {
+            services.push(Arc::clone(execution));
+        }
+        services
+    }
 }
 
 impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {

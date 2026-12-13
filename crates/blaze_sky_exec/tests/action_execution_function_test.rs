@@ -321,6 +321,7 @@ impl Fixture {
                     install_base: root.get_child("install_base"),
                 },
                 Arc::new(NoRepos),
+                blaze_packages::builtins::RuleSetObjects::stand_ins(),
             );
         let mut builder = blaze_sky_loading::skyframe_executor::register_loading_functions(
             EvaluatorBuilder::new(),

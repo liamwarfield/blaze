@@ -849,8 +849,8 @@ pub fn compute_key_static(
 }
 
 impl Action for CppCompileAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.rules.cpp.CppCompileAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.rules.cpp.CppCompileAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {
@@ -983,17 +983,28 @@ impl Action for CppCompileAction {
     /// `ExecutableAction::get_input_files_for_extra_action_with_context`, which has it.
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1927 CppCompileAction.getInputFilesForExtraAction
     fn get_input_files_for_extra_action(&self) -> Option<NestedSet<Artifact>> {
-        if !self.should_scan_includes {
-            let mut builder = NestedSetBuilder::from_nested_set(
-                self.cc_compilation_context.get_declared_include_srcs(),
+        // Invariant: Java has only the form with the context (CppCompileAction.java:1927), and
+        // every Blaze caller that can hold a CppCompileAction asks that form through its
+        // ExecutableAction (registered with the class by
+        // `executable_actions::register_executable_actions`), which scans with the context:
+        // ExtraAction.discoverInputs (blaze_analysis extra/execution.rs) and
+        // EnhancedStarlarkAction.getInputFilesForExtraAction and .discoverInputs (blaze_exec
+        // analysis/actions/spawn_action.rs) call this form only for a class without an
+        // ExecutableAction; the default `get_input_files_for_extra_action_with_context`
+        // (blaze_exec actions/action_execution.rs) is overridden by this class; and its override
+        // (`get_input_files_for_extra_action_in`) calls this form only without include
+        // scanning. (LtoBackendAction calls it on its SpawnAction.)
+        if self.should_scan_includes {
+            unreachable!(
+                "CppCompileAction.getInputFilesForExtraAction with include scanning and no \
+                 ActionExecutionContext (Java's only form takes one: CppCompileAction.java:1927)"
             );
-            builder.add_transitive(&self.additional_prunable_headers);
-            return Some(builder.build());
         }
-        blaze_util::unported!(
-            "CppCompileAction.getInputFilesForExtraAction",
-            "include scanning without an ActionExecutionContext"
-        )
+        let mut builder = NestedSetBuilder::from_nested_set(
+            self.cc_compilation_context.get_declared_include_srcs(),
+        );
+        builder.add_transitive(&self.additional_prunable_headers);
+        Some(builder.build())
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:539 CppCompileAction.discoversInputs
@@ -2627,7 +2638,7 @@ impl CppCompileAction {
             Ok(()) => Ok(dep_set),
             Err(e) => {
                 // Some kind of IO or parse exception--wrap & rethrow it to stop the build.
-                let message = format!("error while parsing .d file: {e}");
+                let message = dotd_parse_failure_message(&e);
                 let code = create_failure_detail(
                     &message,
                     failure_details::cpp_compile::Code::DFileParseFailure,
@@ -3768,8 +3779,41 @@ impl CppCompileActionBuilder {
     }
 }
 
+/// `"error while parsing .d file: " + e.getMessage()`: a read failure of the .d file
+/// (`FileInputStream.read`) has the strerror text as its message, without std's " (os error N)".
+// Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1872 CppCompileAction.processDepset
+fn dotd_parse_failure_message(e: &std::io::Error) -> String {
+    format!(
+        "error while parsing .d file: {}",
+        blaze_util::io::io_exception_message(e)
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    /// The .d file failure message is Java's `getMessage()` of each kind of IOException: a read
+    /// error's strerror text (JNU_ThrowIOExceptionWithLastError), an open error's
+    /// `<path> (<strerror>)`, and DependencySet's own messages.
+    #[test]
+    fn dotd_parse_failure_message_is_the_java_message() {
+        assert_eq!(
+            super::dotd_parse_failure_message(&std::io::Error::from_raw_os_error(5 /* EIO */)),
+            "error while parsing .d file: Input/output error"
+        );
+        let missing = "/nonexistent-dotd-dir/x.d";
+        let open_error = blaze_vfs::stream_open::open_file_input_stream(missing).unwrap_err();
+        assert_eq!(
+            super::dotd_parse_failure_message(&open_error),
+            format!("error while parsing .d file: {missing} (No such file or directory)")
+        );
+        assert_eq!(
+            super::dotd_parse_failure_message(&std::io::Error::other(
+                "Error processing /e/x.d: File does not end in a newline"
+            )),
+            "error while parsing .d file: Error processing /e/x.d: File does not end in a newline"
+        );
+    }
+
     /// Review 2026-12-12 F-5: maps equal as sets but in another order keep their own order
     /// (Java keeps each action's `ImmutableMap`; its order reaches the action key).
     #[test]
@@ -3936,22 +3980,11 @@ mod tests {
         put_or_throw(&mut m, "k", "w".to_owned());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcLibraryConfiguredTargetTest.java
-    #[test]
-    #[ignore = "needs BuildViewTestCase (getCppCompileAction of a configured cc_library)"]
-    fn test_include_paths_outside_execution_root() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (getCppCompileAction of a configured cc_library)"]
-    fn test_absolute_include_paths_outside_execution_root() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (getCppCompileAction of a configured cc_library)"]
-    fn test_system_include_paths_outside_execution_root() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (getCppCompileAction of a configured cc_library)"]
-    fn test_absolute_system_include_paths_outside_execution_root() {}
+    // CcLibraryConfiguredTargetTest's four include-path cases of verifyActionIncludePaths
+    // (testIncludePathsOutsideExecutionRoot, testAbsoluteIncludePathsOutsideExecutionRoot,
+    // testSystemIncludePathsOutsideExecutionRoot,
+    // testAbsoluteSystemIncludePathsOutsideExecutionRoot) need the analysis harness; they are
+    // ported in blaze_sky_top `src/tests/cc_library_configured_target_test.rs`.
 
     #[test]
     fn cpp20_module_actions() {

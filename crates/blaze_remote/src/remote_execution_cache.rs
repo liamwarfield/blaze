@@ -184,11 +184,11 @@ impl RemotePathChecker for DefaultRemotePathChecker {
                 Ok(Ok(Err(e))) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
                 // Futures.catchingAsync(..., IOException.class, e -> { logger.atWarning()
                 // .withCause(e).log("Failed to download %s", path); return immediateVoidFuture(); })
-                Ok(Ok(Err(e))) => errors::log_warning(
+                Ok(Ok(Err(e))) => blaze_util::server_logger::warning(
                     "com.google.devtools.build.lib.remote.RemoteExecutionCache$1",
                     "lambda$isAvailableLocally$0",
                     &format!("Failed to download {}", path.get_path_string()),
-                    &e,
+                    Some(&download_if_remote_failure_to_string(&e)),
                 ),
                 Ok(Err(panic)) => std::panic::resume_unwind(panic),
                 // The sender is dropped only when the thread ends without sending, which the
@@ -794,5 +794,52 @@ impl MerkleTreeUploader for RemoteExecutionCache {
             remote_path_resolver,
         )
         .await
+    }
+}
+
+/// `Throwable.toString()` of what `remoteActionFileSystem.downloadIfRemote(path)` fails with
+/// (an interruption aside): the prefetch's `BulkTransferException` (`prefetchFiles` merges every
+/// transfer failure into one; the execution layer carries it as `BulkTransferError`), or the
+/// `IOException` of `isRemote`'s stat, which Bazel's file system layer throws
+/// ([`blaze_vfs::java_exception_class::vfs_exception_to_string`]).
+// Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:397 RemoteActionFileSystem.downloadIfRemote
+// Java: com/google/devtools/build/lib/remote/AbstractActionInputPrefetcher.java:325 AbstractActionInputPrefetcher.prefetchFiles
+fn download_if_remote_failure_to_string(e: &io::Error) -> String {
+    match errors::downcast_ref::<blaze_exec::exec::action_execution_context::BulkTransferError>(e) {
+        Some(bulk) => format!(
+            "com.google.devtools.build.lib.remote.common.BulkTransferException: {}",
+            bulk.message
+        ),
+        None => blaze_vfs::java_exception_class::vfs_exception_to_string(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Not from a Java test: the cause text of "Failed to download %s". A failed prefetch is a
+    /// `BulkTransferException` (BulkTransferException.java:37, package `remote.common`); a
+    /// refused stat is `FileAccessException` with the file system's `<path> (<strerror>)`.
+    #[test]
+    fn download_if_remote_failures_keep_their_java_class() {
+        let bulk = io::Error::other(
+            blaze_exec::exec::action_execution_context::BulkTransferError {
+                message: "Missing digest: abc/3".to_owned(),
+                causes: None,
+            },
+        );
+        assert_eq!(
+            download_if_remote_failure_to_string(&bulk),
+            "com.google.devtools.build.lib.remote.common.BulkTransferException: Missing digest: abc/3"
+        );
+        let stat = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "/execroot/out/f (Permission denied)",
+        );
+        assert_eq!(
+            download_if_remote_failure_to_string(&stat),
+            "com.google.devtools.build.lib.vfs.FileAccessException: /execroot/out/f (Permission denied)"
+        );
     }
 }

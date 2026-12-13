@@ -6,17 +6,19 @@
 #   <output_base>/external. Prints the listing of external/ (workspace shown as <WS>).
 #   WORKDIR (default ~/.cache/blaze/work/server-5) holds the workspace ws37 and one output user
 #   root per side. Blaze binary: $BLAZE_BIN (default the 57d probe binary); MODE=daemon|inprocess.
+#   ROOT = another output user root (a new one gives a fresh output base); FRESH=1 skips the
+#   `clean --expunge`, so `info` is the first command of the output base.
 #   Servers get --max_idle_secs=60 and are shut down at the end. Run each side under
 #   systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0.
 #   Expected (oracle, recorded in WORKDIR/overlay-symlink.txt): `lrwxrwxrwx. _main -> <WS>`.
 set -u
-if [ $# -lt 1 ] || [ "$1" = help ]; then sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+if [ $# -lt 1 ] || [ "$1" = help ]; then sed -n 2,13p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
 side=$1; D=${2:-$HOME/.cache/blaze/work/server-5}; W=$D/ws37; mkdir -p "$W"; cd "$W"
 if [ "$side" = blaze ]; then bin=${BLAZE_BIN:-$HOME/.cache/blaze/work/root-runs/blaze-7a01607}; else bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64; fi
-R=$D/$side-overlay-root
+R=${ROOT:-$D/$side-overlay-root}
 b() { env -i HOME=$HOME PATH=/usr/bin:/bin USER=$USER BLAZE_SERVER_MODE=${MODE:-daemon} $bin --nohome_rc --nosystem_rc --output_user_root=$R --max_idle_secs=60 "$@"; }
 : > MODULE.bazel; : > BUILD
-b --experimental_remote_repo_contents_cache clean --expunge >/dev/null 2>&1
+[ "${FRESH:-}" = 1 ] || b --experimental_remote_repo_contents_cache clean --expunge >/dev/null 2>&1
 ob=$(b --experimental_remote_repo_contents_cache info output_base --repo_contents_cache= 2>/dev/null)
 echo "rc of info: $?"
 ls -la $ob/external 2>&1 | awk '{print $1, $9, $10, $11}' | sed -E 's#'"$W"'#<WS>#g'

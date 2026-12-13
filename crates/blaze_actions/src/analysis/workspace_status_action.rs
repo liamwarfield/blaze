@@ -41,10 +41,25 @@ pub struct BuildInfoKey;
 // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusValue.java:38 WorkspaceStatusValue.BUILD_INFO_KEY
 pub const BUILD_INFO_KEY: BuildInfoKey = BuildInfoKey;
 
+/// The object whose address stands for the identity of the one `BuildInfoKey` (Java's singleton
+/// `BUILD_INFO_KEY`): a static, so one value per process. Every printer of that object
+/// (`blaze_analysis`'s `WorkspaceStatusKey` too) prints through this `Display`.
+static BUILD_INFO_KEY_IDENTITY: u8 = 0;
+
 impl fmt::Display for BuildInfoKey {
+    // Java: `BuildInfoKey` (WorkspaceStatusValue.java:55) overrides neither `toString` nor
+    // `hashCode`, so it prints `Object.toString`: the class name, '@' and its identity hash. The
+    // identity hash is an address-derived stand-in (decisions.md 2026-12-03 17:32, ruling (2):
+    // it differs between two oracle runs too).
+    // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusValue.java:55 WorkspaceStatusValue.BuildInfoKey
+    // Java (JDK): java/lang/Object.java Object.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // PORT: Java does not override toString (Object identity string); a stable name instead.
-        f.write_str("BuildInfoKey")
+        let identity_hash =
+            (std::ptr::addr_of!(BUILD_INFO_KEY_IDENTITY) as usize as u32) & 0x7fff_ffff;
+        write!(
+            f,
+            "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@{identity_hash:x}"
+        )
     }
 }
 
@@ -247,5 +262,23 @@ mod tests {
         assert_eq!(m.get("EMPTY").map(String::as_str), Some(""));
         assert!(!m.contains_key("NOVALUE"));
         assert_eq!(m.len(), 2);
+    }
+
+    /// `Object.toString` of the singleton: the class name, '@' and a hex identity hash, the same
+    /// for every print in one process.
+    #[test]
+    fn build_info_key_prints_as_object_to_string() {
+        let printed = BUILD_INFO_KEY.to_string();
+        let hash = printed
+            .strip_prefix(
+                "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@",
+            )
+            .expect(&printed);
+        assert!(
+            !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()),
+            "{printed}"
+        );
+        assert!(u32::from_str_radix(hash, 16).unwrap() <= 0x7fff_ffff);
+        assert_eq!(BuildInfoKey.to_string(), printed);
     }
 }

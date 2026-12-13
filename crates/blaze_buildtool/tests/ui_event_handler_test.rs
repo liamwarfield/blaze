@@ -332,6 +332,11 @@ struct NullAction {
 }
 
 impl Action for NullAction {
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:452 ActionsTestUtil.NullAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.actions.util.ActionsTestUtil$NullAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

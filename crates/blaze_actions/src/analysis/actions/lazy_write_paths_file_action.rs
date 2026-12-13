@@ -78,6 +78,11 @@ impl LazyWritePathsFileAction {
 }
 
 impl Action for LazyWritePathsFileAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/LazyWritePathsFileAction.java:39 LazyWritePathsFileAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.LazyWritePathsFileAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

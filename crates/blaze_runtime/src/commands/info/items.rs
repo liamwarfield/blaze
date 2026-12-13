@@ -1059,17 +1059,11 @@ impl BuildLanguageInfoItem {
         let key = blaze_sky_loading::starlark_builtins::StarlarkBuiltinsKey::key(false);
         let reporter: std::sync::Arc<dyn blaze_events::ExtendedEventHandler> =
             env.get_reporter().clone();
-        let result = executor
-            .evaluate(
-                &[blaze_skyframe::SkyKey::new(key.clone())],
-                /* keep_going= */ false,
-                blaze_sky_top::skyframe_executor::DEFAULT_THREAD_COUNT,
-                reporter,
-            )
-            .map_err(|_| {
-                // InfoCommand.exec: `catch (InterruptedException e)`.
-                crate::dispatcher::interrupted_abrupt_exit_exception("info interrupted")
-            })?;
+        let result = executor.evaluate_sky_keys(
+            reporter,
+            &[blaze_skyframe::SkyKey::new(key.clone())],
+            /* keep_going= */ false,
+        );
         if result.has_error() {
             return Err(AbruptExitException::new(
                 crate::exit_code::DetailedExitCode::of(FailureDetail {

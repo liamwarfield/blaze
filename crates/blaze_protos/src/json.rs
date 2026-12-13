@@ -897,36 +897,70 @@ pub struct JsonParser<'a> {
     ignoring_unknown_fields: bool,
 }
 
-/// `JsonElement.getAsString()` for primitives.
-fn as_string(json: &serde_json::Value) -> Option<String> {
+/// `JsonFormat.ParserImpl.EPSILON`.
+// Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1843 JsonFormat.ParserImpl.EPSILON
+const JSON_EPSILON: f64 = 1e-6;
+
+/// The `RuntimeException` Gson's `JsonElement.getAsString()` throws, with its message.
+#[derive(Debug)]
+enum GsonError {
+    /// `UnsupportedOperationException(getClass().getSimpleName())`: a `JsonObject` or a
+    /// `JsonNull`.
+    UnsupportedOperation(String),
+    /// `IllegalStateException`: a `JsonArray` without exactly one element.
+    IllegalState(String),
+}
+
+impl GsonError {
+    fn message(self) -> String {
+        match self {
+            GsonError::UnsupportedOperation(m) | GsonError::IllegalState(m) => m,
+        }
+    }
+}
+
+/// Gson `JsonElement.getAsString()`: a primitive's text; for a `JsonArray`, the text of its only
+/// element (`JsonArray.getAsSingleElement()`, so `["x"]` and `[["x"]]` read `x`).
+///
+/// PORT: Gson's texts (its source is not in the tree), from the oracle's JDK and server jar
+/// (`~/.cache/blaze/work/sweep-2/probe-1213b/gson-oracle-jdk.txt` and
+/// `tests/data/json_parse_errors/expected.txt`): `JsonObject` and `JsonNull` throw
+/// `UnsupportedOperationException` with the class's simple name; an array of size n other than
+/// one throws `IllegalStateException("Array must have size 1, but has size " + n)`.
+// Java (Gson): com/google/gson/JsonElement.java JsonElement.getAsString
+// Java (Gson): com/google/gson/JsonArray.java JsonArray.getAsString
+fn gson_get_as_string(json: &serde_json::Value) -> Result<String, GsonError> {
     match json {
-        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::String(s) => Ok(s.clone()),
         // PORT: Gson's `JsonPrimitive.getAsString()` of a number is its source text
         // (`LazilyParsedNumber`); serde_json (without `arbitrary_precision`) gives the parsed
         // value's text, so a number written `1e2` reads `100.0` here. Only error texts differ
         // ("Not an int32 value: 100.0" where Java says "1e2"); the parsed values are the same.
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        _ => None,
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        serde_json::Value::Bool(b) => Ok(b.to_string()),
+        serde_json::Value::Array(a) if a.len() == 1 => gson_get_as_string(&a[0]),
+        serde_json::Value::Array(a) => Err(GsonError::IllegalState(format!(
+            "Array must have size 1, but has size {}",
+            a.len()
+        ))),
+        serde_json::Value::Object(_) => Err(GsonError::UnsupportedOperation("JsonObject".into())),
+        serde_json::Value::Null => Err(GsonError::UnsupportedOperation("JsonNull".into())),
     }
 }
 
-/// `json.getAsString()` where Java calls it unguarded: an object, an array or null makes Gson
-/// throw (`UnsupportedOperationException` or `IllegalStateException`), which `JsonFormat`
-/// turns into an `InvalidProtocolBufferException`. Gson's texts are not settled yet.
-fn as_string_or_unported(json: &serde_json::Value, site: &str) -> String {
-    match as_string(json) {
-        Some(s) => s,
-        None => unported!(
-            site,
-            "JsonElement.getAsString of a JSON {} (Gson's exception text)",
-            match json {
-                serde_json::Value::Object(_) => "object",
-                serde_json::Value::Array(_) => "array",
-                _ => "null",
-            }
-        ),
-    }
+/// `json.getAsString()` where Java catches the `RuntimeException` (`parseInt32` and the other
+/// number parsers, which report their own text).
+fn as_string(json: &serde_json::Value) -> Option<String> {
+    gson_get_as_string(json).ok()
+}
+
+/// `json.getAsString()` where Java does not catch: Gson's `RuntimeException` goes up to
+/// `ParserImpl.merge(String, Message.Builder)`, which throws
+/// `new InvalidProtocolBufferException(e.getMessage())` (with `e` as its cause, which the Rust
+/// exception does not keep).
+// Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1330 JsonFormat.ParserImpl.merge
+fn get_as_string(json: &serde_json::Value) -> Result<String, InvalidProtocolBufferException> {
+    gson_get_as_string(json).map_err(|e| InvalidProtocolBufferException::new(e.message()))
 }
 
 /// `new BigDecimal(text)` reduced to an exact integer: `Err` when `text` is not a decimal
@@ -1023,6 +1057,23 @@ impl JsonParser<'_> {
         })
     }
 
+    /// `parseFieldValue`'s check before a non-message field's value is parsed: a JSON object is
+    /// "Invalid value: <json> for expected type: <FieldDescriptor.Type>". (`null` is handled
+    /// before, by the generated code.)
+    // Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1966 JsonFormat.ParserImpl.parseFieldValue
+    pub fn check_field_value(
+        &self,
+        json: &serde_json::Value,
+        field_type: &str,
+    ) -> Result<(), InvalidProtocolBufferException> {
+        if json.is_object() {
+            return Err(InvalidProtocolBufferException::new(format!(
+                "Invalid value: {json} for expected type: {field_type}"
+            )));
+        }
+        Ok(())
+    }
+
     /// A `null` element of a repeated field.
     pub fn null_element(&self, field: &str) -> InvalidProtocolBufferException {
         InvalidProtocolBufferException::new(format!(
@@ -1102,9 +1153,9 @@ impl JsonParser<'_> {
         &self,
         json: &serde_json::Value,
     ) -> Result<bool, InvalidProtocolBufferException> {
-        match as_string(json).as_deref() {
-            Some("true") => Ok(true),
-            Some("false") => Ok(false),
+        match get_as_string(json)?.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
             _ => Err(InvalidProtocolBufferException::new(format!(
                 "Invalid bool value: {json}"
             ))),
@@ -1112,76 +1163,89 @@ impl JsonParser<'_> {
     }
 
     /// `parseFloat`.
+    // Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1845 JsonFormat.ParserImpl.parseFloat
     pub fn parse_f32(
         &self,
         json: &serde_json::Value,
     ) -> Result<f32, InvalidProtocolBufferException> {
-        let text = as_string(json).ok_or_else(|| {
-            InvalidProtocolBufferException::new(format!("Not a float value: {json}"))
-        })?;
+        // `json.getAsString().equals("NaN")`, outside the try.
+        let text = get_as_string(json)?;
         match text.as_str() {
             "NaN" => return Ok(f32::NAN),
             "Infinity" => return Ok(f32::INFINITY),
             "-Infinity" => return Ok(f32::NEG_INFINITY),
             _ => {}
         }
-        let v: f64 = text.parse().map_err(|_| {
-            InvalidProtocolBufferException::new(format!("Not a float value: {json}"))
-        })?;
-        if !(-3.402826869208755E38..=3.402826869208755E38).contains(&v) {
+        // `catch (RuntimeException e) { ...; throw e; }` throws the `NumberFormatException`
+        // itself (not the "Not a float value" exception it builds), so it reaches
+        // `ParserImpl.merge`, which makes its message the `InvalidProtocolBufferException`'s.
+        let value =
+            crate::jdk::double_parse_double(&text).map_err(InvalidProtocolBufferException::new)?;
+        // `Float.MAX_VALUE * (1.0 + EPSILON)`, in double arithmetic as in Java.
+        let limit = f64::from(f32::MAX) * (1.0 + JSON_EPSILON);
+        if value > limit || value < -limit {
             return Err(InvalidProtocolBufferException::new(format!(
                 "Out of range float value: {json}"
             )));
         }
-        Ok(v as f32)
+        Ok(value as f32)
     }
 
-    /// `parseDouble`.
+    /// `parseDouble`: `new BigDecimal(text)`, checked against `MAX_DOUBLE` and `MIN_DOUBLE`
+    /// (`Double.MAX_VALUE` times `1.0 + EPSILON`, exactly), then `doubleValue()`; any
+    /// `RuntimeException` is "Not a double value".
+    // Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1883 JsonFormat.ParserImpl.parseDouble
     pub fn parse_f64(
         &self,
         json: &serde_json::Value,
     ) -> Result<f64, InvalidProtocolBufferException> {
-        let text = as_string(json).ok_or_else(|| {
-            InvalidProtocolBufferException::new(format!("Not a double value: {json}"))
-        })?;
+        // `json.getAsString().equals("NaN")`, outside the try.
+        let text = get_as_string(json)?;
         match text.as_str() {
             "NaN" => return Ok(f64::NAN),
             "Infinity" => return Ok(f64::INFINITY),
             "-Infinity" => return Ok(f64::NEG_INFINITY),
             _ => {}
         }
-        let v: f64 = text.parse().map_err(|_| {
-            InvalidProtocolBufferException::new(format!("Not a double value: {json}"))
-        })?;
-        if v.is_infinite() {
+        let Some(value) = crate::jdk::BigDecimal::parse(&text) else {
+            return Err(InvalidProtocolBufferException::new(format!(
+                "Not a double value: {json}"
+            )));
+        };
+        // MAX_DOUBLE = new BigDecimal(String.valueOf(Double.MAX_VALUE)).multiply(MORE_THAN_ONE),
+        // MORE_THAN_ONE = new BigDecimal(String.valueOf(1.0 + EPSILON)) ("1.000001"); the
+        // product is exact. MIN_DOUBLE is its negation, so the two checks are one on the
+        // magnitude.
+        let max_double = crate::jdk::BigDecimal::parse("1.7976949325554505623157E308")
+            .expect("a decimal literal");
+        if value.compare_magnitude(&max_double) == std::cmp::Ordering::Greater {
             return Err(InvalidProtocolBufferException::new(format!(
                 "Out of range double value: {json}"
             )));
         }
-        Ok(v)
+        Ok(value.double_value())
     }
 
-    /// STRING: `json.getAsString()`.
+    /// `parseString`: `json.getAsString()`, uncaught.
     pub fn parse_string(
         &self,
         json: &serde_json::Value,
     ) -> Result<String, InvalidProtocolBufferException> {
-        as_string(json).ok_or_else(|| {
-            InvalidProtocolBufferException::new(format!("Unexpected json data: {json}"))
-        })
+        get_as_string(json)
     }
 
-    /// `parseBytes`: standard Base64, then URL-safe Base64.
+    /// `parseBytes`: `Base64.getDecoder()`, then, on its `IllegalArgumentException`,
+    /// `Base64.getUrlDecoder()`, whose exception is not caught (it reaches `ParserImpl.merge`,
+    /// which makes its message the `InvalidProtocolBufferException`'s).
+    // Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1912 JsonFormat.ParserImpl.parseBytes
     pub fn parse_bytes(
         &self,
         json: &serde_json::Value,
     ) -> Result<Vec<u8>, InvalidProtocolBufferException> {
-        use base64::engine::general_purpose::{STANDARD, URL_SAFE};
         let text = self.parse_string(json)?;
-        STANDARD
-            .decode(&text)
-            .or_else(|_| URL_SAFE.decode(&text))
-            .map_err(|e| InvalidProtocolBufferException::new(e.to_string()))
+        crate::jdk::base64_decode(&text, false).or_else(|_| {
+            crate::jdk::base64_decode(&text, true).map_err(InvalidProtocolBufferException::new)
+        })
     }
 
     /// `parseEnum`. `Ok(None)`: unknown value skipped under `ignoringUnknownFields()`.
@@ -1193,7 +1257,7 @@ impl JsonParser<'_> {
         closed: bool,
         full_name: &str,
     ) -> Result<Option<i32>, InvalidProtocolBufferException> {
-        let value = as_string_or_unported(json, "JsonFormat.ParserImpl.parseEnum");
+        let value = get_as_string(json)?;
         if let Some(n) = by_name(&value) {
             return Ok(Some(n));
         }
@@ -1216,11 +1280,17 @@ impl JsonParser<'_> {
         &self,
         json: &serde_json::Value,
     ) -> Result<(i64, i32), InvalidProtocolBufferException> {
-        as_string(json)
-            .and_then(|s| timestamps_parse(&s))
-            .ok_or_else(|| {
-                InvalidProtocolBufferException::new(format!("Failed to parse timestamp: {json}"))
-            })
+        // `catch (ParseException | UnsupportedOperationException e)`: Gson's
+        // `IllegalStateException` (an array not of size one) is not caught.
+        let failed =
+            || InvalidProtocolBufferException::new(format!("Failed to parse timestamp: {json}"));
+        match gson_get_as_string(json) {
+            Ok(s) => timestamps_parse(&s).ok_or_else(failed),
+            Err(GsonError::UnsupportedOperation(_)) => Err(failed()),
+            Err(e @ GsonError::IllegalState(_)) => {
+                Err(InvalidProtocolBufferException::new(e.message()))
+            }
+        }
     }
 
     /// `mergeDuration`.
@@ -1228,11 +1298,16 @@ impl JsonParser<'_> {
         &self,
         json: &serde_json::Value,
     ) -> Result<(i64, i32), InvalidProtocolBufferException> {
-        as_string(json)
-            .and_then(|s| durations_parse(&s))
-            .ok_or_else(|| {
-                InvalidProtocolBufferException::new(format!("Failed to parse duration: {json}"))
-            })
+        // `catch (ParseException | UnsupportedOperationException e)`, as in `mergeTimestamp`.
+        let failed =
+            || InvalidProtocolBufferException::new(format!("Failed to parse duration: {json}"));
+        match gson_get_as_string(json) {
+            Ok(s) => durations_parse(&s).ok_or_else(failed),
+            Err(GsonError::UnsupportedOperation(_)) => Err(failed()),
+            Err(e @ GsonError::IllegalState(_)) => {
+                Err(InvalidProtocolBufferException::new(e.message()))
+            }
+        }
     }
 
     /// `mergeFieldMask`: `FieldMaskUtil.fromJsonString`.
@@ -1269,7 +1344,7 @@ pub(crate) fn parse_any(
             "Missing type url when parsing: {json}"
         )));
     };
-    let type_url = as_string_or_unported(type_url_element, "JsonFormat.ParserImpl.mergeAny");
+    let type_url = get_as_string(type_url_element)?;
     let Some(entry) = p.registry.get_descriptor_for_type_url(&type_url)? else {
         return Err(InvalidProtocolBufferException::new(format!(
             "Cannot resolve type: {type_url}"

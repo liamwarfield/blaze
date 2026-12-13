@@ -328,13 +328,17 @@ pub fn cc_toolchain_features_of(x: Value) -> Option<Arc<CcToolchainFeatures>> {
 
 /// Converts a struct or provider instance to the tree `CcToolchainFeaturesLib` reads.
 // PORT: Java reads the StarlarkInfo objects directly; the engine crate has no Starlark, so the
-// provider instance is converted. Creation locations of Blaze struct values are not recorded;
-// they only appear in error messages and are rendered as "<unknown>".
+// provider instance is converted, with its creation location as `Location.toString()` renders it
+// (CcToolchainFeaturesLib.infoError prints `info.getCreationLocation()`). No oracle test: infoError
+// is reached only from CcToolchainConfigInfo.getFeatures (CcToolchainConfigInfo.java:71) while a
+// rules_cc cc_toolchain target is analysed, which needs a full toolchain configuration.
+// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeaturesLib.java:56 CcToolchainFeaturesLib.infoError
+// Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:48 StarlarkInfo.getCreationLocation
 pub fn to_cc_starlark_info(info: &StarlarkInfo) -> CcStarlarkInfo {
     let printable_name = provider_info(info.provider())
         .map(|p| p.printable_name)
         .unwrap_or_else(|| "struct".to_owned());
-    let mut out = CcStarlarkInfo::new(&printable_name, "<unknown>");
+    let mut out = CcStarlarkInfo::new(&printable_name, &info.creation_location().to_string());
     for (name, value) in info.fields() {
         out.fields
             .insert(name.to_owned(), to_cc_starlark_info_value(value));

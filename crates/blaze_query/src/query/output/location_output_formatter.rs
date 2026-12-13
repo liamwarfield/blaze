@@ -129,12 +129,12 @@ impl OutputFormatterCallback<Target> for LocationCallback {
     fn process_output(&self, partial_result: &[Target]) -> Result<(), OutputFormatterError> {
         for target in partial_result {
             self.writer
-                .append(&format_utils::get_location(target, self.relative_locations))
-                .append(": ")
-                .append(&target.get_target_kind())
-                .append(" ")
-                .append(&self.label_printer.to_string(target.get_label()))
-                .append(self.line_term);
+                .append(&format_utils::get_location(target, self.relative_locations))?
+                .append(": ")?
+                .append(&target.get_target_kind())?
+                .append(" ")?
+                .append(&self.label_printer.to_string(target.get_label()))?
+                .append(self.line_term)?;
         }
         Ok(())
     }

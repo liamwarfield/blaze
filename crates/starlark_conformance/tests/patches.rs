@@ -6235,3 +6235,36 @@ fn patch_0101_java_receiver() {
         );
     }
 }
+
+#[test]
+fn patch_0102_is_def() {
+    use starlark::values::function::is_def;
+    let src = "def f():\n    pass\nl = lambda: 1\nb = len\nm = [].append\nn = 1\n";
+    let (builder, _, _) = dialect::bazel_universe_builder();
+    let globals = builder.build();
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    let expected = [
+        ("f", true),
+        ("l", true),
+        ("b", false),
+        ("m", false),
+        ("n", false),
+    ];
+    let frozen = Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.eval_module(ast, &globals).unwrap();
+        drop(e);
+        for (name, def) in expected {
+            assert_eq!(is_def(module.get(name).unwrap()), def, "{name}");
+        }
+        module.freeze()
+    })
+    .unwrap();
+    for (name, def) in expected {
+        assert_eq!(
+            is_def(frozen.get(name).unwrap().value()),
+            def,
+            "frozen {name}"
+        );
+    }
+}

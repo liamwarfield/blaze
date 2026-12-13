@@ -925,13 +925,7 @@ fn compute_completion(
                             // Java: com/google/devtools/build/lib/causes/ActionFailed.java:38 ActionFailed.<init>
                             // `getDetailedExitCode()`, which the constructor's
                             // `checkNotNull(detailedExitCode)` (:46) makes non-null.
-                            let failure_detail =
-                                c.get_failure_detail().cloned().unwrap_or_else(|| {
-                                    panic!(
-                                        "NullPointerException: ActionFailed.detailedExitCode of {}",
-                                        c.exec_path.get_path_string()
-                                    )
-                                });
+                            let failure_detail = c.get_failure_detail().clone();
                             push_unique(
                                 &mut action_causes,
                                 CompletionRootCause::ActionFailed {

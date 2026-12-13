@@ -34,6 +34,30 @@ use crate::starlark_defs::builtin_providers::BuiltinProviderData;
 use crate::starlark_defs::builtin_providers::BuiltinProviderId;
 use crate::starlark_defs::util::errorf;
 
+/// The check of `testing.analysis_test` that it is called in a BUILD file's own thread, shared
+/// by both `testing` modules (this one and blaze_analysis' `test::starlark_testing_module`).
+///
+/// PORT: Java checks for a Package.Builder and a RuleDefinitionEnvironment on the thread. A
+/// package builder that expands macros eagerly is Java's Package.Builder (a package piece builder
+/// is not: Package.java:1157 Package.Builder.fromOrNull). The rule definition environment is set
+/// only on the BUILD file's own thread (PackageFactory.java:540), not on a symbolic macro's
+/// (MacroClass.java:430-433), and a symbolic macro's implementation runs with a current macro
+/// frame.
+// Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:71 StarlarkTestingModule.analysisTest
+pub fn check_analysis_test_in_build_thread(eval: &Evaluator) -> starlark::Result<()> {
+    // TODO(b/236456122): Refactor this check into a standard helper / error message
+    let cx = ThreadContext::get(eval)?;
+    let in_build_thread = cx.phase == Phase::Loading
+        && crate::package::target_definition_context::TargetDefinitionContext::from_or_null(eval)
+            .is_some_and(|builder| {
+                builder.eagerly_expand_macros() && builder.get_current_macro_frame().is_none()
+            });
+    if !in_build_thread {
+        return Err(errorf("analysis_test can only be called in a BUILD thread"));
+    }
+    Ok(())
+}
+
 // Java: com/google/devtools/build/lib/analysis/test/ExecutionInfo.java:74 ExecutionInfo.ExecutionInfoProvider.<init>
 pub const EXECUTION_INFO: BuiltinProviderId = BuiltinProviderId {
     name: "ExecutionInfo",
@@ -178,18 +202,7 @@ fn testing_methods(builder: &mut MethodsBuilder) {
             |v| v.get_type() == "dict",
             "dict",
         )?;
-        // TODO(b/236456122): Refactor this check into a standard helper / error message
-        // PORT: Java checks for a Package.Builder and a RuleDefinitionEnvironment on the thread;
-        // both exist exactly in BUILD (loading-phase) threads.
-        let cx = ThreadContext::get(eval)?;
-        if cx.phase != Phase::Loading
-            || crate::package::target_definition_context::TargetDefinitionContext::from_or_null(
-                eval,
-            )
-            .is_none()
-        {
-            return Err(errorf("analysis_test can only be called in a BUILD thread"));
-        }
+        check_analysis_test_in_build_thread(eval)?;
         let empty = || eval.heap().alloc(starlark::values::list::AllocList::EMPTY);
         let attrs =
             attrs.unwrap_or_else(|| eval.heap().alloc(starlark::values::dict::AllocDict::EMPTY));

@@ -516,7 +516,12 @@ impl QueryHelper {
 
     /// `getQueryEnvironment()`: a new environment over the current executor.
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:200 SkyframeQueryHelper.getQueryEnvironment
-    pub fn get_query_environment(&mut self) -> Box<dyn AbstractBlazeQueryEnvironment> {
+    /// The query command's environment over this helper's Skyframe executor and reporter, with
+    /// `output` as the query output stream (the command's stdout).
+    pub fn query_command_environment(
+        &mut self,
+        output: blaze_query::query::output::output_formatter::OutputStream,
+    ) -> QueryCommandEnvironment {
         let reporter: Arc<dyn ExtendedEventHandler> = self.t.event_handler();
         let root_directory = self.t.root_directory.clone();
         let executor = self.t.skyframe_executor();
@@ -526,18 +531,23 @@ impl QueryHelper {
         let main_repo_mapping = executor
             .get_main_repo_mapping(false, LOADING_PHASE_THREADS as usize, reporter.clone())
             .unwrap_or_else(|e| panic!("main repository mapping: {e:?}"));
+        blaze_cquery::commands::query_adapters::query_command_environment(
+            executor,
+            reporter,
+            output,
+            PathFragment::empty_fragment(),
+            root_directory,
+            main_repo_mapping,
+            LOADING_PHASE_THREADS,
+        )
+    }
+
+    pub fn get_query_environment(&mut self) -> Box<dyn AbstractBlazeQueryEnvironment> {
+        let reporter: Arc<dyn ExtendedEventHandler> = self.t.event_handler();
         let output: blaze_query::query::output::output_formatter::OutputStream =
             Rc::new(RefCell::new(Vec::<u8>::new()));
-        let env: QueryCommandEnvironment =
-            blaze_cquery::commands::query_adapters::query_command_environment(
-                executor,
-                reporter.clone(),
-                output,
-                PathFragment::empty_fragment(),
-                root_directory,
-                main_repo_mapping.clone(),
-                LOADING_PHASE_THREADS,
-            );
+        let env = self.query_command_environment(output);
+        let main_repo_mapping = env.main_repo_mapping.clone();
         let main_repo_target_parser = TargetPatternParser::new(
             PathFragment::empty_fragment(),
             blaze_cmdline::repository_name::MAIN.clone(),

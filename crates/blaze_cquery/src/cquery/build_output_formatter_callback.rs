@@ -4,7 +4,6 @@ use blaze_packages::attribute::{Attribute, AttributeMap};
 use blaze_packages::target::{LabelPrinter, Rule};
 use blaze_packages::types::AttrValue;
 use blaze_query::query::output::build_output_formatter::TargetOutputter;
-use blaze_query::query::output::output_formatter::TextWriter;
 use blaze_query_engine::callback::{
     IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
 };
@@ -26,20 +25,14 @@ use crate::post_analysis_query_environment::NamedThreadSafeOutputFormatterCallba
 pub struct BuildOutputFormatterCallback<'a> {
     base: CqueryThreadsafeCallback<'a>,
     label_printer: LabelPrinter,
-    /// Java builds a `TargetOutputter` per `processOutput` call over `printStream`.
-    writer_out: blaze_query::query::output::output_formatter::OutputStream,
-    pending: std::cell::RefCell<Vec<TextWriter>>,
 }
 
 impl<'a> BuildOutputFormatterCallback<'a> {
     // Java: com/google/devtools/build/lib/query2/cquery/BuildOutputFormatterCallback.java:40 BuildOutputFormatterCallback.<init>
     pub fn new(base: CqueryThreadsafeCallback<'a>, label_printer: LabelPrinter) -> Self {
-        let writer_out = base.out.clone().expect("cquery output stream");
         BuildOutputFormatterCallback {
             base,
             label_printer,
-            writer_out,
-            pending: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -91,7 +84,10 @@ impl OutputFormatterCallback<CqueryNode> for BuildOutputFormatterCallback<'_> {
     // Java: com/google/devtools/build/lib/query2/cquery/BuildOutputFormatterCallback.java:96 BuildOutputFormatterCallback.processOutput
     fn process_output(&self, partial_result: &[CqueryNode]) -> Result<(), OutputFormatterError> {
         let outputter = TargetOutputter::new(
-            TextWriter::new(self.writer_out.clone()),
+            self.base
+                .print_stream
+                .clone()
+                .expect("NullPointerException: printStream"),
             // This tells TargetOutputter which attributes to print as selects without resolving
             // those selects. For cquery we never have to do this since we can always resolve
             // selects. Going forward we could expand this to show both the complete select
@@ -116,17 +112,13 @@ impl OutputFormatterCallback<CqueryNode> for BuildOutputFormatterCallback<'_> {
                     Some(actual_value) => vec![Some(actual_value)],
                 }
             };
-            outputter.output(&target, &reader);
+            outputter.output(&target, &reader)?;
         }
-        // The outputter writes to `printStream`, which `close` flushes.
-        self.pending.borrow_mut().push(outputter.writer);
         Ok(())
     }
 
+    // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:91 CqueryThreadsafeCallback.close
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
-        for writer in self.pending.borrow_mut().drain(..) {
-            writer.flush()?;
-        }
         self.base
             .close(fail_fast)
             .map_err(OutputFormatterError::from)

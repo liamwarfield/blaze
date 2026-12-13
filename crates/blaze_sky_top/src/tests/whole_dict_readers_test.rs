@@ -74,6 +74,17 @@ const NOT_RECORDING: &[(&str, &str, &str)] = &[
         "a type check (Java instanceof Dict)",
     ),
     (
+        "blaze_packages/src/starlark_defs/attr_module.rs",
+        "starlark_data_of",
+        "an attribute's value at its definition in a .bzl; no rule context exists at load time, \
+         so ctx.var cannot reach it",
+    ),
+    (
+        "blaze_sky_loading/src/debug_print.rs",
+        "repo_file_value_to_string",
+        "the arguments of repo() in REPO.bazel; never ctx.var",
+    ),
+    (
         "blaze_analysis/src/starlark/starlark_action_factory.rs",
         "map_directory_impl",
         "the @ParamType checks (Java instanceof Dict) and Dict.size of map_directory's arguments; \
@@ -217,6 +228,25 @@ fn enclosing_fn(lines: &[&str], index: usize) -> (usize, String) {
     (0, String::new())
 }
 
+/// Whether the block a reader line opens (the lines after it, up to the first line at the
+/// reader's indentation or less) calls `dict_record_all_keys_accessed`.
+fn records_in_block(lines: &[&str], index: usize) -> bool {
+    if !lines[index].trim_end().ends_with('{') {
+        return false;
+    }
+    let indent = lines[index].len() - lines[index].trim_start().len();
+    for line in &lines[index + 1..] {
+        let code = line.trim_start();
+        if !code.is_empty() && line.len() - code.len() <= indent {
+            return false;
+        }
+        if !code.starts_with("//") && code.contains("dict_record_all_keys_accessed") {
+            return true;
+        }
+    }
+    false
+}
+
 #[test]
 fn every_starlark_dict_reader_records_or_is_listed() {
     let crates = crates_dir();
@@ -247,6 +277,12 @@ fn every_starlark_dict_reader_records_or_is_listed() {
                 .iter()
                 .any(|l| l.contains("dict_record_all_keys_accessed"))
             {
+                continue;
+            }
+            // A reader that opens a block may record inside it, where Java reads keySet() or
+            // entrySet() (type_checker.rs type_of: Dict.java:147 records only for a non-empty
+            // dict; isEmpty() records nothing).
+            if records_in_block(&lines, i) {
                 continue;
             }
             let listed = NOT_RECORDING.iter().position(|(path, func, _)| {

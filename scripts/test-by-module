@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Runs a crate's lib tests one module at a time, each module in its own memory-capped unit.
+# Usage: scripts/test-by-module <crate> [--mem 10G] [--threads 4] [--hang 180] [--out DIR] [--bin PATH] [--keep-bin]
+#   Builds the crate's lib test binary once (`scripts/cargo-capped test -p <crate> --lib --no-run`;
+#   --bin PATH runs an existing binary instead) and copies it into DIR, so a later rebuild of the
+#   tree does not change it under the run. Lists its tests (`--list`), groups them by module (the
+#   first two path segments of a test with three or more, else the first), and runs each module
+#   from that copy under `systemd-run --user --wait` (agents' slice, MemoryMax, MemorySwapMax=0)
+#   with `--exact` and the module's test names. Per module: passed, failed, ignored, memory peak,
+#   wall time, result (ok, FAILED, or the unit's result such as oom-kill). Totals at the end; the
+#   table is DIR/summary.tsv, each module's output DIR/<module>.log. Exit 1 on any failure or kill.
+#   DIR defaults to ~/.cache/blaze/work/test-by-module/<crate>-<date>. The copy is deleted at the
+#   end unless --keep-bin. The run only reads the tree; it holds a Cargo slot for the build only.
+#   Hang rule: a module whose output gets no new line for --hang seconds (default 180) has its
+#   threads dumped (gdb) to DIR/<module>.threads.txt and its unit stopped; its result is "hang".
+#   BLAZE_NO_NETWORK=1: the build (scripts/cargo-capped) and every module's unit get a network
+#   of their own with only the loopback (PrivateNetwork=yes), so a test that fetches fails at once.
+set -euo pipefail
+if [[ $# -lt 1 || "$1" == "help" || "$1" == "--help" ]]; then sed -n '2,17p' "$0"; exit 0; fi
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+crate="$1"; shift
+mem=10G; threads=4; hang=180; out=""; bin=""; keep_bin=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mem) mem="$2"; shift 2 ;;
+    --threads) threads="$2"; shift 2 ;;
+    --hang) hang="$2"; shift 2 ;;
+    --out) out="$2"; shift 2 ;;
+    --bin) bin="$2"; shift 2 ;;
+    --keep-bin) keep_bin=1; shift ;;
+    *) echo "test-by-module: bad argument: $1" >&2; exit 2 ;;
+  esac
+done
+crate_dir="$root/crates/$crate"
+[[ -f "$crate_dir/Cargo.toml" ]] || { echo "test-by-module: no crate $crate_dir" >&2; exit 2; }
+[[ -n "$out" ]] || out="$HOME/.cache/blaze/work/test-by-module/$crate-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$out"
+cd "$root"
+
+if [[ -z "$bin" ]]; then
+  echo "test-by-module: building the lib test binary of $crate ($(date +%T))"
+  if ! "$root/scripts/cargo-capped" test -p "$crate" --lib --no-run >"$out/build.log" 2>&1; then
+    tail -20 "$out/build.log" >&2
+    echo "test-by-module: build failed (log $out/build.log)" >&2
+    exit 1
+  fi
+  rel="$(grep -oE 'Executable unittests src/lib\.rs \([^)]+\)' "$out/build.log" | tail -1 \
+    | sed -E 's/.*\((.*)\)/\1/')"
+  [[ -n "$rel" ]] || { echo "test-by-module: no test binary named in $out/build.log" >&2; exit 1; }
+  bin="$root/$rel"
+fi
+[[ -x "$bin" ]] || { echo "test-by-module: not executable: $bin" >&2; exit 1; }
+copy="$out/$(basename "$bin")"
+cp -- "$bin" "$copy"
+cleanup() { [[ $keep_bin == 1 ]] || rm -f -- "$copy"; }
+trap cleanup EXIT
+echo "test-by-module: binary $bin (copy $copy)"
+
+"$copy" --list --format terse 2>/dev/null | sed -n 's/: test$//p' >"$out/tests.txt"
+awk -F'::' '{ if (NF >= 3) print $1 "::" $2; else print $1 }' "$out/tests.txt" | sort -u >"$out/modules.txt"
+echo "test-by-module: $(wc -l <"$out/tests.txt") tests in $(wc -l <"$out/modules.txt") modules"
+
+printf 'module\tpassed\tfailed\tignored\tpeak\tseconds\tresult\n' >"$out/summary.tsv"
+tp=0; tf=0; ti=0; bad=0; nmod=0
+while IFS= read -r m; do
+  nmod=$((nmod + 1))
+  # The module's tests by exact name (a substring filter would also match other modules).
+  mapfile -t names < <(awk -F'::' -v m="$m" '{ k = (NF >= 3) ? $1 "::" $2 : $1; if (k == m) print }' "$out/tests.txt")
+  log="$out/${m//::/__}.log"
+  start=$(date +%s)
+  unit="tbm-$$-$nmod"
+  hung=0
+  set +e
+  systemd-run --user --collect --wait -P --unit="$unit" --slice=app-t3code-agents-jobs.slice \
+    -p MemoryMax="$mem" -p MemorySwapMax=0 ${BLAZE_NO_NETWORK:+-p PrivateNetwork=yes} \
+    --working-directory="$crate_dir" -E CARGO_MANIFEST_DIR="$crate_dir" \
+    -- "$copy" --test-threads="$threads" --exact "${names[@]}" >"$log" 2>"$log.unit" &
+  runner=$!
+  last_size=-1; last_change=$(date +%s)
+  while kill -0 "$runner" 2>/dev/null; do
+    sleep 5
+    size=$(stat -c %s "$log" 2>/dev/null || echo 0)
+    if [[ "$size" != "$last_size" ]]; then last_size=$size; last_change=$(date +%s); fi
+    if (( $(date +%s) - last_change >= hang )); then
+      pid="$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null)"
+      if [[ -n "$pid" && "$pid" != 0 ]]; then
+        timeout 120 gdb -batch -nx -p "$pid" -ex "thread apply all bt" >"$out/${m//::/__}.threads.txt" 2>&1
+      fi
+      systemctl --user stop "$unit" 2>/dev/null
+      hung=1
+      break
+    fi
+  done
+  wait "$runner"
+  rc=$?
+  set -e
+  secs=$(( $(date +%s) - start ))
+  line="$(grep -E '^test result' "$log" | tail -1 || true)"
+  p=$(grep -oE '[0-9]+ passed' <<<"$line" | grep -oE '[0-9]+' || echo 0)
+  f=$(grep -oE '[0-9]+ failed' <<<"$line" | grep -oE '[0-9]+' || echo 0)
+  i=$(grep -oE '[0-9]+ ignored' <<<"$line" | grep -oE '[0-9]+' || echo 0)
+  peak="$(grep -oE 'Memory peak: [^ ]+' "$log.unit" | awk '{print $3}' | tail -1 || true)"
+  unit_result="$(grep -oE 'Finished with result: [a-z-]+' "$log.unit" | awk '{print $4}' | tail -1 || true)"
+  if [[ $hung == 1 ]]; then
+    result="hang(no output for ${hang}s; threads in ${m//::/__}.threads.txt)"; bad=1
+  elif [[ -z "$line" ]]; then
+    result="${unit_result:-no-result}(rc=$rc)"; bad=1
+  elif [[ "$f" != 0 || $rc -ne 0 ]]; then
+    result="FAILED"; bad=1
+  else
+    result="ok"
+  fi
+  tp=$((tp + p)); tf=$((tf + f)); ti=$((ti + i))
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$m" "$p" "$f" "$i" "${peak:-?}" "$secs" "$result" >>"$out/summary.tsv"
+  printf '%-70s %5s passed %4s failed %4s ignored  peak %-8s %5ss  %s\n' "$m" "$p" "$f" "$i" "${peak:-?}" "$secs" "$result"
+done <"$out/modules.txt"
+
+echo "test-by-module: $crate totals: $tp passed, $tf failed, $ti ignored in $nmod modules ($(wc -l <"$out/tests.txt") tests listed); summary $out/summary.tsv"
+if [[ $bad != 0 ]]; then
+  echo "test-by-module: modules not ok:" >&2
+  awk -F'\t' 'NR > 1 && $7 != "ok" { print "  " $1 ": " $7 }' "$out/summary.tsv" >&2
+  exit 1
+fi

@@ -223,7 +223,7 @@ fn transport_to(addr: std::net::SocketAddr) -> BuildEventServiceTransport {
             channel_to(addr, vec![], None),
             None,
         )),
-        local_file_uploader: Arc::new(LocalFilesArtifactUploader),
+        local_file_uploader: Arc::new(LocalFilesArtifactUploader::new()),
         bes_options: BuildEventServiceOptions {
             bes_lifecycle_events: false,
             ..BuildEventServiceOptions::default()

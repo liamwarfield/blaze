@@ -102,6 +102,11 @@ impl DummyAction {
 }
 
 impl Action for DummyAction {
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:182 TestAction.DummyAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.actions.util.TestAction$DummyAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }
@@ -166,6 +171,12 @@ impl TestActionTemplate {
 }
 
 impl Action for TestActionTemplate {
+    // PORT: no Java counterpart (an anonymous subclass in the Java test, whose number javac
+    // assigns; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_sky_top::TestActionTemplate"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

@@ -1450,6 +1450,11 @@ impl SkyframeIncrementalState {
         let pkg_roots: Vec<Root> = inputs.pkg_locator.read().get_path_entries().to_vec();
         let workspace_path = Some(inputs.directories.get_workspace().clone());
         // evaluateSkyKeys(eventHandler, ImmutableList.of(IgnoredSubdirectoriesValue.key()))
+        // PORT: evaluated on the graph directly, as this sync runs while the executor is being
+        // made (`SkyframeExecutor::evaluate_sky_keys` needs the executor). Its
+        // EnableAnalysisScope matters only to the creation of configured targets, which
+        // IGNORED_SUBDIRECTORIES never reaches; its value lookup lock excludes the other legacy
+        // entry points, none of which can run before the executor exists.
         let ignored_key = IgnoredSubdirectoriesKey::key_main();
         let evaluation_result = evaluator
             .evaluate(&[SkyKey::new(ignored_key.clone())], ctx)

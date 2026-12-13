@@ -14,6 +14,8 @@ use crate::in_memory_graph::InMemoryGraphImpl;
 pub(crate) use crate::in_memory_graph::{DoneEntry, DoneKind, Node};
 use crate::invalidation::{DeletingInvalidationState, EagerInvalidator, InvalidationState};
 use crate::node_entry::{DependencyState, DirtyType, LifecycleState, NodeEntry};
+use crate::node_entry_visitor::{NodeEntryVisitor, Route};
+use crate::parallel_evaluator_error_classifier::ParallelEvaluatorErrorClassifier;
 use crate::progress::{
     DirtyAndInflightTrackingProgressReceiver, EvaluationProgressReceiver, EvaluationState,
     InflightTrackingProgressReceiver, NodeState,
@@ -30,6 +32,13 @@ use crate::{
 use blaze_collect::{NestedSet, NestedSetNode, NestedSetVisitor, NestedSetVisitorVisitedState};
 use blaze_events::{Event, EventHandler, EventKind, ExtendedEventHandler, Postable, Reportable};
 use blaze_shell::ThreadInterrupt;
+use blaze_util::concurrent::abstract_queue_visitor::{AbstractQueueVisitor, ExceptionHandlingMode};
+use blaze_util::concurrent::executor::Runnable;
+use blaze_util::concurrent::fork_join_pool::{
+    ForkJoinPool, SpareThreadBudget, WorkerSlot, managed_block,
+};
+use blaze_util::concurrent::named_fork_join_pool::new_named_pool_with_stack_size;
+use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_util::{check_argument, check_state};
 use indexmap::{IndexMap, IndexSet};
@@ -92,23 +101,123 @@ fn worse_undone_kind(a: Option<DoneKind>, b: DoneKind) -> DoneKind {
     }
 }
 
-/// Counting semaphore for compute permits.
-struct Permits {
-    available: Mutex<usize>,
-    cv: Condvar,
+/// The live evaluator threads of an [`Evaluator`] and their peak: the count the thread cap
+/// (`EvaluationContext::max_threads`) bounds. Pool workers are counted while they live (see
+/// [`RunBudget`]), the fresh threads of deep keys and of error bubbling while they run.
+#[derive(Default)]
+struct EvaluatorThreads {
+    live: AtomicUsize,
+    peak: AtomicUsize,
 }
 
-impl Permits {
-    fn acquire(&self) {
-        let mut n = self.available.lock();
-        while *n == 0 {
-            self.cv.wait(&mut n);
+impl EvaluatorThreads {
+    /// Reserves up to `wanted` threads under `cap`; returns how many were reserved.
+    fn reserve(&self, wanted: usize, cap: usize) -> usize {
+        let mut cur = self.live.load(Ordering::SeqCst);
+        loop {
+            let take = wanted.min(cap.saturating_sub(cur));
+            if take == 0 {
+                return 0;
+            }
+            match self
+                .live
+                .compare_exchange(cur, cur + take, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => {
+                    self.peak.fetch_max(cur + take, Ordering::SeqCst);
+                    return take;
+                }
+                Err(actual) => cur = actual,
+            }
         }
-        *n -= 1;
+    }
+
+    /// Reserves `n` threads regardless of the cap (threads the engine cannot do without).
+    fn force_reserve(&self, n: usize) {
+        let now = self.live.fetch_add(n, Ordering::SeqCst) + n;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+    }
+
+    fn release(&self, n: usize) {
+        self.live.fetch_sub(n, Ordering::SeqCst);
+    }
+}
+
+/// An evaluation's thread budget for the workers of its executor's fork-join pools: the
+/// evaluator's live threads, under the evaluation's `max_threads`.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7). Invariant it keeps (with
+/// `fork_join_pool`'s): the evaluator's live threads stay at most `max_threads`, except each
+/// pool's first worker, the workers started for a forced block (a stalled key's wait) or a
+/// forced request (`Run::act`, when every thread of the evaluation waits and work is queued),
+/// and the fresh threads of deep keys, which are reserved regardless of the cap.
+struct RunBudget {
+    threads: Arc<EvaluatorThreads>,
+    cap: usize,
+}
+
+impl SpareThreadBudget for RunBudget {
+    fn try_reserve(&self) -> bool {
+        self.threads.reserve(1, self.cap) == 1
+    }
+    fn force_reserve(&self) {
+        self.threads.force_reserve(1);
     }
     fn release(&self) {
-        *self.available.lock() += 1;
-        self.cv.notify_one();
+        self.threads.release(1);
+    }
+}
+
+/// In this crate's test binary, a panic that escapes a pool worker's task aborts the binary with
+/// the panic's message instead of leaving the worker dead and its evaluation waiting for ever
+/// (the server's handler halts the server). Installed once, and only if no handler is set: a
+/// test that installs its own keeps it. The message is written to the process's stderr
+/// directly, past the test harness's output capture.
+// PORT: test stand-in for the server's uncaught-exception handler (blaze_server uncaught_exception.rs); no Java counterpart in the evaluator
+#[cfg(test)]
+fn install_test_crash_handler() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        if blaze_util::uncaught_exception::get_default_uncaught_exception_handler().is_some() {
+            return;
+        }
+        blaze_util::uncaught_exception::set_default_uncaught_exception_handler(Arc::new(
+            |message, kind| {
+                use std::io::Write as _;
+                let thread = std::thread::current();
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "uncaught exception ({kind:?}) in thread \"{}\": {message}",
+                    thread.name().unwrap_or("<unnamed>")
+                );
+                std::process::abort();
+            },
+        ));
+    });
+}
+
+/// A run's address for its tasks, which its executor takes as `'static` closures.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7). SAFETY of its uses: a
+/// counted task ends, or is dropped unrun, before `Run::evaluate_roots` returns (it waits for
+/// `outstanding` to be 0), and the run outlives `evaluate_roots`. A stalled task, which is not
+/// counted (Java's executor does not count it either), reads the run only under a read lock of
+/// `alive` that it finds true; `evaluate_roots` sets it false under the write lock once no
+/// counted task is left, and no task reads the run after that.
+#[derive(Clone, Copy)]
+struct RunPtr(*const Run<'static>);
+
+// SAFETY: see the type; `Run` is shared by every thread of the evaluation.
+unsafe impl Send for RunPtr {}
+
+impl RunPtr {
+    fn new(run: &Run<'_>) -> RunPtr {
+        RunPtr(run as *const Run<'_> as *const Run<'static>)
+    }
+
+    /// SAFETY: only within the bounds of the type's note.
+    unsafe fn get<'a>(self) -> &'a Run<'a> {
+        unsafe { &*(self.0 as *const Run<'a>) }
     }
 }
 
@@ -121,28 +230,34 @@ enum Parked {
     /// condition stays met although a new claim or a dirtying resets the node's outcome before
     /// the waiter unparks.
     Node(Arc<Node>, SkyKey, Arc<std::sync::atomic::AtomicBool>),
-    /// A thread joining threads it started; the count of those still running.
+    /// A thread joining work it handed on: the count of what is not finished (the fresh thread
+    /// of a deep key; the keys of a batch that a task of the batch took).
     Join(Arc<std::sync::atomic::AtomicUsize>),
 }
 
 /// The exact quiescence of an evaluation with a stall gate (Java: the evaluation's
 /// `AbstractQueueVisitor` has no task left but the stalled ones in `queuedPendingGoAhead`).
 ///
-/// `running` counts the threads of this evaluation that are not parked: started (a root worker,
-/// including one a parked thread asked for while roots were left, a batch helper, a fresh thread
-/// for a deep key) and not ended, and not inside one of the three waits of [`Parked`]; a
-/// requested root worker counts from the request on. A thread that waits for a compute permit
-/// counts as running. Every transition (start, end, park, unpark) is made under this one lock.
-/// The evaluation is quiescent when `running` is 0, no root is left to start (with a root left,
-/// the last park asked for a worker, which counts as running), and no parked thread's condition
-/// is met (the gate is closed, the node has no outcome and its waiter has seen none, a joined
-/// thread still runs): then no thread can do anything until the go-ahead, which
-/// only a running thread could give. A thread whose condition was met but that has not yet taken
-/// its permit back is still parked with its condition met, so it keeps the evaluation from being
-/// quiescent: the state is decided by data under the lock, never by time.
+/// `running` counts the threads of this evaluation that are not parked: a pool thread running
+/// one of the evaluation's tasks (a root task, a batch key's task), or a fresh thread for a deep
+/// key, from its start to its end, outside the three waits of [`Parked`]. `queued` counts the
+/// evaluation's tasks handed to its executor and not started (a stalled task is not counted, as
+/// Java's executor does not count it); it is counted before the task is handed on, so before
+/// the task that hands it on can end (P3-3 of docs/skyframe-restart.md, section 6, state 4). A
+/// thread that waits for a pool slot after a wait counts as running. Every transition (hand-on,
+/// start, end, park, unpark) is made under this one lock. The evaluation is quiescent when
+/// `running` and `queued` are 0, no root is left in a root queue (with a root left, the last
+/// park handed on a root task, which counts as queued), and no parked thread's condition is met
+/// (the gate is closed, the node has no outcome and its waiter has seen none, a joined thread
+/// still runs): then no thread can do anything until the go-ahead, which only a running thread
+/// could give. A thread whose condition was met but that has not yet taken its slot back is
+/// still parked with its condition met, so it keeps the evaluation from being quiescent: the
+/// state is decided by data under the lock, never by time.
 #[derive(Default)]
 struct Activity {
     running: usize,
+    /// The evaluation's counted tasks handed to its executor and not started.
+    queued: usize,
     /// The parked threads by token: the thread and what it waits for.
     parked: HashMap<u64, (ThreadId, Parked)>,
     next_token: u64,
@@ -158,6 +273,41 @@ impl Drop for ThreadExit<'_, '_> {
     fn drop(&mut self) {
         self.run.thread_exited(self.join.as_deref());
     }
+}
+
+/// A counted task of an evaluation (see [`Run::count_task`]): it ends its account however it
+/// ends, also when its executor drops it without running it.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's evaluating thread
+/// waits for its executor's task count (`AbstractQueueVisitor.remainingTasks`); here it also
+/// waits for this count, which bounds the tasks' use of the run (`RunPtr`).
+struct CountedTask {
+    run: RunPtr,
+    started: bool,
+}
+
+impl Drop for CountedTask {
+    fn drop(&mut self) {
+        // SAFETY: the run outlives its counted tasks; see `RunPtr`.
+        let run = unsafe { self.run.get() };
+        if self.started {
+            run.thread_exited(None);
+        } else {
+            run.task_dropped();
+        }
+        // Last: the evaluating thread may return once the count is 0.
+        run.task_ended();
+    }
+}
+
+/// What [`Run::wake_if_stuck`] found the evaluation needs, carried out by [`Run::apply`] once
+/// the activity lock is released.
+#[derive(Default)]
+struct Wake {
+    /// A root task for the root queue at this index (already counted).
+    root_task: Option<usize>,
+    /// A worker for each pool with queued tasks, whatever the thread cap.
+    ensure_workers: bool,
 }
 
 enum WaitKeys {
@@ -259,11 +409,11 @@ impl ExtendedEventHandler for NoopEventHandler {
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:215 EvaluationContext.Builder.setStoreExactCycles
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:221 EvaluationContext.Builder.setDetectCycles
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:227 EvaluationContext.Builder.build
-// PORT: skipped, the evaluator runs functions on its own threads (no executor is passed in): EvaluationContext.getExecutor, EvaluationContext.Builder.setExecutor
+// PORT: skipped, the context is built as a struct literal (`EvaluationContext::executor` is the field): EvaluationContext.Builder.setExecutor
 // PORT: skipped, flags only the parallel evaluator's state dropping and Skymeld scheduling read (not observable in output): EvaluationContext.isExecutionPhase, EvaluationContext.mergingSkyframeAnalysisExecutionPhases, EvaluationContext.Builder.setExecutionPhase, EvaluationContext.Builder.setMergingSkyframeAnalysisExecutionPhases
 // PORT: skipped, SkyKeyComputeState (getState) is not ported, so there is no temporary state to drop: EvaluationContext.UnnecessaryTemporaryStateDropper.drop, EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationStarted, EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationFinished, EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver, EvaluationContext.Builder.setUnnecessaryTemporaryStateDropperReceiver
-// PORT: skipped, the parallel evaluator's visitor and its scheduler (the blocking evaluator computes deps on the requesting thread or a new one; evaluator.rs): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.<init>, NodeEntryVisitor.waitForCompletion, NodeEntryVisitor.registerExternalDeps, NodeEntryVisitor.shouldPreventNewEvaluations, NodeEntryVisitor.noteCrash, NodeEntryVisitor.getCrashes
-// PORT: skipped, (as above): NodeEntryVisitor.getExceptionLatchForTestingOnly, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox, ParallelEvaluatorErrorClassifier.instance, ParallelEvaluatorErrorClassifier.<init>, ParallelEvaluatorErrorClassifier.classifyException
+// PORT: skipped, the parallel evaluator's visitor and its scheduler (the blocking evaluator computes deps on the requesting thread or a new one; evaluator.rs): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.registerExternalDeps, NodeEntryVisitor.shouldPreventNewEvaluations, NodeEntryVisitor.noteCrash, NodeEntryVisitor.getCrashes
+// PORT: skipped, (as above): NodeEntryVisitor.getExceptionLatchForTestingOnly, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox
 // PORT: skipped, (as above): ParallelEvaluatorContext.RunnableMaker.make, ParallelEvaluatorContext.getGraph, ParallelEvaluatorContext.getMinimalVersion, ParallelEvaluatorContext.keepGoing, ParallelEvaluatorContext.getVisitor, ParallelEvaluatorContext.getProgressReceiver, ParallelEvaluatorContext.getEmittedEventState
 // PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager, ParallelEvaluatorContext.getExecutor, ParallelEvaluatorContext.stateCache, ParallelEvaluatorContext.NestedSetEventReceiver.<init>
 // PORT: skipped, (as above; an error or an interrupt ends the evaluation through Result values, not a scheduler exception): SchedulerException.ofInterruption, SchedulerException.getFailedValue, SchedulerException.getErrorInfo, SchedulerException.getRdepsToBubbleUpTo
@@ -292,6 +442,12 @@ pub struct EvaluationContext {
     /// and execution), whose stallable keys wait for the go-ahead (see
     /// [`crate::stall_gate`]). `None`: nothing stalls.
     pub stall_gate: Option<Arc<crate::stall_gate::StallGate>>,
+    /// Java: `EvaluationContext.getExecutor()`: the executor the evaluation runs on. `None`:
+    /// `AbstractQueueVisitor.create("skyframe-evaluator-memoizing", parallelism, ...)` per
+    /// evaluation (AbstractInMemoryMemoizingEvaluator.java:170-176), whose workers have
+    /// `thread_stack_size`.
+    // Java: com/google/devtools/build/skyframe/EvaluationContext.java:67 EvaluationContext.getExecutor
+    pub executor: Option<Arc<dyn QuiescingExecutor>>,
 }
 
 impl Default for EvaluationContext {
@@ -312,6 +468,7 @@ impl Default for EvaluationContext {
             max_threads: 512,
             max_inline_depth: 32,
             stall_gate: None,
+            executor: None,
         }
     }
 }
@@ -327,6 +484,7 @@ impl fmt::Debug for EvaluationContext {
             .field("max_threads", &self.max_threads)
             .field("max_inline_depth", &self.max_inline_depth)
             .field("stall_gate", &self.stall_gate.as_ref().map(|g| g.state()))
+            .field("executor", &self.executor.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -383,10 +541,10 @@ pub struct Evaluator {
     /// functions each runs (a thread computes dependencies inline), for
     /// [`Evaluator::interrupt_in_flight_tasks`].
     jobs: Mutex<HashMap<ThreadId, (ThreadInterrupt, usize)>>,
-    live_threads: AtomicUsize,
-    peak_threads: AtomicUsize,
+    threads: Arc<EvaluatorThreads>,
     pub(crate) emitted_event_state: EmittedEventState,
-    /// Test hook: `Some(n)` lets `n` more evaluator threads start, then every spawn fails.
+    /// Test hook: `Some(n)` lets `n` more fresh threads (deep keys, error bubbling) start, then
+    /// every spawn fails. Pool workers are not counted.
     #[cfg(test)]
     pub(crate) spawns_before_failure_for_testing: Mutex<Option<usize>>,
     /// Test hook (review S1-1 of 2026-12-12): the last batch helper of a chunk sleeps this long
@@ -543,8 +701,7 @@ impl EvaluatorBuilder {
             evaluating: AtomicBool::new(false),
             interrupted: Arc::new(AtomicBool::new(false)),
             jobs: Mutex::new(HashMap::new()),
-            live_threads: AtomicUsize::new(0),
-            peak_threads: AtomicUsize::new(0),
+            threads: Arc::new(EvaluatorThreads::default()),
             emitted_event_state: EmittedEventState::default(),
             #[cfg(test)]
             spawns_before_failure_for_testing: Mutex::new(None),
@@ -630,8 +787,7 @@ impl EvaluatorBuilder {
             evaluating: AtomicBool::new(false),
             interrupted: Arc::new(AtomicBool::new(false)),
             jobs: Mutex::new(HashMap::new()),
-            live_threads: AtomicUsize::new(0),
-            peak_threads: AtomicUsize::new(0),
+            threads: Arc::new(EvaluatorThreads::default()),
             emitted_event_state,
             #[cfg(test)]
             spawns_before_failure_for_testing: Mutex::new(None),
@@ -774,12 +930,12 @@ impl Evaluator {
 
     /// Number of live evaluator threads.
     pub fn live_threads(&self) -> usize {
-        self.live_threads.load(Ordering::SeqCst)
+        self.threads.live.load(Ordering::SeqCst)
     }
 
     /// The highest number of live evaluator threads seen so far.
     pub fn peak_threads(&self) -> usize {
-        self.peak_threads.load(Ordering::SeqCst)
+        self.threads.peak.load(Ordering::SeqCst)
     }
 
     pub(crate) fn client(&self) -> &Arc<dyn Any + Send + Sync> {
@@ -823,6 +979,8 @@ impl Evaluator {
         roots: &[SkyKey],
         ctx: &EvaluationContext,
     ) -> Result<EvaluationResult, Interrupted> {
+        #[cfg(test)]
+        install_test_crash_handler();
         let result = self.evaluate_until_termination(roots, ctx);
         if result.is_err() {
             blaze_shell::thread_interrupt::interrupted();
@@ -1340,37 +1498,13 @@ impl Evaluator {
         self.committed_entry(key).is_some()
     }
 
-    /// Reserves up to `wanted` thread slots under `cap`; returns how many were reserved.
-    fn reserve_threads(&self, wanted: usize, cap: usize) -> usize {
-        let mut cur = self.live_threads.load(Ordering::SeqCst);
-        loop {
-            let take = wanted.min(cap.saturating_sub(cur));
-            if take == 0 {
-                return 0;
-            }
-            match self.live_threads.compare_exchange(
-                cur,
-                cur + take,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => {
-                    self.peak_threads.fetch_max(cur + take, Ordering::SeqCst);
-                    return take;
-                }
-                Err(actual) => cur = actual,
-            }
-        }
-    }
-
-    /// Reserves `n` slots regardless of the cap (threads the engine cannot do without).
+    /// Reserves `n` threads regardless of the cap (threads the engine cannot do without).
     fn force_reserve_threads(&self, n: usize) {
-        let now = self.live_threads.fetch_add(n, Ordering::SeqCst) + n;
-        self.peak_threads.fetch_max(now, Ordering::SeqCst);
+        self.threads.force_reserve(n);
     }
 
     fn release_threads(&self, n: usize) {
-        self.live_threads.fetch_sub(n, Ordering::SeqCst);
+        self.threads.release(n);
     }
 
     /// The thread the wait graph's index names as computing `key`.
@@ -1455,7 +1589,7 @@ impl Drop for JobGuard<'_> {
 pub const IN_FLIGHT_INTERRUPT_POLL: Duration = Duration::from_millis(20);
 
 /// Test hook: a thread woken from waiting on a node of this function sleeps this long before it
-/// takes its compute permit back (the stall gate's quiescence must not take it for parked).
+/// takes its pool slot back (the stall gate's quiescence must not take it for parked).
 #[cfg(test)]
 pub(crate) static WAKE_DELAY_FOR_TESTING: Mutex<Option<(SkyFunctionName, Duration)>> =
     Mutex::new(None);
@@ -1476,6 +1610,103 @@ fn wake_delay_for_testing(key: &SkyKey) -> Option<Duration> {
     let hook = *WAKE_DELAY_FOR_TESTING.lock();
     hook.filter(|(function, _)| key.function_name() == *function)
         .map(|(_, delay)| delay)
+}
+
+/// The keys of a batch handed to tasks ([`Run::eval_batch`]): one slot each, taken by the one
+/// thread that evaluates it (a task, or the requester).
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7).
+struct Batch {
+    /// The requester's `eval_one`, its lifetime erased for the executor's `'static` tasks.
+    /// SAFETY: it is called only by the thread that took a slot, and the requester's frame,
+    /// which owns it, does not return (nor unwind past it) before every slot is taken and
+    /// finished (`BatchGuard`); a task that finds its slot taken does not touch it.
+    eval_one: *const (dyn Fn(usize) -> Requested + Sync + 'static),
+    /// The key index of each slot.
+    indices: Vec<usize>,
+    taken: Vec<AtomicBool>,
+    results: Vec<Mutex<Option<Requested>>>,
+    /// The slots not finished: the requester's join count (`Parked::Join`).
+    remaining: Arc<AtomicUsize>,
+    mu: Mutex<()>,
+    cv: Condvar,
+    /// The first panic of a slot's evaluation, rethrown by the requester.
+    panic: Mutex<Option<Box<dyn Any + Send>>>,
+    #[cfg(test)]
+    completion_delay: Option<Duration>,
+}
+
+// SAFETY: `eval_one` is `Sync` and called only within the bounds of its note.
+unsafe impl Send for Batch {}
+unsafe impl Sync for Batch {}
+
+impl Batch {
+    /// Takes `slot` for the calling thread; false if another thread took it.
+    fn take(&self, slot: usize) -> bool {
+        !self.taken[slot].swap(true, Ordering::SeqCst)
+    }
+
+    /// Evaluates the key of `slot`, which the calling thread took.
+    fn run_slot(&self, slot: usize) {
+        let index = self.indices[slot];
+        // SAFETY: see `eval_one`.
+        let eval_one = unsafe { &*self.eval_one };
+        match catch_unwind(AssertUnwindSafe(|| eval_one(index))) {
+            Ok(r) => *self.results[slot].lock() = Some(r),
+            Err(p) => {
+                self.panic.lock().get_or_insert(p);
+            }
+        }
+        self.finish_slot();
+    }
+
+    /// A taken slot is finished: the last one wakes the requester.
+    fn finish_slot(&self) {
+        if self.remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+            #[cfg(test)]
+            if let Some(delay) = self.completion_delay {
+                std::thread::sleep(delay);
+            }
+            let _g = self.mu.lock();
+            self.cv.notify_all();
+        }
+    }
+}
+
+/// The requester's side of a [`Batch`]: it waits for the batch's slots, also on unwind, after
+/// taking the ones no thread took (finished without evaluating them).
+struct BatchGuard<'a, 'e> {
+    run: &'a Run<'e>,
+    batch: &'a Arc<Batch>,
+}
+
+impl BatchGuard<'_, '_> {
+    fn wait(&self) {
+        // On unwind: the slots no thread took are finished here, unevaluated.
+        for slot in 0..self.batch.taken.len() {
+            if self.batch.take(slot) {
+                self.batch.finish_slot();
+            }
+        }
+        if self.batch.remaining.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let token = self.run.park(Parked::Join(self.batch.remaining.clone()));
+        managed_block(false, || {
+            let mut g = self.batch.mu.lock();
+            while self.batch.remaining.load(Ordering::SeqCst) > 0 {
+                self.batch.cv.wait(&mut g);
+            }
+        });
+        self.run.unpark(token);
+    }
+}
+
+impl Drop for BatchGuard<'_, '_> {
+    fn drop(&mut self) {
+        // After `wait` it returns at once.
+        self.wait();
+    }
 }
 
 /// What a function returned, after interrupts are sorted out.
@@ -1504,156 +1735,9 @@ pub(crate) struct Requester<'a> {
     pub(crate) old_deps: &'a IndexSet<SkyKey>,
 }
 
-type PoolJob = Box<dyn FnOnce() + Send + 'static>;
-
 /// A test hook around the publication of a claimed key (`Evaluator::before_publish_for_testing`).
 #[cfg(test)]
 pub(crate) type PublishHookForTesting = Arc<dyn Fn(&Evaluator, &SkyKey) + Send + Sync>;
-
-enum WorkerSlotState {
-    Idle,
-    Job(PoolJob),
-    Shutdown,
-}
-
-struct WorkerSlot {
-    state: Mutex<WorkerSlotState>,
-    cv: Condvar,
-}
-
-/// Cached worker thread pool scoped to one [`Run`] for [`Run::eval_batch`], eliminating
-/// repeated `pthread_create` / `pthread_join` / glibc stack-cache lock contention.
-///
-/// PORT: no Java counterpart (performance, d52c52e1). Java's evaluator runs on one executor;
-/// the blocking engine's batch helpers were scoped threads, one per helper and batch. A pooled
-/// thread runs one helper job at a time and waits idle between jobs until the `Run` ends. The
-/// thread cap counts a helper only while its batch runs (`reserve_threads` /
-/// `release_threads`), so idle pooled threads are outside `max_threads`, and `peak_threads` is
-/// the peak of reservations, not of OS threads (review S4-7 of 2026-12-12). What is computed
-/// does not depend on it.
-struct BatchPool {
-    idle: Arc<Mutex<Vec<Arc<WorkerSlot>>>>,
-    all_slots: Mutex<Vec<Arc<WorkerSlot>>>,
-    handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    shutdown: Arc<AtomicBool>,
-    stack_size: usize,
-}
-
-impl BatchPool {
-    fn new(stack_size: usize) -> Self {
-        BatchPool {
-            idle: Arc::new(Mutex::new(Vec::new())),
-            all_slots: Mutex::new(Vec::new()),
-            handles: Mutex::new(Vec::new()),
-            shutdown: Arc::new(AtomicBool::new(false)),
-            stack_size,
-        }
-    }
-
-    fn dispatch(&self, ev: &Evaluator, job: PoolJob) -> std::io::Result<()> {
-        #[cfg(test)]
-        let test_hook_active = {
-            let mut hook = ev.spawns_before_failure_for_testing.lock();
-            if let Some(left) = &mut *hook {
-                if *left == 0 {
-                    return Err(std::io::Error::other("injected spawn failure"));
-                }
-                *left -= 1;
-                true
-            } else {
-                false
-            }
-        };
-        #[cfg(not(test))]
-        let _ = ev;
-        #[cfg(not(test))]
-        let test_hook_active = false;
-
-        if !test_hook_active && let Some(slot) = self.idle.lock().pop() {
-            let mut s = slot.state.lock();
-            *s = WorkerSlotState::Job(job);
-            slot.cv.notify_one();
-            return Ok(());
-        }
-
-        let slot = Arc::new(WorkerSlot {
-            state: Mutex::new(WorkerSlotState::Idle),
-            cv: Condvar::new(),
-        });
-        let worker_slot = slot.clone();
-        let idle = self.idle.clone();
-        let shutdown = self.shutdown.clone();
-        let handle = std::thread::Builder::new()
-            .name("skyframe-evaluator".to_string())
-            .stack_size(self.stack_size)
-            .spawn(move || {
-                let mut current = job;
-                loop {
-                    current();
-                    if shutdown.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    {
-                        let mut idle_guard = idle.lock();
-                        if shutdown.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        idle_guard.push(worker_slot.clone());
-                    }
-                    let mut s = worker_slot.state.lock();
-                    loop {
-                        match std::mem::replace(&mut *s, WorkerSlotState::Idle) {
-                            WorkerSlotState::Job(next) => {
-                                current = next;
-                                break;
-                            }
-                            WorkerSlotState::Shutdown => return,
-                            WorkerSlotState::Idle => {
-                                if shutdown.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                worker_slot.cv.wait(&mut s);
-                            }
-                        }
-                    }
-                }
-            })?;
-        self.all_slots.lock().push(slot);
-        self.handles.lock().push(handle);
-        Ok(())
-    }
-}
-
-impl Drop for BatchPool {
-    fn drop(&mut self) {
-        {
-            let mut idle_guard = self.idle.lock();
-            self.shutdown.store(true, Ordering::SeqCst);
-            idle_guard.clear();
-        }
-        for slot in self.all_slots.lock().drain(..) {
-            let mut s = slot.state.lock();
-            *s = WorkerSlotState::Shutdown;
-            slot.cv.notify_one();
-        }
-        // A helper job catches its own panics and hands them to its batch (`eval_batch`); a
-        // panic that still ends a pooled thread is raised here, as the scoped helpers' join did
-        // (unless this thread is already unwinding).
-        let mut first_panic = None;
-        for h in self.handles.lock().drain(..) {
-            if let Err(p) = h.join()
-                && first_panic.is_none()
-            {
-                first_panic = Some(p);
-            }
-        }
-        if let Some(p) = first_panic
-            && !std::thread::panicking()
-        {
-            resume_unwind(p);
-        }
-    }
-}
 
 /// State of one `evaluate` call. Java: `ParallelEvaluatorContext` plus the visitor's
 /// error/abort state.
@@ -1689,8 +1773,9 @@ pub(crate) struct Run<'e> {
     pub(crate) ctx: &'e EvaluationContext,
     /// Java: `ParallelEvaluatorContext.getGraphVersion()`.
     pub(crate) graph_version: Version,
-    permits: Permits,
-    batch_pool: BatchPool,
+    /// Java: `ParallelEvaluatorContext.getVisitor()`: the evaluation's executor with Java's choice
+    /// of pool per key, made when the roots are handed to it ([`Run::evaluate_roots`]).
+    visitor: std::sync::OnceLock<NodeEntryVisitor>,
     /// Java: `NodeEntryVisitor.preventNewEvaluations` (first error without keep_going, or a
     /// catastrophe, or a crash).
     pub(crate) aborting: AtomicBool,
@@ -1700,20 +1785,18 @@ pub(crate) struct Run<'e> {
     jobs_stopped: AtomicBool,
     /// The in-flight work was interrupted because the evaluation was interrupted.
     interrupt_delivered: AtomicBool,
-    /// The roots no worker has taken yet (and whether each was done before the evaluation).
-    root_queue: Mutex<VecDeque<(SkyKey, bool)>>,
+    /// The roots no root task has taken yet (and whether each was done before the evaluation),
+    /// one queue per route, in the order of the roots.
+    root_queues: Mutex<Vec<(Route, VecDeque<(SkyKey, bool)>)>>,
     /// The stall gate's exact quiescence (see [`Activity`]); kept only with a gate.
     activity: Mutex<Activity>,
     /// The number of nodes whose computation ended in this evaluation (the stall gate's
     /// quiescence test, see [`Run::stall_until_go_ahead`]).
     completions: std::sync::atomic::AtomicU64,
-    /// Root workers still running, for the evaluating thread to wait on.
-    running_root_workers: Mutex<usize>,
-    root_workers_done: Condvar,
-    /// Root workers that parked threads asked the evaluating thread to start (see
-    /// [`Run::request_root_worker_if_roots_left`]); changed under `running_root_workers`'s lock,
-    /// which counts them already.
-    root_worker_requests: std::sync::atomic::AtomicUsize,
+    /// The evaluation's counted tasks handed to its executor and not ended (see
+    /// [`CountedTask`]), for the evaluating thread to wait on.
+    outstanding: Mutex<usize>,
+    tasks_done: Condvar,
     /// The deps that were not done when a node that asked for them committed (a function that
     /// threw although a dep was missing). See [`Run::never_evaluated`].
     undone_deps_of_committed: Mutex<Vec<SkyKey>>,
@@ -1769,21 +1852,16 @@ impl<'e> Run<'e> {
             ev,
             ctx,
             graph_version,
-            permits: Permits {
-                available: Mutex::new(ctx.parallelism.max(1)),
-                cv: Condvar::new(),
-            },
-            batch_pool: BatchPool::new(ctx.thread_stack_size),
+            visitor: std::sync::OnceLock::new(),
             aborting: AtomicBool::new(false),
             saw_interrupt: AtomicBool::new(false),
             jobs_stopped: AtomicBool::new(false),
             interrupt_delivered: AtomicBool::new(false),
-            root_queue: Mutex::new(VecDeque::new()),
+            root_queues: Mutex::new(vec![]),
             activity: Mutex::new(Activity::default()),
             completions: std::sync::atomic::AtomicU64::new(0),
-            running_root_workers: Mutex::new(0),
-            root_workers_done: Condvar::new(),
-            root_worker_requests: std::sync::atomic::AtomicUsize::new(0),
+            outstanding: Mutex::new(0),
+            tasks_done: Condvar::new(),
             undone_deps_of_committed: Mutex::new(vec![]),
             crash: Mutex::new(None),
             failure: Mutex::new(None),
@@ -1996,8 +2074,9 @@ impl<'e> Run<'e> {
         }
     }
 
-    /// Starts an evaluator thread. An error (the OS refuses another thread) is returned, never
-    /// thrown: a claimed node must be finished on every path, or its waiters sleep forever.
+    /// Starts a fresh evaluator thread (a deep key's, error bubbling's). An error (the OS refuses
+    /// another thread) is returned, never thrown: a claimed node must be finished on every path,
+    /// or its waiters sleep forever.
     fn spawn<'scope, T: Send + 'scope>(
         &self,
         scope: &'scope Scope<'scope, '_>,
@@ -2023,218 +2102,310 @@ impl<'e> Run<'e> {
             .stack_size(self.ctx.thread_stack_size)
     }
 
-    /// Evaluates the roots on up to `parallelism` worker threads. A root that is done is reported
-    /// to the progress receiver if it was done before the evaluation (Java's loop over the roots
-    /// in `doMutatingEvaluation`).
+    /// Hands the roots to the evaluation's executor and waits until every task of the evaluation
+    /// has ended. A root that is done is reported to the progress receiver if it was done before
+    /// the evaluation (Java's loop over the roots in `doMutatingEvaluation`).
+    ///
+    /// The executor is the context's (`EvaluationContext::executor`), or Java's default
+    /// `AbstractQueueVisitor.create("skyframe-evaluator-memoizing", parallelism,
+    /// ParallelEvaluatorErrorClassifier.instance())` made for this evaluation
+    /// (AbstractInMemoryMemoizingEvaluator.java:170-176), whose workers have the context's
+    /// `thread_stack_size`.
+    ///
+    /// PORT: blocking engine (deleted in stage 7). Java enqueues one runnable per root
+    /// (ParallelEvaluator.java:141-163). Here the roots wait in one queue per route (the pool
+    /// Java's `innerEnqueueEvaluation` would choose for the root, [`NodeEntryVisitor::route`]),
+    /// and up to `parallelism` root tasks per route take them one after the other: a root task
+    /// that waits holds its thread, and more root tasks would take the threads (under the thread
+    /// cap) that the batches of the threads at work need (review R5-1). Invariant: every root is
+    /// taken by one root task, and while roots are left a thread of the evaluation runs or a root
+    /// task is queued ([`Run::wake_if_stuck`]).
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:141 ParallelEvaluator.doMutatingEvaluation
     fn evaluate_roots(&self, roots: &[SkyKey], done_before_evaluation: &[Option<Arc<DoneEntry>>]) {
-        let workers = roots.len().min(self.parallelism()).max(1);
-        self.ev.force_reserve_threads(workers);
-        *self.root_queue.lock() = roots
-            .iter()
-            .cloned()
-            .zip(done_before_evaluation.iter().map(Option::is_some))
-            .collect::<VecDeque<_>>();
-        /// Counts a root worker as finished however it ends.
-        struct RootWorker<'a, 'e>(&'a Run<'e>);
-        impl Drop for RootWorker<'_, '_> {
-            fn drop(&mut self) {
-                let mut running = self.0.running_root_workers.lock();
-                *running -= 1;
-                if *running == 0 {
-                    self.0.root_workers_done.notify_all();
-                }
+        let executor: Arc<dyn QuiescingExecutor> = match &self.ctx.executor {
+            Some(executor) => executor.clone(),
+            // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:118 AbstractInMemoryMemoizingEvaluator.evaluate
+            None => Arc::new(AbstractQueueVisitor::create_with_executor_service(
+                new_named_pool_with_stack_size(
+                    "skyframe-evaluator-memoizing",
+                    self.parallelism(),
+                    self.ctx.thread_stack_size,
+                ),
+                // Not actually used (AbstractQueueVisitor.create).
+                ExceptionHandlingMode::KeepGoing,
+                Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+            )),
+        };
+        // PORT: no Java counterpart (blocking engine, deleted in stage 7). The evaluator's thread
+        // cap bounds the workers of every pool of the executor (see `RunBudget`).
+        let budget: Arc<dyn SpareThreadBudget> = Arc::new(RunBudget {
+            threads: self.ev.threads.clone(),
+            cap: self.ctx.max_threads,
+        });
+        for service in executor.executor_services() {
+            if let Some(pool) = service.as_any().downcast_ref::<ForkJoinPool>() {
+                pool.set_spare_thread_budget(budget.clone());
             }
         }
-        std::thread::scope(|scope| {
-            let start_worker = || {
-                self.spawn(scope, move || {
-                    let _done = RootWorker(self);
-                    let _exit = ThreadExit {
-                        run: self,
-                        join: None,
-                    };
-                    self.permits.acquire();
-                    self.drain_root_queue();
-                    self.ev.unregister_thread();
-                    self.permits.release();
-                })
-            };
-            // A root worker a parked thread asked for (`request_root_worker_if_roots_left`): its
-            // thread is reserved while it lives, and given back when it ends, so that the batch
-            // helpers of the threads still at work can be had again under the thread cap.
-            let start_requested_worker = || {
-                /// Gives back a requested worker's reserved thread however the worker ends.
-                struct Reserved<'e>(&'e Evaluator);
-                impl Drop for Reserved<'_> {
-                    fn drop(&mut self) {
-                        self.0.release_threads(1);
-                    }
-                }
-                self.ev.force_reserve_threads(1);
-                let spawned = self.spawn(scope, move || {
-                    let _reserved = Reserved(self.ev);
-                    let _done = RootWorker(self);
-                    let _exit = ThreadExit {
-                        run: self,
-                        join: None,
-                    };
-                    self.permits.acquire();
-                    self.drain_root_queue();
-                    self.ev.unregister_thread();
-                    self.permits.release();
-                });
-                if spawned.is_err() {
-                    self.ev.release_threads(1);
-                }
-                spawned
-            };
-            let mut handles = vec![];
-            for _ in 0..workers {
-                *self.running_root_workers.lock() += 1;
-                self.thread_started();
-                match start_worker() {
-                    Ok(h) => handles.push(h),
-                    Err(e) => {
-                        *self.running_root_workers.lock() -= 1;
-                        self.thread_exited(None);
-                        // The workers that did start drain the queue. With none, nothing can be
-                        // evaluated: crash, as Java does when it cannot create a thread.
-                        if handles.is_empty() {
-                            self.note_crash(Box::new(format!(
-                                "OutOfMemoryError: unable to create evaluator thread: {e}"
-                            )));
-                        }
-                        break;
-                    }
-                }
+        let visitor = self.visitor.get_or_init(|| NodeEntryVisitor::new(executor));
+        let mut queues: Vec<(Route, VecDeque<(SkyKey, bool)>)> = vec![];
+        for (key, done) in roots.iter().zip(done_before_evaluation) {
+            let route = visitor.route(key);
+            if let Route::Pool {
+                should_stall_awaiting_signal: true,
+                ..
+            } = route
+            {
+                // Java queues a stallable root's runnable until the go-ahead
+                // (NodeEntryVisitor.java:256-259). No root of a real evaluation is stallable (the
+                // merged evaluation's roots are BuildDriverKeys); the root queues of the blocking
+                // engine do not serve the stall queue. Served when roots are one task each
+                // (stage 7).
+                unreachable!(
+                    "a stallable key as a root of an evaluation on a \
+                     MultiThreadPoolsQuiescingExecutor (NodeEntryVisitor.java:256-259; stage 7): \
+                     {key:?}"
+                );
             }
-            // Java: ParallelEvaluator waits in awaitQuiescence; its interrupt makes it interrupt
-            // the workers (AbstractQueueVisitor.awaitQuiescence / awaitTermination).
-            let mut running = self.running_root_workers.lock();
-            while *running > 0 {
-                // A parked thread's request for a root worker
-                // (`request_root_worker_if_roots_left`), made and counted under this lock: seen
-                // here before this thread waits again.
-                let requested = self.root_worker_requests.swap(0, Ordering::SeqCst);
-                if requested > 0 {
-                    drop(running);
-                    for _ in 0..requested {
-                        match start_requested_worker() {
-                            Ok(h) => handles.push(h),
-                            Err(e) => {
-                                *self.running_root_workers.lock() -= 1;
-                                self.thread_exited(None);
-                                // The stalled thread's roots would wait for a thread that never
-                                // comes: crash, as Java does when it cannot create a thread.
-                                self.note_crash(Box::new(format!(
-                                    "OutOfMemoryError: unable to create evaluator thread: {e}"
-                                )));
-                            }
-                        }
-                    }
-                    running = self.running_root_workers.lock();
-                    continue;
-                }
-                self.root_workers_done
-                    .wait_for(&mut running, IN_FLIGHT_INTERRUPT_POLL);
-                if *running > 0
-                    && self.ev.interrupted.load(Ordering::SeqCst)
-                    && !self.interrupt_delivered.swap(true, Ordering::SeqCst)
-                {
-                    drop(running);
-                    self.ev.interrupt_in_flight_tasks();
-                    running = self.running_root_workers.lock();
-                }
+            match queues.iter_mut().find(|(r, _)| *r == route) {
+                Some((_, queue)) => queue.push_back((key.clone(), done.is_some())),
+                None => queues.push((route, VecDeque::from([(key.clone(), done.is_some())]))),
             }
-            drop(running);
-            for h in handles {
-                if let Err(p) = h.join() {
-                    resume_unwind(p);
-                }
+        }
+        let launches: Vec<(usize, usize)> = queues
+            .iter()
+            .enumerate()
+            .map(|(i, (_, queue))| (i, queue.len().min(self.parallelism())))
+            .collect();
+        *self.root_queues.lock() = queues;
+        for (route_index, count) in launches {
+            for _ in 0..count {
+                self.count_task();
+                self.submit_root_task(route_index);
             }
-        });
-        self.ev.release_threads(workers);
+        }
+        self.wait_for_tasks();
+        // Java: ParallelEvaluator.waitForCompletionAndConstructResult: visitor.waitForCompletion().
+        // Every counted task has ended; this joins the executor (and shuts down a pool it owns).
+        if visitor.wait_for_completion().is_err() {
+            self.saw_interrupt.store(true, Ordering::SeqCst);
+        }
         #[cfg(test)]
         ACTIVITY_FOR_TESTING
             .lock()
             .remove(&(self as *const Run<'_> as usize));
     }
 
-    /// A thread of this evaluation was started (counted before it is spawned).
+    /// Waits until every counted task of the evaluation has ended. Java: the evaluating thread
+    /// waits in `awaitQuiescence`; its interrupt makes it interrupt the workers
+    /// (AbstractQueueVisitor.awaitQuiescence / awaitTermination).
+    fn wait_for_tasks(&self) {
+        let mut outstanding = self.outstanding.lock();
+        while *outstanding > 0 {
+            self.tasks_done
+                .wait_for(&mut outstanding, IN_FLIGHT_INTERRUPT_POLL);
+            if *outstanding > 0
+                && self.ev.interrupted.load(Ordering::SeqCst)
+                && !self.interrupt_delivered.swap(true, Ordering::SeqCst)
+            {
+                drop(outstanding);
+                self.ev.interrupt_in_flight_tasks();
+                outstanding = self.outstanding.lock();
+            }
+        }
+    }
+
+    /// Counts a task about to be handed to the executor (before the thread that hands it on can
+    /// end): queued in the activity, outstanding for the evaluating thread.
+    fn count_task(&self) {
+        if self.ctx.stall_gate.is_some() {
+            self.activity.lock().queued += 1;
+        }
+        *self.outstanding.lock() += 1;
+    }
+
+    /// Hands the executor a counted task (see [`Run::count_task`]) that runs `body` on this run.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). A panic of `body` is the
+    /// evaluation's crash (rethrown by `evaluate`), as a function's is.
+    fn submit_counted(&self, route: Route, body: impl FnOnce(&Run<'_>) + Send + 'static) {
+        let task = CountedTask {
+            run: RunPtr::new(self),
+            started: false,
+        };
+        let runnable: Runnable = Box::new(move || {
+            let mut task = task;
+            // SAFETY: a counted task; see `RunPtr`.
+            let run = unsafe { task.run.get() };
+            run.task_started();
+            task.started = true;
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| body(run))) {
+                run.note_crash(payload);
+            }
+            drop(task);
+        });
+        self.visitor
+            .get()
+            .expect("tasks are handed on once the roots are")
+            .execute(route, runnable);
+    }
+
+    /// Hands the executor a root task (already counted) that takes the roots of the queue at
+    /// `route_index`.
+    fn submit_root_task(&self, route_index: usize) {
+        let route = self.root_queues.lock()[route_index].0;
+        self.submit_counted(route, move |run| {
+            run.drain_root_queue(route_index);
+            run.ev.unregister_thread();
+        });
+    }
+
+    /// A counted task starts on a thread of the executor (queued until now).
+    fn task_started(&self) {
+        if self.ctx.stall_gate.is_some() {
+            let mut activity = self.activity.lock();
+            activity.queued -= 1;
+            activity.running += 1;
+            #[cfg(test)]
+            self.snapshot_activity_for_testing(&activity, "started");
+        }
+    }
+
+    /// A counted task was dropped without running (its executor refused it).
+    fn task_dropped(&self) {
+        if self.ctx.stall_gate.is_none() {
+            return;
+        }
+        let wake = {
+            let mut activity = self.activity.lock();
+            activity.queued -= 1;
+            let wake = self.wake_if_stuck(&mut activity, false);
+            self.release_gate_if_quiescent(&activity);
+            wake
+        };
+        self.apply(wake);
+    }
+
+    /// A counted task has ended: the evaluating thread may return once none is left. Nothing of
+    /// this run is touched after the count is lowered.
+    fn task_ended(&self) {
+        let mut outstanding = self.outstanding.lock();
+        *outstanding -= 1;
+        if *outstanding == 0 {
+            self.tasks_done.notify_all();
+        }
+    }
+
+    /// A thread of this evaluation was started (counted before it is spawned): a deep key's
+    /// fresh thread.
     fn thread_started(&self) {
         if self.ctx.stall_gate.is_some() {
             self.activity.lock().running += 1;
         }
     }
 
-    /// A thread of this evaluation ended (or could not be spawned); `join` is the count of the
-    /// thread's joiner.
+    /// A thread of this evaluation ended (or could not be spawned), or a task ended on its
+    /// thread; `join` is the count of the thread's joiner.
     fn thread_exited(&self, join: Option<&std::sync::atomic::AtomicUsize>) {
         if self.ctx.stall_gate.is_none() {
             return;
         }
-        let mut activity = self.activity.lock();
-        activity.running = activity.running.saturating_sub(1);
-        if let Some(join) = join {
-            join.fetch_sub(1, Ordering::SeqCst);
-        }
-        if activity.running == 0 && !self.some_parked_condition_met(&activity) {
-            self.request_root_worker_if_roots_left(&mut activity);
-        }
-        self.release_gate_if_quiescent(&activity);
-        #[cfg(test)]
-        self.snapshot_activity_for_testing(&activity, "exited");
+        let wake = {
+            let mut activity = self.activity.lock();
+            activity.running = activity.running.saturating_sub(1);
+            if let Some(join) = join {
+                join.fetch_sub(1, Ordering::SeqCst);
+            }
+            let wake = self.wake_if_stuck(&mut activity, false);
+            self.release_gate_if_quiescent(&activity);
+            #[cfg(test)]
+            self.snapshot_activity_for_testing(&activity, "exited");
+            wake
+        };
+        self.apply(wake);
     }
 
-    /// This thread parks in `parked` (it holds no permit from now on). With roots left that no
-    /// worker has taken, a stalled key's thread has a root worker started for them, so that the
-    /// analysis of the other roots, whose conclusion gives the go-ahead, goes on beside it (as the
-    /// thread that took a stalled root worker's roots did); any other park does so only when it
-    /// leaves no thread running (Java: a queued root is taken by any free thread; here a parked
-    /// thread frees none, and the roots must not wait for a thread that never comes). "Leaves no
-    /// thread running" is exact: no thread runs and no parked thread's condition is met (the
-    /// rule of the quiescence release, see [`Activity`]), so a thread about to run again does not
-    /// cause a request.
+    /// This thread parks in `parked` (it gives back its pool slot from now on, or passed it on
+    /// to the fresh thread it joins). With roots left that no root task has taken, a stalled
+    /// key's thread has a root task queued for them, so that the analysis of the other roots,
+    /// whose conclusion gives the go-ahead, goes on beside it; any other park does so only when
+    /// it leaves no thread running (Java: a queued root is taken by any free thread; here a
+    /// parked thread frees none, and the roots must not wait for a thread that never comes).
+    /// "Leaves no thread running" is exact: no thread runs and no parked thread's condition is
+    /// met (the rule of the quiescence release, see [`Activity`]), so a thread about to run
+    /// again does not cause a request.
     fn park(&self, parked: Parked) -> u64 {
         if self.ctx.stall_gate.is_none() {
             return 0;
         }
-        let mut activity = self.activity.lock();
-        activity.running = activity.running.saturating_sub(1);
-        let is_gate = matches!(parked, Parked::Gate);
-        let token = activity.next_token;
-        activity.next_token += 1;
-        activity
-            .parked
-            .insert(token, (std::thread::current().id(), parked));
-        if is_gate || activity.running == 0 && !self.some_parked_condition_met(&activity) {
-            self.request_root_worker_if_roots_left(&mut activity);
-        }
-        self.release_gate_if_quiescent(&activity);
-        #[cfg(test)]
-        self.snapshot_activity_for_testing(&activity, "parked");
+        let (token, wake) = {
+            let mut activity = self.activity.lock();
+            activity.running = activity.running.saturating_sub(1);
+            let is_gate = matches!(parked, Parked::Gate);
+            let token = activity.next_token;
+            activity.next_token += 1;
+            activity
+                .parked
+                .insert(token, (std::thread::current().id(), parked));
+            let wake = self.wake_if_stuck(&mut activity, is_gate);
+            self.release_gate_if_quiescent(&activity);
+            #[cfg(test)]
+            self.snapshot_activity_for_testing(&activity, "parked");
+            (token, wake)
+        };
+        self.apply(wake);
         token
     }
 
-    /// Asks the evaluating thread (`evaluate_roots`) for one more root worker when roots are
-    /// left that no worker has taken (`activity` is this run's, locked by the caller). The worker
-    /// is joined by the evaluating thread, never by the thread that asked: that thread holds the
-    /// claims of the keys on its stack, and a root the worker evaluates may need one of them.
-    fn request_root_worker_if_roots_left(&self, activity: &mut Activity) {
-        // Lock order: the activity, then the root queue, then the root workers' count.
-        if self.root_queue.lock().is_empty() {
-            return;
+    /// What the evaluation needs when a thread stops running (`activity` is this run's, locked
+    /// by the caller): when no thread runs and no parked thread's condition is met (or the
+    /// thread parks at the stall gate), a root task for the roots left, counted here; when no
+    /// thread runs and counted tasks are queued, a worker for them whatever the thread cap.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Invariant it keeps: the
+    /// evaluation is never left with every thread parked on conditions only a queued task or a
+    /// root no task has taken could meet.
+    fn wake_if_stuck(&self, activity: &mut Activity, gate_park: bool) -> Wake {
+        let stuck = activity.running == 0 && !self.some_parked_condition_met(activity);
+        let mut wake = Wake::default();
+        if gate_park || stuck {
+            // Lock order: the activity, then the root queues, then the outstanding count.
+            let left = self
+                .root_queues
+                .lock()
+                .iter()
+                .position(|(_, queue)| !queue.is_empty());
+            if let Some(route_index) = left {
+                // Counted as queued from now on, so that the evaluation is not quiescent before
+                // the task has started and taken the roots.
+                activity.queued += 1;
+                *self.outstanding.lock() += 1;
+                wake.root_task = Some(route_index);
+            }
         }
-        // Counted as running from now on, so that the evaluation is not quiescent before the
-        // worker has started and taken the roots.
-        activity.running += 1;
-        let mut running_root_workers = self.running_root_workers.lock();
-        *running_root_workers += 1;
-        self.root_worker_requests.fetch_add(1, Ordering::SeqCst);
-        self.root_workers_done.notify_all();
+        if stuck && activity.queued > 0 {
+            wake.ensure_workers = true;
+        }
+        wake
     }
 
-    /// This thread, parked with `token`, runs again (it holds its permit again).
+    /// Carries out a [`Wake`], with no lock held.
+    fn apply(&self, wake: Wake) {
+        if let Some(route_index) = wake.root_task {
+            self.submit_root_task(route_index);
+        }
+        if wake.ensure_workers
+            && let Some(visitor) = self.visitor.get()
+        {
+            for service in visitor.executor().executor_services() {
+                if let Some(pool) = service.as_any().downcast_ref::<ForkJoinPool>() {
+                    pool.ensure_worker_for_queued_tasks();
+                }
+            }
+        }
+    }
+
+    /// This thread, parked with `token`, runs again (it holds its slot again).
     fn unpark(&self, token: u64) {
         if self.ctx.stall_gate.is_none() {
             return;
@@ -2248,7 +2419,8 @@ impl<'e> Run<'e> {
 
     /// Releases the stall gate's waiters without the go-ahead when the evaluation is quiescent
     /// (see [`Activity`]). Called under the activity lock at every transition that lowers
-    /// `running`. Lock order: activity, then the root queue, the gate's state, a node's lock.
+    /// `running` or `queued`. Lock order: activity, then the root queues, the gate's state, a
+    /// node's lock.
     fn release_gate_if_quiescent(&self, activity: &Activity) {
         let Some(gate) = &self.ctx.stall_gate else {
             return;
@@ -2257,7 +2429,7 @@ impl<'e> Run<'e> {
         if gate.release_disabled_for_testing.load(Ordering::SeqCst) {
             return;
         }
-        if activity.running != 0 || !self.root_queue.lock().is_empty() {
+        if activity.running != 0 || activity.queued != 0 || self.roots_left() > 0 {
             return;
         }
         if self.some_parked_condition_met(activity) {
@@ -2272,9 +2444,19 @@ impl<'e> Run<'e> {
         }
     }
 
+    /// The roots no root task has taken yet.
+    fn roots_left(&self) -> usize {
+        self.root_queues
+            .lock()
+            .iter()
+            .map(|(_, queue)| queue.len())
+            .sum()
+    }
+
     /// Whether a parked thread's condition is met (the gate is not closed, the node has an
-    /// outcome or no owner, or its waiter has seen one, a joined thread has ended): that thread runs again
-    /// without any other thread's help. `activity` is locked by the caller.
+    /// outcome or no owner, or its waiter has seen one, a joined thread or batch has ended):
+    /// that thread runs again without any other thread's help. `activity` is locked by the
+    /// caller.
     fn some_parked_condition_met(&self, activity: &Activity) -> bool {
         use crate::stall_gate::StallGateState;
         activity.parked.values().any(|(_, parked)| match parked {
@@ -2299,8 +2481,8 @@ impl<'e> Run<'e> {
         self.describe(&activity)
     }
 
-    /// `activity` (locked by the caller) as text: the running count, the roots left, the gate's
-    /// state and each parked thread with what it waits for.
+    /// `activity` (locked by the caller) as text: the running and queued counts, the roots left,
+    /// the gate's state and each parked thread with what it waits for.
     fn describe(&self, activity: &Activity) -> String {
         let mut parked: Vec<(u64, String)> = activity
             .parked
@@ -2327,13 +2509,12 @@ impl<'e> Run<'e> {
             .collect();
         parked.sort();
         format!(
-            "running {}, roots left {}, root workers {:?}, gate {:?}, parked {:?}",
+            "running {}, queued {}, roots left {}, outstanding tasks {:?}, gate {:?}, parked {:?}",
             activity.running,
-            self.root_queue.lock().len(),
-            // `try_lock`: a diagnostic, it must not wait while the activity lock is held (the
-            // count is locked under the activity lock only by
-            // `request_root_worker_if_roots_left`).
-            self.running_root_workers.try_lock().map(|r| *r),
+            activity.queued,
+            self.roots_left(),
+            // `try_lock`: a diagnostic, it must not wait while the activity lock is held.
+            self.outstanding.try_lock().map(|o| *o),
             self.ctx.stall_gate.as_ref().map(|g| g.state()),
             parked.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
         )
@@ -2352,11 +2533,11 @@ impl<'e> Run<'e> {
             .insert(self as *const Run<'_> as usize, text);
     }
 
-    /// Evaluates the roots no worker has taken yet, one after the other, on this thread (which
-    /// holds a permit).
-    fn drain_root_queue(&self) {
+    /// Evaluates the roots of the queue at `route_index` that no root task has taken yet, one
+    /// after the other, on this thread.
+    fn drain_root_queue(&self, route_index: usize) {
         loop {
-            let Some((k, done_before)) = self.root_queue.lock().pop_front() else {
+            let Some((k, done_before)) = self.root_queues.lock()[route_index].1.pop_front() else {
                 break;
             };
             let r = self.eval_dep(&k, None);
@@ -2373,10 +2554,11 @@ impl<'e> Run<'e> {
     /// Called by the thread that claimed `key`, before it computes it; returns whether it may
     /// compute it (false: the gate let it go without the go-ahead, or the evaluation stops).
     ///
-    /// PORT: blocking engine (see [`crate::stall_gate`]). The thread gives back its permit while
-    /// it waits, and when roots are left that no worker has taken, its park has a root worker
-    /// started for them (`request_root_worker_if_roots_left`): the analysis of the other roots,
-    /// whose conclusion gives the go-ahead, must not wait for this thread.
+    /// PORT: blocking engine (see [`crate::stall_gate`]). The thread gives back its pool slot
+    /// while it waits, in a forced block (`managed_block(true, ..)`: its pool starts a worker for
+    /// the queued tasks whatever the thread cap), and when roots are left that no root task has
+    /// taken, its park has a root task queued for them ([`Run::wake_if_stuck`]): the analysis of
+    /// the other roots, whose conclusion gives the go-ahead, must not wait for this thread.
     // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
     fn stall_until_go_ahead<T>(
         &self,
@@ -2387,7 +2569,6 @@ impl<'e> Run<'e> {
         if gate.state() == StallGateState::Open {
             return compute(true);
         }
-        self.permits.release();
         // Java's evaluation quiesces when nothing but the queued stallable runnables is
         // left: they never run (no analysis can conclude any more, so no go-ahead comes) and
         // the evaluation ends with their parents not done. Here the waiters are let go
@@ -2411,40 +2592,44 @@ impl<'e> Run<'e> {
         let token = self.park(Parked::Gate);
         let mut last_completions = self.completions.load(Ordering::SeqCst);
         let mut last_progress = std::time::Instant::now();
-        let state = loop {
-            let state = gate.wait(IN_FLIGHT_INTERRUPT_POLL);
-            if state != StallGateState::Closed
-                || self.aborting.load(Ordering::SeqCst)
-                || self.ev.interrupted.load(Ordering::SeqCst)
-            {
-                break state;
-            }
-            // Progress: a node finished, or a thread of the evaluation runs (a node that takes
-            // longer than the watchdog's time is a valid build; review round 5, R5-4). The
-            // watchdog fires only when no thread has run and nothing finished for its whole time
-            // although the evaluation is not quiescent, which the exact rule rules out.
-            let completions = self.completions.load(Ordering::SeqCst);
-            if completions != last_completions || self.activity.lock().running > 0 {
-                last_completions = completions;
-                last_progress = std::time::Instant::now();
-            } else if last_progress.elapsed() > watchdog {
-                // A crash of the evaluation (rethrown by `evaluate`, as a function's crash is),
-                // not a panic of this thread: the key still gets an outcome below (`Aborted`),
-                // so that the threads waiting for it wake up and the evaluation ends.
-                self.note_crash(Box::new(format!(
-                    "stall gate: no progress for {watchdog:?} although the evaluation is not \
+        // PORT: no Java counterpart (blocking engine, deleted in stage 7). Invariant: a stalled
+        // key's wait never holds a pool slot, and its pool may start a worker beyond the thread
+        // cap, so the work that gives the go-ahead always has a thread.
+        let state = managed_block(true, || {
+            loop {
+                let state = gate.wait(IN_FLIGHT_INTERRUPT_POLL);
+                if state != StallGateState::Closed
+                    || self.aborting.load(Ordering::SeqCst)
+                    || self.ev.interrupted.load(Ordering::SeqCst)
+                {
+                    break state;
+                }
+                // Progress: a node finished, or a thread of the evaluation runs (a node that takes
+                // longer than the watchdog's time is a valid build; review round 5, R5-4). The
+                // watchdog fires only when no thread has run and nothing finished for its whole time
+                // although the evaluation is not quiescent, which the exact rule rules out.
+                let completions = self.completions.load(Ordering::SeqCst);
+                if completions != last_completions || self.activity.lock().running > 0 {
+                    last_completions = completions;
+                    last_progress = std::time::Instant::now();
+                } else if last_progress.elapsed() > watchdog {
+                    // A crash of the evaluation (rethrown by `evaluate`, as a function's crash is),
+                    // not a panic of this thread: the key still gets an outcome below (`Aborted`),
+                    // so that the threads waiting for it wake up and the evaluation ends.
+                    self.note_crash(Box::new(format!(
+                        "stall gate: no progress for {watchdog:?} although the evaluation is not \
                      quiescent: {}",
-                    self.describe_activity()
-                )));
-                break StallGateState::Released;
+                        self.describe_activity()
+                    )));
+                    break StallGateState::Released;
+                }
             }
-        };
-        self.permits.acquire();
+        });
         self.unpark(token);
         compute(state == StallGateState::Open)
     }
 
-    /// Computes or waits for `key` on the current thread (which holds a permit), and tells
+    /// Computes or waits for `key` on the current thread, and tells
     /// whether the key was done when it was asked for. `requester` is the node whose function
     /// asked for `key` (`None` for a top-level key): it is registered as a reverse dep of `key`
     /// (Java: `enqueueChild`), and signals itself if `key` is done (Java: `signalDep` on
@@ -2625,7 +2810,12 @@ impl<'e> Run<'e> {
     }
 
     /// Computes a key this thread claimed on a new thread, so that inline recursion depth stays
-    /// bounded. The permit this thread holds passes to the new thread while this one waits.
+    /// bounded. The pool slot this thread holds passes to the new thread while this one waits.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7; Java's stack does not
+    /// grow with the depth of the graph). Invariant: the slot has one running holder at a time
+    /// ([`WorkerSlot::hold`]): the new thread continues this thread's stack, and gives the slot
+    /// back when it blocks.
     fn compute_on_fresh_thread(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         {
@@ -2639,20 +2829,26 @@ impl<'e> Run<'e> {
         self.ev.force_reserve_threads(1);
         let child_running = Arc::new(std::sync::atomic::AtomicUsize::new(1));
         self.thread_started();
+        let slot = WorkerSlot::current();
         let r = std::thread::scope(|scope| {
             let join = child_running.clone();
+            let slot = slot.as_ref();
             let spawned = self.spawn(scope, move || {
                 let _exit = ThreadExit {
                     run: self,
                     join: Some(join),
                 };
-                let r = self.compute_claimed(key, node);
+                let r = match slot {
+                    Some(slot) => slot.hold(|| self.compute_claimed(key, node)),
+                    None => self.compute_claimed(key, node),
+                };
                 self.ev.unregister_thread();
                 r
             });
             match spawned {
                 Ok(h) => {
-                    // The permit passed to the new thread; this one waits for it.
+                    // The slot passed to the new thread; this one waits for it (not a block: it
+                    // has no slot to give back).
                     let token = self.park(Parked::Join(child_running.clone()));
                     let r = h.join().unwrap_or_else(|p| resume_unwind(p));
                     self.unpark(token);
@@ -4726,8 +4922,8 @@ impl<'e> Run<'e> {
         .visit(events);
     }
 
-    /// Blocks until `node` has an outcome in this evaluation, detecting cycles first. Releases
-    /// the permit while blocked. Returns an "in cycle" entry when waiting would close a cycle,
+    /// Blocks until `node` has an outcome in this evaluation, detecting cycles first. Gives back
+    /// its pool slot while blocked (`managed_block(false, ..)`). Returns an "in cycle" entry when waiting would close a cycle,
     /// and a [`DoneKind::Rewound`] entry when the node was rewound after its commit and nothing
     /// evaluates it now (`Node::wait_for_outcome_noting`).
     fn wait_for(
@@ -4769,17 +4965,22 @@ impl<'e> Run<'e> {
                     .push((frames, WaitKeys::One(key.clone())));
             }
         }
-        self.permits.release();
         let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let token = self.park(Parked::Node(node.clone(), key.clone(), seen.clone()));
-        let result = node
-            .wait_for_outcome_noting(&seen)
-            .unwrap_or_else(|| Arc::new(DoneEntry::undone(DoneKind::Rewound)));
-        #[cfg(test)]
-        if let Some(delay) = wake_delay_for_testing(key) {
-            std::thread::sleep(delay);
-        }
-        self.permits.acquire();
+        // PORT: no Java counterpart (blocking engine, deleted in stage 7; Java's node is
+        // re-enqueued when its dep signals it). Invariant (I1): the node waited for is computed
+        // by a running thread, never by a task that has not started (an unstarted claim is taken
+        // over by its requester, `take_unstarted_claim`), so the wait ends without this slot.
+        let result = managed_block(false, || {
+            let result = node
+                .wait_for_outcome_noting(&seen)
+                .unwrap_or_else(|| Arc::new(DoneEntry::undone(DoneKind::Rewound)));
+            #[cfg(test)]
+            if let Some(delay) = wake_delay_for_testing(key) {
+                std::thread::sleep(delay);
+            }
+            result
+        });
         self.unpark(token);
         if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
             v.pop();
@@ -4968,7 +5169,7 @@ impl<'e> Run<'e> {
         requester: &Requester<'_>,
     ) -> Vec<Requested> {
         let eval_one = |i: usize| self.eval_registered_dep(&deferred[i], requester);
-        if deferred.len() <= 1 || self.parallelism() <= 1 {
+        if deferred.len() <= 1 {
             return (0..deferred.len()).map(eval_one).collect();
         }
         let keys: Vec<SkyKey> = deferred.iter().map(|d| d.key.clone()).collect();
@@ -5039,18 +5240,18 @@ impl<'e> Run<'e> {
         }
     }
 
-    /// Computes several keys, spreading unstarted ones over helper threads. `requester` as in
-    /// [`Run::eval_dep`].
+    /// Computes several keys, handing the ones not done to the evaluation's executor, one task
+    /// each. `requester` as in [`Run::eval_dep`].
     pub(crate) fn eval_keys(
         &self,
         keys: &[SkyKey],
         requester: Option<&Requester<'_>>,
     ) -> Vec<Requested> {
         let eval_one = |i: usize| self.eval_dep(&keys[i], requester);
-        if keys.len() <= 1 || self.parallelism() <= 1 {
+        if keys.len() <= 1 {
             return (0..keys.len()).map(eval_one).collect();
         }
-        // Already-done keys need no thread.
+        // Already-done keys need no task.
         let pending: Vec<usize> = (0..keys.len())
             .filter(|&i| !self.ev.is_done(&keys[i]))
             .collect();
@@ -5060,6 +5261,16 @@ impl<'e> Run<'e> {
     /// The parallel part of [`Run::eval_keys`] and [`Run::eval_registered_deps`]: `eval_one(i)`
     /// evaluates (or waits for) `keys[i]` for the requester; `pending` are the indices of the
     /// keys that were not done, the others are handled first, on this thread, in order.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's function returns
+    /// with values missing and each missing dep is enqueued (`enqueueChild`); here the function
+    /// waits for its deps. This thread evaluates the first pending key itself and hands each
+    /// other one to the executor as a task, on the pool Java would choose for the key
+    /// ([`NodeEntryVisitor::route`]); then it takes the keys no task has started, last to first,
+    /// and waits for the rest. Invariants: each key of the batch is evaluated (or waited for)
+    /// once, by the one thread that took its slot; a task that finds its slot taken does nothing
+    /// (I1: this thread never waits for a task that has not started); and the wait ends without
+    /// this thread's slot, which it gives back (`managed_block`).
     fn eval_batch(
         &self,
         keys: &[SkyKey],
@@ -5067,12 +5278,12 @@ impl<'e> Run<'e> {
         eval_one: &(dyn Fn(usize) -> Requested + Sync),
     ) -> Vec<Requested> {
         let mut results: Vec<Option<Requested>> = keys.iter().map(|_| None).collect();
-        if pending.len() <= 1 {
+        let Some(visitor) = self.visitor.get().filter(|_| pending.len() > 1) else {
             for (i, r) in results.iter_mut().enumerate() {
                 *r = Some(eval_one(i));
             }
             return results.into_iter().map(|r| r.expect("filled")).collect();
-        }
+        };
         // Done keys are registered (and signal the requester) on this thread, in order.
         // `pending` is strictly sorted ascending, so a cursor scans in O(N) rather than O(N^2).
         let mut p_idx = 0;
@@ -5084,229 +5295,108 @@ impl<'e> Run<'e> {
             }
         }
         let me = std::thread::current().id();
-        let mut remaining: &[usize] = &pending;
-        while !remaining.is_empty() {
-            if remaining.len() == 1 {
-                let idx = remaining[0];
-                results[idx] = Some(eval_one(idx));
-                break;
-            }
-            let want = (remaining.len() - 1).min(self.parallelism());
-            let helper_count = self.ev.reserve_threads(want, self.ctx.max_threads);
-            if helper_count == 0 {
-                // Thread cap is currently full: evaluate one key inline and re-check so a large
-                // batch picks up helpers as soon as slots free up instead of running sequentially
-                // for the rest of the batch.
-                let idx = remaining[0];
-                results[idx] = Some(eval_one(idx));
-                remaining = &remaining[1..];
-                continue;
-            }
-            // If we only received a fraction of the helpers we wanted (near the thread cap) and
-            // many items remain, process a small chunk and loop so we scale up to full parallelism
-            // once other threads finish.
-            // PORT: no Java counterpart (performance, d52c52e1): Java enqueues every key; the
-            // chunk of `(helper_count + 1) * 2` keys is the blocking engine's own pacing. Each key
-            // is still evaluated (or waited for) once, by one of the batch's threads.
-            let chunk_len = if helper_count < want && remaining.len() > (helper_count + 1) * 2 {
-                (helper_count + 1) * 2
-            } else {
-                remaining.len()
-            };
-            let chunk = &remaining[..chunk_len];
-            remaining = &remaining[chunk_len..];
-
-            // The current thread computes the first pending key itself; helpers and the current
-            // thread then take the rest from a queue.
-            let rest_indices = &chunk[1..];
-            let rest_set: HashSet<SkyKey> = rest_indices.iter().map(|&i| keys[i].clone()).collect();
-            let queue = Mutex::new((0..rest_indices.len()).collect::<VecDeque<usize>>());
-            let rest_results: Vec<Mutex<Option<Requested>>> =
-                rest_indices.iter().map(|_| Mutex::new(None)).collect();
-            // The parent depends on every key of the batch from now on: record that before any
-            // helper starts, so a helper that asks for a key on this thread's stack sees the cycle.
-            // Recording the batch can itself close a cycle (a batch key already in progress that
-            // waits on this thread, or is on its stack); a helper waiting on such a key could not
-            // see it. Then evaluate the chunk inline, where each wait detects its own cycle.
-            let closes_cycle = {
-                let mut w = self.ev.waits.lock();
-                let frames = w.stacks.get(&me).map_or(0, Vec::len);
-                w.waiting
-                    .entry(me)
-                    .or_default()
-                    .push((frames, WaitKeys::Many(rest_set)));
-                let found = self.find_cycle(&w, me);
-                if found && let Some(v) = w.waiting.get_mut(&me) {
-                    v.pop();
-                }
-                found
-            };
-            if closes_cycle {
-                self.ev.release_threads(helper_count);
-                for &i in chunk {
-                    results[i] = Some(eval_one(i));
-                }
-                continue;
-            }
-            let drain = |queue: &Mutex<VecDeque<usize>>| {
-                loop {
-                    let Some(j) = queue.lock().pop_front() else {
-                        break;
-                    };
-                    let r = eval_one(rest_indices[j]);
-                    *rest_results[j].lock() = Some(r);
-                }
-            };
-            let helpers_running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            // PORT: no Java counterpart (performance, d52c52e1; review S1-1 of 2026-12-12).
-            // The helpers' completion count with its lock and condition. It is shared through an
-            // Arc, not borrowed from this frame: the last helper still locks and notifies after
-            // its decrement, when this thread may already have seen zero and returned.
-            struct BatchCompletion {
-                pending: AtomicUsize,
-                mu: Mutex<()>,
-                cv: Condvar,
-            }
-            let completion = Arc::new(BatchCompletion {
-                pending: AtomicUsize::new(0),
-                mu: Mutex::new(()),
-                cv: Condvar::new(),
-            });
-            let batch_panic: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
-            struct BatchJoinGuard<'a, 'e> {
-                run: &'a Run<'e>,
-                helpers_running: Arc<AtomicUsize>,
-                completion: Arc<BatchCompletion>,
-                waited: Cell<bool>,
-            }
-            impl BatchJoinGuard<'_, '_> {
-                fn wait(&self) {
-                    if self.waited.replace(true) {
-                        return;
-                    }
-                    // Give back the permit while the helpers finish (including on unwind).
-                    self.run.permits.release();
-                    let token = self.run.park(Parked::Join(self.helpers_running.clone()));
-                    let mut g = self.completion.mu.lock();
-                    while self.completion.pending.load(Ordering::SeqCst) > 0 {
-                        self.completion.cv.wait(&mut g);
-                    }
-                    drop(g);
-                    self.run.permits.acquire();
-                    self.run.unpark(token);
-                }
-            }
-            impl Drop for BatchJoinGuard<'_, '_> {
-                fn drop(&mut self) {
-                    self.wait();
-                }
-            }
-            let join_guard = BatchJoinGuard {
-                run: self,
-                helpers_running: helpers_running.clone(),
-                completion: completion.clone(),
-                waited: Cell::new(false),
-            };
-            for _ in 0..helper_count {
-                let queue = &queue;
-                let drain = &drain;
-                let job_completion = completion.clone();
-                let batch_panic_ref = &batch_panic;
-                self.thread_started();
-                helpers_running.fetch_add(1, Ordering::SeqCst);
-                completion.pending.fetch_add(1, Ordering::SeqCst);
-                let join = helpers_running.clone();
-                #[cfg(test)]
-                let completion_delay = *self.ev.batch_completion_delay_for_testing.lock();
-                let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
-                    // Counts the helper done and wakes the requester, last of all (also on unwind).
-                    // It owns its share of the completion state: once `pending` is decremented
-                    // the requester may return, so nothing borrowed may be touched after that.
-                    struct NotifyDone {
-                        completion: Arc<BatchCompletion>,
-                        #[cfg(test)]
-                        delay: Option<Duration>,
-                    }
-                    impl Drop for NotifyDone {
-                        fn drop(&mut self) {
-                            if self.completion.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-                                #[cfg(test)]
-                                if let Some(delay) = self.delay {
-                                    std::thread::sleep(delay);
-                                }
-                                let _g = self.completion.mu.lock();
-                                self.completion.cv.notify_all();
-                            }
-                        }
-                    }
-                    // `_notify` declared first so `_exit` drops before signaling the requester.
-                    let _notify = NotifyDone {
-                        completion: job_completion,
-                        #[cfg(test)]
-                        delay: completion_delay,
-                    };
-                    // Everything but the notification runs inside `catch_unwind`, so that a panic
-                    // anywhere in the helper reaches the requester through `batch_panic` (review
-                    // S4-6 of 2026-12-12; the scoped helpers' join re-raised every panic).
-                    let res = catch_unwind(AssertUnwindSafe(|| {
-                        let _exit = ThreadExit {
-                            run: self,
-                            join: Some(join),
-                        };
-                        self.permits.acquire();
-                        let drained = catch_unwind(AssertUnwindSafe(|| {
-                            drain(queue);
-                        }));
-                        self.ev.unregister_thread();
-                        self.permits.release();
-                        if let Err(p) = drained {
-                            resume_unwind(p);
-                        }
-                    }));
-                    if let Err(p) = res {
-                        let mut slot = batch_panic_ref.lock();
-                        if slot.is_none() {
-                            *slot = Some(p);
-                        }
-                    }
-                });
-                // SAFETY: the job borrows `queue`, `drain` (with `rest_indices`, `rest_results`
-                // and `eval_one`), `batch_panic` and `self`, all of which outlive `join_guard`.
-                // Every use of a borrow happens before the job's `NotifyDone` decrements
-                // `completion.pending` (it is declared first, so it drops last, after
-                // `ThreadExit`, also on unwind), and `join_guard` (`wait`, or its `Drop` on
-                // unwind) does not return before it has seen `pending` at zero. After the
-                // decrement the job touches only the Arc-owned `BatchCompletion`; the closure's
-                // captures are plain references, whose drop reads nothing. A job that is never
-                // run is dropped by `dispatch` before it returns the error, before the counter
-                // is taken back below.
-                let static_job: PoolJob =
-                    unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, PoolJob>(job) };
-                if self.batch_pool.dispatch(self.ev, static_job).is_err() {
-                    completion.pending.fetch_sub(1, Ordering::SeqCst);
-                    self.thread_exited(Some(&helpers_running));
-                    break;
-                }
-            }
-            let first = chunk[0];
-            results[first] = Some(eval_one(first));
-            drain(&queue);
-            join_guard.wait();
-            drop(join_guard);
-            if let Some(p) = batch_panic.into_inner() {
-                self.ev.release_threads(helper_count);
-                if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
-                    v.pop();
-                }
-                resume_unwind(p);
-            }
-            self.ev.release_threads(helper_count);
-            if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+        let first = pending[0];
+        let rest: Vec<usize> = pending[1..].to_vec();
+        // The parent depends on every key of the batch from now on: record that before any task
+        // starts, so a task that asks for a key on this thread's stack sees the cycle. Recording
+        // the batch can itself close a cycle (a batch key already in progress that waits on this
+        // thread, or is on its stack); a task waiting on such a key could not see it. Then
+        // evaluate the batch inline, where each wait detects its own cycle.
+        let closes_cycle = {
+            let rest_set: HashSet<SkyKey> = rest.iter().map(|&i| keys[i].clone()).collect();
+            let mut w = self.ev.waits.lock();
+            let frames = w.stacks.get(&me).map_or(0, Vec::len);
+            w.waiting
+                .entry(me)
+                .or_default()
+                .push((frames, WaitKeys::Many(rest_set)));
+            let found = self.find_cycle(&w, me);
+            if found && let Some(v) = w.waiting.get_mut(&me) {
                 v.pop();
             }
-            for (j, &i) in rest_indices.iter().enumerate() {
-                results[i] = rest_results[j].lock().take();
+            found
+        };
+        if closes_cycle {
+            for &i in &pending {
+                results[i] = Some(eval_one(i));
             }
+            return results.into_iter().map(|r| r.expect("filled")).collect();
+        }
+        let batch = Arc::new(Batch {
+            // SAFETY of the lifetime erasure: see `Batch::eval_one`.
+            eval_one: unsafe {
+                std::mem::transmute::<
+                    *const (dyn Fn(usize) -> Requested + Sync + '_),
+                    *const (dyn Fn(usize) -> Requested + Sync + 'static),
+                >(eval_one as *const _)
+            },
+            indices: rest.clone(),
+            taken: rest.iter().map(|_| AtomicBool::new(false)).collect(),
+            results: rest.iter().map(|_| Mutex::new(None)).collect(),
+            remaining: Arc::new(AtomicUsize::new(rest.len())),
+            mu: Mutex::new(()),
+            cv: Condvar::new(),
+            panic: Mutex::new(None),
+            #[cfg(test)]
+            completion_delay: *self.ev.batch_completion_delay_for_testing.lock(),
+        });
+        // Whatever happens below (also a panic of this thread's evaluation), no task evaluates
+        // a key of the batch after this frame has returned.
+        let guard = BatchGuard {
+            run: self,
+            batch: &batch,
+        };
+        for (slot, &i) in rest.iter().enumerate() {
+            let route = visitor.route(&keys[i]);
+            let task_batch = batch.clone();
+            match route {
+                // Java's stall queue holds the task until the go-ahead (NodeEntryVisitor.java:256-259);
+                // it is not counted, as Java's executor does not count it.
+                Route::Pool {
+                    should_stall_awaiting_signal: true,
+                    ..
+                } => {
+                    let run = RunPtr::new(self);
+                    let runnable: Runnable = Box::new(move || {
+                        if task_batch.take(slot) {
+                            // SAFETY: the requester waits for this slot; see `Batch::eval_one`.
+                            let run = unsafe { run.get() };
+                            run.thread_started();
+                            let _exit = ThreadExit { run, join: None };
+                            task_batch.run_slot(slot);
+                            run.ev.unregister_thread();
+                        }
+                    });
+                    visitor.execute(route, runnable);
+                }
+                _ => {
+                    self.count_task();
+                    self.submit_counted(route, move |run| {
+                        if task_batch.take(slot) {
+                            task_batch.run_slot(slot);
+                            run.ev.unregister_thread();
+                        }
+                    });
+                }
+            }
+        }
+        results[first] = Some(eval_one(first));
+        // The keys no task has started, last to first (the tasks start first to last).
+        for slot in (0..rest.len()).rev() {
+            if batch.take(slot) {
+                batch.run_slot(slot);
+            }
+        }
+        guard.wait();
+        drop(guard);
+        if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+            v.pop();
+        }
+        if let Some(p) = batch.panic.lock().take() {
+            resume_unwind(p);
+        }
+        for (slot, &i) in rest.iter().enumerate() {
+            results[i] = batch.results[slot].lock().take();
         }
         results.into_iter().map(|r| r.expect("filled")).collect()
     }

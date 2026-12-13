@@ -376,8 +376,8 @@ impl ActionTemplate for CppCompileActionTemplate {
 }
 
 impl Action for CppCompileActionTemplate {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.rules.cpp.CppCompileActionTemplate")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.rules.cpp.CppCompileActionTemplate"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

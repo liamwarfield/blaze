@@ -9,18 +9,34 @@
 //! - evaluation recurses on the native stack (calls, repr, freezing, GC of deep values), so run
 //!   it on a thread from [`run_on_evaluation_thread`] or with at least [`EVAL_STACK_SIZE`].
 
+use std::cell::RefCell;
+use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use allocative::Allocative;
+use starlark::any::ProvidesStaticType;
 use starlark::environment::FrozenModule;
 use starlark::environment::Globals;
 use starlark::environment::Module;
 use starlark::eval::Evaluator;
+use starlark::starlark_simple_value;
 use starlark::syntax::AstModule;
+use starlark::values::Freeze;
+use starlark::values::FreezeResult;
+use starlark::values::Freezer;
+use starlark::values::FrozenHeapRef;
+use starlark::values::FrozenValue;
+use starlark::values::NoSerialize;
 use starlark::values::OwnedFrozenValue;
+use starlark::values::StarlarkValue;
+use starlark::values::Trace;
+use starlark::values::Tracer;
 use starlark::values::Value;
+use starlark::values::ValueLike;
+use starlark::values::starlark_value;
 
 use crate::error::EvalError;
 use crate::error::EvalErrorKind;
@@ -746,6 +762,18 @@ pub fn new_evaluator<'v, 'a, 'e>(
 /// the byte-strings flag from the semantics (`-internal_bazel_only_utf_8_byte_strings`),
 /// the call-depth limit and cancellation hook from `opts`. Panics inside starlark-rust become
 /// [`EvalErrorKind::Panic`].
+///
+/// PORT: the module is discarded without the check of [`exec_module_discard`]. A value of this
+/// thread that a model object took ([`register_pending_freeze`]) is held only by objects that die
+/// with the thread. Of the constructors that take such values (`attr.*` computed defaults and
+/// materializers, an attribute's `cfg` transition, `rule()`, `aspect()`, `macro()`,
+/// `testing.analysis_test`), none makes a model object that outlives an implementation thread
+/// (a rule or macro implementation, a transition): `rule()`, `aspect()` and `macro()` need .bzl
+/// initialization, and `testing.analysis_test` needs a BUILD thread and is refused in symbolic
+/// macros (StarlarkTestingModule.java:71-77). An `attr.label(default = lambda: ...)` made in a
+/// rule implementation is valid Starlark that Java accepts, so a check here would panic on valid
+/// input. A later port that adds a constructor callable from an implementation thread whose
+/// result is kept must revisit this: the cells of such a result would never be filled.
 pub fn with_evaluator<R>(
     ctx: &ThreadContext,
     loads: Option<&LoadMap>,
@@ -835,7 +863,12 @@ pub fn exec_module_discard(
     opts: &EvalOptions,
 ) -> Result<(), EvalError> {
     if crate::debug::debugger().is_some() {
-        exec_module(compiled, globals, loads, ctx, opts).map(|_| ())
+        let frozen = exec_module(compiled, globals, loads, ctx, opts)?;
+        // The frozen module is dropped: its cells were filled, but they live on its heap.
+        assert_no_pending_freezes(
+            has_frozen_pending_freezes(&frozen).then(|| "a value of the module".to_owned()),
+        );
+        Ok(())
     } else {
         let java_function_types = compiled.java_function_types();
         let ast = compiled.ast;
@@ -852,11 +885,246 @@ pub fn exec_module_discard(
                     eval.eval_module(ast, globals)
                 });
                 record_computation_steps(&eval, opts);
-                result.map_err(|e| EvalError::from_starlark(&e))?;
-                Ok(())
+                (
+                    result.map(|_| ()).map_err(|e| EvalError::from_starlark(&e)),
+                    first_pending_site(&module),
+                )
             })
         });
-        std::panic::catch_unwind(run).unwrap_or_else(|p| Err(panic_error(p)))
+        match std::panic::catch_unwind(run) {
+            Ok((result, site)) => {
+                // The module is discarded: no model object may hold a cell for one of its values.
+                assert_no_pending_freezes(site);
+                result
+            }
+            Err(p) => Err(panic_error(p)),
+        }
+    }
+}
+
+/// [`exec_module_discard`] for a BUILD file, keeping the module when its thread handed model
+/// objects cells for its values. `testing.analysis_test` builds a rule class in a BUILD thread,
+/// and the rule class's attributes (their transitions, computed defaults) and implementation can
+/// be values the thread made, not frozen yet ([`register_pending_freeze`]). When the evaluation
+/// handed out such a cell (also an evaluation that failed: the package keeps the targets made
+/// before the error), the module is frozen at its end, which fills the cells, and its frozen heap
+/// is returned for the package to keep for its targets, as it keeps the heaps of the .bzl files it
+/// loaded. A BUILD file that handed out no cell is discarded, as before.
+///
+/// PORT: Blaze-only (decision D7). Java's model objects hold the live objects, which the
+/// package's targets keep (Packageoid.targets, Rule.ruleClass, RuleClass.attributeProvider).
+// PORT: no Java counterpart (starlark-rust frees a module's heap unless it is frozen and kept).
+pub fn exec_build_module(
+    compiled: CompiledFile,
+    globals: &Globals,
+    loads: &LoadMap,
+    ctx: &ThreadContext,
+    opts: &EvalOptions,
+) -> (Result<(), EvalError>, Option<FrozenHeapRef>) {
+    if crate::debug::debugger().is_some() {
+        return match exec_module(compiled, globals, loads, ctx, opts) {
+            Ok(frozen) => {
+                let kept =
+                    has_frozen_pending_freezes(&frozen).then(|| frozen.frozen_heap().clone());
+                (Ok(()), kept)
+            }
+            // PORT: under the debugger `exec_module` freezes only a module that evaluated
+            // without error; a failed BUILD file's package is in error and its targets are not
+            // analyzed.
+            Err(e) => (Err(e), None),
+        };
+    }
+    let java_function_types = compiled.java_function_types();
+    let ast = compiled.ast;
+    let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
+    let run = AssertUnwindSafe(|| {
+        Module::with_temp_heap(|module| {
+            let result = {
+                let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
+                eval.set_loader(loads);
+                // starlark-rust patch 0098: the dynamic checks of calls to this file's functions.
+                if let Some(types) = &java_function_types {
+                    eval.set_java_function_types(Some(&**types));
+                }
+                let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
+                    eval.eval_module(ast, globals)
+                });
+                record_computation_steps(&eval, opts);
+                result.map(|_| ()).map_err(|e| EvalError::from_starlark(&e))
+            };
+            if first_pending_site(&module).is_none() {
+                return (result, None);
+            }
+            match module.freeze() {
+                Ok(frozen) => (result, Some(frozen.frozen_heap().clone())),
+                Err(e) => panic!(
+                    "IllegalStateException: the BUILD module, whose thread handed model objects \
+                     cells for its values, cannot be frozen: {e:?}"
+                ),
+            }
+        })
+    });
+    match std::panic::catch_unwind(run) {
+        Ok(outcome) => outcome,
+        Err(p) => (Err(panic_error(p)), None),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Values that model objects take from a module before it is frozen
+
+/// A value that a model object (a rule class, an attribute) took from the module being
+/// evaluated before the module was frozen, the frozen cell the model object holds for it, the
+/// function that fills the cell with the value's frozen form (crates/blaze_packages
+/// `starlark_defs::value_cell`), and a description of the value and where it was taken.
+// PORT: no Java counterpart (Java's model objects hold the live value).
+struct PendingFreeze<'v> {
+    value: Value<'v>,
+    cell: FrozenValue,
+    fill: fn(FrozenValue, FrozenValue),
+    site: String,
+}
+
+/// The [`PendingFreeze`]s of a module whose extra value is otherwise unused (a BUILD file's, a
+/// call's), held as the module's extra value: the values stay reachable (traced) while the module
+/// is evaluated, and freezing the module freezes them and fills the cells.
+///
+/// PORT: Blaze-only (decision D7). Java's model objects hold the live objects.
+// PORT: no Java counterpart (Java's model objects hold the live values).
+#[derive(ProvidesStaticType, NoSerialize, Allocative)]
+pub struct ModulePendingFreezes<'v> {
+    #[allocative(skip)]
+    entries: RefCell<Vec<PendingFreeze<'v>>>,
+}
+
+impl fmt::Debug for ModulePendingFreezes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ModulePendingFreezes({})", self.entries.borrow().len())
+    }
+}
+
+impl fmt::Display for ModulePendingFreezes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<pending freezes>")
+    }
+}
+
+// SAFETY: `trace` visits every unfrozen value the list holds (the cells are frozen values).
+unsafe impl<'v> Trace<'v> for ModulePendingFreezes<'v> {
+    fn trace(&mut self, tracer: &Tracer<'v>) {
+        for entry in self.entries.get_mut().iter_mut() {
+            entry.value.trace(tracer);
+        }
+    }
+}
+
+#[starlark_value(type = "pending_freezes")]
+impl<'v> StarlarkValue<'v> for ModulePendingFreezes<'v> {}
+
+impl<'v> Freeze for ModulePendingFreezes<'v> {
+    type Frozen = ModulePendingFreezesFilled;
+    fn freeze(self, freezer: &Freezer) -> FreezeResult<ModulePendingFreezesFilled> {
+        let entries = self.entries.into_inner();
+        let count = entries.len();
+        for entry in entries {
+            let frozen = entry.value.freeze(freezer)?;
+            (entry.fill)(entry.cell, frozen);
+        }
+        Ok(ModulePendingFreezesFilled { count })
+    }
+}
+
+/// The frozen [`ModulePendingFreezes`]: its cells are filled.
+// PORT: no Java counterpart (Java's model objects hold the live values).
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub struct ModulePendingFreezesFilled {
+    count: usize,
+}
+
+impl fmt::Display for ModulePendingFreezesFilled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} frozen pending values>", self.count)
+    }
+}
+
+starlark_simple_value!(ModulePendingFreezesFilled);
+
+#[starlark_value(type = "pending_freezes")]
+impl<'v> StarlarkValue<'v> for ModulePendingFreezesFilled {}
+
+/// Records that a model object holds `cell` for `value`, a value of the module being evaluated
+/// that is not frozen yet; `site` describes the value and where it was taken. When the module's
+/// extra value is free (a BUILD file's module, a call's), the value is frozen with the module
+/// ([`exec_build_module`]), and a BUILD module that is discarded panics naming the site
+/// ([`exec_module_discard`]). A module with an extra value of its own (a .bzl file's
+/// `BazelModuleContext`, an analysis thread's keep-alive list) is frozen with the objects
+/// holding the cells (a rule function, an attribute descriptor), whose freezing fills them.
+///
+/// A call's module ([`with_evaluator`]: a rule or macro implementation, a transition) is
+/// discarded without the check: no model object made in such a thread outlives it (`rule()`,
+/// `aspect()` and `macro()` need .bzl initialization, `testing.analysis_test` a BUILD thread),
+/// and a value taken there by an object that is dropped with the thread (`attr.label(default =
+/// lambda: ...)` in a rule implementation) is valid Starlark.
+///
+/// PORT: Blaze-only (decision D7).
+// PORT: no Java counterpart (Java's model objects hold the live value).
+pub fn register_pending_freeze<'v>(
+    eval: &Evaluator<'v, '_, '_>,
+    value: Value<'v>,
+    cell: FrozenValue,
+    fill: fn(FrozenValue, FrozenValue),
+    site: impl FnOnce() -> String,
+) {
+    let module = eval.module();
+    let list = match module.extra_value() {
+        Some(v) => v,
+        None => {
+            let v = eval.heap().alloc_complex(ModulePendingFreezes {
+                entries: RefCell::new(Vec::new()),
+            });
+            module.set_extra_value(v);
+            v
+        }
+    };
+    if let Some(list) = list.downcast_ref::<ModulePendingFreezes<'v>>() {
+        list.entries.borrow_mut().push(PendingFreeze {
+            value,
+            cell,
+            fill,
+            site: site(),
+        });
+    }
+}
+
+/// The site of the first value a model object took from `module`, if it recorded any
+/// ([`register_pending_freeze`]).
+// PORT: no Java counterpart (see register_pending_freeze).
+fn first_pending_site(module: &Module) -> Option<String> {
+    let list = module.extra_value()?;
+    let list = list.downcast_ref::<ModulePendingFreezes>()?;
+    list.entries
+        .borrow()
+        .first()
+        .map(|entry| entry.site.clone())
+}
+
+/// Whether a frozen module froze values that model objects took from it.
+// PORT: no Java counterpart (see register_pending_freeze).
+fn has_frozen_pending_freezes(module: &FrozenModule) -> bool {
+    module
+        .extra_value()
+        .is_some_and(|v| v.downcast_ref::<ModulePendingFreezesFilled>().is_some())
+}
+
+/// Panics when a model object took a value from a module that is discarded: the cell it holds
+/// would never be filled, and it lives on the discarded module's heap.
+// PORT: no Java counterpart (see register_pending_freeze).
+fn assert_no_pending_freezes(site: Option<String>) {
+    if let Some(site) = site {
+        panic!(
+            "IllegalStateException: {site} was taken by a model object in a thread whose \
+             module is discarded; the handle it holds would never be filled"
+        );
     }
 }
 

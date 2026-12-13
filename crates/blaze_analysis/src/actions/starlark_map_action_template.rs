@@ -667,8 +667,8 @@ impl ActionTemplate for StarlarkMapActionTemplate {
 }
 
 impl Action for StarlarkMapActionTemplate {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

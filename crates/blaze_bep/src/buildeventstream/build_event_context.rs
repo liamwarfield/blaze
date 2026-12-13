@@ -70,7 +70,8 @@ impl FileUriPathConverter {
 /// every character that is not legal in a path component (and is ASCII) is percent-encoded as
 /// its UTF-8 bytes; non-ASCII characters that are not control or space characters ("other") are
 /// kept.
-// PORT: java.net.URI.quote / appendEscape / appendEncoded (JDK 21).
+// PORT: java.net.URI.quote / appendEscape / appendEncoded (JDK 25.0.1 java.base/java/net/URI.java:2818,
+// :2793, :2799).
 fn java_uri_quote_path(s: &str) -> String {
     fn legal_ascii(c: char) -> bool {
         // L_PATH = L_PCHAR | ";" | "/"; L_PCHAR = L_UNRESERVED | L_ESCAPED | ":@&=+$,"
@@ -101,7 +102,7 @@ fn java_uri_quote_path(s: &str) -> String {
 }
 
 /// Java `Character.isSpaceChar`: general categories Zs, Zl and Zp.
-// Java (JDK): java.base/java/lang/Character.java Character.isSpaceChar
+// Java (JDK 25.0.1): java.base/java/lang/Character.java:11618 Character.isSpaceChar (the char overload `quote` calls)
 fn java_is_space_char(c: char) -> bool {
     matches!(
         c,
@@ -111,7 +112,7 @@ fn java_is_space_char(c: char) -> bool {
 }
 
 /// Java `Character.isISOControl`: U+0000 to U+001F and U+007F to U+009F.
-// Java (JDK): java.base/java/lang/Character.java Character.isISOControl
+// Java (JDK 25.0.1): java.base/java/lang/Character.java:11734 Character.isISOControl (the char overload `quote` calls)
 fn java_is_iso_control(c: char) -> bool {
     c <= '\u{1f}' || ('\u{7f}'..='\u{9f}').contains(&c)
 }

@@ -9,7 +9,6 @@ use indexmap::IndexMap;
 use starlark::any::ProvidesStaticType;
 use starlark::eval::{Arguments, Evaluator};
 use starlark::starlark_simple_value;
-use starlark::values::dict::DictRef;
 use starlark::values::list::AllocList;
 use starlark::values::list_or_tuple::UnpackListOrTuple;
 use starlark::values::{
@@ -151,31 +150,22 @@ impl<'v> StarlarkValue<'v> for RunEnvironmentInfo {
 }
 
 /// Java `Dict.cast(x, String.class, String.class, what)`.
-// Java: net/starlark/java/eval/Dict.java:614 Dict.cast
+// Java: net/starlark/java/eval/Dict.java:659 Dict.cast
+// The non-dict arm is not reached from Starlark today: every caller's parameter is declared a
+// dict (Java @Param), and the call is refused before the cast with "in call to <method>(),
+// parameter '<name>' got value of type '<type>', want 'dict'" (probed 2026-12-13 for
+// expand_make_variables, run_shell env and execution_requirements, expand_template,
+// testing.ExecutionInfo, testing.TestEnvironment, RunEnvironmentInfo and
+// instrumented_files_info; map_directory checks its env the same way).
 pub(crate) fn dict_cast_string_string(
     x: Value,
     what: &str,
 ) -> starlark::Result<IndexMap<String, String>> {
-    // A key-tracking dict (`ctx.var`) records every key: Java Dict.cast: `entrySet()`.
-    starlark::values::dict::dict_record_all_keys_accessed(x);
-    let Some(d) = DictRef::from_value(x) else {
-        return Err(errorf(format!(
-            "for {what}, got {}, want dict",
-            x.get_type()
-        )));
-    };
-    let mut out = IndexMap::new();
-    for (k, v) in d.iter() {
-        let (Some(ks), Some(vs)) = (k.unpack_str(), v.unpack_str()) else {
-            return Err(errorf(format!(
-                "got dict<{}, {}> for '{what}', want dict<string, string>",
-                k.get_type(),
-                v.get_type()
-            )));
-        };
-        out.insert(ks.to_owned(), vs.to_owned());
-    }
-    Ok(out)
+    Ok(
+        blaze_packages::starlark_defs::util::dict_cast_string_string(x, what)?
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Java `Sequence.cast(x, String.class, what)`.

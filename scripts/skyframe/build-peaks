@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Runs one clean `build` of a blaze (or bazel) binary and records its peaks.
+
+Usage: scripts/skyframe/build-peaks <binary> <workspace> <output_user_root> <jobs> <targets...>
+       scripts/skyframe/build-peaks help
+
+The output user root must not exist (a clean build); it is left in place for the caller to
+remove. The command runs with --nohome_rc --nosystem_rc --max_idle_secs=60, the shared
+repository cache, --jobs=<jobs>, then `shutdown`. Every 0.1 s it samples the process tree of
+the command: the blaze process with the most threads (the in-process command, or a daemon
+server), and the number of running actions, counted as the direct children of that process
+(process-wrapper, linux-sandbox or the spawned tool itself).
+
+Prints one JSON line: wall_s, exit, peak_actions, peak_threads, peak_rss_kib (VmHWM of the
+blaze process, read at its last sample), samples, children_at_peak (process names; zombies are
+not counted).
+Run it under `systemd-run --user --collect -P -p MemoryMax=12G -p MemorySwapMax=0
+-p PrivateNetwork=yes` (AGENTS.md; no fetch from outside the machine).
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+REPO_CACHE = os.path.expanduser("~/.cache/blaze/repo-cache")
+
+
+def children():
+    """Maps each pid to its live (not zombie) child pids, from /proc, and each pid to its name."""
+    kids, names = {}, {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % d) as f:
+                stat = f.read()
+        except OSError:
+            continue
+        fields = stat[stat.rindex(")") + 2:].split()
+        if fields[0] == "Z":
+            continue
+        kids.setdefault(int(fields[1]), []).append(int(d))
+        names[int(d)] = stat[stat.index("(") + 1:stat.rindex(")")]
+    return kids, names
+
+
+def status(pid):
+    out = {}
+    try:
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                k, _, v = line.partition(":")
+                out[k] = v.strip()
+    except OSError:
+        return None
+    return out
+
+
+def descendants(root, kids):
+    seen, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        seen.append(p)
+        todo.extend(kids.get(p, []))
+    return seen
+
+
+def main():
+    if len(sys.argv) < 6 or sys.argv[1] in ("help", "--help"):
+        print(__doc__.split("\n\n")[1])
+        sys.exit(0)
+    binary, ws, root, jobs = sys.argv[1:5]
+    targets = sys.argv[5:]
+    if os.path.exists(root):
+        sys.exit("output user root exists: " + root)
+    startup = [binary, "--output_user_root=" + root, "--nohome_rc", "--nosystem_rc",
+               "--max_idle_secs=60"]
+    cmd = startup + ["build", "--repository_cache=" + REPO_CACHE, "--color=no", "--curses=no",
+                     "--jobs=" + jobs] + targets
+    exe = os.path.realpath(binary)
+    start = time.monotonic()
+    proc = subprocess.Popen(cmd, cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    peak_actions = peak_threads = peak_rss = samples = 0
+    peak_names = []
+    while proc.poll() is None:
+        kids, names = children()
+        best = None
+        for p in descendants(proc.pid, kids) + [proc.pid]:
+            try:
+                if os.path.realpath("/proc/%d/exe" % p) != exe:
+                    continue
+            except OSError:
+                continue
+            st = status(p)
+            if st is None:
+                continue
+            threads = int(st.get("Threads", "0"))
+            if best is None or threads > best[1]:
+                best = (p, threads, st)
+        if best is not None:
+            pid, threads, st = best
+            peak_threads = max(peak_threads, threads)
+            peak_rss = max(peak_rss, int(st.get("VmHWM", "0 kB").split()[0]))
+            running = kids.get(pid, [])
+            if len(running) > peak_actions:
+                peak_actions = len(running)
+                peak_names = sorted(names.get(k, "?") for k in running)
+        samples += 1
+        time.sleep(0.1)
+    wall = time.monotonic() - start
+    code = proc.returncode
+    subprocess.run(startup + ["shutdown"], cwd=ws, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    print(json.dumps({"wall_s": round(wall, 1), "exit": code, "peak_actions": peak_actions,
+                      "peak_threads": peak_threads, "peak_rss_kib": peak_rss,
+                      "samples": samples, "children_at_peak": peak_names}))
+
+
+if __name__ == "__main__":
+    main()

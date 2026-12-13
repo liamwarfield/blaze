@@ -1,0 +1,17 @@
+protoc: libprotoc 33.4, built by the oracle (bazel 9.3.2) from @protobuf//:protoc
+protoc sha256: 404a1c2ad2731abe764821b38bb10c49d9c7a201c2f24fb175725ce405312322
+protobuf source: protobuf-33.4.bazel.tar.gz, sha256 687e98a471973b5c5fd711750c40b8b82c0ade33f649db65e00b290f29345a2b (repository cache)
+inputs (path in the archive, sha256):
+  src/google/protobuf/unittest.proto cbebe6c7f1c43cbf47c5b710cf33ee5063040b6f8f821bd6bbf922d7e3e40f47
+  src/google/protobuf/unittest_import.proto feb755e5f7acb14f6760c6032df13bcc2db83c01862d532eceabbf3e34117d8a
+  src/google/protobuf/unittest_import_public.proto c21fae69030240ecd211258e616402f7b00881cb8abbabcec7b67f5a333bd915
+  src/google/protobuf/unittest_mset.proto 5ab5b17da651f6cd6e3991687e25aa1f04b3a4ea827c0df9d129e4c4d68e2077
+  src/google/protobuf/unittest_mset_wire_format.proto 9bdb5b0d21bf52a1e9a498b712e02d6715fcd8ffc492e7eb954a8a946e0e7fe4
+  src/google/protobuf/unittest_delimited.proto d37544e20e964f38ef86be69eda091f44c6a2d3b0504ab6293cf01f5a27d8efe
+  src/google/protobuf/unittest_delimited_import.proto 40f1543f1633db971eee1068ee1b748db94dbe179f7a15ac833ec5ce87c41b3a
+  src/google/protobuf/unittest_proto3.proto 4382da6a62b10d9c2dcb9c5a56a1b243a1b923bbc99320d760dac64a636b2e85
+  src/google/protobuf/unittest_proto3_optional.proto fc11c8a42122c3917a84f89ea7da080a5694a058857382738a857d37771aff99
+  java/core/src/test/proto/com/google/protobuf/any_test.proto 60b9f3745f372637343167a843441615833a88a7ba6f366bce12125ea9e1f5d9
+  java/core/src/test/proto/com/google/protobuf/map_test.proto 55b3d688d7f974e4b29ba2ebeb71818cc593b61015b17215b8e57de4b5377c8b
+command: protoc --include_imports --descriptor_set_out=test_protos.desc -Isrc -Ijava/core/src/test/proto google/protobuf/unittest.proto google/protobuf/unittest_import.proto google/protobuf/unittest_import_public.proto google/protobuf/unittest_mset.proto google/protobuf/unittest_mset_wire_format.proto google/protobuf/unittest_delimited.proto google/protobuf/unittest_delimited_import.proto google/protobuf/unittest_proto3.proto google/protobuf/unittest_proto3_optional.proto com/google/protobuf/any_test.proto com/google/protobuf/map_test.proto
+test_protos.desc sha256: 3eed19e002d2791b0dc367524a5c84e6045c48183d950da939792a51b7305934

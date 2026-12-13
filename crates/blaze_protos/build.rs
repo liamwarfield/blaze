@@ -678,7 +678,15 @@ impl<'a> Generator<'a> {
             | "google.protobuf.StringValue"
             | "google.protobuf.BytesValue" => {
                 let f = &m.desc.field[0];
-                Some(format!("self.value = {}; Ok(())", self.parse_value(f, "v")))
+                // mergeWrapper: `builder.setField(field, parseFieldValue(field, json, builder))`;
+                // for `null` parseFieldValue returns null and setField throws a
+                // NullPointerException whose text the JVM makes up.
+                // Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1634 JsonFormat.ParserImpl.mergeWrapper
+                Some(format!(
+                    "if v.is_null() {{ unported!(\"JsonFormat.ParserImpl.mergeWrapper\", \"null for {} (Message.Builder.setField(field, null): the JVM's NullPointerException text)\"); }} self.value = {}; Ok(())",
+                    m.full_name,
+                    self.parse_value(f, "v")
+                ))
             }
             _ => None,
         };
@@ -1023,28 +1031,62 @@ impl<'a> Generator<'a> {
             }
             Type::Group => panic!("groups are not supported"),
             ty => {
-                let (md, kind) = Self::scalar(ty);
-                match (md, kind) {
-                    (_, "i32") => format!("p.parse_i32({v})?"),
-                    (_, "u32") => format!("p.parse_u32({v})?"),
-                    (_, "i64") => format!("p.parse_i64({v})?"),
-                    (_, "u64") => format!("p.parse_u64({v})?"),
-                    (_, "f32") => format!("p.parse_f32({v})?"),
-                    (_, "f64") => format!("p.parse_f64({v})?"),
-                    (_, "bool") => format!("p.parse_bool({v})?"),
-                    (_, "str") => format!("p.parse_string({v})?"),
-                    (_, "bytes") => format!("p.parse_bytes({v})?"),
-                    (_, "enum") => {
-                        let en = f.type_name().trim_start_matches('.');
-                        let info = &self.enums[en];
-                        format!(
-                            "match p.parse_enum({v}, {}, {}, {}, {en:?})? {{ ::core::option::Option::Some(n) => n, ::core::option::Option::None => continue }}",
-                            info.number_fn_name, info.fn_name, info.closed
-                        )
-                    }
-                    _ => unreachable!(),
-                }
+                // parseFieldValue: a JSON object for a non-message field is an error.
+                let check = format!(
+                    "p.check_field_value({v}, {:?})?;",
+                    Self::java_field_type(ty)
+                );
+                format!("{{ {check} {} }}", self.parse_scalar_value(f, ty, v))
             }
+        }
+    }
+
+    /// `FieldDescriptor.Type.toString()` (the constant's name) of a non-message field type.
+    // Java: protobuf 33.4 java/core/src/main/java/com/google/protobuf/Descriptors.java:1819 FieldDescriptor.Type
+    fn java_field_type(ty: Type) -> &'static str {
+        match ty {
+            Type::Double => "DOUBLE",
+            Type::Float => "FLOAT",
+            Type::Int64 => "INT64",
+            Type::Uint64 => "UINT64",
+            Type::Int32 => "INT32",
+            Type::Fixed64 => "FIXED64",
+            Type::Fixed32 => "FIXED32",
+            Type::Bool => "BOOL",
+            Type::String => "STRING",
+            Type::Bytes => "BYTES",
+            Type::Uint32 => "UINT32",
+            Type::Enum => "ENUM",
+            Type::Sfixed32 => "SFIXED32",
+            Type::Sfixed64 => "SFIXED64",
+            Type::Sint32 => "SINT32",
+            Type::Sint64 => "SINT64",
+            Type::Message | Type::Group => unreachable!("a message type"),
+        }
+    }
+
+    /// The `switch (field.getType())` of `parseFieldValue` for a non-message field.
+    fn parse_scalar_value(&self, f: &FieldDescriptorProto, ty: Type, v: &str) -> String {
+        let (md, kind) = Self::scalar(ty);
+        match (md, kind) {
+            (_, "i32") => format!("p.parse_i32({v})?"),
+            (_, "u32") => format!("p.parse_u32({v})?"),
+            (_, "i64") => format!("p.parse_i64({v})?"),
+            (_, "u64") => format!("p.parse_u64({v})?"),
+            (_, "f32") => format!("p.parse_f32({v})?"),
+            (_, "f64") => format!("p.parse_f64({v})?"),
+            (_, "bool") => format!("p.parse_bool({v})?"),
+            (_, "str") => format!("p.parse_string({v})?"),
+            (_, "bytes") => format!("p.parse_bytes({v})?"),
+            (_, "enum") => {
+                let en = f.type_name().trim_start_matches('.');
+                let info = &self.enums[en];
+                format!(
+                    "match p.parse_enum({v}, {}, {}, {}, {en:?})? {{ ::core::option::Option::Some(n) => n, ::core::option::Option::None => continue }}",
+                    info.number_fn_name, info.fn_name, info.closed
+                )
+            }
+            _ => unreachable!(),
         }
     }
 

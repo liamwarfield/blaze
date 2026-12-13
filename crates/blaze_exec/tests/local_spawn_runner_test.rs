@@ -159,6 +159,8 @@ impl Subprocess for InterruptedSubprocess {
 enum FactoryBehavior {
     Finished(i32),
     Throw(&'static str),
+    /// Not in Java's test: the start fails with an OS error (`errno`).
+    ThrowOs(i32),
     Interrupted,
 }
 
@@ -188,6 +190,7 @@ impl SubprocessFactory for CapturingFactory {
         match self.behavior {
             FactoryBehavior::Finished(exit_code) => Ok(Box::new(FinishedSubprocess { exit_code })),
             FactoryBehavior::Throw(msg) => Err(io::Error::other(msg)),
+            FactoryBehavior::ThrowOs(errno) => Err(io::Error::from_raw_os_error(errno)),
             FactoryBehavior::Interrupted => Ok(Box::new(InterruptedSubprocess {
                 destroyed: AtomicBool::new(false),
             })),
@@ -1113,4 +1116,46 @@ fn test_rewrite_env_with_default_tmpdir() {
         .unwrap(),
         env(&[("key1", "value1"), ("TMPDIR", "/tmp")])
     );
+}
+
+/// Not a Java test: `processStartupThrows` with an OS error. Java writes `e.getMessage()`, the
+/// `strerror` text of the JDK's exception (LocalSpawnRunner.java:426, :431). Before:
+/// "Action failed to execute: java.io.IOException: Resource temporarily unavailable (os error
+/// 11)".
+// Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:426 LocalSpawnRunner.SubprocessHandler.start
+#[test]
+fn process_startup_throws_os_error() {
+    let _lock = FACTORY_LOCK.lock();
+    let (t, resource_manager) = setup_environment_for_fake_execution();
+
+    let factory = CapturingFactory::new(FactoryBehavior::ThrowOs(libc_eagain()));
+    SubprocessBuilder::set_default_subprocess_factory(Some(factory.clone()));
+
+    let options = defaults();
+    let pw = make_process_wrapper(&options);
+    let (runner, _) = tested_local_spawn_runner(
+        t.get_path("/execroot"),
+        options,
+        resource_manager,
+        Some(pw),
+        Arc::new(KeepLocalEnvUnchanged),
+    );
+
+    assert!(t.get_path("/out").create_directory().unwrap());
+    assert!(t.get_path("/execroot").create_directory().unwrap());
+    let spawn = simple_spawn();
+    let context =
+        SpawnExecutionContextForTesting::new(spawn.clone(), file_out_err(&t), Duration::ZERO);
+    let result = runner.exec(&*spawn, &context).unwrap();
+    let _ = factory.captured();
+    assert_eq!(result.status(), Status::ExecutionFailed);
+    assert_eq!(
+        std::fs::read_to_string(t.s("/out/stderr")).unwrap(),
+        "Action failed to execute: java.io.IOException: Resource temporarily unavailable\n"
+    );
+}
+
+/// `EAGAIN` on Linux x86-64.
+fn libc_eagain() -> i32 {
+    11
 }

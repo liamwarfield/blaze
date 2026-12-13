@@ -452,7 +452,9 @@ impl<'a> SubprocessHandler<'a> {
             Err(e) => {
                 // The catch clause runs after the try-with-resources scope is closed.
                 drop(process_time_scope);
-                let msg = e.to_string();
+                // Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunner.java:426 LocalSpawnRunner.SubprocessHandler.start
+                let msg = blaze_shell::java_process::java_io_message(&e)
+                    .unwrap_or_else(|| "java.io.IOException".to_owned());
                 out_err
                     .write_err(
                         format!("Action failed to execute: java.io.IOException: {msg}\n")

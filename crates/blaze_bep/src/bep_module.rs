@@ -416,7 +416,7 @@ impl ThrowingBuildEventArtifactUploaderSupplier {
         if path_conversion {
             self.get()
         } else {
-            Arc::new(LocalFilesArtifactUploader)
+            Arc::new(LocalFilesArtifactUploader::new())
         }
     }
 }
@@ -542,7 +542,7 @@ pub fn events_to_json_bytes(
     let transport: Arc<dyn BuildEventTransport> = Arc::new(JsonFormatFileTransport::new(
         Box::new(buffer.clone()),
         Arc::new(bep_options.clone()),
-        Arc::new(LocalFilesArtifactUploader),
+        Arc::new(LocalFilesArtifactUploader::new()),
         namer.clone(),
         JsonFormatFileTransport::bep_type_registry(),
         bes_stream_options.build_event_json_file_upload_mode,

@@ -27,7 +27,7 @@ use blaze_sky_loading::project_function::ProjectKey;
 use blaze_skyframe::SkyKey;
 use indexmap::{IndexMap, IndexSet};
 
-use crate::skyframe_executor::{DEFAULT_THREAD_COUNT, SkyframeExecutor};
+use crate::skyframe_executor::SkyframeExecutor;
 
 pub use blaze_sky_loading::project_function::{
     PROJECT_FILE_NAME, PROJECT_FILES_LOOKUP, ProjectFilesLookupKey, ProjectFilesLookupValue,
@@ -75,18 +75,14 @@ pub fn find_project_files(
         .map(|(_, key)| SkyKey::new(key.clone()))
         .collect();
     let sky_keys: Vec<SkyKey> = sky_keys.into_iter().collect();
-    // evaluateSkyKeys: callUninterruptibly (SkyframeExecutor.java:2266).
+    // skyframeExecutor.evaluateSkyKeys(eventHandler, keys, /* keepGoing= */ false)
+    // (SkyframeExecutor.java:2259).
     // Java: com/google/devtools/build/lib/analysis/Project.java:284 Project.findProjectFiles
-    let eval_result = skyframe_executor.call_uninterruptibly(|| {
-        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
-        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
-        skyframe_executor.evaluate(
-            &sky_keys,
-            /* keep_going= */ false,
-            DEFAULT_THREAD_COUNT,
-            event_handler.clone(),
-        )
-    });
+    let eval_result = skyframe_executor.evaluate_sky_keys(
+        event_handler.clone(),
+        &sky_keys,
+        /* keep_going= */ false,
+    );
     if eval_result.has_error() {
         // ProjectResolutionException(String msg, Throwable cause): getMessage() is msg.
         return Err(ProjectResolutionException(
@@ -218,18 +214,14 @@ pub fn get_project_files(
         .keys()
         .map(|k| SkyKey::new(k.clone()))
         .collect();
-    // evaluateSkyKeys: callUninterruptibly (SkyframeExecutor.java:2266).
+    // skyframeExecutor.evaluateSkyKeys(eventHandler, keys, /* keepGoing= */ false)
+    // (SkyframeExecutor.java:2259).
     // Java: com/google/devtools/build/lib/analysis/Project.java:164 Project.getProjectFiles
-    let eval_result = skyframe_executor.call_uninterruptibly(|| {
-        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
-        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
-        skyframe_executor.evaluate(
-            &sky_keys,
-            /* keep_going= */ false,
-            DEFAULT_THREAD_COUNT,
-            event_handler.clone(),
-        )
-    });
+    let eval_result = skyframe_executor.evaluate_sky_keys(
+        event_handler.clone(),
+        &sky_keys,
+        /* keep_going= */ false,
+    );
     if eval_result.has_error() {
         let message = eval_result
             .get_first_error()
@@ -395,18 +387,14 @@ pub fn apply_scl_config(
         .iter()
         .map(|k| SkyKey::new(k.clone()))
         .collect();
-    // evaluateSkyKeys: callUninterruptibly (SkyframeExecutor.java:2266).
+    // skyframeExecutor.evaluateSkyKeys(eventHandler, keys, /* keepGoing= */ false)
+    // (SkyframeExecutor.java:2259).
     // Java: com/google/devtools/build/lib/analysis/Project.java:350 Project.applySclConfig
-    let result = skyframe_executor.call_uninterruptibly(|| {
-        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
-        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
-        skyframe_executor.evaluate(
-            &sky_keys,
-            /* keep_going= */ false,
-            DEFAULT_THREAD_COUNT,
-            event_handler.clone(),
-        )
-    });
+    let result = skyframe_executor.evaluate_sky_keys(
+        event_handler.clone(),
+        &sky_keys,
+        /* keep_going= */ false,
+    );
     if result.has_error() {
         let message = result
             .get_first_error()

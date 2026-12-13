@@ -390,6 +390,11 @@ fn compute_relevant_entries(
 }
 
 impl Action for RepoMappingManifestAction {
+    // Java: com/google/devtools/build/lib/analysis/RepoMappingManifestAction.java:58 RepoMappingManifestAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.RepoMappingManifestAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

@@ -271,8 +271,10 @@ fn convert_starlark_option(
         },
         // Java: com/google/devtools/build/lib/packages/Type.java:730 Type.ListType.convert
         Type::StringList | Type::LabelList | Type::NodepLabelList => {
-            // x instanceof Iterable (every Java collection is one); the result is an ArrayList.
-            let StarlarkOptionValue::List(iterable) = value else {
+            // x instanceof Iterable (every Java collection, a Dict, a RangeList), or a Depset
+            // (its toList()); the result is an ArrayList. The value itself stays as the
+            // transition returned it (StarlarkTransition.validate converts only to compare).
+            let Some(iterable) = value.java_iterable_elements() else {
                 return Err(type_conversion_exception(type_, value, what));
             };
             let elem_type = type_.get_list_element_type().expect("list element type");
@@ -569,16 +571,14 @@ fn validate_and_check_if_at_default(
     let what = maybe_alias_setting.to_string();
     if allows_multiple {
         // if this setting allows multiple settings
-        // Java: !(newValue instanceof List<?> rawNewValueAsList)
-        let raw_new_value_as_list = match new_value {
-            StarlarkOptionValue::List(l) if l.is_java_list() => l,
-            _ => {
-                return Err(TransitionException(format!(
-                    "'{}' allows multiple values and must be set in transition using a starlark list instead of single value '{}'",
-                    setting,
-                    new_value.java_to_string()
-                )));
-            }
+        // Java: !(newValue instanceof List<?> rawNewValueAsList) (a Java list, a StarlarkList, a
+        // Tuple, a RangeList).
+        let Some(raw_new_value_as_list) = new_value.java_list_elements() else {
+            return Err(TransitionException(format!(
+                "'{}' allows multiple values and must be set in transition using a starlark list instead of single value '{}'",
+                setting,
+                new_value.java_to_string()
+            )));
         };
         let mut converted_value = Vec::new();
         for value in raw_new_value_as_list.iter() {

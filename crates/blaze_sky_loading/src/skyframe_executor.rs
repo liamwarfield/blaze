@@ -285,14 +285,15 @@ impl LoadingFunctionsConfig {
     }
 
     /// [`LoadingFunctionsConfig::for_bazel`] with Bazel's rule class provider and Starlark
-    /// environment.
+    /// environment (with the rule sets' objects `rule_set_objects`).
     pub fn for_bazel_default(
         directories: LoadingDirectories,
         external_repos: Arc<dyn ExternalRepos>,
+        rule_set_objects: blaze_packages::builtins::RuleSetObjects,
     ) -> LoadingFunctionsConfig {
         let rule_class_provider = Arc::new(RuleClassProvider::create_bazel());
         let bazel_starlark_environment =
-            crate::environment::bazel_starlark_environment(&rule_class_provider);
+            crate::environment::bazel_starlark_environment(&rule_class_provider, rule_set_objects);
         Self::for_bazel(
             directories,
             external_repos,

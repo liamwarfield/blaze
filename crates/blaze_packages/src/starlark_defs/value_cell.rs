@@ -129,7 +129,10 @@ pub struct PendingValue<'v> {
 
 impl<'v> PendingValue<'v> {
     /// The handle for `value`: the value itself if already frozen, else a new cell on the
-    /// module's frozen heap.
+    /// module's frozen heap. A cell is also recorded with the module
+    /// (`blaze_starlark::eval::register_pending_freeze`): a module that is not a .bzl file's
+    /// (a BUILD file's, where `testing.analysis_test` builds a rule class) fills it when it is
+    /// frozen, and a module that is discarded reports it.
     pub fn new(value: Value<'v>, eval: &Evaluator<'v, '_, '_>) -> PendingValue<'v> {
         // The module's heap (marked by BZL_LOAD) keeps the cell, and the heaps of the modules it
         // loaded, which hold an already frozen value.
@@ -138,12 +141,15 @@ impl<'v> PendingValue<'v> {
             .unwrap_or(blaze_starlark::heap_stamp::HeapStamp::UNKNOWN);
         let handle = match value.unpack_frozen() {
             Some(fv) => StarlarkCallable::with_heap_stamp(fv, stamp),
-            None => StarlarkCallable::with_heap_stamp(
-                eval.frozen_heap().alloc(StarlarkValueCell {
+            None => {
+                let cell = eval.frozen_heap().alloc(StarlarkValueCell {
                     inner: OnceLock::new(),
-                }),
-                stamp,
-            ),
+                });
+                blaze_starlark::eval::register_pending_freeze(eval, value, cell, fill_cell, || {
+                    pending_site(value, eval)
+                });
+                StarlarkCallable::with_heap_stamp(cell, stamp)
+            }
         };
         PendingValue { value, handle }
     }
@@ -156,6 +162,26 @@ impl<'v> PendingValue<'v> {
         }
         Ok(fv)
     }
+}
+
+/// Fills `cell` (a [`StarlarkValueCell`]) with `value`, its value's frozen form.
+// PORT: no Java counterpart (Java's model objects hold the live value).
+fn fill_cell(cell: FrozenValue, value: FrozenValue) {
+    if let Some(cell) = cell.downcast_ref::<StarlarkValueCell>() {
+        cell.fill(value);
+    }
+}
+
+/// The value a cell stands for and where it was taken, for the panic of a discarded module.
+// PORT: no Java counterpart (the message of a Blaze-only assertion).
+fn pending_site(value: Value, eval: &Evaluator) -> String {
+    format!(
+        "the value {} (type '{}') taken at {}",
+        value.to_repr(),
+        value.get_type(),
+        eval.call_stack_top_location()
+            .map_or_else(|| "an unknown location".to_owned(), |l| l.to_string())
+    )
 }
 
 /// Freezes every pending value (filling their cells).

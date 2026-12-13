@@ -119,6 +119,7 @@ impl BlazeCommand for CqueryCommand {
             product_name: env.get_runtime().get_product_name().to_owned(),
             tracks_state_for_incrementality: env.tracks_state_for_incrementality(),
             available_processors: crate::local_resources::available_processors(),
+            quiescing_executors: env.get_quiescing_executors(),
             stop_request: &|detailed_exit_code| {
                 crate::commands::build::stop_request_without_execution(
                     env,

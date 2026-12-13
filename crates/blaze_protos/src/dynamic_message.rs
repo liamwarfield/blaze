@@ -895,14 +895,13 @@ fn read_primitive_field(
         }
         Type::String => {
             let bytes = input.read_bytes()?;
-            // `readStringRequireUtf8` where the field requires UTF-8 validation (proto3), else
-            // `readString` (`new String(bytes, UTF_8)`, malformed input replaced).
+            // `readStringRequireUtf8` where the field needs UTF-8 validation (`STRICT`, from
+            // `needsUtf8Check()` in `getUtf8Validation`), else `readString` (`new String(bytes,
+            // UTF_8)`, malformed input replaced).
             match String::from_utf8(bytes) {
                 Ok(s) => Value::String(s.into_bytes()),
                 Err(e) => {
-                    if field.get_containing_type().get_file().syntax
-                        == crate::descriptors::Syntax::Proto3
-                    {
+                    if field.needs_utf8_check() {
                         return Err(InvalidProtocolBufferException::new(
                             "Protocol message had invalid UTF-8.",
                         ));

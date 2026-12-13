@@ -274,12 +274,13 @@ fn new_action_map(
     Ok(map)
 }
 
-/// Java `IOException.getMessage()` for an [`io::Error`] (`EOFException` has a null message).
+/// Java `IOException.getMessage()` for an [`io::Error`] (`EOFException` has a null message; an
+/// OS error's is its `strerror` text alone).
 fn java_message(e: &io::Error) -> String {
     if e.kind() == io::ErrorKind::UnexpectedEof && e.get_ref().is_none() {
         "null".to_string()
     } else {
-        e.to_string()
+        blaze_util::io::io_exception_message(e)
     }
 }
 
@@ -1288,5 +1289,36 @@ impl ActionCache for CompactPersistentActionCache {
         // As a side effect, reset the load time, so it is only reported for the actual
         // invocation that loaded the action cache.
         self.load_time.lock().take()
+    }
+}
+
+#[cfg(test)]
+mod java_message_tests {
+    use std::io;
+
+    /// The message of the "Error during action cache initialization: <message>: <getMessage()>"
+    /// warning (CompactPersistentActionCache.java:500, :509): an OS error's `getMessage()` is
+    /// the `strerror` text (the JDK's `JNU_ThrowIOExceptionWithLastError`). Before:
+    /// "Input/output error (os error 5)".
+    // Java: com/google/devtools/build/lib/actions/cache/CompactPersistentActionCache.java:500 CompactPersistentActionCache.logAndThrowOrRecurse
+    #[test]
+    fn java_message_of_an_os_error_is_its_strerror_text() {
+        assert_eq!(
+            super::java_message(&io::Error::from_raw_os_error(5)),
+            "Input/output error"
+        );
+        // EOFException: null.
+        assert_eq!(
+            super::java_message(&io::Error::from(io::ErrorKind::UnexpectedEof)),
+            "null"
+        );
+        // A file system error keeps the native layer's message.
+        assert_eq!(
+            super::java_message(&io::Error::new(
+                io::ErrorKind::NotFound,
+                "/ob/action_cache/filename_index_v1.blaze (No such file or directory)"
+            )),
+            "/ob/action_cache/filename_index_v1.blaze (No such file or directory)"
+        );
     }
 }

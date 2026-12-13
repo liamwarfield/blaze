@@ -46,9 +46,11 @@ impl StarlarkInfoValue {
         }
     }
 
-    /// Converts the output of Bazel's `json.encode` of a struct tree (objects become structs).
-    /// Struct printable names and creation locations are unknown in JSON.
-    pub fn from_json_like(value: &JsonLike) -> StarlarkInfoValue {
+    /// Converts the output of Bazel's `json.encode` of a struct tree (objects become structs,
+    /// each created at `creation_location`). `json.encode` drops struct printable names and
+    /// creation locations, so the caller names the location its structs report.
+    // PORT: no Java counterpart (a fixture converter for recorded struct trees).
+    pub fn from_json_like(value: &JsonLike, creation_location: &str) -> StarlarkInfoValue {
         match value {
             JsonLike::Null => StarlarkInfoValue::None,
             JsonLike::Bool(b) => StarlarkInfoValue::Bool(*b),
@@ -57,14 +59,16 @@ impl StarlarkInfoValue {
             JsonLike::Array(items) => StarlarkInfoValue::List(
                 items
                     .iter()
-                    .map(StarlarkInfoValue::from_json_like)
+                    .map(|item| StarlarkInfoValue::from_json_like(item, creation_location))
                     .collect(),
             ),
             JsonLike::Object(fields) => {
-                let mut info = StarlarkInfo::new("struct", "<unknown>");
+                let mut info = StarlarkInfo::new("struct", creation_location);
                 for (k, v) in fields {
-                    info.fields
-                        .insert(k.clone(), StarlarkInfoValue::from_json_like(v));
+                    info.fields.insert(
+                        k.clone(),
+                        StarlarkInfoValue::from_json_like(v, creation_location),
+                    );
                 }
                 StarlarkInfoValue::Info(Arc::new(info))
             }

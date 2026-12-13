@@ -5,6 +5,7 @@ pub mod build_completing_event;
 pub mod build_event;
 pub mod build_event_context;
 pub mod build_event_id_util;
+pub mod build_event_service_upload_complete_event;
 pub mod generic_build_event;
 pub mod transport;
 pub mod transports;
@@ -22,6 +23,7 @@ pub use build_event_context::{
     ArtifactGroupNamer, ArtifactGroupNode, BuildEventContext, FileUriPathConverter, NoConversion,
     PathConverter,
 };
+pub use build_event_service_upload_complete_event::BuildEventServiceUploadCompleteEvent;
 pub use generic_build_event::{
     AbortedEvent, GenericBuildEvent, LastBuildEvent, NullConfiguration, ProgressEvent,
     proto_chaining, proto_chaining_with,

@@ -14,7 +14,7 @@ use crate::common::bulk_transfer_exception::BulkTransferException;
 use crate::common::errors;
 
 // PORT: skipped, a utility class's private constructor: RxUtils.<init>
-// PORT: skipped, RxJava/ListenableFuture adapters; the port's transfers are Rust futures throughout, so there is nothing to adapt: RxFutures.<init>, RxFutures.toCompletable, RxFutures.OnceCompletableOnSubscribe.<init>, RxFutures.OnceCompletableOnSubscribe.subscribe, RxFutures.toSingle, RxFutures.OnceSingleOnSubscribe.<init>, RxFutures.OnceSingleOnSubscribe.subscribe, RxFutures.toListenableFuture
+// PORT: skipped, not applicable (root, 2026-12-13, class C; docs/not-ported.md row RxFutures): RxJava/ListenableFuture adapters; the port's transfers are Rust futures throughout, so there is nothing to adapt; the two behaviours RxFuturesTest pins (cancelling the consumer cancels the source; a cancelled source fails the consumer) hold in AsyncTaskCache's Subscription::drop and in http_cache_client's AbortOnDrop: RxFutures.<init>, RxFutures.toCompletable, RxFutures.OnceCompletableOnSubscribe.<init>, RxFutures.OnceCompletableOnSubscribe.subscribe, RxFutures.toSingle, RxFutures.OnceSingleOnSubscribe.<init>, RxFutures.OnceSingleOnSubscribe.subscribe, RxFutures.toListenableFuture
 
 /// The result of a transfer.
 // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:31 RxUtils.TransferResult

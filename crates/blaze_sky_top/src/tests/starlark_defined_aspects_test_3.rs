@@ -196,6 +196,7 @@ impl StarlarkDefinedAspectsTest {
             &build_options,
             &options,
             &aspects_parameters,
+            &*crate::testing::quiescing_executors_for_testing::for_testing(),
             handler,
         )
         .map_err(UpdateError::BuildView)

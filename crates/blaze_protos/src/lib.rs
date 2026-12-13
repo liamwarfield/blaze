@@ -3,7 +3,17 @@
 //!
 //! The `.proto` sources are vendored under `proto/` (Bazel 9.3.2, remote-apis as vendored by
 //! Bazel, googleapis at the commit Bazel's MODULE.bazel pins) and compiled by `build.rs` with
-//! `protox` and `prost-build`. Package `a.b` becomes module `a::b`
+//! `protox` and `prost-build`.
+//!
+//! PORT: `proto/google/rpc/error_details.proto` is not the pinned googleapis commit's but the
+//! one of Maven `com.google.api.grpc:proto-google-common-protos:2.51.0` (Bazel's
+//! `maven_install.json`; jar sha256
+//! 0b27938f3d28ccd6884945d7e4f75f4e26a677bbf3cd39bbcb694f130f782aa9, its resource
+//! `google/rpc/error_details.proto` with sha256
+//! 83b33955a74d0318035af732fc57ffa713b96054ef13862817e4c395f99347a8, byte for byte the same
+//! resource as in the oracle's `A-server.jar`): the oracle runs that artifact's `google.rpc`
+//! classes. The other vendored googleapis files, compared with the jar's resources, show no
+//! skew in the descriptors (see `descriptors::tests::SKEW_BLAZE_ONLY`). Package `a.b` becomes module `a::b`
 //! (`blaze_protos::blaze_query::Target`, `blaze_protos::tools::protos::SpawnExec`,
 //! `blaze_protos::build_event_stream::BuildEvent`, ...).
 //!
@@ -32,6 +42,7 @@ macro_rules! unported {
 pub mod descriptors;
 pub mod dynamic_message;
 pub mod java;
+pub mod jdk;
 pub mod json;
 pub mod text_format;
 

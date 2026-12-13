@@ -370,6 +370,8 @@ impl fmt::Display for AspectKey {
 
 impl Key for AspectKey {
     type Value = AspectValue;
+    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:70 AspectKeyCreator.AspectBaseKey (an ActionLookupKey: CPUHeavySkyKey, ActionLookupKey.java:33)
+    const CPU_HEAVY: bool = true;
     const FUNCTION: SkyFunctionName = ASPECT;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:101 SkyFunctions.ASPECT (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
@@ -532,6 +534,8 @@ impl fmt::Display for TopLevelAspectsKey {
 
 impl Key for TopLevelAspectsKey {
     type Value = TopLevelAspectsValue;
+    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:70 AspectKeyCreator.AspectBaseKey (an ActionLookupKey: CPUHeavySkyKey, ActionLookupKey.java:33)
+    const CPU_HEAVY: bool = true;
     const FUNCTION: SkyFunctionName = TOP_LEVEL_ASPECTS;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:103 SkyFunctions.TOP_LEVEL_ASPECTS (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

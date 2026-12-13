@@ -22,6 +22,7 @@
 
 pub mod android;
 pub mod apple;
+pub mod base_rule_classes;
 pub mod bazel_environment;
 pub mod build_info;
 pub mod config;

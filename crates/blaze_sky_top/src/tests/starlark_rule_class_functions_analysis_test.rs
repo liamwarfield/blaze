@@ -1254,6 +1254,192 @@ my_test_macro2(name = "my_test_target")
     t.assert_contains_event_of_kinds("Error in analysis_test: my_test_target_test rule 'my_test_target' conflicts with existing my_test_target_test rule", EventKindSet::of(&[EventKind::Error]));
 }
 
+// Blaze's own (root's S1 of 2026-12-13, sibling (b)): a lambda implementation made in a legacy
+// macro is a value of the BUILD thread; the rule class of analysis_test holds it. Oracle
+// (~/.cache/blaze/work/ea-8/s1-oracle/oracle.txt, //b2:b2): the implementation runs, then
+// "rules with analysis_test=true must return an instance of AnalysisTestResultInfo".
+// Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:62 StarlarkTestingModule.analysisTest
+#[test]
+fn analysis_test_lambda_implementation_made_in_a_legacy_macro_runs() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "b2/defs.bzl",
+        &[r#"def make_b2(name):
+    testing.analysis_test(
+        name,
+        lambda ctx: print("b2 impl ran") or [],
+    )
+"#],
+    );
+    t.scratch.file(
+        "b2/BUILD",
+        &[r#"load("//b2:defs.bzl", "make_b2")
+make_b2(name = "b2")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//b2:b2");
+    t.assert_contains_event("b2 impl ran");
+    t.assert_contains_event(
+        "in b2_test rule //b2:b2: rules with analysis_test=true must return an instance of AnalysisTestResultInfo",
+    );
+}
+
+// Blaze's own (root's S1 of 2026-12-13, sibling (b) as written in the BUILD file): Bazel rejects
+// a lambda in a BUILD file. Oracle (s1-oracle, //b:b).
+#[test]
+fn analysis_test_lambda_written_in_the_build_file_is_rejected() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "b/BUILD",
+        &[r#"testing.analysis_test(
+    name = "b",
+    implementation = lambda ctx: print("b impl ran") or [],
+)
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//b:b");
+    t.assert_contains_event(
+        "functions may not be defined in BUILD files. You may move the function to a .bzl file and load it.",
+    );
+}
+
+// Blaze's own (root's S1 of 2026-12-13, sibling (c)): a lambda computed default of a label
+// attribute made in a legacy macro is a value of the BUILD thread. Oracle (s1-oracle, //c2:c2):
+// the default resolves ("c2 dep=@@//c2:foo"), then the AnalysisTestResultInfo error.
+// Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:62 StarlarkTestingModule.analysisTest
+#[test]
+#[ignore = "BLAZE GAP (S1, root 2026-12-13): Java calls the computed default while the BUILD thread runs (AttributeProvider.java:425 at rule creation, Attribute.java:1474 invokeCallback); Blaze holds the lambda as a cell filled when the BUILD module is frozen, so the live function must be called in the running thread (StarlarkCallbackHelper.call); owner server-5"]
+fn analysis_test_lambda_label_default_made_in_a_legacy_macro_resolves() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c2/defs.bzl",
+        &[r#"def _impl(ctx):
+    print("c2 dep=" + str(ctx.attr._dep.label))
+    return []
+
+def make_c2(name):
+    testing.analysis_test(
+        name,
+        _impl,
+        attrs = {"_dep": attr.label(default = lambda: Label("//c2:foo"))},
+    )
+"#],
+    );
+    t.scratch.file(
+        "c2/BUILD",
+        &[r#"load("//c2:defs.bzl", "make_c2")
+filegroup(name = "foo")
+make_c2(name = "c2")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c2:c2");
+    t.assert_contains_event("c2 dep=@@//c2:foo");
+    t.assert_contains_event(
+        "in c2_test rule //c2:c2: rules with analysis_test=true must return an instance of AnalysisTestResultInfo",
+    );
+}
+
+// Blaze's own (root's S1 of 2026-12-13, ruling 2): until the computed default of a BUILD thread
+// is called in that thread (the ignored test above), the c2 input reaches the `unported!` in
+// `StarlarkComputedDefaultTemplate::invoke_callback` instead of a misleading panic. Remove this
+// test when the gap is ported.
+#[test]
+fn analysis_test_lambda_label_default_made_in_a_legacy_macro_is_unported() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c2/defs.bzl",
+        &[r#"def _impl(ctx):
+    print("c2 dep=" + str(ctx.attr._dep.label))
+    return []
+
+def make_c2(name):
+    testing.analysis_test(
+        name,
+        _impl,
+        attrs = {"_dep": attr.label(default = lambda: Label("//c2:foo"))},
+    )
+"#],
+    );
+    t.scratch.file(
+        "c2/BUILD",
+        &[r#"load("//c2:defs.bzl", "make_c2")
+filegroup(name = "foo")
+make_c2(name = "c2")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c2:c2");
+    t.assert_contains_event(
+        "blaze: not ported yet: StarlarkCallbackHelper.call: a computed default made in a BUILD thread",
+    );
+}
+
+// Blaze's own (root's S1 of 2026-12-13, sibling (c) with a string attribute): Bazel rejects a
+// function default of attr.string. Oracle (s1-oracle, //c:c).
+#[test]
+fn analysis_test_function_default_of_a_string_attribute_is_rejected() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c/defs.bzl",
+        &[r#"def _impl(ctx):
+    print("c x=" + ctx.attr._x)
+    return []
+
+def make_c(name):
+    testing.analysis_test(
+        name,
+        _impl,
+        attrs = {"_x": attr.string(default = lambda: "from lambda")},
+    )
+"#],
+    );
+    t.scratch.file(
+        "c/BUILD",
+        &[r#"load("//c:defs.bzl", "make_c")
+make_c(name = "c")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c:c");
+    t.assert_contains_event(
+        "in call to string(), parameter 'default' got value of type 'function', want 'string'",
+    );
+}
+
+// Blaze's own (root's S1 of 2026-12-13, the guard): analysis_test in a symbolic macro's
+// implementation fails as in Java (no RuleDefinitionEnvironment on the macro's thread,
+// MacroClass.java:430-433). Oracle (s1-oracle, //d:d).
+// Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:71 StarlarkTestingModule.analysisTest
+#[test]
+fn analysis_test_in_a_symbolic_macro_is_rejected() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "d/defs.bzl",
+        &[r#"def _t(ctx):
+    return []
+
+def _impl(name, visibility):
+    testing.analysis_test(name = name, implementation = _t)
+
+m = macro(implementation = _impl)
+"#],
+    );
+    t.scratch.file(
+        "d/BUILD",
+        &[r#"load("//d:defs.bzl", "m")
+m(name = "d")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//d:d");
+    t.assert_contains_event(
+        "Error in analysis_test: analysis_test can only be called in a BUILD thread",
+    );
+}
+
 // Java: StarlarkRuleClassFunctionsTest.testAnalysisTestBadName
 #[test]
 fn test_analysis_test_bad_name() {

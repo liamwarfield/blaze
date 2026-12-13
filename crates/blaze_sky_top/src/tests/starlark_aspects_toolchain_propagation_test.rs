@@ -31,9 +31,12 @@ use crate::build_view::{self, AnalysisResult, BuildViewUpdateOptions};
 use crate::skyframe_executor::TargetPatternPhaseError;
 use crate::testing::UpdateError;
 use crate::testing::build_view_test_case::{LOADING_PHASE_THREADS, parse_label};
+use crate::testing::test_aspects::DepsVisitingFileAspect;
 use crate::testing::test_rule_class_provider::MockRule;
 use crate::testing::{AnalysisTestCase, BuildViewTestCase, assert_contains_exactly};
+use blaze_packages::aspect::NativeAspectClass;
 use blaze_packages::rule_class::ToolchainResolutionMode;
+use blaze_starlark::structs::StarlarkInfo;
 
 /// The test class's `@Before setup()` on a fresh `AnalysisTestCase`.
 fn new_test() -> AnalysisTestCase {
@@ -316,6 +319,7 @@ fn update_with_aspects_parameters(
         &target_options,
         &options,
         &parameters,
+        &*crate::testing::quiescing_executors_for_testing::for_testing(),
         handler,
     );
     // failFastHandler.
@@ -2172,17 +2176,14 @@ r1(name = 't2')
 
 // Java: StarlarkAspectsToolchainPropagationTest.toolchainAspectApplyToFiles_notPropagatedToDeps
 #[test]
-#[ignore = "needs TestRuleClassProvider's native test aspects (TestAspects.DepsVisitingFileAspect) and setRulesAndAspectsAvailableInTests"]
-#[allow(unreachable_code, unused_variables, clippy::diverging_sub_expression)]
 fn toolchain_aspect_apply_to_files_not_propagated_to_deps() {
-    // Java:
-    //   DepsVisitingFileAspect aspect = new DepsVisitingFileAspect("dep", "//rule:toolchain_type_1");
-    //   setRulesAndAspectsAvailableInTests(ImmutableList.of(aspect), ImmutableList.of());
-    let aspect_name: &str = blaze_util::unported!(
-        "TestAspects.DepsVisitingFileAspect",
-        "the native test aspect"
-    );
     let mut t = new_test();
+    let aspect = Arc::new(DepsVisitingFileAspect::new(
+        "dep",
+        "//rule:toolchain_type_1",
+    ));
+    t.set_rules_and_aspects_available_in_tests(vec![aspect.clone()], vec![]);
+    let aspect_name = aspect.get_name();
     t.scratch.file(
         "test/defs.bzl",
         &[r##"def _rule_1_impl(ctx):
@@ -2221,13 +2222,19 @@ r1(name = 't2')
         .collect();
     assert_eq!(nodes.len(), 1);
 
-    let (aspect_key, _aspect_value) = get_only_element(nodes);
+    let (aspect_key, aspect_value) = get_only_element(nodes);
     assert_eq!(aspect_key.get_label().to_string(), "//test:my_out.txt");
 
-    // Java:
-    //   StarlarkInfo provider =
-    //       (StarlarkInfo) aspectValue.get(DepsVisitingFileAspect.PROVIDER.getKey());
-    //   assertThat(provider.getValue("val")).isEqualTo("//test:my_out.txt");
+    let provider = aspect_value
+        .get_configured_object()
+        .get(&DepsVisitingFileAspect::provider_key())
+        .expect("NullPointerException: no DepsVisitingFileAspect.PROVIDER");
+    let provider = provider.value();
+    let val = StarlarkInfo::from_value(provider)
+        .unwrap_or_else(|| panic!("ClassCastException: {provider} is not a StarlarkInfo"))
+        .get_field("val")
+        .unwrap_or_else(|| panic!("no field 'val' in {provider}"));
+    assert_eq!(val.unpack_str(), Some("//test:my_out.txt"));
 }
 
 // Java: StarlarkAspectsToolchainPropagationTest.toolchainAspectOnTargetWithoutToolchain_success

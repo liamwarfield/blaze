@@ -62,7 +62,7 @@ pub struct CachingAnalysisEnvironment {
     /// Java `starlarkBuiltinsValue.starlarkSemantics`.
     starlark_semantics: Arc<StarlarkSemantics>,
     /// Java `starlarkBuiltinsValue.exportedToJava`.
-    starlark_defined_builtins: Option<Arc<IndexMap<String, OwnedFrozenValue>>>,
+    starlark_defined_builtins: Arc<IndexMap<String, OwnedFrozenValue>>,
     /// PORT: Java requests `RepositoryMappingValue.key(MAIN)` from the Skyframe environment on
     /// demand; the caller passes the (always already computed) value.
     main_repo_mapping: Option<RepositoryMapping>,
@@ -88,7 +88,7 @@ impl CachingAnalysisEnvironment {
         allow_analysis_failures: bool,
         error_event_listener: Arc<StoredEventHandler>,
         starlark_semantics: Arc<StarlarkSemantics>,
-        starlark_defined_builtins: Option<Arc<IndexMap<String, OwnedFrozenValue>>>,
+        starlark_defined_builtins: Arc<IndexMap<String, OwnedFrozenValue>>,
         main_repo_mapping: Option<RepositoryMapping>,
         workspace_status: Option<WorkspaceStatusArtifacts>,
         current_package: Option<Arc<Package>>,
@@ -387,10 +387,7 @@ impl CachingAnalysisEnvironment {
     /// Returns the `@_builtins`-defined `exported_to_java` symbols.
     // Java: com/google/devtools/build/lib/analysis/CachingAnalysisEnvironment.java:344 CachingAnalysisEnvironment.getStarlarkDefinedBuiltins
     pub fn get_starlark_defined_builtins(&self) -> &IndexMap<String, OwnedFrozenValue> {
-        match &self.starlark_defined_builtins {
-            Some(b) => b,
-            None => blaze_util::unported!("CachingAnalysisEnvironment.getStarlarkDefinedBuiltins"),
-        }
+        &self.starlark_defined_builtins
     }
 
     // Java: com/google/devtools/build/lib/analysis/CachingAnalysisEnvironment.java:349 CachingAnalysisEnvironment.getStableWorkspaceStatusArtifact
@@ -440,9 +437,13 @@ impl CachingAnalysisEnvironment {
     ) -> &Arc<Package> {
         match &self.current_package {
             Some(package) if package.get_package_identifier() == package_identifier => package,
-            _ => blaze_util::unported!(
-                "CachingAnalysisEnvironment.getSkyframeEnv",
-                "package {} is not the current target's package",
+            // Java: com/google/devtools/build/lib/rules/platform/ConstraintSetting.java:108 ConstraintSetting.create
+            // Both callers ask for the current target's own package (blaze_rules
+            // constraint_setting.rs, the constraint_setting itself; constraints/environment.rs,
+            // the rule's package), which Java's precondition states.
+            _ => unreachable!(
+                "Package '{}' is the package for the current target, and so must have already \
+                 been loaded.",
                 package_identifier
             ),
         }

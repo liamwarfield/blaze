@@ -1,12 +1,9 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTest.java`
 //! (a `BuildViewTestCase`): the `config_feature_flag` rule and `ConfigFeatureFlagProvider`.
 //!
-//! Java's test class builds its own rule class provider (`createRuleClassProvider`):
-//! `TestRuleClassProvider.addStandardRules` plus the test rule `feature_flag_setter`
-//! (`FeatureFlagSetterRule`, which needs the unported `ConfigFeatureFlagTransitionFactory`). The
-//! harness analyzes with Bazel's rule class provider and cannot register it, so the tests that use
-//! it are ignored. Every test runs with `--enforce_transitive_configs_for_config_feature_flag`
-//! (Java `@Before enforceTransitiveConfigs`).
+//! Every test runs on the test class's own rule class provider (`createRuleClassProvider`: the
+//! test rule `feature_flag_setter`, then `TestRuleClassProvider.addStandardRules`) and with
+//! `--enforce_transitive_configs_for_config_feature_flag` (Java `@Before enforceTransitiveConfigs`).
 
 use std::sync::Arc;
 
@@ -24,10 +21,20 @@ use indexmap::IndexMap;
 use starlark::values::Heap;
 
 use crate::testing::BuildViewTestCase;
+use crate::testing::feature_flag_setter_rule::FeatureFlagSetterRule;
+use crate::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+};
 
-/// Java `BuildViewTestCase` with `@Before enforceTransitiveConfigs`.
+/// Java `BuildViewTestCase` with `createRuleClassProvider()` and `@Before enforceTransitiveConfigs`.
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTest.java:52 ConfigFeatureFlagTest.createRuleClassProvider
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTest.java:47 ConfigFeatureFlagTest.enforceTransitiveConfigs
 fn new_test_case() -> BuildViewTestCase {
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    builder.add_rule_definition(FeatureFlagSetterRule);
+    TestRuleClassProvider::add_standard_rules(&mut builder);
     let mut t = BuildViewTestCase::new();
+    t.use_rule_class_provider(builder.build());
     t.use_configuration(&["--enforce_transitive_configs_for_config_feature_flag"]);
     t
 }
@@ -73,7 +80,6 @@ fn get_flag_value(t: &mut BuildViewTestCase, label: &str) -> Option<String> {
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_fromTargetReturnsNullIfTargetDoesNotExportProvider
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn config_feature_flag_provider_from_target_returns_null_if_target_does_not_export_provider() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -91,7 +97,6 @@ fn config_feature_flag_provider_from_target_returns_null_if_target_does_not_expo
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_containsValueFromConfiguration
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn config_feature_flag_provider_contains_value_from_configuration() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -123,7 +128,6 @@ config_feature_flag(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_usesConfiguredValueOverDefault
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn config_feature_flag_provider_uses_configured_value_over_default() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -213,7 +217,7 @@ genrule(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_valueIsAccessibleFromStarlark
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
+#[ignore = "not ported (S3): needs the rule context of a prerequisite in its own configuration (Java getRuleContextForStarlark(Iterables.getOnlyElement(getPrerequisites(top, \"deps\")))); BuildViewTestCase::with_rule_context_eval takes a label and uses the top-level configuration"]
 fn config_feature_flag_provider_value_is_accessible_from_starlark() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -365,7 +369,6 @@ config_feature_flag(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_usesDefaultValueIfConfigurationDoesntSetValue
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn config_feature_flag_provider_uses_default_value_if_configuration_doesnt_set_value() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -411,7 +414,6 @@ config_feature_flag(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_ignoresUnusedFlagWithNeitherDefaultNorConfiguredValueSet
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn config_feature_flag_provider_ignores_unused_flag_with_neither_default_nor_configured_value_set()
 {
     let mut t = new_test_case();
@@ -454,7 +456,6 @@ config_feature_flag(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_throwsErrorIfReadFlagWithNeitherDefaultNorConfiguredValueSet
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn config_feature_flag_provider_throws_error_if_read_flag_with_neither_default_nor_configured_value_set()
  {
     let mut t = new_test_case();
@@ -564,7 +565,6 @@ fn allowed_values_attribute_cannot_contain_duplicates() {
 
 // Java: ConfigFeatureFlagTest.defaultValueAttribute_mustBeMemberOfAllowedValuesIfPresent
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn default_value_attribute_must_be_member_of_allowed_values_if_present() {
     let mut t = new_test_case();
     t.remove_fail_fast_handler(); // expecting an error
@@ -597,7 +597,6 @@ config_feature_flag(
 
 // Java: ConfigFeatureFlagTest.configurationValue_mustBeMemberOfAllowedValuesIfPresent
 #[test]
-#[ignore = "needs the test rule feature_flag_setter (FeatureFlagSetterRule, registered by the test's custom rule class provider)"]
 fn configuration_value_must_be_member_of_allowed_values_if_present() {
     let mut t = new_test_case();
     t.remove_fail_fast_handler(); // expecting an error

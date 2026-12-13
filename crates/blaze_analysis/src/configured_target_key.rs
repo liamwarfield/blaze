@@ -213,6 +213,8 @@ impl fmt::Display for ConfiguredTargetKey {
 
 impl Key for ConfiguredTargetKey {
     type Value = ConfiguredTargetValue;
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:60 ConfiguredTargetKey (an ActionLookupKey: CPUHeavySkyKey, ActionLookupKey.java:33)
+    const CPU_HEAVY: bool = true;
     const FUNCTION: SkyFunctionName = CONFIGURED_TARGET;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:96 SkyFunctions.CONFIGURED_TARGET (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

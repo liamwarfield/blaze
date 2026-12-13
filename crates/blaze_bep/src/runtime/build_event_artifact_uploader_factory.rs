@@ -34,7 +34,7 @@ pub struct LocalFilesUploaderFactory;
 
 impl BuildEventArtifactUploaderFactory for LocalFilesUploaderFactory {
     fn create(&self) -> Arc<dyn BuildEventArtifactUploader> {
-        Arc::new(LocalFilesArtifactUploader)
+        Arc::new(LocalFilesArtifactUploader::new())
     }
 }
 

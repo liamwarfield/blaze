@@ -941,8 +941,8 @@ fn java_is_whitespace(c: char) -> bool {
 mod tests {
     use super::*;
 
-    // Expected values: JDK 21 `Character.isWhitespace` / `String.isBlank` (probe run on
-    // 2026-11-18).
+    // Expected values: `Character.isWhitespace` / `String.isBlank` of JDK 25.0.2 (oracle), probe
+    // 2026-12-13 (scripts/jdk-probe).
     #[test]
     fn java_is_blank_follows_character_is_whitespace() {
         assert!(java_is_blank("\u{1c} \u{2028}\t\n"));

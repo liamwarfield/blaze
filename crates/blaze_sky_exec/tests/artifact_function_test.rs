@@ -190,6 +190,7 @@ impl Fixture {
                     install_base: self.root.get_child("install_base"),
                 },
                 Arc::new(NoRepos),
+                blaze_packages::builtins::RuleSetObjects::stand_ins(),
             );
         let mut builder = blaze_sky_loading::skyframe_executor::register_loading_functions(
             EvaluatorBuilder::new(),
@@ -526,6 +527,11 @@ impl DummyAction {
 }
 
 impl Action for DummyAction {
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:182 TestAction.DummyAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.actions.util.TestAction$DummyAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }
@@ -557,6 +563,12 @@ struct TwoTreeTemplate {
 }
 
 impl Action for TwoTreeTemplate {
+    // PORT: no Java counterpart (an anonymous subclass in the Java test, whose number javac
+    // assigns; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_sky_exec::TwoTreeTemplate"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

@@ -111,13 +111,13 @@ impl OutputFormatterCallback<Target> for LabelCallback {
     fn process_output(&self, partial_result: &[Target]) -> Result<(), OutputFormatterError> {
         for target in partial_result {
             if self.show_kind {
-                self.writer.append(&target.get_target_kind());
-                self.writer.append(" ");
+                self.writer.append(&target.get_target_kind())?;
+                self.writer.append(" ")?;
             }
             let label = target.get_label();
             self.writer
-                .append(&self.label_printer.to_string(label))
-                .append(self.line_term);
+                .append(&self.label_printer.to_string(label))?
+                .append(self.line_term)?;
         }
         Ok(())
     }

@@ -745,7 +745,7 @@ impl ChildBzlEv {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:3654 StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requiredNativeAspect_getsParamsFromBaseRules
 #[test]
-#[ignore = "blocked: the test's createRuleClassProvider exposes TestAspects.PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER to .bzl files as `parametrized_native_aspect` (addBzlToplevel of a StarlarkNativeAspect); native aspects as Starlark values are not ported (blaze_packages starlark_defs/aspect.rs:848, aspect/aspect_class.rs:18)"]
+#[ignore = "blocked: the test's createRuleClassProvider exposes TestAspects.PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER to .bzl files as `parametrized_native_aspect` (addBzlToplevel of a StarlarkNativeAspect); native aspects as Starlark values are not ported (blaze_packages starlark_defs/aspect.rs:847, aspect/aspect_class.rs:18); owner the server thread"]
 fn test_attr_with_aspect_requiring_aspects_required_native_aspect_gets_params_from_base_rules() {
     let mut t = set_up_with_parametrized_native_aspect();
     t.scratch.file(

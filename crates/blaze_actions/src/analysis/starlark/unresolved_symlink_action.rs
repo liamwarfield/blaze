@@ -111,6 +111,11 @@ impl UnresolvedSymlinkAction {
 }
 
 impl Action for UnresolvedSymlinkAction {
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkAction.java:47 UnresolvedSymlinkAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.starlark.UnresolvedSymlinkAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

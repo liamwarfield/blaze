@@ -2700,7 +2700,7 @@ rule_3(
 
 // Java: StarlarkDefinedAspectsTest.testAspectRequiresAspect_requireNativeAspect
 #[test]
-#[ignore = "needs TestRuleClassProvider's test rules and TestAspects native aspects (exposeNativeAspectToStarlark: starlark_native_aspect, honest)"]
+#[ignore = "blocked: needs TestRuleClassProvider's test rules and TestAspects native aspects exposed to .bzl files (exposeNativeAspectToStarlark: starlark_native_aspect, honest); native aspects as Starlark values (StarlarkNativeAspect) are not ported (blaze_packages starlark_defs/aspect.rs:847); owner the server thread"]
 fn test_aspect_requires_aspect_require_native_aspect() {
     let mut t = new_test();
     expose_native_aspect_to_starlark();

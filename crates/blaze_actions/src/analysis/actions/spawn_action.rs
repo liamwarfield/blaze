@@ -592,8 +592,8 @@ impl SpawnAction {
 }
 
 impl Action for SpawnAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some(match &self.class {
+    fn java_class_name(&self) -> &'static str {
+        match &self.class {
             SpawnActionClass::Spawn => self.native_java_class,
             // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:65 StarlarkAction
             SpawnActionClass::Starlark => {
@@ -603,7 +603,7 @@ impl Action for SpawnAction {
             SpawnActionClass::EnhancedStarlark(_) => {
                 "com.google.devtools.build.lib.analysis.actions.StarlarkAction$EnhancedStarlarkAction"
             }
-        })
+        }
     }
 
     fn abstract_action(&self) -> &AbstractAction {

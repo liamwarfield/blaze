@@ -549,7 +549,7 @@ impl Fixture {
         self.new_transport_with(
             publish_lifecycle_events,
             Duration::ZERO,
-            Arc::new(LocalFilesArtifactUploader),
+            Arc::new(LocalFilesArtifactUploader::new()),
         )
     }
 
@@ -1314,7 +1314,7 @@ fn test_close_timeout() {
     let transport = f.new_transport_with(
         true,
         Duration::from_secs(1),
-        Arc::new(LocalFilesArtifactUploader),
+        Arc::new(LocalFilesArtifactUploader::new()),
     );
     transport.send_build_event(&f.started);
     assert!(matches!(

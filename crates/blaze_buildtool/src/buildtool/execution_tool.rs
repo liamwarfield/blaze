@@ -721,9 +721,7 @@ impl PreparedExecution {
                 .get_or_load(&config.output_base, reporter)
                 .map_err(|e| {
                     AbruptExitException::new(blaze_protos::failure_details::FailureDetail {
-                        message: format!(
-                            "Couldn't create action cache: {e}. If error persists, use 'bazel clean'."
-                        ),
+                        message: couldnt_create_action_cache_message(&e),
                         category: Some(
                             blaze_protos::failure_details::failure_detail::Category::ActionCache(
                                 blaze_protos::failure_details::ActionCache {
@@ -1316,8 +1314,19 @@ fn execution_exit_exception(
     })
 }
 
+/// `String.format("Couldn't create action cache: %s. If error persists, use 'bazel clean'.",
+/// e.getMessage())`.
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:901 ExecutionTool.getOrLoadActionCache
+fn couldnt_create_action_cache_message(e: &std::io::Error) -> String {
+    format!(
+        "Couldn't create action cache: {}. If error persists, use 'bazel clean'.",
+        blaze_util::io::io_exception_message(e)
+    )
+}
+
 /// The server log lines of a failed `deleteTree`: the failure, then what the directory holds.
-/// PORT: each cause is the I/O error's text (Java prints the exception's trace).
+/// PORT: each cause is the first line of the trace Java prints, the exception's `toString()`
+/// (the class Bazel's file system layer throws, then its message).
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:642 ExecutionTool.logDeleteTreeFailure
 fn log_delete_tree_failure(
     directory: &Path,
@@ -1330,7 +1339,9 @@ fn log_delete_tree_failure(
         CLASS,
         METHOD,
         &format!("Failed to delete {description} '{directory}'"),
-        Some(&format!("java.io.IOException: {delete_tree_failure}")),
+        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+            delete_tree_failure,
+        )),
     );
     if directory.exists() {
         match directory.get_directory_entries() {
@@ -1346,7 +1357,9 @@ fn log_delete_tree_failure(
                 CLASS,
                 METHOD,
                 &format!("'{directory}' exists but could not be read"),
-                Some(&format!("java.io.IOException: {e}")),
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
             ),
         }
     } else {
@@ -1751,4 +1764,98 @@ fn group_thousands(n: i64) -> String {
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
+}
+
+#[cfg(test)]
+mod io_exception_text_tests {
+    use std::io;
+    use std::sync::Mutex;
+
+    use blaze_util::server_logger::Level;
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, UnixFileSystem};
+
+    /// The action cache's load failing on an OS error: Java's `IOException.getMessage()` is the
+    /// `strerror` text alone (the JDK's `JNU_ThrowIOExceptionWithLastError`; the oracle prints
+    /// "No space left on device" for ENOSPC, briefs/ioerr-routing-1213.md). Before: "No space
+    /// left on device (os error 28)".
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:901 ExecutionTool.getOrLoadActionCache
+    #[test]
+    fn couldnt_create_action_cache_message_is_the_exception_message() {
+        assert_eq!(
+            super::couldnt_create_action_cache_message(&io::Error::from_raw_os_error(28)),
+            "Couldn't create action cache: No space left on device. If error persists, use \
+             'bazel clean'."
+        );
+        // A file system error keeps the native layer's message.
+        assert_eq!(
+            super::couldnt_create_action_cache_message(&io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "/ob/action_cache (Permission denied)"
+            )),
+            "Couldn't create action cache: /ob/action_cache (Permission denied). If error \
+             persists, use 'bazel clean'."
+        );
+    }
+
+    type Record = (Level, String, String, String, Option<String>);
+    static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
+
+    fn capture(level: Level, class: &str, method: &str, message: &str, cause: Option<&str>) {
+        RECORDS.lock().unwrap().push((
+            level,
+            class.to_owned(),
+            method.to_owned(),
+            message.to_owned(),
+            cause.map(str::to_owned),
+        ));
+    }
+
+    /// `logger.atWarning().withCause(deleteTreeFailure)`: the trace starts with the exception's
+    /// `toString()`, whose class is the one the native layer throws for the errno (EACCES:
+    /// `FileAccessException`, unix_jni.cc PostException). Before: "java.io.IOException: ...".
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:642 ExecutionTool.logDeleteTreeFailure
+    #[test]
+    fn log_delete_tree_failure_names_the_native_exception_class() {
+        blaze_util::server_logger::set_sink(capture);
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let directory = fs.get_path("/nonexistent-blaze-exec6-delete-tree-test");
+        super::log_delete_tree_failure(
+            &directory,
+            "action output directory",
+            &io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "[unix_jni.cc:1111] /nonexistent-blaze-exec6-delete-tree-test/a (Permission \
+                 denied)",
+            ),
+        );
+        let records = RECORDS.lock().unwrap().clone();
+        let class = "com.google.devtools.build.lib.buildtool.ExecutionTool".to_owned();
+        let method = "logDeleteTreeFailure".to_owned();
+        assert_eq!(
+            records,
+            vec![
+                (
+                    Level::Warning,
+                    class.clone(),
+                    method.clone(),
+                    "Failed to delete action output directory \
+                     '/nonexistent-blaze-exec6-delete-tree-test'"
+                        .to_owned(),
+                    Some(
+                        "com.google.devtools.build.lib.vfs.FileAccessException: \
+                         [unix_jni.cc:1111] /nonexistent-blaze-exec6-delete-tree-test/a \
+                         (Permission denied)"
+                            .to_owned()
+                    ),
+                ),
+                (
+                    Level::Warning,
+                    class,
+                    method,
+                    "'/nonexistent-blaze-exec6-delete-tree-test' does not exist".to_owned(),
+                    None,
+                ),
+            ]
+        );
+    }
 }

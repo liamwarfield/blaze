@@ -197,6 +197,11 @@ impl fmt::Debug for BuildInfoFileWriteAction {
 }
 
 impl Action for BuildInfoFileWriteAction {
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteAction.java:63 BuildInfoFileWriteAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.actions.BuildInfoFileWriteAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

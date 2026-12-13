@@ -96,7 +96,7 @@ fn test_creates_file_and_writes_proto_text_format() {
     let transport = TextFormatFileTransport::new(
         output_stream,
         Arc::new(BuildEventProtocolOptions::default()),
-        Arc::new(LocalFilesArtifactUploader),
+        Arc::new(LocalFilesArtifactUploader::new()),
         Arc::new(MockArtifactGroupNamer),
         BesUploadMode::WAIT_FOR_UPLOAD_COMPLETE,
     );

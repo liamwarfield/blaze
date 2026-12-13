@@ -79,9 +79,11 @@ use super::thread_payload::{
 use super::util::{
     check_bool_param, depset_cast_artifacts, depset_get_set_artifacts, depset_to_list,
     dict_cast_string_object, dict_cast_string_string, errorf,
-    fail_if_called_outside_default_allowlist, get_filtered_execution_info, is_sequence,
-    param_type_error, sequence_cast_artifacts, sequence_cast_strings, sequence_elements,
+    fail_if_called_outside_default_allowlist, is_sequence, param_type_error,
+    sequence_cast_artifacts, sequence_cast_strings, sequence_elements,
 };
+use blaze_packages::target::target_utils::get_filtered_execution_info;
+
 use crate::platform::PlatformInfo;
 use crate::providers::file_provider::FilesToRunProvider;
 use crate::rule::RuleContext;
@@ -2260,32 +2262,17 @@ fn dict_cast_string_values<'v>(
     want_value: &str,
     accepts: &dyn Fn(Value<'v>) -> bool,
 ) -> starlark::Result<IndexMap<String, Value<'v>>> {
-    // A key-tracking dict (`ctx.var`) records every key: Java Dict.cast: `entrySet()`.
-    starlark::values::dict::dict_record_all_keys_accessed(x);
-    let Some(dict) = DictRef::from_value(x) else {
-        return Err(errorf(format!(
-            "got {} for '{what}', want dict",
-            x.get_type()
-        )));
-    };
-    let mut result = IndexMap::new();
-    for (k, v) in dict.iter() {
-        match k.unpack_str() {
-            Some(key) if accepts(v) => {
-                result.insert(key.to_owned(), v);
-            }
-            _ => {
-                // TODO(adonovan): change message to "found <K2, V2> entry", without suggesting
-                // that the entire dict is <K2, V2>.
-                return Err(errorf(format!(
-                    "got dict<{}, {}> for '{what}', want dict<string, {want_value}>",
-                    k.get_type(),
-                    v.get_type()
-                )));
-            }
-        }
-    }
-    Ok(result)
+    Ok(blaze_packages::starlark_defs::util::dict_cast(
+        x,
+        "string",
+        |k| k.unpack_str().is_some(),
+        want_value,
+        accepts,
+        what,
+    )?
+    .into_iter()
+    .map(|(k, v)| (k.unpack_str().unwrap().to_owned(), v))
+    .collect())
 }
 
 /// A copy of a `Dict.cast` result as a new dict on `heap` (Java `Dict.immutableCopyOf`, frozen
@@ -2604,9 +2591,12 @@ fn transform_build_info_file<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
 ) -> starlark::Result<StarlarkFile> {
     let Some(hook) = TRANSFORM_BUILD_INFO_FILE.get() else {
-        blaze_util::unported!(
-            "StarlarkActionFactory.transformBuildInfoFile",
-            "the build info hook is not installed"
+        // PORT: no Java counterpart (Java calls BuildInfoFileWriteAction directly; Blaze reaches
+        // it through a hook because the action lives in blaze_rules).
+        panic!(
+            "StarlarkActionFactory.transformBuildInfoFile without its hook (a setup without \
+             blaze_rules): the binary and the rule tests install it with blaze_rules register.rs \
+             install_analysis_hooks"
         );
     };
     let new_file_root = f.context.new_file_root();

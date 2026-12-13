@@ -1,0 +1,31 @@
+#!/bin/bash
+# Starts a server with the shell's soft RLIMIT_NOFILE lowered to 1024 and prints the server
+# process's "Max open files" and "Max processes" lines from /proc/<pid>/limits.
+set -u
+usage() {
+  cat <<'U'
+usage: probe-nofile BINARY OUTDIR [MODE]
+  BINARY  a Blaze or Bazel binary
+  OUTDIR  workspace OUTDIR/ws (created with an empty MODULE.bazel if missing), output root
+          OUTDIR/ur-MODE, record OUTDIR/MODE-nofile.txt
+  MODE    oracle (no env), daemon (BLAZE_SERVER_MODE=daemon). In-process mode has no server
+          process that outlives the command, so it is not probed here.
+Runs `ulimit -Sn 1024; BINARY --max_idle_secs=60 info server_pid`, reads the limits, then
+`shutdown`. Run it under systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0.
+U
+}
+[ "${1:-}" = help ] || [ $# -lt 2 ] && { usage; exit 0; }
+BIN=$1; OUT=$2; MODE=${3:-oracle}
+case $MODE in oracle) ;; daemon) export BLAZE_SERVER_MODE=daemon ;; *) usage; exit 2 ;; esac
+mkdir -p "$OUT/ws"; [ -f "$OUT/ws/MODULE.bazel" ] || : > "$OUT/ws/MODULE.bazel"
+cd "$OUT/ws" || exit 1
+ulimit -Sn 1024
+B=("$BIN" --output_user_root="$OUT/ur-$MODE" --max_idle_secs=60)
+{
+  echo "shell: soft $(ulimit -Sn) hard $(ulimit -Hn)"
+  pid=$("${B[@]}" info server_pid 2>/dev/null)
+  echo "server_pid: $pid"
+  grep -E "Max open files|Max processes" "/proc/$pid/limits"
+  "${B[@]}" shutdown >/dev/null 2>&1
+} > "$OUT/$MODE-nofile.txt" 2>&1
+cat "$OUT/$MODE-nofile.txt"

@@ -715,7 +715,10 @@ fn main() -> ExitCode {
     log_context.close().unwrap();
     sandbox_module.after_command();
     // Waits for the background uploads, closes the gRPC log.
-    if let Err(e) = module.after_command() {
+    if let Some(Err(e)) = module
+        .after_command()
+        .map(blaze_remote::remote_module::AfterCommandTask::call)
+    {
         println!("ERROR: {}", e.get_message());
     }
     println!(

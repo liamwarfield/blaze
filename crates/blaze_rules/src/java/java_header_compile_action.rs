@@ -147,8 +147,8 @@ impl JavaHeaderCompileAction {
 }
 
 impl Action for JavaHeaderCompileAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.rules.java.JavaHeaderCompileAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.rules.java.JavaHeaderCompileAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

@@ -1,0 +1,43 @@
+#!/bin/bash
+# usage: probe-empty-depset blaze|bazel [WORKDIR]
+#   StarlarkProvider.optimizeField (StarlarkProvider.java:544-590): a native empty depset
+#   (DefaultInfo.files of an empty filegroup, Depset.of(Artifact.class, empty)) stored in a
+#   schemaful provider and in a schemaless one, read back and unioned with a depset of strings;
+#   also the original unioned directly. Prints the rule's print() lines and the build's exit code.
+#   WORKDIR (default ~/.cache/blaze/work/server-5) holds workspace ws38 and one output user root
+#   per side. Blaze binary: $BLAZE_BIN; MODE=daemon|inprocess. Servers get --max_idle_secs=60 and
+#   are shut down at the end. Run under systemd-run --user --collect --wait -p MemoryMax=12G
+#   -p MemorySwapMax=0.
+if [ $# -lt 1 ] || [ "$1" = help ]; then sed -n 2,10p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+set -u
+side=$1; D=${2:-$HOME/.cache/blaze/work/server-5}; W=$D/ws38; mkdir -p "$W"; cd "$W"
+if [ "$side" = blaze ]; then bin=${BLAZE_BIN:?set BLAZE_BIN}; else bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64; fi
+R=$D/$side-ws38-root
+b() { env -i HOME=$HOME PATH=/usr/bin:/bin USER=$USER BLAZE_SERVER_MODE=${MODE:-daemon} $bin --nohome_rc --nosystem_rc --output_user_root=$R --max_idle_secs=60 "$@"; }
+: > MODULE.bazel
+cat > defs.bzl <<'B'
+WithSchema = provider(fields = ["f"])
+NoSchema = provider()
+
+def _try(label, d):
+    r = depset(["s"], transitive = [d])
+    print("%s: ok %s" % (label, r.to_list()))
+
+def _impl(ctx):
+    e = ctx.attr.dep[DefaultInfo].files
+    print("original: empty=%s" % (len(e.to_list()) == 0))
+    _try("direct", e)
+    _try("schemaful", WithSchema(f = e).f)
+    _try("schemaless", NoSchema(f = e).f)
+    return []
+
+r = rule(implementation = _impl, attrs = {"dep": attr.label()})
+B
+cat > BUILD <<'B'
+load(":defs.bzl", "r")
+filegroup(name = "empty", srcs = [])
+r(name = "t", dep = ":empty")
+B
+b build --repository_cache=$HOME/.cache/blaze/repo-cache --color=no --curses=no --jobs=4 //:t 2>&1 | grep -E "DEBUG|ERROR|Error" | sed -E 's#'"$W"'#<WS>#g; s#^DEBUG: [^ ]+ #DEBUG: #'
+echo "rc=${PIPESTATUS[0]}"
+b shutdown >/dev/null 2>&1

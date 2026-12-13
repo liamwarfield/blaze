@@ -50,10 +50,8 @@ impl std::fmt::Debug for DummyWorkspaceStatusAction {
 }
 
 impl Action for DummyWorkspaceStatusAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some(
-            "com.google.devtools.build.lib.analysis.util.AnalysisTestUtil$DummyWorkspaceStatusAction",
-        )
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.util.AnalysisTestUtil$DummyWorkspaceStatusAction"
     }
 
     fn abstract_action(&self) -> &AbstractAction {

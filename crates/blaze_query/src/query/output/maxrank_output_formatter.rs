@@ -12,8 +12,8 @@ use blaze_vfs::DigestHashFunction;
 
 use crate::query::aspectresolvers::aspect_resolver::AspectResolver;
 use crate::query::blaze_query_environment::TargetDigraph;
-use crate::query::output::minrank_output_formatter::{flush_and_check_error, print};
-use crate::query::output::output_formatter::{OutputFormatter, OutputStream};
+use crate::query::output::minrank_output_formatter::flush_and_check_error;
+use crate::query::output::output_formatter::{OutputFormatter, OutputStream, PrintStream};
 use crate::query::output::query_options::get_line_terminator;
 use crate::query::output::rank_and_label::RankAndLabel;
 
@@ -95,13 +95,10 @@ impl OutputFormatter for MaxrankOutputFormatter {
             output.sort_by_key(|r| r.get_rank());
         }
         let line_term = get_line_terminator(options);
-        let mut print_stream: Vec<u8> = Vec::new();
+        let print_stream = PrintStream::new(out);
         for item in &output {
-            print(
-                &mut print_stream,
-                &format!("{}{}", item.to_string(label_printer), line_term),
-            );
+            print_stream.print(&format!("{}{}", item.to_string(label_printer), line_term));
         }
-        flush_and_check_error(&out, &print_stream)
+        flush_and_check_error(&print_stream)
     }
 }

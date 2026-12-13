@@ -3007,31 +3007,36 @@ fn multiple_lost_inputs_with_same_digest_rewound_together() {
 }
 
 /// `getExecPath(rootRelativePath)`: `rootRelativePath` (`bin/...`) under the output directory of
-/// the target configuration, as an exec path.
-///
-/// PORT: the fixture has no `getTargetConfigurationFromLastBuildResult`; the output directory is
-/// the parent of `info bazel-bin` (the target configuration's bin directory, computed by the
-/// command from the same options), relative to the exec root. Java runs a null build when no
-/// build ran yet (and clears the recorder); `info` builds nothing.
+/// the last build's target configuration, as an exec path. With no build run yet it runs a null
+/// build first, and clears the recorder (no stats for the null build).
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3693 RewindingTestsHelper.getExecPath
-fn get_exec_path(test_case: &mut BuildIntegrationTestCase, root_relative_path: &str) -> String {
-    let result = test_case.run_command("info", &["bazel-bin"]);
-    assert!(
-        result.is_success(),
-        "info bazel-bin: {:?}",
-        result.get_failure_detail()
-    );
-    let bazel_bin = test_case.out_err().out_as_latin1().trim().to_owned();
-    let exec_root = test_case
-        .get_output_base()
-        .join("execroot/_main")
-        .display()
-        .to_string();
-    let output_directory = bazel_bin
-        .strip_prefix(&format!("{exec_root}/"))
-        .and_then(|p| p.strip_suffix("/bin"))
-        .unwrap_or_else(|| panic!("bazel-bin {bazel_bin:?} is not under {exec_root:?}"));
-    format!("{output_directory}/{root_relative_path}")
+fn get_exec_path(
+    test_case: &mut BuildIntegrationTestCase,
+    recorder: &ActionEventRecorder,
+    root_relative_path: &str,
+) -> String {
+    if test_case
+        .get_target_configuration_from_last_build_result()
+        .is_none()
+    {
+        // Need at least one build to get the configuration, so run a null build.
+        // PORT: Java's buildTarget throws on a failed build; here the result is checked.
+        let result = test_case.build_target(&[]);
+        assert!(
+            result.is_success(),
+            "null build failed: {:?}",
+            result.get_failure_detail()
+        );
+        recorder.clear(); // Don't record stats for the null build.
+    }
+    test_case
+        .get_target_configuration_from_last_build_result()
+        .expect("no configuration after a build")
+        .get_output_directory(&blaze_cmdline::repository_name::MAIN)
+        .get_exec_path()
+        .get_relative_str(root_relative_path)
+        .get_path_string()
+        .to_owned()
 }
 
 /// The completion events recorded by [`record_target_complete_events`] /
@@ -3157,6 +3162,7 @@ event_reporting_artifacts!(blaze_sky_exec::events::AspectCompleteEvent);
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3587 RewindingTestsHelper.assertOutputsReported
 fn assert_outputs_reported(
     test_case: &mut BuildIntegrationTestCase,
+    recorder: &ActionEventRecorder,
     event: &dyn EventReportingArtifacts,
     expected_root_relative_paths: &[&str],
 ) {
@@ -3192,7 +3198,7 @@ fn assert_outputs_reported(
     }
     let expected_exec_paths: Vec<String> = expected_root_relative_paths
         .iter()
-        .map(|path| get_exec_path(test_case, path))
+        .map(|path| get_exec_path(test_case, recorder, path))
         .collect();
     let expected: Vec<&str> = expected_exec_paths.iter().map(String::as_str).collect();
     assert_contains_exactly(&exec_paths.0, &expected);
@@ -3240,7 +3246,7 @@ fn lost_top_level_output_with_rewinding_disabled() {
             &["genrule(name = 'gen', outs = ['gen.out'], cmd = 'echo lost > $@')"],
         );
         t.test_case.add_options(&["--norewind_lost_inputs"]);
-        let lost = get_exec_path(&mut t.test_case, "bin/foo/gen.out");
+        let lost = get_exec_path(&mut t.test_case, &t.helper.recorder, "bin/foo/gen.out");
         t.helper.lost_outputs_module.add_lost_output(&lost);
 
         // assertThrows(BuildFailedException.class, () -> testCase.buildTarget("//foo:gen"))
@@ -3293,7 +3299,7 @@ fn top_level_output_rewound_regular_file() {
                 "lost_and_found(name = \"lost_and_found\")",
             ],
         );
-        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        let lost = get_exec_path(&mut t.test_case, &t.helper.recorder, "bin/foo/lost.out");
         t.helper.lost_outputs_module.add_lost_output(&lost);
         let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
         let target_complete_events = record_target_complete_events(&t.test_case);
@@ -3329,6 +3335,7 @@ fn top_level_output_rewound_regular_file() {
         );
         assert_outputs_reported(
             &mut t.test_case,
+            &t.helper.recorder,
             &events["//foo:lost_and_found"],
             &["bin/foo/lost.out", "bin/foo/found.out"],
         );
@@ -3358,7 +3365,7 @@ fn top_level_output_rewound_aspect_owned() {
             ],
         );
         t.test_case.write("foo/BUILD", &["filegroup(name = 'lib')"]);
-        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        let lost = get_exec_path(&mut t.test_case, &t.helper.recorder, "bin/foo/lost.out");
         t.helper.lost_outputs_module.add_lost_output(&lost);
         let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
         let aspect_complete_events = record_aspect_complete_events(&t.test_case);
@@ -3402,6 +3409,7 @@ fn top_level_output_rewound_aspect_owned() {
         assert_eq!(events.keys().collect::<Vec<_>>(), vec!["//foo:lib"]);
         assert_outputs_reported(
             &mut t.test_case,
+            &t.helper.recorder,
             &events["//foo:lib"],
             &["bin/foo/lost.out", "bin/foo/found.out"],
         );
@@ -3444,7 +3452,11 @@ fn top_level_output_rewound_file_in_tree_artifact() {
                 "lost_and_found_trees(name = \"lost_and_found_trees\")",
             ],
         );
-        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost_tree/lost_file");
+        let lost = get_exec_path(
+            &mut t.test_case,
+            &t.helper.recorder,
+            "bin/foo/lost_tree/lost_file",
+        );
         t.helper.lost_outputs_module.add_lost_output(&lost);
         let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
         let target_complete_events = record_target_complete_events(&t.test_case);
@@ -3475,6 +3487,7 @@ fn top_level_output_rewound_file_in_tree_artifact() {
         );
         assert_outputs_reported(
             &mut t.test_case,
+            &t.helper.recorder,
             &events["//foo:lost_and_found_trees"],
             &[
                 "bin/foo/lost_tree/lost_file",
@@ -3518,7 +3531,7 @@ fn top_level_output_rewound_partially_built_target_regular_file() {
                 "lost_found_and_failed(name = \"lost_found_and_failed\")",
             ],
         );
-        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        let lost = get_exec_path(&mut t.test_case, &t.helper.recorder, "bin/foo/lost.out");
         t.helper.lost_outputs_module.add_lost_output(&lost);
         let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
         let target_complete_events = record_target_complete_events(&t.test_case);
@@ -3557,6 +3570,7 @@ fn top_level_output_rewound_partially_built_target_regular_file() {
             // was lost.
             assert_outputs_reported(
                 &mut t.test_case,
+                &t.helper.recorder,
                 event,
                 &["bin/foo/lost.out", "bin/foo/found.out"],
             );
@@ -3565,7 +3579,12 @@ fn top_level_output_rewound_partially_built_target_regular_file() {
             assert_contains_no_duplicates(&spawns);
             // The event does not report the lost artifact because with --nokeep_going, we have
             // no opportunity to rewind after an error is observed.
-            assert_outputs_reported(&mut t.test_case, event, &["bin/foo/found.out"]);
+            assert_outputs_reported(
+                &mut t.test_case,
+                &t.helper.recorder,
+                event,
+                &["bin/foo/found.out"],
+            );
         }
         t.helper
             .recorder
@@ -3606,7 +3625,11 @@ fn top_level_output_rewound_partially_built_target_file_in_tree_artifact() {
                 "lost_tree_found_and_failed(name = \"lost_tree_found_and_failed\")",
             ],
         );
-        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost_tree/lost_file");
+        let lost = get_exec_path(
+            &mut t.test_case,
+            &t.helper.recorder,
+            "bin/foo/lost_tree/lost_file",
+        );
         t.helper.lost_outputs_module.add_lost_output(&lost);
         let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
         let target_complete_events = record_target_complete_events(&t.test_case);
@@ -3668,6 +3691,7 @@ fn top_level_output_rewound_partially_built_target_file_in_tree_artifact() {
             // was lost.
             assert_outputs_reported(
                 &mut t.test_case,
+                &t.helper.recorder,
                 event,
                 &["bin/foo/lost_tree/lost_file", "bin/foo/found.out"],
             );
@@ -3676,7 +3700,12 @@ fn top_level_output_rewound_partially_built_target_file_in_tree_artifact() {
             assert_contains_no_duplicates(&spawns);
             // The event does not report the lost artifact because with --nokeep_going, we have
             // no opportunity to rewind after an error is observed.
-            assert_outputs_reported(&mut t.test_case, event, &["bin/foo/found.out"]);
+            assert_outputs_reported(
+                &mut t.test_case,
+                &t.helper.recorder,
+                event,
+                &["bin/foo/found.out"],
+            );
         }
         t.helper
             .recorder
@@ -3712,7 +3741,8 @@ fn top_level_output_rewound_ineffective_rewinding() {
                 "lost_and_found(name = \"lost_and_found\")",
             ],
         );
-        let output_exec_path = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        let output_exec_path =
+            get_exec_path(&mut t.test_case, &t.helper.recorder, "bin/foo/lost.out");
         let bug_reporter = t.test_case.record_bug_reports_and_reinitialize();
         let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
         let target_complete_events = record_target_complete_events(&t.test_case);
@@ -3797,7 +3827,12 @@ fn top_level_output_rewound_ineffective_rewinding() {
         );
         let event = &events["//foo:lost_and_found"];
         assert!(event.failed);
-        assert_outputs_reported(&mut t.test_case, event, &["bin/foo/found.out"]);
+        assert_outputs_reported(
+            &mut t.test_case,
+            &t.helper.recorder,
+            event,
+            &["bin/foo/found.out"],
+        );
 
         t.helper
             .recorder

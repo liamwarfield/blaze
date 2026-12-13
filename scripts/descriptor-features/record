@@ -1,0 +1,39 @@
+#!/bin/bash
+# Records crates/blaze_protos/tests/data/descriptor_features.txt: for every file of blaze_protos'
+# descriptor pool (build.rs's descriptor_set.bin, file names read with `protoc --decode_raw`), the resolved
+# features of its fields, extensions and enums as protobuf-java's Descriptors in the oracle's
+# A-server.jar on the oracle's embedded JDK reports them (hasPresence, isRequired, isPacked,
+# legacyEnumFieldTreatedAsClosed, EnumDescriptor.isClosed), one sorted line each; files the jar
+# does not hold are listed as MISSING. Run it under systemd-run with an absolute path.
+# Usage: scripts/descriptor-features/record [help] [--set FILE] [--out FILE]
+#   --set FILE  the descriptor set (default: the newest target/debug/build/blaze_protos-*/out/descriptor_set.bin)
+#   --out FILE  where the result goes (default: the data file above)
+set -euo pipefail
+if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+set_file=$(ls -t "$repo"/target/debug/build/blaze_protos-*/out/descriptor_set.bin | head -1)
+out=$repo/crates/blaze_protos/tests/data/descriptor_features.txt
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --set) set_file=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    *) echo "record: unknown argument $1 (see: record help)" >&2; exit 2 ;;
+  esac
+done
+I=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
+work=$HOME/.cache/blaze/work/descriptor-features
+mkdir -p "$work/classes"
+# FileDescriptorSet.file (1) is a FileDescriptorProto whose name is field 1.
+/usr/bin/protoc --decode_raw < "$set_file" | sed -n 's/^  1: "\(.*\)"$/\1/p' > "$work/files.txt"
+test -s "$work/files.txt"
+/usr/bin/javac -d "$work/classes" "$here/DescriptorFeatures.java"
+"$I/embedded_tools/jdk/bin/java" -cp "$work/classes:$I/A-server.jar" DescriptorFeatures \
+  "$I/A-server.jar" "$work/files.txt" > "$work/out.txt" 2> "$work/stderr.txt"
+test -s "$work/out.txt"
+mv "$work/out.txt" "$out"
+echo "set: $set_file"
+wc -l "$work/files.txt" "$out"

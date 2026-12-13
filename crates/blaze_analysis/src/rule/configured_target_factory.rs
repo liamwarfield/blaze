@@ -540,10 +540,12 @@ impl ConfiguredTargetFactory {
             .rule_class_provider
             .get_configured_target_factory(factory_name)
             .unwrap_or_else(|| {
-                blaze_util::unported!(
-                    "RuleConfiguredTargetFactory.create",
-                    "no native factory registered for {factory_name}"
-                )
+                // Java's rule class holds the factory class itself
+                // (`ruleClass.getConfiguredTargetFactory(RuleConfiguredTargetFactory.class)`), so
+                // the lookup cannot miss; blaze_rules registers a factory under every name the
+                // native rule classes use (its test every_native_rule_class_factory_is_registered).
+                // Java: com/google/devtools/build/lib/analysis/ConfiguredTargetFactory.java:489 ConfiguredTargetFactory.createRule
+                unreachable!("no native factory registered for {factory_name}")
             })
             .clone();
         // PORT: the trait takes `&mut RuleContext`; every RuleContext method takes `&self`.
@@ -982,12 +984,14 @@ impl ConfiguredTargetFactory {
         if !rule_context.get_output_artifacts().is_empty() {
             // missingFragmentClass.getName(): the policy holds a fragment by the name its rule
             // class declared, which is the binary class name only when it has a package.
-            // PORT: no rule class at the pin sets MissingFragmentPolicy.CREATE_FAIL_ACTIONS
-            // (only IGNORE: TestSuiteRule, StarlarkRuleClassFunctions), so this is unreachable.
+            // No rule class at the pin sets MissingFragmentPolicy.CREATE_FAIL_ACTIONS (the policy
+            // defaults to FAIL_ANALYSIS, and the only explicit setters set IGNORE: TestSuiteRule,
+            // StarlarkRuleClassFunctions), so this function is never called.
+            // Java: com/google/devtools/build/lib/packages/ConfigurationFragmentPolicy.java:206 ConfigurationFragmentPolicy.getMissingFragmentPolicy
             if !missing_fragment_class.contains('.') {
-                blaze_util::unported!(
-                    "Class.getName",
-                    "binary name of the fragment class {missing_fragment_class}"
+                unreachable!(
+                    "no rule class sets MissingFragmentPolicy.CREATE_FAIL_ACTIONS (fragment class \
+                     {missing_fragment_class})"
                 );
             }
             rule_context.register_action(Arc::new(

@@ -468,6 +468,32 @@ pub struct BuildViewTestCase {
     delegating_syscall_cache: Arc<blaze_vfs::syscall_cache::DelegatingSyscallCache>,
 }
 
+/// A panic that escapes a pool worker's task aborts the test binary with its message instead of
+/// leaving the worker dead and its evaluation waiting for ever (the server's handler halts the
+/// server). Installed once, and only if no handler is set: a test that installs its own keeps it.
+/// The message goes to the process's stderr directly, past the test harness's output capture.
+// PORT: test stand-in for the server's uncaught-exception handler (blaze_server uncaught_exception.rs); no Java counterpart in the test case
+fn install_test_crash_handler() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        if blaze_util::uncaught_exception::get_default_uncaught_exception_handler().is_some() {
+            return;
+        }
+        blaze_util::uncaught_exception::set_default_uncaught_exception_handler(
+            std::sync::Arc::new(|message, kind| {
+                use std::io::Write as _;
+                let thread = std::thread::current();
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "uncaught exception ({kind:?}) in thread \"{}\": {message}",
+                    thread.name().unwrap_or("<unnamed>")
+                );
+                std::process::abort();
+            }),
+        );
+    });
+}
+
 impl BuildViewTestCase {
     /// `@Before` of `FoundationTestCase` and `BuildViewTestCase.initializeSkyframeExecutor`.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
@@ -482,6 +508,7 @@ impl BuildViewTestCase {
     }
 
     pub(crate) fn create(kind: TestCaseKind) -> BuildViewTestCase {
+        install_test_crash_handler();
         // Java: FoundationTestCase.initializeFileSystemAndDirectories
         let directory = TestDirectory::new();
         let root_directory = directory.root.get_child("workspace");
@@ -1338,14 +1365,12 @@ impl BuildViewTestCase {
             main_repository_mapping,
         );
         let parsed_flags_key = ParsedFlagsKey::create(args, root_package, flag_alias_mappings);
-        let result = executor
-            .evaluate(
-                &[SkyKey::new(parsed_flags_key.clone())],
-                false,
-                LOADING_PHASE_THREADS,
-                self.event_handler(),
-            )
-            .unwrap_or_else(|_| panic!("InterruptedException"));
+        // evaluateSkyKeys(eventHandler, ImmutableList.of(parsedFlagsKey)) (SkyframeExecutor.java:1867)
+        let result = executor.evaluate_sky_keys(
+            self.event_handler(),
+            &[SkyKey::new(parsed_flags_key.clone())],
+            false,
+        );
         if let Some((_, error)) = result.error_map().first() {
             if let Some(e) = error.get_exception() {
                 return Err(InvalidConfigurationException::with_code(
@@ -1614,6 +1639,8 @@ impl BuildViewTestCase {
         let handler = self.event_handler();
         let state = self.state();
         let executor = &state.executor;
+        // try (var closer = new EnableAnalysisScope()) (SkyframeExecutor.java:4557)
+        let closer = crate::skyframe_executor::EnableAnalysisScope::new(executor);
         let result = executor
             .evaluate(
                 &[SkyKey::new(key.clone())],
@@ -1622,6 +1649,7 @@ impl BuildViewTestCase {
                 handler.clone(),
             )
             .unwrap_or_else(|_| panic!("InterruptedException"));
+        drop(closer);
         let ctad = result.get(&key).map(|value: Arc<ConfiguredTargetValue>| {
             let configured_target = value.get_configured_target().clone();
             let target = match value.get_target() {
@@ -2254,6 +2282,7 @@ impl BuildViewTestCase {
             &build_options,
             &options,
             aspects_parameters,
+            &*crate::testing::quiescing_executors_for_testing::for_testing(),
             handler,
         )
         .map_err(UpdateError::from)
@@ -2289,6 +2318,9 @@ impl BuildViewTestCase {
         let generating_action_key = artifact.get_generating_action_key();
         let lookup_key = generating_action_key.get_action_lookup_key();
         let key = action_lookup_sky_key(lookup_key);
+        // synchronized (valueLookupLock), over the evaluation and the read (SkyframeExecutor.java:2713-2728)
+        let pm = self.skyframe_executor().get_package_manager().clone();
+        let _lock = pm.value_lookup_lock();
         let result = self.evaluate(&[key], /* keep_going= */ false);
         if result.has_error() {
             return None;

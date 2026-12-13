@@ -138,17 +138,50 @@ impl ModuleFileValue {
     }
 }
 
+/// The printed name of a key that Java declares as a lambda (`SkyKey KEY = () -> ...`): the
+/// lambda does not override `toString` or `hashCode`, so it prints as `Object.toString`, the
+/// hidden class's name `<capturing class>$$Lambda/0x<class address, 16 hex digits>` then `@`
+/// and the identity hash in hex. Both numbers differ between oracle runs (the config thread's
+/// Skyfocus dumps, ~/.cache/blaze/work/config-cluster/skyfocus-probe/oracle-*-verbose.out);
+/// address-derived values stand in for them (decisions 2026-12-03 17:32, ruling (2)): the
+/// address of `class` for the class address, the identity hash of `instance` for the hash.
+// Java (JDK): java/lang/Object.java Object.toString
+fn lambda_to_string(
+    f: &mut fmt::Formatter<'_>,
+    capturing_class: &str,
+    class: &'static u8,
+    instance: &'static u8,
+) -> fmt::Result {
+    let class_address = class as *const u8 as usize;
+    // `System.identityHashCode`: the stand-in of blaze_analysis java_hash_codes.rs
+    // identity_hash_code (the same derivation).
+    let address = instance as *const u8 as usize as u64;
+    let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+    write!(
+        f,
+        "{capturing_class}$$Lambda/0x{class_address:016x}@{identity_hash:x}"
+    )
+}
+
+/// Stand-ins for the lambda class and the singleton of `BazelModuleResolutionValue.KEY` (see
+/// [`lambda_to_string`]); distinct values so that the statics are distinct objects.
+static BAZEL_MODULE_RESOLUTION_KEY_CLASS: u8 = 1;
+static BAZEL_MODULE_RESOLUTION_KEY_INSTANCE: u8 = 2;
+
 /// `BazelModuleResolutionValue.KEY`.
-///
-/// PORT: Java's key is a lambda whose `toString` is a JVM class name; `Debug` prints the
-/// function name instead.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelModuleResolutionValue.java:35 BazelModuleResolutionValue.KEY
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BazelModuleResolutionKey;
 
+/// Java's `KEY.toString()` (see [`lambda_to_string`]).
 impl fmt::Debug for BazelModuleResolutionKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{BAZEL_MODULE_RESOLUTION}")
+        lambda_to_string(
+            f,
+            "com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionValue",
+            &BAZEL_MODULE_RESOLUTION_KEY_CLASS,
+            &BAZEL_MODULE_RESOLUTION_KEY_INSTANCE,
+        )
     }
 }
 
@@ -171,14 +204,25 @@ impl Key for BazelModuleResolutionKey {
     }
 }
 
-/// `BazelDepGraphValue.KEY`. PORT: `Debug` prints the function name (Java: a lambda).
+/// Stand-ins for the lambda class and the singleton of `BazelDepGraphValue.KEY` (see
+/// [`lambda_to_string`]).
+static BAZEL_DEP_GRAPH_KEY_CLASS: u8 = 3;
+static BAZEL_DEP_GRAPH_KEY_INSTANCE: u8 = 4;
+
+/// `BazelDepGraphValue.KEY`.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelDepGraphValue.java:37 BazelDepGraphValue.KEY
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BazelDepGraphKey;
 
+/// Java's `KEY.toString()` (see [`lambda_to_string`]).
 impl fmt::Debug for BazelDepGraphKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{BAZEL_DEP_GRAPH}")
+        lambda_to_string(
+            f,
+            "com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue",
+            &BAZEL_DEP_GRAPH_KEY_CLASS,
+            &BAZEL_DEP_GRAPH_KEY_INSTANCE,
+        )
     }
 }
 
@@ -601,5 +645,53 @@ impl Key for BazelModTidyKey {
             && old.fixups == new.fixups
             && old.buildozer == new.buildozer
             && old.module_file_paths == new.module_file_paths
+    }
+}
+
+/// The printed names of the lambda keys have the oracle's shape
+/// (`BAZEL_DEP_GRAPH:com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue$$Lambda/0x000000001081ac00@16c985a4`
+/// in the config thread's Skyfocus dump) and stay fixed within a run.
+/// PORT: no Java counterpart (root's printer item, 2026-12-13).
+#[cfg(test)]
+mod lambda_key_tests {
+    use super::*;
+
+    fn assert_lambda_shape(printed: &str, capturing_class: &str) {
+        let rest = printed
+            .strip_prefix(capturing_class)
+            .and_then(|r| r.strip_prefix("$$Lambda/0x"))
+            .unwrap_or_else(|| panic!("{printed}"));
+        let (class_address, identity_hash) = rest.split_once('@').expect(printed);
+        assert_eq!(class_address.len(), 16, "{printed}");
+        assert!(
+            class_address
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert!(
+            !identity_hash.is_empty() && identity_hash.len() <= 8,
+            "{printed}"
+        );
+        assert!(
+            identity_hash
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+    }
+
+    #[test]
+    fn lambda_keys_print_as_object_to_string() {
+        let dep_graph = format!("{:?}", BazelDepGraphKey);
+        assert_lambda_shape(
+            &dep_graph,
+            "com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue",
+        );
+        assert_eq!(dep_graph, format!("{:?}", BazelDepGraphKey));
+        let resolution = format!("{:?}", BazelModuleResolutionKey);
+        assert_lambda_shape(
+            &resolution,
+            "com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionValue",
+        );
+        assert_ne!(dep_graph.rsplit_once('@'), resolution.rsplit_once('@'));
     }
 }

@@ -1799,6 +1799,12 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
             // RecursivePkgValueRootPackageExtractor throws
             // `new QueryException(message, Code.TARGET_NOT_IN_UNIVERSE_SCOPE)`: no expression, so
             // the top level describes it as "Evaluation failed: ...".
+            // The variant comes only from this environment's provider (the extractor below); no
+            // filesystem exception reaches here: GraphBackedRecursivePackageProvider's methods
+            // throw only NoSuchPackageException, QueryException and InterruptedException (lines
+            // 121-305), and the extractor reads the graph, where a failed RECURSIVE_PKG node is
+            // null (RecursivePkgValueRootPackageExtractor.java:54).
+            // Java: com/google/devtools/build/lib/skyframe/GraphBackedRecursivePackageProvider.java:254 GraphBackedRecursivePackageProvider.isPackage
             // Java: com/google/devtools/build/lib/skyframe/RecursivePkgValueRootPackageExtractor.java:36 RecursivePkgValueRootPackageExtractor.streamPackagesFromRoots
             Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => Err(
                 QueryException::new(None, message, query::Code::TargetNotInUniverseScope).into(),

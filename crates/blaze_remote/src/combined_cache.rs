@@ -1,9 +1,10 @@
 //! Port of `lib/remote/CombinedCache.java`.
 
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 
+use blaze_bep::buildeventstream::artifact_uploader::ReferenceCount;
 use blaze_exec::exec::ProgressStatus;
 use blaze_exec::util::FileOutErr;
 use blaze_optdefs::misc::remote_options::ChunkingFunctionValue;
@@ -71,7 +72,7 @@ pub struct CombinedCache {
     close_count_down_latch: Mutex<bool>,
     close_count_down_latch_released: Condvar,
     /// `AbstractReferenceCounted.refCnt`.
-    ref_cnt: AtomicI32,
+    ref_cnt: ReferenceCount,
 
     pub(crate) remote_cache_client: Option<Arc<dyn RemoteCacheClient>>,
     pub(crate) disk_cache_client: Option<Arc<DiskCacheClient>>,
@@ -202,7 +203,7 @@ impl CombinedCache {
         CombinedCache {
             close_count_down_latch: Mutex::new(false),
             close_count_down_latch_released: Condvar::new(),
-            ref_cnt: AtomicI32::new(1),
+            ref_cnt: ReferenceCount::new(),
             remote_cache_client,
             disk_cache_client,
             symlink_template,
@@ -1102,50 +1103,22 @@ impl CombinedCache {
     /// `refCnt()`.
     // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.refCnt
     pub fn ref_cnt(&self) -> i32 {
-        self.ref_cnt.load(Ordering::SeqCst)
+        self.ref_cnt.ref_cnt()
     }
 
     /// Increases the reference count by 1.
     // Java: com/google/devtools/build/lib/remote/CombinedCache.java:875 CombinedCache.retain
     pub fn retain(&self) -> &CombinedCache {
         // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
-        let mut ref_cnt = self.ref_cnt.load(Ordering::SeqCst);
-        loop {
-            if ref_cnt <= 0 {
-                panic!("IllegalReferenceCountException: refCnt: {ref_cnt}, increment: 1");
-            }
-            match self.ref_cnt.compare_exchange(
-                ref_cnt,
-                ref_cnt + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return self,
-                Err(actual) => ref_cnt = actual,
-            }
-        }
+        self.ref_cnt.retain();
+        self
     }
 
     /// Decreases the reference count by 1 and deallocates the cache if the reference count
     /// reaches 0. Returns whether the cache was deallocated.
     // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.release
     pub fn release(&self) -> bool {
-        let mut ref_cnt = self.ref_cnt.load(Ordering::SeqCst);
-        loop {
-            if ref_cnt <= 0 {
-                panic!("IllegalReferenceCountException: refCnt: {ref_cnt}, decrement: 1");
-            }
-            match self.ref_cnt.compare_exchange(
-                ref_cnt,
-                ref_cnt - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => break,
-                Err(actual) => ref_cnt = actual,
-            }
-        }
-        if ref_cnt == 1 {
+        if self.ref_cnt.release() {
             self.deallocate();
             return true;
         }

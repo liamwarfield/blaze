@@ -730,7 +730,18 @@ impl<'v> StarlarkInfoFactory<'v> {
                                 "got multiple values for parameter {name} in call to instantiate provider {printable_name}"
                             )));
                         }
-                        // PORT: no depset optimisation (`provider.optimizeField`).
+                        // `provider.optimizeField(pos, value)` stores a depset as its NestedSet
+                        // and `retrieveOptimizedField` re-wraps it; Blaze stores the depset itself.
+                        // No Starlark-visible difference: an empty set comes back as the order's
+                        // untyped empty depset, which is what any empty depset is
+                        // (Depset.java:161-165 `Depset.of` returns `emptyDepset()` for every empty
+                        // set); a non-empty one is unwrapped only when its element class is the
+                        // field's predicted one (StarlarkProvider.java:566-569) and comes back with
+                        // that class (:587) and the same set, which `Depset.equals`/`hashCode`
+                        // compare (Depset.java:554/:559). Probe:
+                        // ~/.cache/blaze/work/server-5/empty-depset-oracle.txt
+                        // (scripts/provider-probe/probe-empty-depset).
+                        // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:544 StarlarkProvider.optimizeField
                         value_table[pos] = Some(value);
                     }
                     Err(_) => {
@@ -1446,12 +1457,55 @@ def initBC(*args, **kwargs):
         );
     }
 
+    /// Values of different types stored in the same field of a schemaful provider read back as
+    /// stored. Java builds the depsets natively (`Depset.of(String.class, ...)`,
+    /// `Depset.of(StarlarkInt.class, ...)`); Starlark's `depset(["foo"])` and `depset([1])` have
+    /// the same element types.
+    // Java: com/google/devtools/build/lib/packages/StarlarkProviderTest.java:367 StarlarkProviderTest.schemafulProvider_withDepset
     #[test]
-    #[ignore = "needs depset fields of schemaful instances to be stored as NestedSet (optimizeField is not ported)"]
-    fn schemaful_provider_with_depset() {}
+    fn schemaful_provider_with_depset() {
+        let m = exec_bzl(
+            "provider_test_with_depset.bzl",
+            "P = provider(fields = [\"field\"])\n\
+             i1 = P(field = depset())\n\
+             i2 = P(field = depset([\"foo\"]))\n\
+             i3 = P(field = depset([1]))\n\
+             i4 = P(field = \"foo\")\n\
+             i5 = P(field = None)\n\
+             i6 = P()\n",
+        )
+        .unwrap();
+        // The field's value: `depset <element type> <elements>`, its repr, or `unset`.
+        let field = |name: &str| -> String {
+            let x = m.get(name).unwrap();
+            let info = StarlarkInfo::from_value(x.value()).unwrap();
+            match info.get_field("field") {
+                None => "unset".to_owned(),
+                Some(v) => match blaze_starlark::depset::Depset::from_value(v) {
+                    Some(d) => format!(
+                        "depset {} [{}]",
+                        d.element_type(),
+                        d.to_list()
+                            .unwrap()
+                            .iter()
+                            .map(|e| e.to_repr())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    None => v.to_repr(),
+                },
+            }
+        };
+        assert_eq!(field("i1"), "depset empty []");
+        assert_eq!(field("i2"), "depset string [\"foo\"]");
+        assert_eq!(field("i3"), "depset int [1]");
+        assert_eq!(field("i4"), "\"foo\"");
+        assert_eq!(field("i5"), "None");
+        assert_eq!(field("i6"), "unset");
+    }
 
     #[test]
-    #[ignore = "needs StarlarkProvider.optimizeField (depset type predictor, not ported)"]
+    #[ignore = "not applicable (root, 2026-12-13, storage form): asserts only that the field is stored as the depset's NestedSet (isSameInstanceAs depset.getSet()); Blaze stores the depset; no Starlark-visible difference (Depset.java:161-165, StarlarkProvider.java:566-569 and :587, Depset.java:554 and :559; probe ~/.cache/blaze/work/server-5/empty-depset-oracle.txt)"]
     fn schemaful_provider_optimize_field() {}
 
     #[test]
@@ -1480,13 +1534,49 @@ def initBC(*args, **kwargs):
         assert!(blaze_starlark::structs::is_immutable(x.value()));
     }
 
+    // PORT: Java builds the depset natively (`Depset.of(String.class, NestedSetBuilder.create(
+    // STABLE_ORDER, "foo"))`); `depset(["foo"])` has the same element type and order. Java asks
+    // `instance.isImmutable()` while the thread's Mutability is open; here the thread asks it by
+    // using the instance as a dict key, since `StarlarkValue.checkHashable` (StarlarkValue.java:
+    // 119), which StarlarkInfo inherits, throws "unhashable type" iff `isImmutable()` is false.
+    // Java: com/google/devtools/build/lib/packages/StarlarkProviderTest.java:535 StarlarkProviderTest.schemafulProviderWithDepset_isImmutable
     #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): needs a native-constructed depset of a typed element class (Depset.of(String.class, ...))"]
-    fn schemaful_provider_with_depset_is_immutable() {}
+    fn schemaful_provider_with_depset_is_immutable() {
+        let m = exec_bzl(
+            "provider_test_with_depset_is_immutable.bzl",
+            "P = provider(fields = [\"a\"])\n\
+             instance = P(a = depset([\"foo\"]))\n\
+             d = {instance: 1}\n",
+        )
+        .unwrap();
+        let x = m.get("instance").unwrap();
+        assert!(blaze_starlark::structs::is_immutable(x.value()));
+    }
 
+    /// While the thread runs, an instance holding a mutable list beside a depset is not
+    /// immutable (not usable as a dict key); once the module is frozen it is.
+    // PORT: the depset and the `isImmutable()` question as in
+    // schemaful_provider_with_depset_is_immutable.
+    // Java: com/google/devtools/build/lib/packages/StarlarkProviderTest.java:559 StarlarkProviderTest.schemafulProviderWithDepset_becomesImmutable
     #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): needs a native-constructed depset of a typed element class (Depset.of(String.class, ...))"]
-    fn schemaful_provider_with_depset_becomes_immutable() {}
+    fn schemaful_provider_with_depset_becomes_immutable() {
+        let e = exec_bzl(
+            "provider_test_with_depset_becomes_immutable_1.bzl",
+            "P = provider(fields = [\"a\", \"b\"])\n\
+             instance = P(a = depset([\"foo\"]), b = [\"x\"])\n\
+             d = {instance: 1}\n",
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("unhashable type: 'struct'"), "{e}");
+        let m = exec_bzl(
+            "provider_test_with_depset_becomes_immutable_2.bzl",
+            "P = provider(fields = [\"a\", \"b\"])\n\
+             instance = P(a = depset([\"foo\"]), b = [\"x\"])\n",
+        )
+        .unwrap();
+        let x = m.get("instance").unwrap();
+        assert!(blaze_starlark::structs::is_immutable(x.value()));
+    }
 
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, jvm): needs StarlarkInfo.unsafeOptimizeMemoryLayout (memory optimisation, not ported)"]

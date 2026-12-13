@@ -1324,17 +1324,31 @@ fn target_pattern_function_internal(
             return Err(target_pattern_function_exception(e, false));
         }
         Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => {
+            // new TargetParsingException(e.getMessage(), e, e.getDetailedExitCode()): the
+            // ProcessPackageDirectoryException's code, TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR with
+            // its message (ProcessPackageDirectoryException.getDetailedExitCode, as
+            // recursive_pkg.rs builds it from the message the variant carries).
+            // Java: com/google/devtools/build/lib/skyframe/TargetPatternFunction.java:168 TargetPatternFunction.TargetPatternFunctionException.<init>
+            // Java: com/google/devtools/build/lib/io/ProcessPackageDirectoryException.java:38 ProcessPackageDirectoryException.<init>
+            let detailed_exit_code = blaze_packages::exceptions::DetailedExitCode::package_loading(
+                message.clone(),
+                blaze_packages::exceptions::PackageLoadingCode::TransientInconsistentFilesystemError,
+            );
             return Err(target_pattern_function_exception(
-                TargetParsingException::new(message, TargetPatternsCode::TargetPatternsUnknown),
+                target_parsing_exception_of(message, &detailed_exit_code),
                 true,
             ));
         }
         Err(TargetPatternEvalError::InconsistentFilesystem(e)) => {
+            // new TargetParsingException(e): its message, TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR.
+            // Java: com/google/devtools/build/lib/skyframe/TargetPatternFunction.java:163 TargetPatternFunction.TargetPatternFunctionException.<init>
+            // Java: com/google/devtools/build/lib/cmdline/TargetParsingException.java:51 TargetParsingException.<init>
+            let detailed_exit_code = blaze_packages::exceptions::DetailedExitCode::package_loading(
+                e.get_message(),
+                blaze_packages::exceptions::PackageLoadingCode::TransientInconsistentFilesystemError,
+            );
             return Err(target_pattern_function_exception(
-                TargetParsingException::new(
-                    e.get_message(),
-                    TargetPatternsCode::TargetPatternsUnknown,
-                ),
+                target_parsing_exception_of(e.get_message().to_owned(), &detailed_exit_code),
                 true,
             ));
         }

@@ -34,7 +34,7 @@ use crate::cquery::configured_target_query_environment::{
     CqueryNode, configured_attribute_mapper, get_config_conditions,
 };
 use crate::cquery::cquery_options::as_query_options;
-use crate::cquery::cquery_threadsafe_callback::{CqueryThreadsafeCallback, print_stream_bytes};
+use crate::cquery::cquery_threadsafe_callback::CqueryThreadsafeCallback;
 use crate::post_analysis_query_environment::{
     NamedThreadSafeOutputFormatterCallback, as_configured_target_key,
 };
@@ -201,24 +201,23 @@ impl<'a> ProtoOutputFormatterCallback<'a> {
 
     // Java: com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallback.java:240 ProtoOutputFormatterCallback.writeData
     fn write_data<M: JavaMessage>(&self, message: &M) -> std::io::Result<()> {
-        let Some(out) = &self.base.out else {
+        let (Some(out), Some(print_stream)) = (&self.base.out, &self.base.print_stream) else {
             return Ok(());
         };
-        let mut out = out.borrow_mut();
         match self.output_type {
             OutputType::BINARY => {
-                out.write_all(&message.to_byte_array())?;
+                out.borrow_mut().write_all(&message.to_byte_array())?;
             }
             OutputType::DELIMITED_BINARY => {
                 let mut bytes = Vec::new();
                 message.write_delimited_to(&mut bytes);
-                out.write_all(&bytes)?;
+                out.borrow_mut().write_all(&bytes)?;
             }
             OutputType::TEXT => {
                 // TextFormat.printer().print(message, printStream): escapes every non-ASCII
                 // byte, so the text is ASCII whatever the writer's charset.
                 let text = blaze_protos::text_format::printer().print_to_string(message);
-                out.write_all(&print_stream_bytes(&text))?;
+                print_stream.append(&text)?;
             }
             OutputType::JSON => {
                 let json = JsonFormat::printer()
@@ -226,8 +225,7 @@ impl<'a> ProtoOutputFormatterCallback<'a> {
                     .map_err(|e| std::io::Error::other(e.get_message().to_owned()))?;
                 // jsonPrinter.appendTo(message, printStream): the JSON text (Unicode, from
                 // internalToUnicode) through the Latin-1 writer.
-                out.write_all(&print_stream_bytes(&json))?;
-                out.write_all(b"\n")?;
+                print_stream.append(&json)?.append("\n")?;
             }
         }
         Ok(())
@@ -490,7 +488,7 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
 
     // Java: com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallback.java:193 ProtoOutputFormatterCallback.close
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
-        if fail_fast || self.base.out.is_none() {
+        if fail_fast || self.base.print_stream.is_none() {
             return Ok(());
         }
         let options = self.base.options;
@@ -545,6 +543,9 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
 
         if let Some(out) = &self.base.out {
             out.borrow_mut().flush()?;
+        }
+        if let Some(print_stream) = &self.base.print_stream {
+            print_stream.flush()?;
         }
         Ok(())
     }

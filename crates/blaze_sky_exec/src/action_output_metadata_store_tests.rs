@@ -268,6 +268,12 @@ impl FileSystem for ChmodRecordingFileSystem {
         self.delegate
             .create_fs_dependent_hard_link(link_path, original_path)
     }
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::SeekableByteChannel>> {
+        self.delegate.create_read_write_byte_channel(path)
+    }
 }
 
 /// The fields of the Java test: the scratch file system, `execRoot` (`/workspace` there,

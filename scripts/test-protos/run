@@ -1,0 +1,103 @@
+#!/bin/bash
+# Test inputs for blaze_protos from protobuf 33.4 (the version the corpus resolves), made with
+# the oracle and the shared repository cache only: every download is blocked
+# (--downloader_config with `block *`), so a missing archive or registry file fails and is named.
+# Usage: scripts/test-protos/run help
+#        scripts/test-protos/run build-protoc   builds @protobuf//:protoc with the oracle in the
+#                                               workspace ~/.cache/blaze/work/sweep-2/test-protos/ws and
+#                                               prints its path, version and sha256
+#        scripts/test-protos/run make-set DIR   with that protoc, writes DIR/test_protos.desc (one
+#                                               FileDescriptorSet of the test protos that
+#                                               TextFormatTest.java uses, --include_imports)
+#                                               and DIR/PROVENANCE (protoc version
+#                                               and sha256, each input's path and sha256, the command)
+# Run it under systemd-run with an absolute path (see AGENTS.md); it shuts its server down.
+set -euo pipefail
+if [[ "${1:-help}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+work=$HOME/.cache/blaze/work/sweep-2/test-protos
+ws=$work/ws
+ur=$work/oracle-ur
+mkdir -p "$ws" "$ur"
+cat > "$ws/MODULE.bazel" <<'MOD'
+module(name = "test_protos")
+
+bazel_dep(name = "protobuf", version = "33.4")
+MOD
+: > "$ws/BUILD.bazel"
+cat > "$work/downloader.cfg" <<'CFG'
+all_blocked_message scripts/test-protos: downloads are blocked; the repository cache must hold this file
+block *
+CFG
+# The corpus already resolved this module graph; its lockfile gives the registry files' hashes,
+# by which the repository cache serves them.
+if [[ ! -f "$ws/MODULE.bazel.lock" ]]; then
+  cp "$HOME/.cache/blaze/corpus/brotli/MODULE.bazel.lock" "$ws/MODULE.bazel.lock"
+fi
+bazel() {
+  (cd "$ws" && "$oracle" --output_user_root="$ur" --max_idle_secs=60 "$@")
+}
+trap 'bazel shutdown >/dev/null 2>&1 || true' EXIT
+case "$1" in
+  build-protoc)
+    bazel build --jobs=4 --repository_cache="$HOME/.cache/blaze/repo-cache" \
+      --downloader_config="$work/downloader.cfg" @protobuf//:protoc
+    protoc=$(cd "$ws" && "$oracle" --output_user_root="$ur" --max_idle_secs=60 cquery \
+      --repository_cache="$HOME/.cache/blaze/repo-cache" --downloader_config="$work/downloader.cfg" \
+      --output=files @protobuf//:protoc 2>/dev/null)
+    echo "protoc: $ws/$protoc"
+    "$ws/$protoc" --version
+    sha256sum "$ws/$protoc"
+    ;;
+  make-set)
+    out=${2:?"make-set needs an output directory"}
+    mkdir -p "$out"
+    protoc=$(cd "$ws" && "$oracle" --output_user_root="$ur" --max_idle_secs=60 cquery \
+      --repository_cache="$HOME/.cache/blaze/repo-cache" --downloader_config="$work/downloader.cfg" \
+      --output=files @protobuf//:protoc 2>/dev/null)
+    protoc=$ws/$protoc
+    src=$(cd "$ws" && "$oracle" --output_user_root="$ur" --max_idle_secs=60 info output_base \
+      2>/dev/null)/external/protobuf+
+    inputs=(
+      src/google/protobuf/unittest.proto
+      src/google/protobuf/unittest_import.proto
+      src/google/protobuf/unittest_import_public.proto
+      src/google/protobuf/unittest_mset.proto
+      src/google/protobuf/unittest_mset_wire_format.proto
+      src/google/protobuf/unittest_delimited.proto
+      src/google/protobuf/unittest_delimited_import.proto
+      src/google/protobuf/unittest_proto3.proto
+      src/google/protobuf/unittest_proto3_optional.proto
+      java/core/src/test/proto/com/google/protobuf/any_test.proto
+      java/core/src/test/proto/com/google/protobuf/map_test.proto
+    )
+    # Import paths: relative to -Isrc or -Ijava/core/src/test/proto.
+    names=()
+    for f in "${inputs[@]}"; do
+      f=${f#src/}
+      names+=("${f#java/core/src/test/proto/}")
+    done
+    cmd=("$protoc" --include_imports --descriptor_set_out="$out/test_protos.desc"
+      -I"$src/src" -I"$src/java/core/src/test/proto" "${names[@]}")
+    "${cmd[@]}"
+    {
+      echo "protoc: $("$protoc" --version), built by the oracle (bazel 9.3.2) from @protobuf//:protoc"
+      echo "protoc sha256: $(sha256sum "$protoc" | cut -d' ' -f1)"
+      echo "protobuf source: protobuf-33.4.bazel.tar.gz, sha256 687e98a471973b5c5fd711750c40b8b82c0ade33f649db65e00b290f29345a2b (repository cache)"
+      echo "inputs (path in the archive, sha256):"
+      for f in "${inputs[@]}"; do
+        echo "  $f $(sha256sum "$src/$f" | cut -d' ' -f1)"
+      done
+      echo "command: protoc --include_imports --descriptor_set_out=test_protos.desc -Isrc -Ijava/core/src/test/proto ${names[*]}"
+      echo "test_protos.desc sha256: $(sha256sum "$out/test_protos.desc" | cut -d' ' -f1)"
+    } > "$out/PROVENANCE"
+    cat "$out/PROVENANCE"
+    ;;
+  *)
+    echo "run: unknown command $1 (see: run help)" >&2
+    exit 2
+    ;;
+esac

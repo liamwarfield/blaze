@@ -416,6 +416,11 @@ impl SourceManifestAction {
 }
 
 impl Action for SourceManifestAction {
+    // Java: com/google/devtools/build/lib/analysis/SourceManifestAction.java:70 SourceManifestAction
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.analysis.SourceManifestAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.base
     }

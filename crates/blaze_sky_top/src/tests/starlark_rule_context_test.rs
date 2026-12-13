@@ -6066,6 +6066,51 @@ fn returning_ctx_files_is_returning_a_struct() {
     );
 }
 
+/// A rule whose implementation returns `ret` (a struct Starlark code did not create with
+/// `struct(...)`).
+fn returned_struct_case(ret: &str) -> BuildViewTestCase {
+    let mut t = BuildViewTestCase::new();
+    t.remove_fail_fast_handler();
+    t.scratch.file(
+        "test/defs.bzl",
+        &[
+            "def _impl(ctx):",
+            &format!("    return {ret}"),
+            "probe = rule(implementation = _impl)",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &["load(':defs.bzl', 'probe')", "probe(name = 'p')"],
+    );
+    t.get_configured_target("//test:p");
+    t
+}
+
+// `ctx.attr` is a StarlarkInfoWithMessage created at Location.BUILTIN.
+// PORT: no Java test. The expected text comes from the oracle (bazel 9.3.2),
+// ~/.cache/blaze/work/debugger-fix/probe-pa/a9a.txt.
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:86 StarlarkInfoWithMessage.createWithCustomMessage
+#[test]
+fn returning_ctx_attr_is_returning_a_builtin_struct() {
+    let t = returned_struct_case("ctx.attr");
+    t.assert_contains_event(
+        "<builtin>: Returning a struct from a rule implementation function is deprecated.",
+    );
+}
+
+// The sum of two structs is created at Location.BUILTIN.
+// PORT: no Java test. The expected text comes from the oracle (bazel 9.3.2),
+// ~/.cache/blaze/work/debugger-fix/probe-pa/a9b.txt.
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:279 StarlarkInfoNoSchema.plus
+#[test]
+fn returning_a_struct_sum_is_returning_a_builtin_struct() {
+    let t = returned_struct_case("struct(a = 1) + struct(b = 2)");
+    t.assert_contains_event(
+        "<builtin>: Returning a struct from a rule implementation function is deprecated.",
+    );
+}
+
 // -------------------------------------------------------------------------------------------
 // Java's `Structure` implementers at a builtin that declares a `Structure` parameter
 // (`proto.encode_text`, Proto.java:107) and at `json.encode` (Json.java:221).

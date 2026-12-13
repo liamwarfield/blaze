@@ -1,0 +1,75 @@
+#!/bin/bash
+# Runs a command (normally scripts/try-swap-test ...) and watches the Cargo test binaries it
+# starts. When one of them has run while the command printed nothing for IDLE seconds, every
+# thread of it is dumped (eu-stack, else gdb) into DIR, the test binary is killed (the test run
+# fails, so try-swap-test restores the tree), and the dump paths are printed.
+# Usage: scripts/hang-watch help
+#        scripts/hang-watch [--idle SECS] --dir DIR --match TEXT -- <command...>
+#   --idle SECS   silence that counts as a hang (default 180: root's rule, 2026-12-13)
+#   --dir DIR     where the log (hang-watch.log) and the dumps go
+#   --match TEXT  text of the `cargo` command line of this step (e.g. "-p blaze_starlark"):
+#                 cargo-capped runs Cargo in its own systemd unit, so a test binary is taken
+#                 as ours when it is under target/*/deps/ and shares its cgroup with a `cargo`
+#                 process whose command line contains TEXT
+# Exit: the command's status; 4 when a hang was dumped and killed.
+set -uo pipefail
+if [[ "${1:-help}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+idle=180 dir= match=
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --idle) idle=$2; shift 2 ;;
+    --dir) dir=$2; shift 2 ;;
+    --match) match=$2; shift 2 ;;
+    --) shift; break ;;
+    *) echo "hang-watch: unknown option $1 (see: hang-watch help)" >&2; exit 2 ;;
+  esac
+done
+[[ -n "$dir" && -n "$match" && $# -gt 0 ]] || { echo "hang-watch: needs --dir, --match and a command" >&2; exit 2; }
+repo=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$dir"
+log=$dir/hang-watch.log
+: > "$log"
+"$@" > >(tee -a "$log") 2>&1 &
+cmd=$!
+hung=0
+
+# Test binaries of this step: under $repo/target/*/deps/, in the cgroup of a matching cargo.
+our_test_pids() {
+  local p exe cg c
+  for p in /proc/[0-9]*; do
+    exe=$(readlink "$p/exe" 2>/dev/null) || continue
+    [[ "$exe" == "$repo"/target/*/deps/* ]] || continue
+    cg=$(cat "$p/cgroup" 2>/dev/null) || continue
+    for c in /proc/[0-9]*; do
+      [[ "$(readlink "$c/exe" 2>/dev/null)" == */cargo ]] || continue
+      [[ "$(cat "$c/cgroup" 2>/dev/null)" == "$cg" ]] || continue
+      tr '\0' ' ' < "$c/cmdline" 2>/dev/null | grep -qF -- "$match" && { echo "${p#/proc/}"; break; }
+    done
+  done
+}
+
+while kill -0 "$cmd" 2>/dev/null; do
+  sleep 10
+  silent=$(( $(date +%s) - $(stat -c %Y "$log") ))
+  (( silent >= idle )) || continue
+  for pid in $(our_test_pids); do
+    started=$(( $(date +%s) - $(stat -c %Y "/proc/$pid" 2>/dev/null || date +%s) ))
+    (( started >= idle )) || continue
+    out=$dir/dump-$pid-$(date +%H%M%S).txt
+    {
+      echo "hang-watch: $(date) pid $pid $(readlink "/proc/$pid/exe") silent ${silent}s"
+      tr '\0' ' ' < "/proc/$pid/cmdline"; echo
+      eu-stack -p "$pid" 2>&1 || gdb -batch -p "$pid" -ex 'thread apply all bt' 2>&1
+    } > "$out"
+    echo "hang-watch: dumped $out; killing $pid" | tee -a "$log"
+    kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null
+    hung=1
+  done
+done
+wait "$cmd"
+status=$?
+(( hung )) && exit 4
+exit "$status"

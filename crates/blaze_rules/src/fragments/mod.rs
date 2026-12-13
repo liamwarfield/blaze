@@ -9,9 +9,7 @@
 //! Ported: `py` (PythonConfiguration), `bazel_py` (BazelPythonConfiguration), `apple`
 //! (AppleConfiguration), `objc` (ObjcConfiguration), `j2objc` (J2ObjcConfiguration), `platform`
 //! (PlatformConfiguration), `coverage` (CoverageConfiguration), `proto` (ProtoConfiguration),
-//! `java` (JavaConfiguration).
-//! Not registered (no analyzed rule of the corpus reads them, so `ctx.fragments.<name>` fails
-//! loudly in `FragmentCollection`): `android` (AndroidConfiguration), `bazel_android`
+//! `java` (JavaConfiguration), `android` (AndroidConfiguration), `bazel_android`
 //! (BazelAndroidConfiguration).
 
 use std::sync::Arc;

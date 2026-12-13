@@ -807,6 +807,22 @@ impl RequestHeaders {
         Ok(request_head("GET", path, &headers))
     }
 
+    /// The request head of an `UploadCommand` (`HttpUploadHandler.write`: built when the channel
+    /// is ready, so the credentials are read then).
+    // Java: com/google/devtools/build/lib/remote/http/HttpUploadHandler.java:89 HttpUploadHandler.write
+    fn upload_request(&self, path: &str, length: i64) -> io::Result<Vec<u8>> {
+        let mut headers: Vec<(String, String)> = Vec::new();
+        // buildRequest(path, constructHost(uri), contentLength)
+        set_header(&mut headers, "host", &construct_host(&self.uri));
+        set_header(&mut headers, "accept", "*/*");
+        set_header(&mut headers, "content-length", &length.to_string());
+        set_header(&mut headers, "connection", "keep-alive");
+        self.add_credential_headers(&mut headers)?;
+        self.add_extra_remote_headers(&mut headers);
+        self.add_user_agent_header(&mut headers);
+        Ok(request_head("PUT", path, &headers))
+    }
+
     /// `addCredentialHeaders(request, uri)`.
     // Java: com/google/devtools/build/lib/remote/http/AbstractHttpHandler.java:63 AbstractHttpHandler.addCredentialHeaders
     fn add_credential_headers(&self, headers: &mut Vec<(String, String)>) -> io::Result<()> {
@@ -902,7 +918,7 @@ impl HttpCacheClient {
             uri: uri.clone(),
             creds: creds.clone(),
             extra_http_headers,
-            user_agent: format!("bazel/{tool_version}"),
+            user_agent: user_agent_value(tool_version),
         });
         Ok(HttpCacheClient {
             uri,
@@ -1270,22 +1286,6 @@ impl HttpCacheClient {
         }
     }
 
-    /// The request head of an `UploadCommand` (`HttpUploadHandler.write`: built when the channel
-    /// is ready, so the credentials are read then).
-    // Java: com/google/devtools/build/lib/remote/http/HttpUploadHandler.java:89 HttpUploadHandler.write
-    fn upload_request(&self, path: &str, length: i64) -> io::Result<Vec<u8>> {
-        let mut headers: Vec<(String, String)> = Vec::new();
-        // buildRequest(path, constructHost(uri), contentLength)
-        set_header(&mut headers, "host", &construct_host(&self.uri));
-        set_header(&mut headers, "accept", "*/*");
-        set_header(&mut headers, "content-length", &length.to_string());
-        set_header(&mut headers, "connection", "keep-alive");
-        self.request_headers.add_credential_headers(&mut headers)?;
-        self.request_headers.add_extra_remote_headers(&mut headers);
-        self.request_headers.add_user_agent_header(&mut headers);
-        Ok(request_head("PUT", path, &headers))
-    }
-
     /// The acquired channel, `HttpUploadHandler.write` and `channelRead0`,
     /// `releaseUploadChannel`.
     // Java: com/google/devtools/build/lib/remote/http/HttpUploadHandler.java:89 HttpUploadHandler.write
@@ -1302,7 +1302,7 @@ impl HttpCacheClient {
         blocking(|| {
             let connection = self.pool.connection(acquired)?;
             let path = construct_path(&self.uri, key, cas_upload);
-            let request = match self.upload_request(&path, length) {
+            let request = match self.request_headers.upload_request(&path, length) {
                 Ok(request) => request,
                 Err(e) => {
                     // An exception thrown by the handler's `write` fails the promise; the channel
@@ -1652,6 +1652,13 @@ fn http_exception(head: &ResponseHead, message: String) -> HttpException {
 // Java: com/google/devtools/build/lib/remote/http/HttpCacheClient.java:792 HttpCacheClient.cacheMiss
 fn cache_miss(status: u16) -> bool {
     status == 404 || status == 204
+}
+
+/// `AbstractHttpHandler.USER_AGENT_VALUE`: `"bazel/" + BlazeVersionInfo.getVersion()`, with
+/// `tool_version` the version.
+// Java: com/google/devtools/build/lib/remote/http/AbstractHttpHandler.java:41 AbstractHttpHandler.USER_AGENT_VALUE
+fn user_agent_value(tool_version: &str) -> String {
+    format!("bazel/{tool_version}")
 }
 
 /// `constructPath(uri, hash, isCas)`.
@@ -2484,6 +2491,40 @@ mod abort_on_drop_tests {
         let e = futures::executor::block_on(AbortOnDrop(task)).unwrap_err();
         assert!(errors::is_interrupted(&e), "{e:?}");
     }
+
+    /// Dropping the waiter cancels the transfer: the counterpart of cancelling the consumer of
+    /// `RxFutures.toCompletable` / `toListenableFuture`, which cancels the source future
+    /// (`RxFuturesTest.toCompletable_disposeCompletable_cancelFuture`,
+    /// `toListenableFutureFromCompletable_cancelled`; RxFutures is not applicable, root
+    /// 2026-12-13, docs/not-ported.md row RxFutures).
+    // PORT: no Java counterpart (the behaviour RxFuturesTest pins, on the port's spawn bridge).
+    #[test]
+    fn dropping_the_waiter_aborts_the_task() {
+        struct SetOnDrop(Arc<AtomicBool>);
+        impl Drop for SetOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = SetOnDrop(dropped.clone());
+        let task = runtime.spawn(async move {
+            let _guard = guard;
+            futures::future::pending::<()>().await;
+            Ok::<(), io::Error>(())
+        });
+        drop(AbortOnDrop(task));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dropped.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the task was not aborted");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2844,5 +2885,475 @@ mod tls_read_tests {
         let result = stream.read(&mut buf);
         assert!(stream.sock.writes > 0);
         assert!(result.is_err(), "{result:?}");
+    }
+}
+
+#[cfg(test)]
+mod handler_tests {
+    //! Port of `src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java`
+    //! (its tests run in `HttpDownloadHandlerTest`, its one subclass at the pin),
+    //! `HttpDownloadHandlerTest.java` and `HttpUploadHandlerTest.java`.
+    //!
+    //! PORT: Java drives each Netty handler alone on an `EmbeddedChannel`. Here the handler's
+    //! request is the head its port builds (`RequestHeaders::download_request` /
+    //! `upload_request`), and its response side is the exchange (`exchange_download` /
+    //! `exchange_upload`) on one end of a Unix socket pair, a thread on the other end playing the
+    //! inbound messages as bytes on the wire. `ch.isActive()` / `ch.isOpen()` after the exchange
+    //! is whether the exchange gives the connection back; the promise's `isDone()` before the
+    //! last inbound message has no counterpart (the blocking exchange returns once, after it).
+    //! `verify(out, never()).close()`: the exchange only borrows `out` (`Write` has no close).
+    use super::*;
+    use crate::common::remote_cache_client::BytesBlob;
+    use std::thread::JoinHandle;
+
+    /// `CACHE_URI` of both handler tests.
+    const CACHE_URI: &str = "http://storage.googleapis.com:80/cache-bucket";
+
+    /// `DIGEST_UTIL.computeAsUtf8("foo")`.
+    fn digest() -> Digest {
+        DigestUtil::new(blaze_vfs::DigestHashFunction::Sha256).compute(b"foo")
+    }
+
+    /// `new HttpDownloadHandler(credentials, extraHttpHeaders)` with a `DownloadCommand` of
+    /// `uri` (the URI a command carries; the port keeps it on the handler state). The version
+    /// is `BlazeVersionInfo.getVersion()` of a test, the empty string.
+    fn handler(uri: &str, extra_http_headers: &[(&str, &str)]) -> RequestHeaders {
+        RequestHeaders {
+            uri: JavaUri::create(uri).unwrap(),
+            creds: None,
+            extra_http_headers: extra_http_headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            user_agent: user_agent_value(""),
+        }
+    }
+
+    /// The `HttpRequest` read from the channel's outbound side.
+    struct Request {
+        method: String,
+        uri: String,
+        headers: Vec<(String, String)>,
+    }
+
+    impl Request {
+        fn parse(bytes: &[u8]) -> Request {
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            let head = text.split("\r\n\r\n").next().unwrap();
+            let mut lines = head.split("\r\n");
+            let mut request_line = lines.next().unwrap().split(' ');
+            let method = request_line.next().unwrap().to_string();
+            let uri = request_line.next().unwrap().to_string();
+            let headers = lines
+                .map(|l| {
+                    let (k, v) = l.split_once(": ").unwrap();
+                    (k.to_string(), v.to_string())
+                })
+                .collect();
+            Request {
+                method,
+                uri,
+                headers,
+            }
+        }
+
+        /// `headers().get(name)`: the first value, names case-insensitive.
+        fn get(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+
+        /// `headers().getAll(name)`.
+        fn get_all(&self, name: &str) -> Vec<&str> {
+            self.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .collect()
+        }
+    }
+
+    /// `ch.writeOneOutbound(cmd, writePromise); ch.readOutbound()` of a download.
+    fn download_request(handler: &RequestHeaders, cas_download: bool) -> Request {
+        let path = construct_path(&handler.uri, &digest().hash, cas_download);
+        Request::parse(&handler.download_request(&path).unwrap())
+    }
+
+    /// A channel: the client end as a pool connection, and the peer end.
+    fn channel() -> (Connection, UnixStream) {
+        let (client, server) = UnixStream::pair().unwrap();
+        (
+            Connection::new(BufReader::new(Stream::Unix(client))),
+            server,
+        )
+    }
+
+    /// The peer: for each exchange, reads a request head and `body_length` body bytes, then
+    /// writes the response. Returns the peer end (kept open) and the bodies it read.
+    fn peer(
+        mut server: UnixStream,
+        exchanges: Vec<(usize, Vec<u8>)>,
+    ) -> JoinHandle<(UnixStream, Vec<Vec<u8>>)> {
+        std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for (body_length, response) in exchanges {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    server.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                let mut body = vec![0u8; body_length];
+                server.read_exact(&mut body).unwrap();
+                bodies.push(body);
+                server.write_all(&response).unwrap();
+            }
+            (server, bodies)
+        })
+    }
+
+    /// `exchange_download` of `request` with a fresh download state.
+    fn exchange_download(
+        connection: Connection,
+        request: &[u8],
+        out: &mut Vec<u8>,
+        offset: i64,
+    ) -> (Option<Connection>, io::Result<()>) {
+        let mut state = DownloadState {
+            path: String::new(),
+            bytes_received: 0,
+            content_length: -1,
+        };
+        HttpCacheClient::exchange_download(connection, request, out, offset, &mut state)
+    }
+
+    /// `((HttpException) writePromise.cause()).response().status().code()`.
+    fn http_status(result: io::Result<()>) -> u16 {
+        let e = result.expect_err("expected the promise to fail");
+        errors::downcast_ref::<HttpException>(&e)
+            .unwrap_or_else(|| panic!("expected an HttpException, was {e:?}"))
+            .status
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // AbstractHttpHandlerTest (run as HttpDownloadHandlerTest).
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:46 AbstractHttpHandlerTest.basicAuthShouldWork
+    #[test]
+    fn basic_auth_should_work() {
+        let request = download_request(
+            &handler("http://user:password@does.not.exist/foo", &[]),
+            true,
+        );
+        assert_eq!(
+            request.get("authorization"),
+            Some("Basic dXNlcjpwYXNzd29yZA==")
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:59 AbstractHttpHandlerTest.basicAuthShouldNotEnabled
+    #[test]
+    fn basic_auth_should_not_enabled() {
+        let request = download_request(&handler("http://does.not.exist/foo", &[]), true);
+        assert!(request.get("authorization").is_none());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:71 AbstractHttpHandlerTest.hostDoesntIncludePortHttp
+    #[test]
+    fn host_doesnt_include_port_http() {
+        let request = download_request(&handler("http://does.not.exist/foo", &[]), true);
+        assert_eq!(request.get("host"), Some("does.not.exist"));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:83 AbstractHttpHandlerTest.hostDoesntIncludePortHttps
+    #[test]
+    fn host_doesnt_include_port_https() {
+        let request = download_request(&handler("https://does.not.exist/foo", &[]), true);
+        assert_eq!(request.get("host"), Some("does.not.exist"));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:95 AbstractHttpHandlerTest.hostDoesIncludePort
+    #[test]
+    fn host_does_include_port() {
+        let request = download_request(&handler("http://does.not.exist:8080/foo", &[]), true);
+        assert_eq!(request.get("host"), Some("does.not.exist:8080"));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:107 AbstractHttpHandlerTest.headersDoIncludeUserAgent
+    #[test]
+    fn headers_do_include_user_agent() {
+        let request = download_request(&handler("http://does.not.exist:8080/foo", &[]), true);
+        assert_eq!(request.get("user-agent"), Some("bazel/"));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:121 AbstractHttpHandlerTest.extraHeadersAreIncluded
+    #[test]
+    fn extra_headers_are_included() {
+        let remote_headers = [("key1", "value1"), ("key2", "value2")];
+        let request = download_request(
+            &handler("http://does.not.exist:8080/foo", &remote_headers),
+            true,
+        );
+        assert_eq!(request.get("key1"), Some("value1"));
+        assert_eq!(request.get("key2"), Some("value2"));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/AbstractHttpHandlerTest.java:140 AbstractHttpHandlerTest.multipleExtraHeadersAreSupported
+    #[test]
+    fn multiple_extra_headers_are_supported() {
+        let remote_headers = [("key", "value1"), ("key", "value2")];
+        let request = download_request(
+            &handler("http://does.not.exist:8080/foo", &remote_headers),
+            true,
+        );
+        assert_eq!(request.get_all("key"), vec!["value1", "value2"]);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // HttpDownloadHandlerTest.
+
+    /// Test that downloading blobs works from both the Action Cache and the CAS. Also test that
+    /// the handler is reusable.
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpDownloadHandlerTest.java:64 HttpDownloadHandlerTest.downloadShouldWork
+    #[test]
+    fn download_should_work() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let response =
+            b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: keep-alive\r\n\r\n\x01\x02\x03\x04\x05"
+                .to_vec();
+        let peer = peer(server, vec![(0, response.clone()), (0, response)]);
+        let connection = download_should_work_case(&handler, true, connection);
+        download_should_work_case(&handler, false, connection);
+        drop(peer.join().unwrap());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpDownloadHandlerTest.java:70 HttpDownloadHandlerTest.downloadShouldWork
+    fn download_should_work_case(
+        handler: &RequestHeaders,
+        cas_download: bool,
+        connection: Connection,
+    ) -> Connection {
+        let path = construct_path(&handler.uri, &digest().hash, cas_download);
+        let bytes = handler.download_request(&path).unwrap();
+        let request = Request::parse(&bytes);
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.get("host"), handler.uri.get_host());
+        if cas_download {
+            assert_eq!(request.uri, format!("/cache-bucket/cas/{}", digest().hash));
+        } else {
+            assert_eq!(request.uri, format!("/cache-bucket/ac/{}", digest().hash));
+        }
+
+        let mut out = Vec::new();
+        let (kept, result) = exchange_download(connection, &bytes, &mut out, 0);
+        result.unwrap();
+        assert_eq!(out, vec![1, 2, 3, 4, 5]);
+        kept.expect("ch.isActive()")
+    }
+
+    /// Test that the handler correctly supports http error codes i.e. 404 (NOT FOUND).
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpDownloadHandlerTest.java:103 HttpDownloadHandlerTest.httpErrorsAreSupported
+    #[test]
+    fn http_errors_are_supported() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let peer = peer(
+            server,
+            vec![(
+                0,
+                b"HTTP/1.1 404 Not Found\r\nhost: localhost\r\ncontent-length: 0\r\nconnection: keep-alive\r\n\r\n"
+                    .to_vec(),
+            )],
+        );
+        let path = construct_path(&handler.uri, &digest().hash, true);
+        let request = handler.download_request(&path).unwrap();
+        let mut out = Vec::new();
+        let (kept, result) = exchange_download(connection, &request, &mut out, 0);
+        assert_eq!(http_status(result), 404);
+        // No data should have been written to the OutputStream and it should have been closed.
+        assert_eq!(out.len(), 0);
+        assert!(kept.is_some(), "ch.isOpen()");
+        drop(peer.join().unwrap());
+    }
+
+    /// Test that the handler correctly supports http error codes i.e. 404 (NOT FOUND) with a
+    /// Content-Length header.
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpDownloadHandlerTest.java:133 HttpDownloadHandlerTest.httpErrorsWithContentAreSupported
+    #[test]
+    fn http_errors_with_content_are_supported() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let peer = peer(
+            server,
+            vec![(
+                0,
+                b"HTTP/1.1 404 Not Found\r\nhost: localhost\r\ncontent-length: 13\r\nconnection: close\r\n\r\nError message"
+                    .to_vec(),
+            )],
+        );
+        let path = construct_path(&handler.uri, &digest().hash, true);
+        let request = handler.download_request(&path).unwrap();
+        let mut out = Vec::new();
+        let (kept, result) = exchange_download(connection, &request, &mut out, 0);
+        assert_eq!(http_status(result), 404);
+        // No data should have been written to the OutputStream and it should have been closed.
+        assert_eq!(out.len(), 0);
+        assert!(kept.is_none(), "ch.isOpen() is false");
+        drop(peer.join().unwrap());
+    }
+
+    /// Test that the handler correctly supports downloads at an offset, e.g. on retry.
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpDownloadHandlerTest.java:168 HttpDownloadHandlerTest.downloadAtOffsetShouldWork
+    #[test]
+    fn download_at_offset_should_work() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let peer = peer(
+            server,
+            vec![(
+                0,
+                b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: keep-alive\r\n\r\n\x01\x02\x03\x04\x05"
+                    .to_vec(),
+            )],
+        );
+        let path = construct_path(&handler.uri, &digest().hash, true);
+        let request = handler.download_request(&path).unwrap();
+        let mut out = Vec::new();
+        let (kept, result) = exchange_download(connection, &request, &mut out, 2);
+        result.unwrap();
+        assert_eq!(out, vec![3, 4, 5]);
+        assert!(kept.is_some(), "ch.isActive()");
+        drop(peer.join().unwrap());
+    }
+
+    /// Test that the handler correctly supports chunked downloads at an offset, e.g. on retry.
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpDownloadHandlerTest.java:191 HttpDownloadHandlerTest.chunkedDownloadAtOffsetShouldWork
+    #[test]
+    fn chunked_download_at_offset_should_work() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let peer = peer(
+            server,
+            vec![(
+                0,
+                b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: keep-alive\r\n\r\n2\r\n\x01\x02\r\n2\r\n\x03\x04\r\n1\r\n\x05\r\n0\r\n\r\n"
+                    .to_vec(),
+            )],
+        );
+        let path = construct_path(&handler.uri, &digest().hash, true);
+        let request = handler.download_request(&path).unwrap();
+        let mut out = Vec::new();
+        let (kept, result) = exchange_download(connection, &request, &mut out, 3);
+        result.unwrap();
+        assert_eq!(out, vec![4, 5]);
+        assert!(kept.is_some(), "ch.isActive()");
+        drop(peer.join().unwrap());
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // HttpUploadHandlerTest.
+    //
+    // PORT: Java's inbound `FullHttpResponse` without content is, on the wire, a response with
+    // `content-length: 0` (the aggregated message's length).
+
+    /// `ch.writeOneOutbound(new UploadCommand(CACHE_URI, casUpload, "abcdef", data, 5), ...)`:
+    /// the request, then the exchange; the peer reads the 5 body bytes.
+    fn upload(
+        handler: &RequestHeaders,
+        connection: Connection,
+        cas_upload: bool,
+    ) -> (Request, Option<Connection>, io::Result<()>) {
+        let path = construct_path(&handler.uri, "abcdef", cas_upload);
+        let bytes = handler.upload_request(&path, 5).unwrap();
+        let data = BytesBlob(bytes::Bytes::from_static(&[1, 2, 3, 4, 5]));
+        let (kept, result) =
+            HttpCacheClient::exchange_upload(connection, &bytes, &data, &path, 5, None)
+                .expect("the exchange fails the promise");
+        (Request::parse(&bytes), kept, result)
+    }
+
+    /// Test that uploading blobs works to both the Action Cache and the CAS. Also test that the
+    /// handler is reusable.
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpUploadHandlerTest.java:53 HttpUploadHandlerTest.uploadsShouldWork
+    #[test]
+    fn uploads_should_work() {
+        let handler = handler(CACHE_URI, &[]);
+        let (mut connection, server) = channel();
+        let statuses = ["200 OK", "201 Created", "202 Accepted", "204 No Content"];
+        let mut exchanges = Vec::new();
+        for status in statuses {
+            let response =
+                format!("HTTP/1.1 {status}\r\nconnection: keep-alive\r\ncontent-length: 0\r\n\r\n")
+                    .into_bytes();
+            exchanges.push((5, response.clone()));
+            exchanges.push((5, response));
+        }
+        let peer = peer(server, exchanges);
+        for _status in statuses {
+            connection = uploads_should_work_case(&handler, true, connection);
+            connection = uploads_should_work_case(&handler, false, connection);
+        }
+        let (_server, bodies) = peer.join().unwrap();
+        // content.readChunk(...).content().readableBytes() == 5, for each upload.
+        assert!(bodies.iter().all(|b| b.len() == 5), "{bodies:?}");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpUploadHandlerTest.java:69 HttpUploadHandlerTest.uploadsShouldWork
+    fn uploads_should_work_case(
+        handler: &RequestHeaders,
+        cas_upload: bool,
+        connection: Connection,
+    ) -> Connection {
+        let (request, kept, result) = upload(handler, connection, cas_upload);
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.get("connection"), Some("keep-alive"));
+        result.unwrap();
+        kept.expect("ch.isOpen()")
+    }
+
+    /// Test that the handler correctly supports http error codes i.e. 404 (NOT FOUND).
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpUploadHandlerTest.java:94 HttpUploadHandlerTest.httpErrorsAreSupported
+    #[test]
+    fn upload_http_errors_are_supported() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let peer = peer(
+            server,
+            vec![(
+                5,
+                b"HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
+                    .to_vec(),
+            )],
+        );
+        let (_request, kept, result) = upload(&handler, connection, true);
+        assert_eq!(http_status(result), 403);
+        assert!(kept.is_none(), "ch.isOpen() is false");
+        let (_server, bodies) = peer.join().unwrap();
+        assert_eq!(bodies[0].len(), 5);
+    }
+
+    /// Test that the handler correctly supports http error codes i.e. 404 (NOT FOUND) with a
+    /// Content-Length header.
+    // Java: src/test/java/com/google/devtools/build/lib/remote/http/HttpUploadHandlerTest.java:123 HttpUploadHandlerTest.httpErrorsWithContentAreSupported
+    #[test]
+    fn upload_http_errors_with_content_are_supported() {
+        let handler = handler(CACHE_URI, &[]);
+        let (connection, server) = channel();
+        let peer = peer(
+            server,
+            vec![(
+                5,
+                b"HTTP/1.1 404 Not Found\r\nconnection: keep-alive\r\ncontent-length: 13\r\n\r\nerror message"
+                    .to_vec(),
+            )],
+        );
+        let (_request, kept, result) = upload(&handler, connection, true);
+        assert_eq!(http_status(result), 404);
+        assert!(kept.is_some(), "ch.isOpen()");
+        let (_server, bodies) = peer.join().unwrap();
+        assert_eq!(bodies[0].len(), 5);
     }
 }

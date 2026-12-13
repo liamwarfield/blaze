@@ -114,7 +114,7 @@ impl OutputFormatterCallback<Target> for PackageCallback {
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
         if !fail_fast {
             for package_name in self.package_names.borrow().iter() {
-                self.writer.append(package_name).append(self.line_term);
+                self.writer.append(package_name)?.append(self.line_term)?;
             }
         }
         self.writer.flush()?;

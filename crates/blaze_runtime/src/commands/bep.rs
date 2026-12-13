@@ -35,7 +35,9 @@ use blaze_bep::buildeventstream::artifact_uploader::{
 };
 use blaze_bep::buildeventstream::build_event_id_util;
 use blaze_bep::buildeventstream::transport::BuildEventTransport;
-use blaze_bep::buildeventstream::{BuildEvent, TransportCloseError};
+use blaze_bep::buildeventstream::{
+    BuildEvent, BuildEventServiceUploadCompleteEvent, TransportCloseError,
+};
 use blaze_bep::events::actions_events::{
     ActionExecutedEvent, ActionFailure, ErrorTiming, ExecutedActionInfo, ExecutedActionOwner,
 };
@@ -111,7 +113,6 @@ use blaze_packages::types::{AttrValue, Type};
 use blaze_protos::build_event_stream::aborted::AbortReason;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
 use blaze_repo_rules::repository::repository_fetch_function::RepositoryFailedEvent;
-use blaze_shell::util::shell_escaper::ShellEscaper;
 use blaze_sky_exec::events::{
     ActionCompletionEvent, ActionExecutedEvent as SkyActionExecutedEvent,
     ActionResultReceivedEvent, AspectCompleteEvent as SkyAspectCompleteEvent, CompletionRootCause,
@@ -747,18 +748,12 @@ fn convert_action_executed(
     let failure = match &e.exception {
         None => None,
         Some(exception) => {
-            let failure_detail = exception.get_failure_detail().cloned();
-            let numeric_exit_code = match &failure_detail {
-                Some(failure_detail) => {
-                    blaze_util::DetailedExitCode::get_numeric_exit_code(failure_detail)
-                }
-                None => blaze_util::unported!(
-                    "ActionExecutionException.getExitCode (no failure detail)"
-                ),
-            };
+            let failure_detail = exception.get_failure_detail().clone();
+            let numeric_exit_code =
+                blaze_util::DetailedExitCode::get_numeric_exit_code(&failure_detail);
             Some(ActionFailure {
                 numeric_exit_code,
-                failure_detail,
+                failure_detail: Some(failure_detail),
             })
         }
     };
@@ -1060,17 +1055,9 @@ fn user_name() -> String {
 /// `OptionsUtils.asShellEscapedString(options)`.
 // Java: com/google/devtools/build/lib/util/OptionsUtils.java:54 OptionsUtils.asShellEscapedString
 pub(crate) fn as_shell_escaped_string(options: &OptionsParsingResult) -> String {
-    let mut result = String::new();
-    for option in options.as_complete_list_of_parsed_options() {
-        if option.is_hidden() {
-            continue;
-        }
-        if !result.is_empty() {
-            result.push(' ');
-        }
-        result.push_str(&option.get_canonical_form_with_value_escaper(ShellEscaper::escape_string));
-    }
-    result
+    blaze_optdefs::common::options_utils::as_shell_escaped_string(
+        options.as_complete_list_of_parsed_options(),
+    )
 }
 
 /// `TargetConfiguredEvent.bepTestSize` input: `packages.TestSize` as the event's enum.
@@ -1322,6 +1309,8 @@ fn remove_from_pending_uploads(uploads: &[PendingUpload]) {
 fn close_pending_uploads(
     pending: Vec<PendingUpload>,
     notify: &dyn Fn(Option<&TransportId>),
+    invocation_id: &str,
+    post_upload_complete: &dyn Fn(BuildEventServiceUploadCompleteEvent),
 ) -> Result<(), AbruptExitException> {
     *PENDING_UPLOADS.lock() = pending.clone();
     let mut blocking = Vec::new();
@@ -1337,7 +1326,12 @@ fn close_pending_uploads(
         }
     }
     if !blocking.is_empty() {
-        wait_for_build_event_transports_to_close(&blocking, notify)?;
+        wait_for_build_event_transports_to_close(
+            &blocking,
+            notify,
+            invocation_id,
+            post_upload_complete,
+        )?;
     }
     Ok(())
 }
@@ -1354,8 +1348,28 @@ fn close_pending_uploads(
 fn wait_for_build_event_transports_to_close(
     uploads: &[PendingUpload],
     notify: &dyn Fn(Option<&TransportId>),
+    invocation_id: &str,
+    post_upload_complete: &dyn Fn(BuildEventServiceUploadCompleteEvent),
 ) -> Result<(), AbruptExitException> {
     let mut notified = vec![false; uploads.len()];
+    // try (AutoProfiler p = GoogleAutoProfilerUtils.loggedAndCustomReceiver("waiting for BES
+    // close for invocation " + invocationId, Duration.ZERO, (elapsedTimeNanos) ->
+    // reporter.post(new BuildEventServiceUploadCompleteEvent(Duration.ofNanos(elapsedTimeNanos)))))
+    // around the wait: the profiler closes, logs and posts on every way out of the try, before
+    // the catch blocks.
+    // PORT: the custom receiver's post is made after `completeAndGetElapsedTimeNanos` with the
+    // nanoseconds it returns (the receiver would have to own the reporter otherwise); the order
+    // (log, then post) and the value are Java's.
+    let profiler = blaze_util::profiler::google_auto_profiler_utils::logged_and_custom_receiver(
+        blaze_util::profiler::google_auto_profiler_utils::LogSite {
+            class_name: "com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule",
+            method_name: "waitForBuildEventTransportsToClose",
+        },
+        &format!("waiting for BES close for invocation {invocation_id}"),
+        // Log all BES close times, regardless of duration.
+        std::time::Duration::ZERO,
+        Box::new(|_elapsed_time_nanos: i64| {}),
+    );
     let result = loop {
         let mut all_done = true;
         let mut outcome = None;
@@ -1396,12 +1410,14 @@ fn wait_for_build_event_transports_to_close(
             };
         }
         if all_done {
-            // PORT: BuildEventServiceUploadCompleteEvent (the time the wait took) has no
-            // subscriber in Bazel; it is not posted.
             break Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    let elapsed_time_nanos = profiler.complete_and_get_elapsed_time_nanos();
+    post_upload_complete(BuildEventServiceUploadCompleteEvent::new(
+        std::time::Duration::from_nanos(elapsed_time_nanos.max(0) as u64),
+    ));
     // finally: removeFromPendingUploads(transportFutures)
     remove_from_pending_uploads(uploads);
     result
@@ -2416,7 +2432,12 @@ impl BepCommandSupport {
                 )
             })
             .collect();
-        close_pending_uploads(pending, &|id| self.notify_transport_closed(id))
+        close_pending_uploads(
+            pending,
+            &|id| self.notify_transport_closed(id),
+            &self.bes.invocation_id,
+            &|event| self.post(Arc::new(event)),
+        )
     }
 
     /// `reporter.post(new BuildEventTransportClosedEvent(bepTransport))` to the UI: the event is
@@ -2499,9 +2520,9 @@ impl BepCommandSupport {
     /// is the module's `AbruptExitException`.
     // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:662 BuildEventServiceModule.afterCommand
     pub fn after_command(&self) -> Result<(), AbruptExitException> {
-        // PORT: the commands that build run the module's afterCommand themselves, between their
-        // remote module's and the dispatcher's (see crate::commands::build::run_build); the
-        // dispatcher's call is then a no-op.
+        // PORT: a build run without the dispatcher runs the module's afterCommand itself, after
+        // its remote module's (see crate::commands::build::run_build); a later call is then a
+        // no-op.
         if self.after_command_done.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
@@ -2795,7 +2816,7 @@ impl BuildEventArtifactUploader for DeferredUploader {
     ) -> PathConverterFuture {
         if files.is_empty() && self.delegate.lock().is_none() {
             // Nothing to upload: no uploader is needed yet (Java's would answer the same way).
-            return LocalFilesArtifactUploader.upload(files);
+            return LocalFilesArtifactUploader::new().upload(files);
         }
         self.delegate().upload(files)
     }
@@ -3146,7 +3167,15 @@ impl MetricsCommandSupport {
                         .unwrap_or_default(),
                 )
             },
-            // PORT: remote analysis caching is not ported (no cache hits, misses or stores).
+            // Java's listener stays empty unless --experimental_remote_analysis_cache_mode is
+            // not `off`: with `off` the provider is DisabledDependenciesProvider
+            // (BuildTool.java:1312), whose record methods throw
+            // (RemoteAnalysisCachingDependenciesProvider.java:175), so no caller records
+            // anything, and the service stats are recorded only for UPLOAD and DOWNLOAD
+            // (BuildTool.java:1054). Any other mode is an option error in Blaze before analysis
+            // (blaze_sky_top project.rs evaluate_project_file). So: 0 hits, 0 misses, both
+            // stats null.
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:369 MetricsCollector.collectRemoteAnalysisCacheStats
             remote_analysis_caching: RemoteAnalysisCachingFacts::default(),
             // MemoryProfiler's heap at FINISH (D15: resident memory after malloc_trim). PORT:
             // the PostGCMemoryUseRecorder figures stay absent: they come from the JVM's GC
@@ -3477,6 +3506,9 @@ pub(crate) mod bes_module_tests {
         SlowHalfClose,
         /// `setErrorMessage(message)`: the upload fails.
         Error(&'static str),
+        /// `setDelayBeforeClosingStream(delay)` with a short delay: as `SlowFullClose`, but the
+        /// close comes within the timeout.
+        DelayedFullClose(Duration),
     }
 
     struct FakeBesTransport {
@@ -3539,6 +3571,10 @@ pub(crate) mod bes_module_tests {
                 half_close.set(Ok(()));
                 complete_later(&close, SLOW, Ok(()));
             }
+            Service::DelayedFullClose(delay) => {
+                half_close.set(Ok(()));
+                complete_later(&close, delay, Ok(()));
+            }
             // The uploader half-closes as soon as it has sent the final event
             // (`halfCloseEventUploadingStream`); the service's delay holds back the acks and so
             // the close only.
@@ -3568,8 +3604,13 @@ pub(crate) mod bes_module_tests {
 
     /// The first command: the module's `afterCommand` (closeBepTransports), with the error the
     /// dispatcher reports.
-    fn after_build_command(upload: PendingUpload, events: &StoredEventHandler) {
-        if let Err(e) = close_pending_uploads(vec![upload], &|_| {}) {
+    fn after_build_command(
+        upload: PendingUpload,
+        events: &StoredEventHandler,
+        upload_complete: &dyn Fn(BuildEventServiceUploadCompleteEvent),
+    ) {
+        if let Err(e) = close_pending_uploads(vec![upload], &|_| {}, "invocation", upload_complete)
+        {
             events.handle(&Event::error(e.get_message().to_string()));
         }
     }
@@ -3621,7 +3662,7 @@ pub(crate) mod bes_module_tests {
         let _serial = SERIAL.lock();
         reset_pending_uploads();
         let events = StoredEventHandler::new();
-        after_build_command(transport(service, mode, timeout), &events);
+        after_build_command(transport(service, mode, timeout), &events, &|_| {});
         if second {
             before_second_command(&events);
         }
@@ -3640,8 +3681,25 @@ pub(crate) mod bes_module_tests {
     }
 
     #[test]
-    #[ignore = "BuildEventServiceUploadCompleteEvent has no subscriber in Bazel and is not posted (bep.rs)"]
-    fn test_after_command_wait_for_upload_complete_posts_event() {}
+    fn test_after_command_wait_for_upload_complete_posts_event() {
+        // The listener of BazelBuildEventServiceModuleTest
+        // (BuildEventServiceUploadCompleteEventListener) collects the posted events.
+        let _serial = SERIAL.lock();
+        reset_pending_uploads();
+        let events = StoredEventHandler::new();
+        let complete = parking_lot::Mutex::new(Vec::new());
+        let upload = transport(
+            Service::DelayedFullClose(Duration::from_millis(100)),
+            WAIT,
+            Duration::from_secs(5),
+        );
+        after_build_command(upload, &events, &|event| complete.lock().push(event));
+        cancel_and_reset_pending_uploads();
+        assert_no_warnings_or_errors(&events);
+        let complete = complete.into_inner();
+        assert_eq!(complete.len(), 1);
+        assert!(complete[0].duration() > Duration::ZERO);
+    }
 
     #[test]
     fn test_after_command_wait_for_upload_complete_slow_full_close_error() {
@@ -3726,6 +3784,7 @@ pub(crate) mod bes_module_tests {
         after_build_command(
             PendingUpload::new(transport, None, close.clone(), half_close),
             &events,
+            &|_| {},
         );
         // The upload completes after the timeout, before the next command.
         std::thread::sleep(BES_TIMEOUT * 2);
@@ -3836,6 +3895,7 @@ pub(crate) mod bes_module_tests {
         after_build_command(
             PendingUpload::new(transport, None, close, half_close),
             &events,
+            &|_| {},
         );
         before_second_command(&events);
         cancel_and_reset_pending_uploads();

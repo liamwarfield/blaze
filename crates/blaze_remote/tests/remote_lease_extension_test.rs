@@ -75,6 +75,11 @@ fn null_artifact_owner() -> blaze_actions::ActionLookupKeyRef {
 struct TestAction(AbstractAction);
 
 impl Action for TestAction {
+    // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust type).
+    fn java_class_name(&self) -> &'static str {
+        "blaze_remote::TestAction"
+    }
+
     fn abstract_action(&self) -> &AbstractAction {
         &self.0
     }
@@ -477,4 +482,65 @@ fn failure_is_logged_as_a_warning() {
             Some("java.io.IOException: boom".to_string()),
         )
     );
+}
+
+/// A graph with no remote outputs: every extension reschedules itself with delay 0 (the earliest
+/// expiration is now + a zero TTL), so the lease extension thread is almost always in its
+/// reschedule.
+struct EmptyGraph;
+
+impl LeaseExtensionGraph for EmptyGraph {
+    fn for_each_action_execution_value(
+        &self,
+        _visit: &mut dyn FnMut(
+            &dyn Action,
+            &IndexMap<Artifact, FileArtifactValue>,
+            &IndexMap<Artifact, Arc<TreeArtifactValue>>,
+        ) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `stop()` while the extension reschedules itself returns: the deadlock of 2026-12-13 (the
+/// joining `stop()` held the scheduler's thread lock that the reschedule waits for), run on
+/// purpose for some hundred rounds under a watchdog that fails instead of hanging.
+// PORT: no Java counterpart (a Blaze-only regression test of the scheduled executor's port;
+// Java's is Executors.newSingleThreadScheduledExecutor, RemoteLeaseExtension.java:65).
+#[test]
+fn blaze_stop_during_a_reschedule_returns() {
+    const ROUNDS: usize = 400;
+    let f = Fixture::new(&[]);
+    let combined_cache = f.combined_cache.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for round in 0..ROUNDS {
+            let extension = RemoteLeaseExtension::new(
+                Arc::new(EmptyGraph),
+                None,
+                "build-request-id",
+                "command-id",
+                combined_cache.clone(),
+                Duration::ZERO,
+            );
+            extension.start();
+            for _ in 0..round % 8 {
+                std::thread::yield_now();
+            }
+            extension.stop();
+            let _ = done.send(round);
+        }
+    });
+    let mut completed = 0;
+    while completed < ROUNDS {
+        match finished.recv_timeout(Duration::from_secs(30)) {
+            Ok(_) => completed += 1,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+                "stop() did not return within 30 s in round {completed} of {ROUNDS} (deadlock)"
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    worker.join().expect("the rounds panicked");
+    assert_eq!(completed, ROUNDS);
 }

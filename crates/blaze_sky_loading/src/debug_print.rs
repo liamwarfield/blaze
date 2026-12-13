@@ -281,8 +281,8 @@ fn repo_file_value_to_string(value: &RepoFileValue) -> String {
 /// `Object.toString` of a Starlark value held in a Java collection: a `String` itself, a
 /// `Boolean` as `true`/`false`, `StarlarkInt` in decimal, `None` as `None`, the containers
 /// (`StarlarkList`, `Tuple`, `Dict`, `StarlarkSet`) and floats as `Starlark.repr`, a builtin as
-/// its name, a `range` as a Java list. Other values (a function, a struct) cannot be
-/// written in a REPO.bazel file.
+/// its name (a bound method too: `"".join` prints `join`), a `range` as a Java list. No other
+/// value can be written in a REPO.bazel file (see the last arm).
 fn java_to_string_of_starlark_value(v: starlark::values::Value) -> String {
     if let Some(s) = v.unpack_str() {
         s.to_owned()
@@ -320,11 +320,59 @@ fn java_to_string_of_starlark_value(v: starlark::values::Value) -> String {
             format!("[{}]", items.join(", "))
         })
     } else {
-        blaze_util::unported!(
-            "Object.toString",
-            "a package argument of type {} in RepoFileValue",
+        // Invariant: a REPO.bazel file names only the Starlark universe and RepoFileGlobals'
+        // two functions (StarlarkGlobalsImpl.java:136 getRepoToplevels), whose values and
+        // results are the types above; the only other values Starlark makes, functions, cannot
+        // be written there (DotBazelFileSyntaxChecker.java:120 `def`, :129 `lambda`; oracle,
+        // `repo(features = lambda: 1)`: "functions may not be defined in REPO.bazel files.",
+        // ~/.cache/blaze/work/config-cluster/repofile-probe/case1.err).
+        unreachable!(
+            "a package argument of type {} in RepoFileValue: a REPO.bazel file cannot make one \
+             (StarlarkGlobalsImpl.java:136, DotBazelFileSyntaxChecker.java:120 and :129)",
             v.get_type()
         )
+    }
+}
+
+#[cfg(test)]
+mod repo_file_value_tests {
+    use super::java_to_string_of_starlark_value;
+
+    /// `Object.toString` of each kind of value a REPO.bazel file can pass to `repo()`. Oracle
+    /// (Bazel 9.3.2, 2026-12-13, `dump --skyframe=value` after `repo(features = ["a"],
+    /// default_deprecation = "".join, default_testonly = len, default_visibility = {}.get)`):
+    /// `RepoFileValue[packageArgsMap={features=["a"], default_deprecation=join,
+    /// default_testonly=len, default_visibility=get}, ignoredDirectories=[]]`
+    /// (~/.cache/blaze/work/config-cluster/repofile-probe/case2-dump.txt); `range(3)` prints
+    /// `[0, 1, 2]`.
+    #[test]
+    fn repo_arguments_print_their_java_to_string() {
+        use starlark::environment::{Globals, Module};
+        use starlark::eval::Evaluator;
+        use starlark::syntax::{AstModule, Dialect};
+        let cases = [
+            ("[\"a\"]", "[\"a\"]"),
+            ("\"\".join", "join"),
+            ("len", "len"),
+            ("{}.get", "get"),
+            ("range(3)", "[0, 1, 2]"),
+            ("\"s\"", "s"),
+            ("True", "true"),
+            ("None", "None"),
+            ("7", "7"),
+        ];
+        let globals = Globals::standard();
+        for (expr, expected) in cases {
+            Module::with_temp_heap(|module| {
+                let ast = AstModule::parse("t.bzl", format!("x = {expr}"), &Dialect::Extended)
+                    .expect("parses");
+                let mut eval = Evaluator::new(&module);
+                eval.eval_module(ast, &globals).expect("evaluates");
+                drop(eval);
+                let x = module.get("x").expect("x");
+                assert_eq!(java_to_string_of_starlark_value(x), expected, "{expr}");
+            });
+        }
     }
 }
 

@@ -123,7 +123,8 @@ impl TreeDeleter for AsynchronousTreeDeleter {
             .trash_base
             .get_relative_str(&self.trash_count.fetch_add(1, Ordering::SeqCst).to_string());
         if let Err(e) = path.rename_to(&trash_path) {
-            // PORT: the cause is the I/O error's text (Java prints the exception's trace).
+            // PORT: the cause is the first line of the trace Java prints, the exception's
+            // `toString()`.
             blaze_util::server_logger::warning(
                 CLASS,
                 "deleteTree",
@@ -131,7 +132,9 @@ impl TreeDeleter for AsynchronousTreeDeleter {
                     "Failed to rename {} -> {} for asynchronous removal. Removing synchronously.",
                     path, trash_path
                 ),
-                Some(&format!("java.io.IOException: {e}")),
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
             );
             return path.delete_tree();
         }
@@ -151,7 +154,9 @@ impl TreeDeleter for AsynchronousTreeDeleter {
                     CLASS,
                     "lambda$deleteTree$0",
                     &format!("Failed to delete tree {} asynchronously", path),
-                    Some(&format!("java.io.IOException: {e}")),
+                    Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                        &e,
+                    )),
                 );
             }
         }));
@@ -214,5 +219,73 @@ mod tests {
         let after_shutdown =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deleter.delete_tree(&other)));
         assert!(after_shutdown.is_err());
+    }
+}
+
+#[cfg(test)]
+mod failure_cause_tests {
+    use std::sync::{Arc, Mutex};
+
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, FileSystemRef, UnixFileSystem};
+
+    use super::*;
+
+    static CAUSES: Mutex<Vec<(String, String, Option<String>)>> = Mutex::new(Vec::new());
+
+    fn capture(
+        _level: blaze_util::server_logger::Level,
+        _class: &str,
+        method: &str,
+        message: &str,
+        cause: Option<&str>,
+    ) {
+        CAUSES.lock().unwrap().push((
+            method.to_owned(),
+            message.to_owned(),
+            cause.map(str::to_owned),
+        ));
+    }
+
+    /// A failed rename to the trash is logged with the exception's `toString()` (ENOENT:
+    /// `FileNotFoundException`, unix_jni.cc PostException), then the tree is deleted at once.
+    /// Before: "java.io.IOException: ...".
+    // Java: com/google/devtools/build/lib/sandbox/AsynchronousTreeDeleter.java:103 AsynchronousTreeDeleter.deleteTree
+    #[test]
+    fn failed_rename_names_the_native_exception_class() {
+        blaze_util::server_logger::set_sink(capture);
+        let tmp = tempfile::tempdir().unwrap();
+        let fs: FileSystemRef = Arc::new(UnixFileSystem::new(DigestHashFunction::Sha256));
+        let root = fs.get_path(tmp.path().to_str().unwrap());
+        let trash = root.get_relative_str("trash");
+        let deleter = AsynchronousTreeDeleter::new(trash.clone());
+        // The first call creates the trash base (nothing to delete); then it goes away, so the
+        // rename of the next tree fails with ENOENT.
+        deleter
+            .delete_tree(&root.get_relative_str("absent"))
+            .unwrap();
+        assert!(trash.delete().unwrap());
+        let tree = root.get_relative_str("tree");
+        tree.create_directory_and_parents().unwrap();
+        deleter.delete_tree(&tree).unwrap();
+        assert!(!tree.exists());
+        let causes = CAUSES.lock().unwrap().clone();
+        let rename = causes
+            .iter()
+            .find(|(method, _, _)| method == "deleteTree")
+            .expect("the rename failure is logged");
+        assert_eq!(
+            rename.1,
+            format!(
+                "Failed to rename {tree} -> {trash}/0 for asynchronous removal. Removing \
+                 synchronously."
+            )
+        );
+        let cause = rename.2.as_deref().unwrap();
+        assert!(
+            cause.starts_with("java.io.FileNotFoundException: ")
+                && cause.ends_with(" (No such file or directory)"),
+            "{cause}"
+        );
+        deleter.shutdown();
     }
 }

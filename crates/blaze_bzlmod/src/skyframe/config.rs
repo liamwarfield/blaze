@@ -95,7 +95,10 @@ pub trait RepositoryDirectoryLookup: Send + Sync {
 /// The repositories Blaze can locate without fetching: `@bazel_tools` (the install base's
 /// `embedded_tools`) and modules with a `local_path_override` (from MODULE.bazel or
 /// `--override_module`, whose `local_repository` path is relative to the workspace root).
-/// Every other repository is `unported!`.
+/// Every other repository panics.
+///
+/// A test and dev-binary stand-in; the product type is blaze_repo_rules
+/// `RepositoryDirectoryFunctionLookup`.
 #[derive(Debug, Clone)]
 // PORT: test stand-in for RepositoryDirectoryFunction (RepoDefinitionFunction, RepositoryFetchFunction), the binary uses blaze_repo_rules setup.rs RepositoryDirectoryFunctionLookup.
 #[cfg(any(test, feature = "testing"))]
@@ -127,22 +130,29 @@ impl RepositoryDirectoryLookup for BuiltinRepositoryDirectoryLookup {
             .get(name)
             .and_then(|module_name| root.overrides.get(module_name));
         let Some(ModuleOverride::NonRegistry(non_registry_override)) = override_ else {
-            blaze_util::unported!("RepositoryFetchFunction.compute", "repository {}", name);
+            panic!(
+                "BuiltinRepositoryDirectoryLookup (test and dev-binary stand-in) locates only \
+                 @bazel_tools and local_path_override modules, not repository {name}: \
+                 RepositoryFetchFunction.compute is covered by \
+                 blaze_repo_rules setup.rs RepositoryDirectoryFunctionLookup"
+            );
         };
         let repo_spec = non_registry_override.repo_spec();
         if repo_spec.repo_rule_id() != Some(&*LOCAL_REPOSITORY) {
-            blaze_util::unported!(
-                "RepositoryFetchFunction.compute",
-                "repository {} defined by {:?}",
-                name,
+            panic!(
+                "BuiltinRepositoryDirectoryLookup (test and dev-binary stand-in) locates only \
+                 local_repository overrides, not repository {name} defined by {:?}: \
+                 RepositoryFetchFunction.compute is covered by \
+                 blaze_repo_rules setup.rs RepositoryDirectoryFunctionLookup",
                 repo_spec.repo_rule_id().map(|id| id.to_string())
             );
         }
         let Some(AttributeValue::String(path)) = repo_spec.attributes().get("path") else {
-            blaze_util::unported!(
-                "RepositoryFetchFunction.compute",
-                "local_repository {} without a string path",
-                name
+            panic!(
+                "BuiltinRepositoryDirectoryLookup (test and dev-binary stand-in) reads only a \
+                 string path, not the one of local_repository {name}: \
+                 RepositoryFetchFunction.compute is covered by \
+                 blaze_repo_rules setup.rs RepositoryDirectoryFunctionLookup"
             );
         };
         // local_repository: a relative path is relative to the main repository's root.

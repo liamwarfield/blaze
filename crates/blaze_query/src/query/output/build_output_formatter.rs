@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_cmdline::Label;
@@ -329,7 +330,9 @@ impl ReprValue {
 /// Outputs the targets as BUILD rules (Java `BuildOutputFormatter.TargetOutputter`).
 // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:62 BuildOutputFormatter.TargetOutputter
 pub struct TargetOutputter {
-    pub writer: TextWriter,
+    /// Java's `Writer writer`: a shared `Rc` because cquery passes its callback's one
+    /// `printStream` to a new outputter per `processOutput`.
+    pub writer: Rc<TextWriter>,
     preserve_select: Box<dyn Fn(&Rule, &Attribute) -> bool>,
     line_term: &'static str,
     label_printer: LabelPrinter,
@@ -348,7 +351,7 @@ impl TargetOutputter {
     /// - `line_term`: character to add to the end of each line
     // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:69 TargetOutputter.<init>
     pub fn new(
-        writer: TextWriter,
+        writer: Rc<TextWriter>,
         preserve_select: Box<dyn Fn(&Rule, &Attribute) -> bool>,
         line_term: &'static str,
         label_printer: LabelPrinter,
@@ -364,30 +367,31 @@ impl TargetOutputter {
 
     /// Outputs a given target in BUILD-style syntax.
     // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:80 TargetOutputter.output
-    pub fn output(&self, target: &Target, attr_reader: AttributeReader<'_>) {
+    pub fn output(&self, target: &Target, attr_reader: AttributeReader<'_>) -> std::io::Result<()> {
         let rule = match target.get_associated_rule() {
             Some(rule) => rule,
-            None => return,
+            None => return Ok(()),
         };
         if self.printed.borrow().contains(rule.get_label()) {
-            return;
+            return Ok(());
         }
-        self.output_rule(rule, attr_reader);
+        self.output_rule(rule, attr_reader)?;
         self.printed.borrow_mut().insert(rule.get_label().clone());
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:91 TargetOutputter.outputRule
-    fn output_rule(&self, rule: &Rule, attr_reader: AttributeReader<'_>) {
+    fn output_rule(&self, rule: &Rule, attr_reader: AttributeReader<'_>) -> std::io::Result<()> {
         let w = &self.writer;
         let lt = self.line_term;
-        w.append("# ")
-            .append(&rule.get_location().to_string())
-            .append(lt);
-        w.append(rule.get_rule_class()).append("(").append(lt);
-        w.append("  name = \"")
-            .append(rule.get_name())
-            .append("\",")
-            .append(lt);
+        w.append("# ")?
+            .append(&rule.get_location().to_string())?
+            .append(lt)?;
+        w.append(rule.get_rule_class())?.append("(")?.append(lt)?;
+        w.append("  name = \"")?
+            .append(rule.get_name())?
+            .append("\",")?
+            .append(lt)?;
 
         for attr in rule.get_attributes() {
             // Ignore the "name" attribute here, as we already print it above.
@@ -396,12 +400,12 @@ impl TargetOutputter {
                 continue;
             }
             if (self.preserve_select)(rule, attr) {
-                w.append("  ")
-                    .append(&attr.get_public_name())
-                    .append(" = ")
-                    .append(&self.reconstruct_select(rule, attr))
-                    .append(",")
-                    .append(lt);
+                w.append("  ")?
+                    .append(&attr.get_public_name())?
+                    .append(" = ")?
+                    .append(&self.reconstruct_select(rule, attr))?
+                    .append(",")?
+                    .append(lt)?;
                 continue;
             }
             if !rule.is_attribute_value_explicitly_specified(attr.get_name()) {
@@ -414,14 +418,14 @@ impl TargetOutputter {
                 continue;
             }
             let value = values.pop().unwrap();
-            w.append("  ")
-                .append(&attr.get_public_name())
-                .append(" = ")
-                .append(&self.output_raw_attr_value(value.as_ref()))
-                .append(",")
-                .append(lt);
+            w.append("  ")?
+                .append(&attr.get_public_name())?
+                .append(" = ")?
+                .append(&self.output_raw_attr_value(value.as_ref()))?
+                .append(",")?
+                .append(lt)?;
         }
-        w.append(")").append(lt);
+        w.append(")")?.append(lt)?;
 
         // Display the instantiation stack, if any.
         self.append_stack(
@@ -430,7 +434,7 @@ impl TargetOutputter {
                 rule.get_name()
             ),
             &rule.reconstruct_call_stack(),
-        );
+        )?;
 
         // Display the stack of the rule class definition, if any.
         self.append_stack(
@@ -439,15 +443,16 @@ impl TargetOutputter {
                 rule.get_rule_class()
             ),
             rule.get_rule_class_object().get_call_stack(),
-        );
+        )?;
 
         // TODO(adonovan): also list inputs and outputs of the rule.
 
-        w.append(lt);
+        w.append(lt)?;
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:148 TargetOutputter.appendStack
-    fn append_stack(&self, title: &str, stack: &[StackEntry]) {
+    fn append_stack(&self, title: &str, stack: &[StackEntry]) -> std::io::Result<()> {
         let location_string = |fr: &StackEntry| match &fr.location {
             Some(l) => l.to_string(),
             None => "<builtin>".to_owned(),
@@ -459,19 +464,20 @@ impl TargetOutputter {
             max_loc_len = max_loc_len.max(location_string(fr).chars().count());
         }
         if max_loc_len > 0 {
-            self.writer.append(title).append(self.line_term);
+            self.writer.append(title)?.append(self.line_term)?;
             for fr in stack {
                 let loc = location_string(fr); // TODO(b/151151653): display root-relative
-                self.writer.append("#   ").append(&loc);
+                self.writer.append("#   ")?.append(&loc)?;
                 for _ in loc.chars().count()..max_loc_len {
-                    self.writer.append(" ");
+                    self.writer.append(" ")?;
                 }
                 self.writer
-                    .append(" in ")
-                    .append(&fr.name)
-                    .append(self.line_term);
+                    .append(" in ")?
+                    .append(&fr.name)?
+                    .append(self.line_term)?;
             }
         }
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/query2/query/output/BuildOutputFormatter.java:170 TargetOutputter.outputRawAttrValue
@@ -569,7 +575,7 @@ impl StreamedFormatter for BuildOutputFormatter {
     ) -> Box<dyn OutputFormatterCallback<Target>> {
         Box::new(BuildOutputFormatterCallback {
             target_outputter: TargetOutputter::new(
-                TextWriter::new(out),
+                Rc::new(TextWriter::new(out)),
                 Box::new(|rule: &Rule, attr: &Attribute| {
                     AbstractAttributeMapper::is_configurable_in_with(
                         rule,
@@ -609,7 +615,7 @@ impl OutputFormatterCallback<Target> for BuildOutputFormatterCallback {
                         rule, attr, /* may_treat_multiple_as_none= */ true,
                     )
                 },
-            );
+            )?;
         }
         Ok(())
     }

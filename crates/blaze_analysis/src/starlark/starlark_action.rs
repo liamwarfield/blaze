@@ -335,25 +335,25 @@ pub fn action_value<'v>(action: &ActionRef, heap: Heap<'v>) -> Value<'v> {
 /// The value of an action template of Java class `java_class_name` whose `prettyPrint()` is
 /// `pretty_print`.
 pub fn action_template_value<'v>(
-    java_class_name: Option<&str>,
+    java_class_name: &str,
     pretty_print: String,
     heap: Heap<'v>,
 ) -> Value<'v> {
     match java_class_name {
-        Some("com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate") => {
+        "com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate" => {
             heap.alloc(StarlarkMapActionTemplateValue { pretty_print })
         }
-        Some("com.google.devtools.build.lib.analysis.actions.SpawnActionTemplate") => {
+        "com.google.devtools.build.lib.analysis.actions.SpawnActionTemplate" => {
             heap.alloc(SpawnActionTemplateValue { pretty_print })
         }
-        Some("com.google.devtools.build.lib.rules.cpp.CppCompileActionTemplate") => {
+        "com.google.devtools.build.lib.rules.cpp.CppCompileActionTemplate" => {
             heap.alloc(CppCompileActionTemplateValue { pretty_print })
         }
-        Some("com.google.devtools.build.lib.rules.cpp.LtoBackendActionTemplate") => {
+        "com.google.devtools.build.lib.rules.cpp.LtoBackendActionTemplate" => {
             heap.alloc(LtoBackendActionTemplateValue { pretty_print })
         }
         other => unreachable!(
-            "the Starlark value of action template class {other:?}: the four classes above are \
+            "the Starlark value of action template class {other}: the four classes above are \
              every ActionTemplate at the pin (StarlarkMapActionTemplate.java:72, \
              SpawnActionTemplate.java:55, CppCompileActionTemplate.java:50, \
              LtoBackendActionTemplate.java:53)"

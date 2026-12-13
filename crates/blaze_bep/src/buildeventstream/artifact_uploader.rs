@@ -337,8 +337,18 @@ impl UploadContext {
 
 /// An uploader that simply turns paths into local file URIs.
 // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:29 LocalFilesArtifactUploader
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LocalFilesArtifactUploader;
+#[derive(Debug, Default)]
+pub struct LocalFilesArtifactUploader {
+    /// `AbstractReferenceCounted`'s count (the class extends it).
+    ref_count: ReferenceCount,
+}
+
+impl LocalFilesArtifactUploader {
+    /// `new LocalFilesArtifactUploader()`: a reference count of 1.
+    pub fn new() -> Self {
+        LocalFilesArtifactUploader::default()
+    }
+}
 
 impl BuildEventArtifactUploader for LocalFilesArtifactUploader {
     // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:34 LocalFilesArtifactUploader.upload
@@ -352,15 +362,17 @@ impl BuildEventArtifactUploader for LocalFilesArtifactUploader {
     }
 
     // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
-    // PORT: declared deviation (to be repaired): Java's uploader is an AbstractReferenceCounted
-    // whose deallocate() does nothing, so only a retain or release at a count of 0 (a caller's
-    // bug) shows; this unit struct is built by value at sites in other crates and keeps no
-    // count ([`ReferenceCount`] is the port of that count).
-    fn retain(&self) {}
+    fn retain(&self) {
+        self.ref_count.retain();
+    }
 
-    // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:39 LocalFilesArtifactUploader.deallocate
-    // PORT: see `retain`: no count, and deallocate() is empty in Java.
-    fn release(&self) {}
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.release
+    fn release(&self) {
+        if self.ref_count.release() {
+            // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:39 LocalFilesArtifactUploader.deallocate
+            // Intentionally left empty.
+        }
+    }
 }
 
 // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:53 LocalFilesArtifactUploader.PathConverterImpl

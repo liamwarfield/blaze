@@ -183,6 +183,8 @@ impl fmt::Debug for TopLevelActionLookupConflictFindingKey {
 
 impl Key for TopLevelActionLookupConflictFindingKey {
     type Value = ActionLookupConflictFindingValue;
+    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:72 TopLevelActionLookupConflictFindingFunction.Key (a TopLevelActionLookupKeyWrapper: ExecutionPhaseSkyKey, TopLevelActionLookupKeyWrapper.java:22)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:100 SkyFunctions.TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

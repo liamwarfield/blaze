@@ -332,7 +332,7 @@ fn create_failure_detail(
 }
 
 impl Action for LtoBackendAction {
-    fn java_class_name(&self) -> Option<&'static str> {
+    fn java_class_name(&self) -> &'static str {
         self.spawn.java_class_name()
     }
 

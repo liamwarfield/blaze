@@ -177,7 +177,7 @@ pub fn register(builder: EvaluatorBuilder, slot: AnalysisServicesSlot) -> Evalua
             core_options.is_some_and(|o| o.allow_analysis_failures),
             Arc::new(StoredEventHandler::forwarding_to(key.reporter.clone())),
             starlark_builtins_value.starlark_semantics.clone(),
-            Some(Arc::new(starlark_defined_builtins)),
+            Arc::new(starlark_defined_builtins),
             services.main_repo_mapping.read().clone(),
             Some(services.get_workspace_status_artifacts().clone()),
             Some(package_value.get_package().clone()),

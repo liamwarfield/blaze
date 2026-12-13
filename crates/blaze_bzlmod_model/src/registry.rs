@@ -129,7 +129,10 @@ pub trait RegistryFetcher: Send + Sync {
     ) -> Result<Vec<u8>, RegistryException>;
 }
 
-/// Reads `file:` URLs from the local file system. Other schemes are not ported here.
+/// Reads `file:` URLs from the local file system; any other scheme panics.
+///
+/// A test and dev-binary stand-in; the product type is blaze_bzlmod
+/// `DownloadManagerRegistryFetcher`.
 // PORT: a minimal stand-in for DownloadManager + HttpDownloader on `file:` URLs, without the
 // download cache; the downloader crate provides the real implementation.
 #[derive(Debug, Default)]
@@ -146,7 +149,11 @@ impl RegistryFetcher for FileRegistryFetcher {
         checksum: Option<&Checksum>,
     ) -> Result<Vec<u8>, RegistryException> {
         if url.get_scheme() != Some("file") {
-            blaze_util::unported!("DownloadManager.downloadAndReadOneUrlForBzlmod", "{url}");
+            panic!(
+                "FileRegistryFetcher (test and dev-binary stand-in) reads only file: URLs, not \
+                 {url}: DownloadManager.downloadAndReadOneUrlForBzlmod is covered by \
+                 blaze_bzlmod registry_fetcher.rs DownloadManagerRegistryFetcher"
+            );
         }
         let path = url.get_path().unwrap_or_default();
         // The JDK's `file:` handler opens `new File(path)`, whose name reaches the OS in the
@@ -193,7 +200,10 @@ pub fn verify_checksum(
     Ok(())
 }
 
-/// The HTTP(S) fetcher. Not ported yet: every call fails loudly.
+/// An HTTP(S) fetcher that fetches nothing: every call panics.
+///
+/// A test and dev-binary stand-in; the product type is blaze_bzlmod
+/// `DownloadManagerRegistryFetcher`.
 #[derive(Debug, Default)]
 // PORT: test stand-in for DownloadManager.downloadAndReadOneUrlForBzlmod, the binary uses blaze_bzlmod registry_fetcher.rs DownloadManagerRegistryFetcher.
 #[cfg(any(test, feature = "testing"))]
@@ -207,7 +217,11 @@ impl RegistryFetcher for HttpRegistryFetcher {
         _client_env: &IndexMap<String, String>,
         _checksum: Option<&Checksum>,
     ) -> Result<Vec<u8>, RegistryException> {
-        blaze_util::unported!("DownloadManager.downloadAndReadOneUrlForBzlmod", "{url}")
+        panic!(
+            "HttpRegistryFetcher (test and dev-binary stand-in) fetches nothing, not {url}: \
+             DownloadManager.downloadAndReadOneUrlForBzlmod is covered by \
+             blaze_bzlmod registry_fetcher.rs DownloadManagerRegistryFetcher"
+        )
     }
 }
 

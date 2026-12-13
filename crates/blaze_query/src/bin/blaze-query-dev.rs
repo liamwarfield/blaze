@@ -311,8 +311,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut config =
-        LoadingFunctionsConfig::for_bazel_default(directories, Arc::new(external_repos));
+    let mut config = LoadingFunctionsConfig::for_bazel_default(
+        directories,
+        Arc::new(external_repos),
+        blaze_packages::builtins::RuleSetObjects::stand_ins(),
+    );
     // Java: SkyframeExecutor.syncPackageLoading (--package_path, --deleted_packages,
     // --default_visibility, the config_setting visibility flags).
     let package_options: PackageOptions = parser.get_options().expect("PackageOptions");

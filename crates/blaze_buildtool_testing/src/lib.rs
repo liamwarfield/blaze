@@ -36,6 +36,7 @@ pub mod action_event_recorder;
 pub mod build_info;
 pub mod lost_important_output_handler_module;
 pub mod spawn_controller;
+pub mod worker_instance;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -131,6 +132,16 @@ impl BlazeModule for TestModule {
         let listener = Arc::new(BuildResultListener::default());
         env.get_event_bus().register(listener.clone());
         *self.build_result_listener.lock() = Some(listener);
+        // `executeBuild` sets the configuration from each build's result, null when the build
+        // ended before it had one; `executeNonBuildCommand` leaves it.
+        // PORT: the fixture dispatches every command; one that analyzes is one Java's fixture runs
+        // through `executeBuild`, so the value is cleared here and the build's
+        // `TopLevelConfigurationEvent` sets it (Java's `BuildResult.setBuildConfiguration`,
+        // BuildTool.java:541 and the skymeld callback at :628).
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BlazeRuntimeWrapper.java:549 BlazeRuntimeWrapper.executeBuild
+        if env.get_command().build_phase.analyzes() {
+            *self.last_configuration.lock() = None;
+        }
         env.get_event_bus()
             .register(Arc::new(LastConfigurationRecorder(
                 self.last_configuration.clone(),
@@ -237,6 +248,32 @@ foo_library = rule(
     }
 }
 
+/// A panic that escapes a pool worker's task aborts the test binary with its message instead of
+/// leaving the worker dead and its evaluation waiting for ever (the server's handler halts the
+/// server). Installed once, and only if no handler is set: a test that installs its own keeps it.
+/// The message goes to the process's stderr directly, past the test harness's output capture.
+// PORT: test stand-in for the server's uncaught-exception handler (blaze_server uncaught_exception.rs); no Java counterpart in the test case
+fn install_test_crash_handler() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        if blaze_util::uncaught_exception::get_default_uncaught_exception_handler().is_some() {
+            return;
+        }
+        blaze_util::uncaught_exception::set_default_uncaught_exception_handler(
+            std::sync::Arc::new(|message, kind| {
+                use std::io::Write as _;
+                let thread = std::thread::current();
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "uncaught exception ({kind:?}) in thread \"{}\": {message}",
+                    thread.name().unwrap_or("<unnamed>")
+                );
+                std::process::abort();
+            }),
+        );
+    });
+}
+
 impl BuildIntegrationTestCase {
     /// `createFilesAndMocks`, `createRuntimeWrapper` and `setupOptions`: a scratch workspace
     /// (with an empty `MODULE.bazel`), an output base, and the runtime.
@@ -249,6 +286,7 @@ impl BuildIntegrationTestCase {
     /// `getRuntimeBuilder()` override adding modules, e.g. a test spawn strategy).
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:602 BuildIntegrationTestCase.getRuntimeBuilder
     pub fn new_with_modules(extra_modules: Vec<Arc<dyn BlazeModule>>) -> BuildIntegrationTestCase {
+        install_test_crash_handler();
         let serial = SERIAL.lock();
         let install_base = oracle_install_base();
         assert!(
@@ -703,6 +741,16 @@ impl BuildIntegrationTestCase {
             .clone()
     }
 
+    /// `getTargetConfigurationFromLastBuildResult()`: the top-level configuration of the last
+    /// build (`runtimeWrapper.getConfiguration()`); `None` if no build has been run, or the last
+    /// build ended before it had a configuration.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:814 BuildIntegrationTestCase.getTargetConfigurationFromLastBuildResult
+    pub fn get_target_configuration_from_last_build_result(
+        &self,
+    ) -> Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>> {
+        self.last_configuration.lock().clone()
+    }
+
     /// The configured target of `target` in the last build's top-level configuration, from the
     /// graph the server kept.
     fn get_configured_target_from_kept_graph(
@@ -802,6 +850,15 @@ impl Drop for BuildIntegrationTestCase {
     /// with the fixture (Java's go with the test's server).
     fn drop(&mut self) {
         blaze_skyframe::graph_listener::clear_pending_for_new_graphs_for_testing();
+        // PORT: test stand-in (class B), no Java counterpart in the test case. Java's
+        // repositoryRemoteHelpersFactoryDelegate is a field of each RemoteModule
+        // (RemoteModule.java:185), so every test's runtime starts with an empty one. Blaze's is a
+        // process global (blaze_repo_rules remote_helpers.rs DELEGATE, its form of that field),
+        // which is why a test needs this reset at all: a command that crashes before
+        // RemoteModule.afterCommand's reset (RemoteModule.java:1124) leaves it set, and the next
+        // test case's init then fails its checkState. Drop also runs while a failing test
+        // unwinds, so one failing test does not poison the ones after it.
+        blaze_repo_rules::repository::remote_helpers::reset_repository_remote_helpers_factory();
         // cleanUp's last step: "If there was a crash in test case, main thread was interrupted."
         // It also clears a status a command leaves set (RemoteExecutionService.shutdown
         // re-asserts the interrupt of an interrupted build on the command thread).

@@ -285,7 +285,7 @@ fn create_link(
         failures.push(format!(
             "cannot create directory {}: {}",
             target.get_path_string(),
-            java_io_message(&e)
+            blaze_util::io::io_exception_message(&e)
         ));
         return;
     }
@@ -298,7 +298,7 @@ fn create_link(
                 "cannot create symbolic link {} -> {}:  {}",
                 name,
                 target.get_path_string(),
-                java_io_message(&e)
+                blaze_util::io::io_exception_message(&e)
             ));
         }
     }
@@ -341,7 +341,11 @@ fn remove_link(
             &format!("Removing {}", link.get_path_string()),
         );
         if let Err(e) = link.delete() {
-            failures.push(format!("{}: {}", name, java_io_message(&e)));
+            failures.push(format!(
+                "{}: {}",
+                name,
+                blaze_util::io::io_exception_message(&e)
+            ));
         }
     }
 }
@@ -525,14 +529,4 @@ fn remove_directory_and_parents(base: &Path, mut to_remove: PathFragment) -> boo
         };
     }
     true
-}
-
-/// `IOException.getMessage()`: Blaze's file system errors already carry Java's message; plain OS
-/// errors lose Rust's " (os error N)" suffix.
-pub(crate) fn java_io_message(e: &std::io::Error) -> String {
-    let text = e.to_string();
-    match text.rfind(" (os error ") {
-        Some(i) if e.raw_os_error().is_some() => text[..i].to_string(),
-        _ => text,
-    }
 }

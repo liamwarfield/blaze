@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use super::count_down_latch::CountDownLatch;
-use super::executor::Executor;
+use super::executor::{Executor, ExecutorService};
 use super::listenable_future::ListenableFuture;
+use super::multi_thread_pools_quiescing_executor::MultiThreadPoolsQuiescingExecutor;
 use crate::thread_interrupt::InterruptedException;
 
 /// QuiescingExecutor is an [`Executor`] which supports waiting until all submitted tasks are
@@ -58,4 +59,20 @@ pub trait QuiescingExecutor: Executor {
     /// Get latch that is released if a task is interrupted. Used only in tests.
     // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:77 QuiescingExecutor.getInterruptionLatchForTestingOnly
     fn get_interruption_latch_for_testing_only(&self) -> Arc<CountDownLatch>;
+
+    /// `this instanceof MultiThreadPoolsQuiescingExecutor`: this executor as one, if it is one.
+    ///
+    /// PORT: Java tests the class (NodeEntryVisitor.java:244-245); a trait object answers here.
+    fn as_multi_thread_pools(&self) -> Option<&dyn MultiThreadPoolsQuiescingExecutor> {
+        None
+    }
+
+    /// The executor services this executor runs its tasks on.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Blaze's Skyframe engine
+    /// sets the thread budget of each fork-join pool of an evaluation
+    /// (`ForkJoinPool::set_spare_thread_budget`).
+    fn executor_services(&self) -> Vec<Arc<dyn ExecutorService>> {
+        Vec::new()
+    }
 }

@@ -195,13 +195,11 @@ pub(crate) fn execution_category(
 }
 
 /// `Throwable.toString()` of an `IOException` (`ExecException(Throwable cause)` uses it as the
-/// message): `java.io.IOException: <message>`.
-///
-/// PORT: Java prints the concrete exception class (`FileNotFoundException`,
-/// `AccessDeniedException`, ...); Rust I/O errors carry no class, so the base class is printed
-/// (same convention as `sandbox_module.rs`).
+/// message): the class Bazel's file system layer throws for the error, then its message (the
+/// errors here come from `blaze_vfs` operations and output streams).
+// Java: java/lang/Throwable.java Throwable.toString
 pub(crate) fn io_exception_to_string(e: &std::io::Error) -> String {
-    format!("java.io.IOException: {e}")
+    blaze_vfs::java_exception_class::vfs_exception_to_string(e)
 }
 
 /// `new EnvironmentalExecException(IOException cause, Execution.Code code)`: the message is the
@@ -334,4 +332,29 @@ fn convert_set(set: &NestedSet<BlazeArtifact>) -> NestedSet<ActionInputRef> {
         .entry(key)
         .or_insert(converted)
         .clone()
+}
+
+#[cfg(test)]
+mod io_exception_to_string_tests {
+    use std::io;
+
+    /// `cause.toString()`: the native layer's class for the errno (ENOENT:
+    /// `FileNotFoundException`, unix_jni.cc PostException) and an output stream's failed write
+    /// (`IOException` with the `strerror` text). Before: "java.io.IOException: /out/x (No such
+    /// file or directory)" and "java.io.IOException: No space left on device (os error 28)".
+    // Java: com/google/devtools/build/lib/actions/EnvironmentalExecException.java:33 EnvironmentalExecException.<init>
+    #[test]
+    fn io_exception_to_string_names_the_class_and_drops_the_os_error_suffix() {
+        assert_eq!(
+            super::io_exception_to_string(&io::Error::new(
+                io::ErrorKind::NotFound,
+                "[unix_jni.cc:345] /out/x (No such file or directory)"
+            )),
+            "java.io.FileNotFoundException: [unix_jni.cc:345] /out/x (No such file or directory)"
+        );
+        assert_eq!(
+            super::io_exception_to_string(&io::Error::from_raw_os_error(28)),
+            "java.io.IOException: No space left on device"
+        );
+    }
 }

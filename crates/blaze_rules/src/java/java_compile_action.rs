@@ -978,8 +978,8 @@ fn read_executor_jdeps(
 }
 
 impl Action for JavaCompileAction {
-    fn java_class_name(&self) -> Option<&'static str> {
-        Some("com.google.devtools.build.lib.rules.java.JavaCompileAction")
+    fn java_class_name(&self) -> &'static str {
+        "com.google.devtools.build.lib.rules.java.JavaCompileAction"
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:590 JavaCompileAction.getExtraActionInfo

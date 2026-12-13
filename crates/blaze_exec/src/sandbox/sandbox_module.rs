@@ -637,11 +637,11 @@ pub fn initialization_failure_detail(e: &io::Error) -> FailureDetail {
     }
 }
 
-/// `"" + e` for an `IOException`: `java.io.IOException: <message>`.
+/// `"" + e` for an `IOException` of the sandbox base's deletion (`blaze_vfs` operations): its
+/// `toString()`, the class Bazel's file system layer throws, then the message.
+// Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:461 SandboxModule.afterCommand
 fn java_io_exception_to_string(e: &io::Error) -> String {
-    // PORT: Java prints the exception class (FileNotFoundException, AccessDeniedException, ...);
-    // the `io::Error` keeps only the message, so the base class name is used.
-    format!("java.io.IOException: {}", e)
+    blaze_vfs::java_exception_class::vfs_exception_to_string(e)
 }
 
 /// If there is anything other than SANDBOX_BASE_PERSISTENT_DIRS in sandboxBase when we hit this
@@ -789,5 +789,26 @@ mod not_applicable_tests {
         );
         let other = initialization_failure_detail(&io::Error::other("disk"));
         assert_eq!(other.message, "Failed to initialize sandbox: disk");
+    }
+}
+
+#[cfg(test)]
+mod sandbox_cleanup_warning_tests {
+    use std::io;
+
+    /// The warning "Failed to delete contents of sandbox <base>: " + e: `e.toString()` names
+    /// the class the native layer throws (EACCES: `FileAccessException`). Before:
+    /// "java.io.IOException: /sb/linux-sandbox/1 (Permission denied)".
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:461 SandboxModule.afterCommand
+    #[test]
+    fn sandbox_cleanup_failure_names_the_native_exception_class() {
+        assert_eq!(
+            super::java_io_exception_to_string(&io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "[unix_jni.cc:1111] /sb/linux-sandbox/1 (Permission denied)"
+            )),
+            "com.google.devtools.build.lib.vfs.FileAccessException: [unix_jni.cc:1111] \
+             /sb/linux-sandbox/1 (Permission denied)"
+        );
     }
 }

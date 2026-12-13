@@ -1733,8 +1733,7 @@ impl<'a> ActionExecutionFunctionExceptionHandler<'a> {
                 first_action_execution_exception.is_catastrophe(),
                 first_action_execution_exception
                     .get_failure_detail()
-                    .cloned()
-                    .expect("an ActionExecutionException carries a failure detail"),
+                    .clone(),
             ));
         }
 
@@ -2235,6 +2234,7 @@ mod timestamp_builder_tests {
                             install_base: root.get_child("install_base"),
                         },
                         Arc::new(NoRepos),
+                        blaze_packages::builtins::RuleSetObjects::stand_ins(),
                     );
                 builder = blaze_sky_loading::skyframe_executor::register_loading_functions(
                     builder, &config,
@@ -2902,6 +2902,12 @@ mod timestamp_builder_tests {
     }
 
     impl blaze_actions::Action for ReadingDiscoveryAction {
+        // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust
+        // type).
+        fn java_class_name(&self) -> &'static str {
+            "blaze_sky_exec::ReadingDiscoveryAction"
+        }
+
         fn abstract_action(&self) -> &blaze_actions::actions::action::AbstractAction {
             &self.base
         }

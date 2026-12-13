@@ -123,9 +123,9 @@ fn main() {
         BazelServer::init();
         BlazeRuntime::main(blaze_runtime::bazel_modules::bazel_modules(), args);
     }
-    // The in-process server's stdout and stderr are the client's: an EPIPE there is what the
-    // client's SIGPIPE handler records (blaze_events::io::set_broken_pipe_listener).
-    blaze_events::io::set_broken_pipe_listener(blaze_client::signal_handler::note_broken_pipe);
+    // The in-process server's stdout and stderr are the client's: an EPIPE there is the
+    // client's failed write of the command's output (blaze_events::io::set_broken_pipe_listener).
+    blaze_events::io::set_broken_pipe_listener(blaze_client::blaze::in_process_broken_pipe);
     blaze_runtime::runtime::set_single_shot_fast_exit(true);
     let code = blaze_client::main(argv, &BazelServer, &embedded::archive());
     // Java's batch mode ends in `exit(batchMain(...))`: SIGKILL of every child process, then

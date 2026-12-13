@@ -716,18 +716,50 @@ pub fn prepare_deps_of_pattern_keys(
 #[error("{message}")]
 pub struct PrepareDepsOfPatternException {
     message: String,
+    detailed_exit_code: DetailedExitCode,
 }
 
 impl PrepareDepsOfPatternException {
+    /// The wrapping message of both constructors.
+    fn wrapping_message(pattern: &TargetPattern, cause_message: &str) -> String {
+        format!(
+            "Preparing deps of pattern '{}' failed: {}",
+            pattern.get_original_pattern(),
+            cause_message
+        )
+    }
+
+    /// For a `ProcessPackageDirectoryException` (whose message the variant carries): the
+    /// cause's `DetailedExitCode`, i.e. TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR with the cause's
+    /// own message (ProcessPackageDirectoryException.java:38, as recursive_pkg.rs builds it).
+    /// No producer reaches it through DepsOfPatternPreparer, whose findTargetsBeneathDirectory only
+    /// declares dependencies (PrepareDepsOfPatternFunction.java:300), in Java as here; Java keeps
+    /// the constructor for the resolver interface's `throws` clause.
     // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:163 PrepareDepsOfPatternFunction.PrepareDepsOfPatternException.<init>
-    // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:173 PrepareDepsOfPatternFunction.PrepareDepsOfPatternException.<init>
-    fn new(pattern: &TargetPattern, cause_message: &str) -> Self {
+    pub(crate) fn of_process_package_directory(
+        pattern: &TargetPattern,
+        cause_message: &str,
+    ) -> Self {
         PrepareDepsOfPatternException {
-            message: format!(
-                "Preparing deps of pattern '{}' failed: {}",
-                pattern.get_original_pattern(),
-                cause_message
+            message: Self::wrapping_message(pattern, cause_message),
+            detailed_exit_code: DetailedExitCode::package_loading(
+                cause_message,
+                PackageLoadingCode::TransientInconsistentFilesystemError,
             ),
+        }
+    }
+
+    /// For an `InconsistentFilesystemException`: TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR with the
+    /// wrapping message (`getMessage()`).
+    // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:173 PrepareDepsOfPatternFunction.PrepareDepsOfPatternException.<init>
+    pub(crate) fn of_inconsistent_filesystem(pattern: &TargetPattern, cause_message: &str) -> Self {
+        let message = Self::wrapping_message(pattern, cause_message);
+        PrepareDepsOfPatternException {
+            detailed_exit_code: DetailedExitCode::package_loading(
+                message.clone(),
+                PackageLoadingCode::TransientInconsistentFilesystemError,
+            ),
+            message,
         }
     }
 
@@ -735,16 +767,9 @@ impl PrepareDepsOfPatternException {
         &self.message
     }
 
-    /// Java: the cause's code for a `ProcessPackageDirectoryException` and
-    /// `TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR` for an `InconsistentFilesystemException`; both
-    /// are that code. PORT: Java's `ProcessPackageDirectoryException` detail carries the cause's
-    /// own message; this one carries the wrapping message.
     // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:191 PrepareDepsOfPatternFunction.PrepareDepsOfPatternException.getDetailedExitCode
     pub fn get_detailed_exit_code(&self) -> DetailedExitCode {
-        DetailedExitCode::package_loading(
-            self.message.clone(),
-            PackageLoadingCode::TransientInconsistentFilesystemError,
-        )
+        self.detailed_exit_code.clone()
     }
 }
 
@@ -820,20 +845,24 @@ impl PrepareDepsOfPatternFunction {
             // signal when it has a dependency on a missing Environment value.
             Err(TargetPatternEvalError::MissingDep) => Ok(None),
             Err(TargetPatternEvalError::Interrupted) => Err(blaze_skyframe::Interrupted.into()),
-            Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => Err(
-                SkyFunctionException::persistent(PrepareDepsOfPatternException::new(
-                    parsed_pattern,
-                    &message,
-                ))
-                .into(),
-            ),
-            Err(TargetPatternEvalError::InconsistentFilesystem(e)) => Err(
-                SkyFunctionException::persistent(PrepareDepsOfPatternException::new(
-                    parsed_pattern,
-                    e.get_message(),
-                ))
-                .into(),
-            ),
+            Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => {
+                Err(SkyFunctionException::persistent(
+                    PrepareDepsOfPatternException::of_process_package_directory(
+                        parsed_pattern,
+                        &message,
+                    ),
+                )
+                .into())
+            }
+            Err(TargetPatternEvalError::InconsistentFilesystem(e)) => {
+                Err(SkyFunctionException::persistent(
+                    PrepareDepsOfPatternException::of_inconsistent_filesystem(
+                        parsed_pattern,
+                        e.get_message(),
+                    ),
+                )
+                .into())
+            }
         }
     }
 }

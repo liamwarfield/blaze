@@ -36,7 +36,7 @@ use crate::workspace::BlazeWorkspace;
 // PORT: skipped, built per command: CommandEnvironment.recordLastExecutionTime
 // PORT: skipped, built per command: CommandEnvironment.determineOutputFileSystem, CommandEnvironment.getOutputDirectoryHelper
 // PORT: skipped, built per command: CommandEnvironment.getSyscallCache, CommandEnvironment.getXattrProvider
-// PORT: skipped, built per command: CommandEnvironment.getQuiescingExecutors, CommandEnvironment.getBuildResultListener
+// PORT: skipped, built per command: CommandEnvironment.getBuildResultListener
 // PORT: skipped, built per command: CommandEnvironment.getCommandLinePathFactory
 // PORT: skipped, built per command: CommandEnvironment.additionalConfigurationChangeEvent
 // PORT: skipped, built per command: CommandEnvironment.getAdditionalConfigurationChangeEvent
@@ -73,6 +73,8 @@ pub struct CommandEnvironment {
     command: &'static CommandAnnotation,
     options: Arc<OptionsParsingResult>,
     working_directory: Path,
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:133 CommandEnvironment.quiescingExecutors
+    quiescing_executors: Arc<crate::quiescing_executors_impl::QuiescingExecutorsImpl>,
     relative_working_directory: PathFragment,
     client_env: IndexMap<String, String>,
     command_id: String,
@@ -359,7 +361,14 @@ impl CommandEnvironment {
         let nonstrict_repo_env: IndexMap<String, String> =
             nonstrict_repo_env_builder.into_iter().collect();
 
+        // Java: BlazeWorkspace.initCommand resets the workspace's executors' parameters before it
+        // creates the environment (BlazeWorkspace.java:323).
+        // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:323 BlazeWorkspace.initCommand
+        let quiescing_executors =
+            Arc::new(crate::quiescing_executors_impl::QuiescingExecutorsImpl::create_default());
+        quiescing_executors.reset_parameters(&options);
         CommandEnvironment {
+            quiescing_executors,
             event_bus,
             invocation_policy,
             invocation_policy_flags: Vec::new(),
@@ -731,6 +740,13 @@ impl CommandEnvironment {
         &self.options
     }
 
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1075 CommandEnvironment.getQuiescingExecutors
+    pub fn get_quiescing_executors(
+        &self,
+    ) -> Arc<dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors> {
+        self.quiescing_executors.clone()
+    }
+
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:668 CommandEnvironment.getCommandId
     pub fn get_command_id(&self) -> &str {
         &self.command_id
@@ -837,6 +853,11 @@ impl CommandEnvironment {
             );
         }
         self.has_synced_package_loading = true;
+        // PORT: Java's sync takes the command's executors (CommandEnvironment.java:871,
+        // SkyframeExecutor.java:2989); their one use there is
+        // pkgFactory.setGlobbingThreads(executors.globbingParallelism())
+        // (SkyframeExecutor.java:1730), whose pool of legacy globbing is skipped (blaze_packages
+        // build/package_factory.rs:51). To be threaded after stage 0a's measurements.
         crate::commands::query::prepare_package_loading();
         Ok(())
     }

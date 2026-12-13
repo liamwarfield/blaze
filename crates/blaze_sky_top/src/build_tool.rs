@@ -718,6 +718,14 @@ pub struct BuildTool<'a> {
     /// `env.getSkyframeExecutor().tracksStateForIncrementality()` for this command (the
     /// command environment decides it, `--track_incremental_state` and `--batch`).
     tracks_state_for_incrementality: bool,
+    /// `env.getQuiescingExecutors()`.
+    ///
+    /// PORT: Java's runners read it from the command environment
+    /// (AnalysisPhaseRunner.java:409, AnalysisAndExecutionPhaseRunner.java:216); this
+    /// `BuildTool` has no environment, so the command hands it over
+    /// ([`BuildTool::with_quiescing_executors`]).
+    quiescing_executors:
+        Option<Arc<dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors>>,
 }
 
 impl<'a> BuildTool<'a> {
@@ -740,7 +748,29 @@ impl<'a> BuildTool<'a> {
             aquery_dump_after_build: None,
             analysis_and_execution_entered: std::sync::atomic::AtomicBool::new(false),
             tracks_state_for_incrementality,
+            quiescing_executors: None,
         }
+    }
+
+    /// The command's executors (`env.getQuiescingExecutors()`; see the field).
+    pub fn with_quiescing_executors(
+        mut self,
+        quiescing_executors: Arc<
+            dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
+        >,
+    ) -> Self {
+        self.quiescing_executors = Some(quiescing_executors);
+        self
+    }
+
+    /// `env.getQuiescingExecutors()`. A `BuildTool` built without
+    /// [`BuildTool::with_quiescing_executors`] has none, and fails here rather than guess one.
+    fn quiescing_executors(
+        &self,
+    ) -> &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors {
+        self.quiescing_executors.as_deref().expect(
+            "IllegalStateException: the BuildTool was built without with_quiescing_executors",
+        )
     }
 
     /// Whether the last `process_request` got past `evaluateTargetPatterns` (the target
@@ -1071,6 +1101,7 @@ impl<'a> BuildTool<'a> {
             request,
             &target_pattern_phase_value,
             &build_options,
+            self.quiescing_executors(),
         );
         // env.getReporter().post(new NoAnalyzeEvent()): AnalysisPhaseRunner posts it after
         // "Loading complete." and before it reports a target pattern failure, so it is posted
@@ -1210,6 +1241,7 @@ impl<'a> BuildTool<'a> {
             target_pattern_phase_value,
             execution_phase,
             &|| self.analysis_post_processor.throw_pending_exception(),
+            self.quiescing_executors(),
         );
         // env.getReporter().post(new NoAnalyzeEvent()): the runner posts it after "Loading
         // complete." and before it reports a target pattern failure.
@@ -1548,19 +1580,14 @@ pub fn get_active_directories_matcher(
     InvalidConfigurationException,
 > {
     let key = blaze_sky_loading::project_function::ProjectKey::new(project_file.clone());
-    // skyframeExecutor.evaluateSkyKeys(eventHandler, ImmutableList.of(key), /* keepGoing= */ false):
-    // callUninterruptibly (SkyframeExecutor.java:2266).
+    // skyframeExecutor.evaluateSkyKeys(eventHandler, ImmutableList.of(key), /* keepGoing= */ false)
+    // (SkyframeExecutor.java:2259).
     let sky_key = blaze_skyframe::SkyKey::new(key.clone());
-    let result = skyframe_executor.call_uninterruptibly(|| {
-        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
-        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
-        skyframe_executor.evaluate(
-            std::slice::from_ref(&sky_key),
-            /* keep_going= */ false,
-            crate::skyframe_executor::DEFAULT_THREAD_COUNT,
-            event_handler.clone(),
-        )
-    });
+    let result = skyframe_executor.evaluate_sky_keys(
+        event_handler.clone(),
+        std::slice::from_ref(&sky_key),
+        /* keep_going= */ false,
+    );
 
     if result.has_error() {
         // InvalidConfigurationException is chosen for convenience, and it's distinguished from

@@ -384,7 +384,10 @@ impl ScheduledExecutor {
             condvar.notify_all();
         }
         let mut thread = self.thread.lock();
-        if thread.is_none() {
+        // Lock order: `thread`, then `state` (as in `shutdown_now`, which never holds both). A
+        // task scheduled while `shutdownNow` ran (it passed the check above first) starts no
+        // thread: the queue was cleared, and the thread was taken to be joined.
+        if thread.is_none() && !self.state.0.lock().shutdown {
             let state = self.state.clone();
             let (sender, receiver) = std::sync::mpsc::channel();
             // ThreadFactoryBuilder().setNameFormat("lease-extension-%d"): the first thread.
@@ -413,7 +416,11 @@ impl ScheduledExecutor {
             state.queue.clear();
             condvar.notify_all();
         }
-        if let Some((handle, interrupt)) = self.thread.lock().take() {
+        // Lock order: `thread`, then `state` (as in `schedule`); `state` is released above. The
+        // `thread` guard is released before the join: the running task may be in `schedule` (its
+        // reschedule, RemoteLeaseExtension.java:150), which takes it, and would never return.
+        let thread = self.thread.lock().take();
+        if let Some((handle, interrupt)) = thread {
             interrupt.interrupt();
             let _ = handle.join();
         }

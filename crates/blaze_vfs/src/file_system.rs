@@ -478,19 +478,12 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
     /// Creates a [`SeekableByteChannel`] on the file, truncating it if it exists (creating it
     /// otherwise).
     ///
-    /// PORT: abstract in Java. The file systems of `blaze_vfs` implement it; the default fails
-    /// loudly for an implementation elsewhere that has not ported it yet.
+    /// Abstract in Java: every file system implements it.
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:749 FileSystem.createReadWriteByteChannel
     fn create_read_write_byte_channel(
         &self,
         path: &PathFragment,
-    ) -> io::Result<Box<dyn SeekableByteChannel>> {
-        let _ = path;
-        blaze_util::unported!(format!(
-            "{}.createReadWriteByteChannel",
-            std::any::type_name::<Self>()
-        ))
-    }
+    ) -> io::Result<Box<dyn SeekableByteChannel>>;
 
     /// The `java.io.File` view of `path`, or `None` if this file system is not backed by the
     /// local file system.

@@ -112,7 +112,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
         Arc::new(SerializationModule),
         // This module needs to be registered after any module submitting tasks with its {@code
         // submit} method.
-        Arc::new(BlockWaitingModule),
+        Arc::new(BlockWaitingModule::default()),
         // This module needs to come after BlockWaitingModule so that the BES isn't closed until
         // the background tasks maintained by the module have completed.
         Arc::new(BazelBuildEventServiceModule::default()),
@@ -503,7 +503,7 @@ impl BlazeModule for BazelDiffAwarenessModule {
 /// RemoteModule provides distributed cache and remote execution for Bazel.
 /// PORT: not ported (serverInit's "remote" build event artifact uploader factory and repository
 /// remote helpers factory; globalInit, getFileSystemForBuildArtifacts, workspaceInit,
-/// the afterAnalysis hooks, afterCommand, registerSpawnStrategies,
+/// the afterAnalysis hooks, registerSpawnStrategies,
 /// registerActionContexts, executorInit, getOutputService). The module only acts when a disk
 /// cache, remote cache, remote executor, remote output service or remote downloader is
 /// requested, and each of those fails loudly (`crate::unported_options` and
@@ -519,6 +519,12 @@ pub struct RemoteModule {
     /// modules are created, before "Starting Bazel server" (oracle java.log, 2026-12-02).
     #[allow(dead_code)]
     default_jobs: i32,
+    /// Java `blockWaitingModule`.
+    block_waiting_module: std::sync::OnceLock<Arc<BlockWaitingModule>>,
+    /// What `afterCommand` reads of the command's `env` (Java keeps the `env` of
+    /// `beforeCommand` in a field; the Rust hook has none).
+    after_command_state:
+        parking_lot::Mutex<Option<crate::commands::build::build_remote::RemoteAfterCommandState>>,
 }
 
 impl RemoteModule {
@@ -528,7 +534,11 @@ impl RemoteModule {
             blaze_optdefs::command::build_request_options::BuildRequestOptions,
         >::get_defaults()
         .jobs;
-        RemoteModule { default_jobs }
+        RemoteModule {
+            default_jobs,
+            block_waiting_module: std::sync::OnceLock::new(),
+            after_command_state: parking_lot::Mutex::new(None),
+        }
     }
 }
 
@@ -555,14 +565,54 @@ impl BlazeModule for RemoteModule {
         &self,
         env: &mut CommandEnvironment,
     ) -> Result<(), crate::module::AbruptExitException> {
+        // blockWaitingModule = checkNotNull(runtime.getBlazeModule(BlockWaitingModule.class))
+        // PORT: Java looks the module up in workspaceInit; Blaze's hook has no runtime
+        // (BlazeModule::workspace_init), so the first beforeCommand does.
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:397 RemoteModule.workspaceInit
+        if self.block_waiting_module.get().is_none() {
+            let block_waiting_module = env
+                .get_runtime()
+                .get_blaze_module::<BlockWaitingModule>()
+                .expect("NullPointerException: runtime.getBlazeModule(BlockWaitingModule.class)");
+            let _ = self.block_waiting_module.set(block_waiting_module);
+        }
+        // this.env = env
+        *self.after_command_state.lock() =
+            Some(crate::commands::build::build_remote::remote_after_command_state(env));
         crate::commands::build::build_remote::dispatcher_before_command(env)
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1098 RemoteModule.afterCommand
+    fn after_command(&self) -> Result<(), crate::module::AbruptExitException> {
+        let block_waiting_module = self
+            .block_waiting_module
+            .get()
+            .expect("NullPointerException: blockWaitingModule must not be null");
+        // Some cleanup tasks must wait until every other BlazeModule's afterCommand() has run, as
+        // otherwise we might interfere with asynchronous remote downloads that are in progress.
+        // PORT: Java submits the task (BlockWaitingModule.submit starts it at once) before it sets
+        // lastRemoteOutputChecker; here the module's afterCommand part runs first and the task is
+        // submitted after it. Nothing observable: the task reads none of the fields that part
+        // writes.
+        if let Some(task) = crate::commands::build::build_remote::take_after_command_task() {
+            block_waiting_module.submit(task);
+        }
+        // lastBuildId = checkNotNull(env).getCommandId().toString(), the delegates' reset and
+        // remoteFs.afterCommand().
+        let state = self
+            .after_command_state
+            .lock()
+            .take()
+            .expect("NullPointerException: env");
+        crate::commands::build::build_remote::reset_repo_helpers_and_overlay_fs(state);
+        Ok(())
     }
 }
 
 /// Adds support for fetching external code.
 /// PORT: workspaceInit, initializeRuleClasses, beforeCommand (but for the repo contents cache's
-/// shared lock and garbage collection idle task, below) and getPrecomputedValues are ported with
-/// the command's executor
+/// shared lock and garbage collection idle task and the symlinks under the external directory,
+/// below) and getPrecomputedValues are ported with the command's executor
 /// (`blaze_repo_rules::setup::prepare_repository_functions_with`, called by
 /// `blaze_sky_top::skyframe_executor::SkyframeExecutor::create`).
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:127 BazelRepositoryModule
@@ -620,13 +670,14 @@ impl BlazeModule for BazelRepositoryModule {
     /// The repo contents cache part of `beforeCommand`: when the cache is enabled, its shared
     /// lock (`acquireSharedLock`, released by `afterCommand`) and
     /// `env.addIdleTask(repositoryCache.getRepoContentsCache().createGcIdleTask(maxAge,
-    /// idleDelay))`.
+    /// idleDelay))`; then the symlinks under the external directory (the workspace's, and the
+    /// vendor directory's to the external directory), for every command run in a workspace.
     ///
     /// PORT: the rest of `beforeCommand` (download manager, repository cache paths, the checks
     /// of the repo contents cache path) runs with the command's executor
     /// (`blaze_repo_rules::setup::prepare_repository_functions_with`), which reports the path
-    /// errors; the lock is not taken and the task is not registered in those cases, as Java
-    /// throws before it takes the lock.
+    /// errors; the lock is not taken, the task is not registered and the symlinks are not made in
+    /// those cases, as Java throws before it gets to them.
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:276 BazelRepositoryModule.beforeCommand
     fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
         use crate::commands::info::module_items::RepositoryCacheInfoItem;
@@ -643,64 +694,133 @@ impl BlazeModule for BazelRepositoryModule {
                 .get_repo_contents_cache_mut()
                 .set_path(RepositoryCacheInfoItem::to_path(p.get(), env));
         }
-        let Some(repo_contents_cache_path) = repository_cache
+        let repo_contents_cache_path = repository_cache
             .get_repo_contents_cache()
             .get_path()
-            .cloned()
-        else {
-            return Ok(());
-        };
-        let resolve = |p: &blaze_vfs::Path| match p.resolve_symbolic_links() {
-            Ok(resolved) => Some(resolved),
-            // Will be created later.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(p.clone()),
-            // "could not resolve ...": reported by the executor's setup.
-            Err(_) => None,
-        };
-        let (Some(resolved_output_base), Some(resolved_repo_contents_cache)) = (
-            resolve(env.get_output_base()),
-            resolve(&repo_contents_cache_path),
-        ) else {
-            return Ok(());
-        };
-        if resolved_output_base.starts_with(&resolved_repo_contents_cache) {
-            // "The output base [...] is inside the repo contents cache [...]": the executor's
-            // setup throws it.
-            return Ok(());
-        }
-        if env
-            .get_workspace()
-            .is_some_and(|workspace| repo_contents_cache_path.starts_with(workspace))
-        {
-            // "The repo contents cache [...] is inside the main repo [...]": likewise.
-            return Ok(());
-        }
-        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:403 BazelRepositoryModule.beforeCommand
-        {
-            let _profile = blaze_util::profiler::Profiler::instance().profile(
-                blaze_util::profiler::ProfilerTask::REPO_CACHE_GC_WAIT,
-                "waiting to acquire repo cache lock",
-            );
-            let mut held = self.repo_contents_cache.lock();
-            // Preconditions.checkState(sharedLock == null, "this process already has the shared
-            // lock"): the previous command's afterCommand released it.
-            blaze_util::check_state!(held.is_none(), "this process already has the shared lock");
-            let mut repo_contents_cache = blaze_repo_fetch::cache::LocalRepoContentsCache::new();
-            repo_contents_cache.set_path(Some(repo_contents_cache_path.clone()));
-            if repo_contents_cache.acquire_shared_lock().is_err() {
-                return Err(repo_contents_cache_exception(
-                    "could not acquire lock on repo contents cache",
-                ));
+            .cloned();
+        if let Some(repo_contents_cache_path) = &repo_contents_cache_path {
+            let resolve = |p: &blaze_vfs::Path| match p.resolve_symbolic_links() {
+                Ok(resolved) => Some(resolved),
+                // Will be created later.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(p.clone()),
+                // "could not resolve ...": reported by the executor's setup.
+                Err(_) => None,
+            };
+            let (Some(resolved_output_base), Some(resolved_repo_contents_cache)) = (
+                resolve(env.get_output_base()),
+                resolve(repo_contents_cache_path),
+            ) else {
+                return Ok(());
+            };
+            if resolved_output_base.starts_with(&resolved_repo_contents_cache) {
+                // "The output base [...] is inside the repo contents cache [...]": the executor's
+                // setup throws it.
+                return Ok(());
             }
-            *held = Some(repo_contents_cache);
+            if env
+                .get_workspace()
+                .is_some_and(|workspace| repo_contents_cache_path.starts_with(workspace))
+            {
+                // "The repo contents cache [...] is inside the main repo [...]": likewise.
+                return Ok(());
+            }
+            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:403 BazelRepositoryModule.beforeCommand
+            {
+                let _profile = blaze_util::profiler::Profiler::instance().profile(
+                    blaze_util::profiler::ProfilerTask::REPO_CACHE_GC_WAIT,
+                    "waiting to acquire repo cache lock",
+                );
+                let mut held = self.repo_contents_cache.lock();
+                // Preconditions.checkState(sharedLock == null, "this process already has the
+                // shared lock"): the previous command's afterCommand released it.
+                blaze_util::check_state!(
+                    held.is_none(),
+                    "this process already has the shared lock"
+                );
+                let mut repo_contents_cache =
+                    blaze_repo_fetch::cache::LocalRepoContentsCache::new();
+                repo_contents_cache.set_path(Some(repo_contents_cache_path.clone()));
+                if repo_contents_cache.acquire_shared_lock().is_err() {
+                    return Err(detailed_exit_code(
+                        "could not acquire lock on repo contents cache",
+                        ExternalRepositoryCode::BadRepoContentsCache,
+                    ));
+                }
+                *held = Some(repo_contents_cache);
+            }
+            env.add_idle_task(Arc::new(
+                crate::idle_tasks::RepoContentsCacheGcIdleTask::create(
+                    repo_contents_cache_path.clone(),
+                    repo_options.repo_contents_cache_gc_max_age,
+                    repo_options.repo_contents_cache_gc_idle_delay,
+                ),
+            ));
         }
-        env.add_idle_task(Arc::new(
-            crate::idle_tasks::RepoContentsCacheGcIdleTask::create(
-                repo_contents_cache_path,
-                repo_options.repo_contents_cache_gc_max_age,
-                repo_options.repo_contents_cache_gc_idle_delay,
-            ),
-        ));
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:560 BazelRepositoryModule.beforeCommand
+        if let Some(workspace) = env.get_workspace().cloned() {
+            use blaze_events::EventHandler as _;
+            let external_root = env
+                .get_output_base()
+                .get_relative(&blaze_cmdline::label_constants::EXTERNAL_PATH_PREFIX);
+            let vendor_directory: Option<blaze_vfs::Path> = repo_options
+                .vendor_directory
+                .as_ref()
+                .map(|vendor_directory| workspace.get_relative(vendor_directory.get()));
+            // Both vendoring and the local and remote repo contents cache rely on certain
+            // symlinks at predictable locations to allow symlinks in external repos to be portable
+            // (in particular, relative).
+            // `externalRoot.getFileSystem() instanceof RemoteExternalOverlayFileSystem`: the
+            // overlay (--experimental_remote_repo_contents_cache) registers itself as the
+            // materializer when the runtime creates it as the file system of the output base
+            // (runtime.rs, RemoteModule.getFileSystemForBuildArtifacts).
+            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:569 BazelRepositoryModule.beforeCommand
+            if vendor_directory.is_some()
+                || repo_contents_cache_path.is_some()
+                || blaze_repo_rules::repository::remote_helpers::remote_repo_materializer()
+                    .is_some()
+            {
+                if let Err(e) = blaze_repo_fetch::fs_utils::ensure_symbolic_link(
+                    &external_root.get_child(
+                        blaze_repo_rules::repository::repository_utils::WORKSPACE_SYMLINK_NAME,
+                    ),
+                    workspace.as_fragment(),
+                ) {
+                    let message = blaze_repo_fetch::errors::IoException::from(e).get_message();
+                    env.get_reporter()
+                        .handle(&blaze_events::Event::error(message.clone()));
+                    env.get_blaze_module_environment().exit(detailed_exit_code(
+                        &format!(
+                            "Failed to create symlink to workspace under external directory: {}",
+                            message
+                        ),
+                        ExternalRepositoryCode::SymlinkingFailed,
+                    ));
+                }
+            }
+            if let Some(vendor_directory) = &vendor_directory {
+                // TODO: The same vendor directory may be used concurrently with multiple output
+                //  bases, which can cause conflicts that currently go undetected.
+                // PORT: skipped, Windows only (the <external>/bazel-external junction).
+                if let Err(e) = blaze_repo_fetch::fs_utils::ensure_symbolic_link(
+                    &vendor_directory.get_relative_str(
+                        blaze_bzlmod_model::vendor_manager::EXTERNAL_ROOT_SYMLINK_NAME,
+                    ),
+                    external_root.as_fragment(),
+                ) {
+                    let message = blaze_repo_fetch::errors::IoException::from(e).get_message();
+                    env.get_reporter()
+                        .handle(&blaze_events::Event::error(message.clone()));
+                    env.get_blaze_module_environment().exit(detailed_exit_code(
+                        &format!(
+                            "Failed to create symlink to external repo root under vendor \
+                             directory: {}",
+                            message
+                        ),
+                        ExternalRepositoryCode::SymlinkingFailed,
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -711,25 +831,25 @@ impl BlazeModule for BazelRepositoryModule {
         if let Some(mut repo_contents_cache) = self.repo_contents_cache.lock().take()
             && repo_contents_cache.release_shared_lock().is_err()
         {
-            return Err(repo_contents_cache_exception(
+            return Err(detailed_exit_code(
                 "could not release lock on repo contents cache",
+                ExternalRepositoryCode::BadRepoContentsCache,
             ));
         }
         Ok(())
     }
 }
 
-/// `BazelRepositoryModule.detailedExitCode(message, Code.BAD_REPO_CONTENTS_CACHE)` as an
-/// `AbruptExitException`.
+use blaze_protos::failure_details::external_repository::Code as ExternalRepositoryCode;
+
+/// `new AbruptExitException(BazelRepositoryModule.detailedExitCode(message, code))`.
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:181 BazelRepositoryModule.detailedExitCode
-fn repo_contents_cache_exception(message: &str) -> AbruptExitException {
+fn detailed_exit_code(message: &str, code: ExternalRepositoryCode) -> AbruptExitException {
     use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
     AbruptExitException::new(crate::exit_code::DetailedExitCode::of(FailureDetail {
         message: message.to_string(),
         category: Some(Category::ExternalRepository(
-            failure_details::ExternalRepository {
-                code: failure_details::external_repository::Code::BadRepoContentsCache as i32,
-            },
+            failure_details::ExternalRepository { code: code as i32 },
         )),
     }))
 }
@@ -2012,15 +2132,158 @@ impl BlazeModule for SerializationModule {
     }
 }
 
-/// A module that waits for background tasks submitted with `submit` at the end of a command.
-/// PORT: beforeCommand, afterCommand are not ported: they run and await the background
-/// tasks other modules submit (the remote module's uploads), and no ported module submits any.
+/// A task to be submitted. Its `Err` is the `AbruptExitException` it throws.
+// Java: com/google/devtools/build/lib/runtime/BlockWaitingModule.java:33 BlockWaitingModule.Task
+pub type BlockWaitingTask = Box<dyn FnOnce() -> Result<(), AbruptExitException> + Send>;
+
+/// A `BlazeModule` that waits for submitted tasks to terminate after every command.
 // Java: com/google/devtools/build/lib/runtime/BlockWaitingModule.java:30 BlockWaitingModule
-pub struct BlockWaitingModule;
+#[derive(Default)]
+pub struct BlockWaitingModule {
+    /// Java `executorService` and `submittedTasks`: `None` outside a command.
+    executor: parking_lot::Mutex<Option<BlockWaitingExecutor>>,
+}
+
+/// `Executors.newCachedThreadPool(new ThreadFactoryBuilder().setNameFormat("block-waiting-%d")
+/// .build())` and the futures of the tasks submitted to it.
+///
+/// PORT: one thread per task, named as the pool names its threads (the pool starts a thread for
+/// each task that finds no idle one; the few tasks of a command do not wait for each other).
+struct BlockWaitingExecutor {
+    /// The number of the next thread (`%d`).
+    next_thread: usize,
+    submitted_tasks: Vec<SubmittedTask>,
+    /// One message per finished task, for the wait of `interruptibleShutdown`.
+    done: (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>),
+}
+
+/// The future of a submitted task.
+struct SubmittedTask {
+    handle: std::thread::JoinHandle<Result<(), AbruptExitException>>,
+    /// The task's thread, which `shutdownNow` interrupts.
+    thread: blaze_util::thread_interrupt::ThreadInterrupt,
+}
+
+impl BlockWaitingModule {
+    /// `beforeCommand`, which reads nothing of the command's environment.
+    // Java: com/google/devtools/build/lib/runtime/BlockWaitingModule.java:52 BlockWaitingModule.beforeCommand
+    fn start_executor(&self) {
+        let mut executor = self.executor.lock();
+        blaze_util::check_state!(executor.is_none(), "executorService must be null");
+        // checkState(submittedTasks == null, "submittedTasks must be null"): the same field here.
+        *executor = Some(BlockWaitingExecutor {
+            next_thread: 0,
+            submitted_tasks: Vec::new(),
+            done: std::sync::mpsc::channel(),
+        });
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlockWaitingModule.java:65 BlockWaitingModule.submit
+    pub fn submit(&self, task: BlockWaitingTask) {
+        let mut executor = self.executor.lock();
+        let executor = executor
+            .as_mut()
+            .expect("NullPointerException: executorService must not be null");
+        let name = format!("block-waiting-{}", executor.next_thread);
+        executor.next_thread += 1;
+        let (started, thread) = std::sync::mpsc::sync_channel(1);
+        let done = executor.done.0.clone();
+        let handle = std::thread::Builder::new()
+            .name(name)
+            .spawn(move || {
+                let _ = started.send(blaze_util::thread_interrupt::ThreadInterrupt::current());
+                /// Reports the end of the task, also when it panics.
+                struct Done(std::sync::mpsc::Sender<()>);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        let _ = self.0.send(());
+                    }
+                }
+                let _done = Done(done);
+                // catch (AbruptExitException e) { throw new TaskException(e); }: the Err.
+                task()
+            })
+            .expect("java.lang.OutOfMemoryError: unable to create native thread");
+        let thread = thread.recv().expect("the task's thread reports itself");
+        executor
+            .submitted_tasks
+            .push(SubmittedTask { handle, thread });
+    }
+}
+
+/// `ExecutorUtil.interruptibleShutdown(executorService)`: waits until every task has finished;
+/// an interrupt of this thread while it waits interrupts the tasks' threads (`shutdownNow`) and
+/// the wait goes on. Returns whether this thread was interrupted.
+// Java: com/google/devtools/build/lib/concurrent/ExecutorUtil.java:50 ExecutorUtil.interruptibleShutdown
+// Java: com/google/devtools/build/lib/concurrent/ExecutorUtil.java:69 ExecutorUtil.shutdownImpl
+fn interruptible_shutdown(executor: &BlockWaitingExecutor) -> bool {
+    // executor.shutdown(): no task is submitted after this (afterCommand holds the module's lock).
+    let mut interrupted = false;
+    let mut finished = 0;
+    while finished < executor.submitted_tasks.len() {
+        match executor
+            .done
+            .1
+            .recv_timeout(std::time::Duration::from_millis(50))
+        {
+            Ok(()) => finished += 1,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                unreachable!("the executor holds a sender")
+            }
+        }
+        // awaitTermination throws InterruptedException (clearing the status) when interrupted.
+        if blaze_util::thread_interrupt::interrupted() {
+            interrupted = true;
+            // executor.shutdownNow()
+            for task in &executor.submitted_tasks {
+                task.thread.interrupt();
+            }
+        }
+    }
+    interrupted
+}
 
 impl BlazeModule for BlockWaitingModule {
     fn name(&self) -> &'static str {
         "BlockWaitingModule"
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlockWaitingModule.java:52 BlockWaitingModule.beforeCommand
+    fn before_command(&self, _env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        self.start_executor();
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlockWaitingModule.java:81 BlockWaitingModule.afterCommand
+    fn after_command(&self) -> Result<(), AbruptExitException> {
+        let mut executor = self.executor.lock();
+        let running = executor
+            .as_mut()
+            .expect("NullPointerException: executorService must not be null");
+
+        if interruptible_shutdown(running) {
+            blaze_util::thread_interrupt::interrupt_current();
+        }
+
+        for task in std::mem::take(&mut running.submitted_tasks) {
+            match task.handle.join() {
+                // f.get(); // guaranteed to have completed.
+                Ok(Ok(())) => {}
+                // A TaskException: its cause, the AbruptExitException. As in Java, the fields
+                // are not reset, so the next command's beforeCommand fails its checkState.
+                Ok(Err(e)) => return Err(e),
+                // throw new RuntimeException(e): e is the ExecutionException of the task's
+                // RuntimeException or Error.
+                Err(payload) => panic!(
+                    "java.util.concurrent.ExecutionException: {}",
+                    crate::bugreport::payload_message(payload.as_ref())
+                ),
+            }
+        }
+
+        *executor = None;
+        Ok(())
     }
 }
 
@@ -2282,6 +2545,93 @@ impl BlazeModule for MetricsModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlockWaitingModuleTest.java:36 BlockWaitingModuleTest.CRASH
+    fn crash() -> crate::exit_code::DetailedExitCode {
+        use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
+        crate::exit_code::DetailedExitCode::of(FailureDetail {
+            message: "crash".to_string(),
+            category: Some(Category::Crash(failure_details::Crash {
+                code: failure_details::crash::Code::CrashUnknown as i32,
+                ..Default::default()
+            })),
+        })
+    }
+
+    /// A task that counts its calls (Java's `mock(Task.class)` and `verify(t).call()`).
+    fn counting_task(calls: &Arc<std::sync::atomic::AtomicUsize>) -> BlockWaitingTask {
+        let calls = calls.clone();
+        Box::new(move || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlockWaitingModuleTest.java:46 BlockWaitingModuleTest.testSubmitZeroTasks
+    #[test]
+    fn test_submit_zero_tasks() {
+        let m = BlockWaitingModule::default();
+        m.start_executor();
+        m.after_command().expect("no task");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlockWaitingModuleTest.java:57 BlockWaitingModuleTest.testSubmitOneTask
+    #[test]
+    fn test_submit_one_task() {
+        let m = BlockWaitingModule::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        m.start_executor();
+        m.submit(counting_task(&calls));
+        m.after_command().expect("the task succeeds");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlockWaitingModuleTest.java:72 BlockWaitingModuleTest.testSubmitMultipleTasks
+    #[test]
+    fn test_submit_multiple_tasks() {
+        let m = BlockWaitingModule::default();
+        let (c1, c2, c3) = (
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        m.start_executor();
+        m.submit(counting_task(&c1));
+        m.submit(counting_task(&c2));
+        m.submit(counting_task(&c3));
+        m.after_command().expect("the tasks succeed");
+        for c in [&c1, &c2, &c3] {
+            assert_eq!(c.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlockWaitingModuleTest.java:93 BlockWaitingModuleTest.testTaskThrowsAbruptExitException
+    #[test]
+    fn test_task_throws_abrupt_exit_exception() {
+        let m = BlockWaitingModule::default();
+        m.start_executor();
+        m.submit(Box::new(|| Err(AbruptExitException::new(crash()))));
+        let e = m
+            .after_command()
+            .expect_err("the task's AbruptExitException");
+        assert_eq!(e.get_detailed_exit_code(), &crash());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlockWaitingModuleTest.java:109 BlockWaitingModuleTest.testTaskThrowsUnrecognizedException
+    #[test]
+    fn test_task_throws_unrecognized_exception() {
+        let m = BlockWaitingModule::default();
+        m.start_executor();
+        m.submit(Box::new(|| panic!("IllegalStateException: illegal state")));
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.after_command()))
+            .expect_err("a RuntimeException");
+        let message = crate::bugreport::payload_message(payload.as_ref());
+        assert!(
+            message.starts_with("java.util.concurrent.ExecutionException: "),
+            "{message}"
+        );
+        assert!(message.contains("illegal state"), "{message}");
+    }
 
     thread_local! {
         /// Collections run on this thread: `system_gc` runs the sweeps on its caller's thread, so

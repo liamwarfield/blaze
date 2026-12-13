@@ -498,6 +498,7 @@ fn with_loading_functions(
             install_base: workspace.get_child("install_base_for_loading"),
         },
         std::sync::Arc::new(NoRepos),
+        blaze_packages::builtins::RuleSetObjects::stand_ins(),
     );
     let builder =
         blaze_sky_loading::skyframe_executor::register_loading_functions(builder, &config);

@@ -34,6 +34,8 @@ impl fmt::Debug for ActionExecutionKey {
 
 impl Key for ActionExecutionKey {
     type Value = ActionExecutionValue;
+    // Java: com/google/devtools/build/lib/actions/ActionLookupData.java:33 ActionLookupData (ExecutionPhaseSkyKey)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = SkyFunctionName("ACTION_EXECUTION");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:120 SkyFunctions.ACTION_EXECUTION (createSemiHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::SemiHermetic;
@@ -59,6 +61,8 @@ impl fmt::Debug for ArtifactKey {
 
 impl Key for ArtifactKey {
     type Value = ArtifactValue;
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:125 Artifact (ExecutionPhaseSkyKey)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = SkyFunctionName("ARTIFACT");
     // Java: com/google/devtools/build/lib/actions/Artifact.java:159 Artifact.ARTIFACT (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
@@ -206,6 +210,8 @@ pub enum ArtifactNestedSetValue {
 
 impl Key for ArtifactNestedSetKey {
     type Value = ArtifactNestedSetValue;
+    // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:45 ArtifactNestedSetKey (ExecutionPhaseSkyKey)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = SkyFunctionName("ARTIFACT_NESTED_SET");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:122 SkyFunctions.ARTIFACT_NESTED_SET (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
@@ -341,6 +347,8 @@ impl fmt::Debug for TargetCompletionKey {
 
 impl Key for TargetCompletionKey {
     type Value = TargetCompletionValue;
+    // Java: com/google/devtools/build/lib/skyframe/TargetCompletionValue.java:54 TargetCompletionValue.TargetCompletionKey (a TopLevelActionLookupKeyWrapper: ExecutionPhaseSkyKey, TopLevelActionLookupKeyWrapper.java:22)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = SkyFunctionName("TARGET_COMPLETION");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:105 SkyFunctions.TARGET_COMPLETION (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
@@ -395,6 +403,8 @@ impl fmt::Debug for AspectCompletionKey {
 
 impl Key for AspectCompletionKey {
     type Value = AspectCompletionValue;
+    // Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:42 AspectCompletionValue.AspectCompletionKey (a TopLevelActionLookupKeyWrapper: ExecutionPhaseSkyKey, TopLevelActionLookupKeyWrapper.java:22)
+    const EXECUTION_PHASE: bool = true;
     const FUNCTION: SkyFunctionName = SkyFunctionName("ASPECT_COMPLETION");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:107 SkyFunctions.ASPECT_COMPLETION (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

@@ -5,8 +5,9 @@
 //!
 //! Bazel's evaluator restarts a function whenever `env.getValue` returns null for a dependency
 //! that is not computed yet. Blaze instead *blocks*: `Environment::get_value` computes a missing
-//! dependency (inline on this thread, on a helper thread, or by waiting for the thread already
-//! computing it) and then returns it. The Java protocol is kept so ported code reads the same:
+//! dependency (inline on this thread, in a task of the evaluation's executor, or by waiting for
+//! the thread already computing it) and then returns it. The Java protocol is kept so ported code
+//! reads the same:
 //!
 //! * `get_value` returns `Ok(None)` only when the dependency finished in error, is part of (or
 //!   depends on) a cycle, or was abandoned because the evaluation is aborting. As in Java, the
@@ -111,15 +112,21 @@
 //!
 //! ## Threads
 //!
-//! At most `parallelism` threads compute at once (a permit pool). A thread that blocks on another
-//! thread's computation, or on a batch it handed out, gives its permit back while it waits.
-//! `get_values_and_exceptions` with several unstarted keys spreads them over helper threads, up
-//! to a global cap on live threads (`EvaluationContext::max_threads`); beyond it the batch is
-//! evaluated inline. A key whose inline computation would be deeper than
+//! The evaluation runs on an executor, as Java's does: the context's
+//! (`EvaluationContext::executor`), or a fork-join pool of `parallelism` threads made for the
+//! evaluation. The roots and the keys of a batch go to the pool Java would choose for the key
+//! (`NodeEntryVisitor`: CPU-heavy, execution phase, regular). A thread that blocks on another
+//! thread's computation, on a batch it handed out, or at the stall gate gives its pool slot back
+//! while it waits, and the pool may start a worker in its place: at most `parallelism` threads
+//! of a pool compute at once. The workers of all pools count against a cap on live threads
+//! (`EvaluationContext::max_threads`; each pool's first worker, and the workers started while a
+//! stalled key waits, go beyond it). `get_values_and_exceptions` with several unstarted keys
+//! hands each but the first to the executor as a task; the requesting thread evaluates the keys
+//! no task has started itself. A key whose inline computation would be deeper than
 //! `EvaluationContext::max_inline_depth` frames on the current thread is computed on a fresh
-//! thread with a large reserved stack (`thread_stack_size`). If the OS refuses a thread, helpers
-//! are done without; a thread the engine cannot do without crashes the evaluation (Java:
-//! OutOfMemoryError), it does not hang it.
+//! thread with a large reserved stack (`thread_stack_size`), which takes over the pool slot of
+//! the thread that waits for it. If the OS refuses a thread the engine cannot do without, the
+//! evaluation crashes (Java: OutOfMemoryError), it does not hang.
 //!
 //! A panic in a function crashes the evaluation: `evaluate` panics with Java's "Unrecoverable
 //! error while evaluating node '...' (requested by nodes ...)" followed by "Caused by: " and the
@@ -206,7 +213,9 @@ mod in_memory_node_entry;
 mod incremental_in_memory_node_entry;
 mod invalidation;
 mod node_entry;
+mod node_entry_visitor;
 mod non_incremental_in_memory_node_entry;
+mod parallel_evaluator_error_classifier;
 pub mod precomputed;
 mod progress;
 mod reset;
@@ -234,6 +243,7 @@ pub use function_hermeticity::FunctionHermeticity;
 pub use grouped_deps::GroupedDeps;
 pub use in_memory_graph::InMemoryGraphHandle;
 pub use node_entry::{DirtyType, LifecycleState};
+pub use parallel_evaluator_error_classifier::ParallelEvaluatorErrorClassifier;
 pub use progress::{
     CompoundEvaluationProgressReceiver, CompoundEvaluationProgressReceiverBase,
     EvaluationProgressReceiver, EvaluationState, NodeState,
@@ -313,6 +323,16 @@ pub trait Key: fmt::Debug + Eq + Hash + Send + Sync + 'static {
     /// `shouldStallAwaitingSignal`).
     // Java: com/google/devtools/build/skyframe/StallableSkykey.java:17 StallableSkykey
     const STALLABLE: bool = false;
+
+    /// Java: the key implements `CPUHeavySkyKey`: an evaluation whose executor has several pools
+    /// runs it on the CPU-heavy pool (NodeEntryVisitor.java:247-248).
+    // Java: com/google/devtools/build/skyframe/CPUHeavySkyKey.java:22 CPUHeavySkyKey
+    const CPU_HEAVY: bool = false;
+
+    /// Java: the key implements `ExecutionPhaseSkyKey`: an evaluation whose executor has a
+    /// separate pool for execution tasks runs it there (NodeEntryVisitor.java:249-252).
+    // Java: com/google/devtools/build/skyframe/ExecutionPhaseSkyKey.java:17 ExecutionPhaseSkyKey
+    const EXECUTION_PHASE: bool = false;
 }
 
 /// Object-safe view of a [`Key`].
@@ -328,6 +348,10 @@ pub trait DynKey: fmt::Debug + Send + Sync + 'static {
     fn dyn_values_equal(&self, old: &SkyValue, new: &SkyValue) -> bool;
     /// [`Key::STALLABLE`] of the key's type.
     fn is_stallable(&self) -> bool;
+    /// [`Key::CPU_HEAVY`] of the key's type.
+    fn is_cpu_heavy(&self) -> bool;
+    /// [`Key::EXECUTION_PHASE`] of the key's type.
+    fn is_execution_phase(&self) -> bool;
 }
 
 impl<K: Key> DynKey for K {
@@ -358,6 +382,12 @@ impl<K: Key> DynKey for K {
     }
     fn is_stallable(&self) -> bool {
         K::STALLABLE
+    }
+    fn is_cpu_heavy(&self) -> bool {
+        K::CPU_HEAVY
+    }
+    fn is_execution_phase(&self) -> bool {
+        K::EXECUTION_PHASE
     }
 }
 
@@ -479,6 +509,14 @@ impl SkyKey {
     /// `key instanceof StallableSkykey` ([`Key::STALLABLE`]).
     pub fn is_stallable(&self) -> bool {
         self.as_dyn().is_stallable()
+    }
+    /// `key instanceof CPUHeavySkyKey` ([`Key::CPU_HEAVY`]).
+    pub fn is_cpu_heavy(&self) -> bool {
+        self.as_dyn().is_cpu_heavy()
+    }
+    /// `key instanceof ExecutionPhaseSkyKey` ([`Key::EXECUTION_PHASE`]).
+    pub fn is_execution_phase(&self) -> bool {
+        self.as_dyn().is_execution_phase()
     }
     // Java: com/google/devtools/build/skyframe/SkyKey.java:44 SkyKey.argument
     pub fn argument(&self) -> &dyn DynKey {

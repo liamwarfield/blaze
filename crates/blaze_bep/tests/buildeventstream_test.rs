@@ -20,7 +20,7 @@ mod local_files_artifact_uploader_test {
     }
 
     fn upload_one(path: &Path, type_: LocalFileType) -> Option<String> {
-        let artifact_uploader = LocalFilesArtifactUploader;
+        let artifact_uploader = LocalFilesArtifactUploader::new();
         let mut files = HashMap::new();
         files.insert(
             path.clone(),

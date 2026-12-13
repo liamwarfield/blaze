@@ -2410,6 +2410,7 @@ mod build_reusing_test;
 mod deferring_lookup_test;
 mod eager_invalidator_test;
 mod engine_test;
+mod executor_wiring_test;
 mod graph_test;
 mod grouped_deps_test;
 mod in_memory_graph_test;

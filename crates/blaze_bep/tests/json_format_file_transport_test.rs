@@ -98,7 +98,7 @@ impl Fixture {
         JsonFormatFileTransport::new(
             output_stream,
             Arc::new(BuildEventProtocolOptions::default()),
-            Arc::new(LocalFilesArtifactUploader),
+            Arc::new(LocalFilesArtifactUploader::new()),
             Arc::new(MockArtifactGroupNamer),
             spawn_exec_type_registry(),
             BesUploadMode::WAIT_FOR_UPLOAD_COMPLETE,

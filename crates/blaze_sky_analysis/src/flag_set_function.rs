@@ -287,16 +287,104 @@ mod java_hash {
 }
 
 impl fmt::Debug for FlagSetKey {
+    /// The record's `toString()`: `Key[name=value, ...]` over the eight components in order.
+    /// `ImmutableSet` prints `[a, b]`, `ImmutableMap` `{k=v, ...}`, `Label` its canonical form,
+    /// `BuildOptions` its own `toString`; `ConfigFlagDefinitions` does not override `toString`
+    /// (`Object.toString`: the class name, '@' and `Integer.toHexString(hashCode())`, and its
+    /// `hashCode` is `definitions.hashCode()`, so the value is exact).
+    // Java: com/google/devtools/build/lib/skyframe/config/FlagSetValue.java:47 FlagSetValue.Key
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let targets: Vec<String> = self.targets.iter().map(|l| l.to_string()).collect();
+        let all_option_names: Vec<&str> =
+            self.all_option_names.iter().map(String::as_str).collect();
+        let user_options: Vec<String> = self
+            .user_options
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
         write!(
             f,
-            "Key[targets={:?}, projectFile={}, sclConfig={}, targetOptions={}, enforceCanonical={}]",
-            self.targets,
+            "Key[targets=[{}], projectFile={}, sclConfig={}, targetOptions={:?}, \
+             allOptionNames=[{}], userOptions={{{}}}, \
+             configFlagDefinitions=com.google.devtools.build.lib.runtime.ConfigFlagDefinitions@{:x}, \
+             enforceCanonical={}]",
+            targets.join(", "),
             self.project_file,
             self.scl_config,
-            self.target_options.checksum(),
+            self.target_options,
+            all_option_names.join(", "),
+            user_options.join(", "),
+            self.config_flag_definitions.java_hash_code() as u32,
             self.enforce_canonical
         )
+    }
+}
+
+#[cfg(test)]
+mod flag_set_key_tests {
+    use std::sync::Arc;
+
+    use blaze_build_config::build_options::BuildOptions;
+    use blaze_cmdline::Label;
+    use indexmap::{IndexMap, IndexSet};
+
+    use super::{ConfigDefinition, ConfigFlagDefinitions, FlagSetKey};
+
+    fn key(definitions: ConfigFlagDefinitions) -> FlagSetKey {
+        FlagSetKey {
+            targets: ["//a:b", "//c:d"]
+                .iter()
+                .map(|l| Label::parse_canonical_unchecked(l))
+                .collect(),
+            project_file: Label::parse_canonical_unchecked("//p:PROJECT.scl"),
+            scl_config: String::new(),
+            target_options: Arc::new(BuildOptions::of_starlark(IndexMap::new())),
+            all_option_names: Arc::new(IndexSet::from(["x".to_owned(), "y".to_owned()])),
+            user_options: Arc::new(IndexMap::from([
+                ("k".to_owned(), "v".to_owned()),
+                ("k2".to_owned(), "v2".to_owned()),
+            ])),
+            config_flag_definitions: Arc::new(definitions),
+            enforce_canonical: true,
+        }
+    }
+
+    /// The form of the oracle's `FLAG_SET:` line in the Skyfocus verbose dump
+    /// (~/.cache/blaze/work/config-cluster/skyfocus-probe/oracle-proj-verbose.out): all eight
+    /// components, `configFlagDefinitions` as `ConfigFlagDefinitions@0` for no definitions.
+    // Java: com/google/devtools/build/lib/skyframe/config/FlagSetValue.java:47 FlagSetValue.Key
+    #[test]
+    fn flag_set_key_prints_the_record_form() {
+        let k = key(ConfigFlagDefinitions::default());
+        assert_eq!(
+            format!("{k:?}"),
+            format!(
+                "Key[targets=[//a:b, //c:d], projectFile=//p:PROJECT.scl, sclConfig=, \
+                 targetOptions={:?}, allOptionNames=[x, y], userOptions={{k=v, k2=v2}}, \
+                 configFlagDefinitions=com.google.devtools.build.lib.runtime.ConfigFlagDefinitions@0, \
+                 enforceCanonical=true]",
+                k.target_options
+            )
+        );
+        assert!(format!("{:?}", k.target_options).starts_with("BuildOptions{checksum="));
+    }
+
+    /// `Integer.toHexString` of a negative hash code is its unsigned 32-bit form.
+    #[test]
+    fn flag_set_key_prints_config_flag_definitions_hash_unsigned() {
+        let definitions = ConfigFlagDefinitions::new(vec![(
+            "c".to_owned(),
+            ConfigDefinition {
+                flags: vec!["--a".to_owned()],
+                rc_source: "/rc".to_owned(),
+            },
+        )]);
+        let hash = definitions.java_hash_code();
+        let k = key(definitions);
+        assert!(format!("{k:?}").contains(&format!(
+            "configFlagDefinitions=com.google.devtools.build.lib.runtime.ConfigFlagDefinitions@{:x}, ",
+            hash as u32
+        )));
     }
 }
 

@@ -12,7 +12,7 @@
 //! with the compiled extensions registered.
 
 use crate::JavaMessage;
-use crate::descriptors::{Descriptor, FieldDescriptor, JavaType, Type, pool};
+use crate::descriptors::{FieldDescriptor, JavaType, Type};
 use crate::dynamic_message::{DynamicMessage, UnknownFieldSet, Value};
 use crate::json::{java_double_to_string, java_float_to_string};
 
@@ -22,13 +22,13 @@ const DEBUG_STRING_SILENT_MARKER: &str = " \t ";
 
 /// `ENABLE_INSERT_SILENT_MARKER`: `System.getenv().getOrDefault(
 /// "SILENT_MARKER_INSERTION_ENABLED", "false").equals("true")` (the server's environment).
-// Java: com/google/protobuf/TextFormat.java:42 TextFormat.ENABLE_INSERT_SILENT_MARKER
+// Java: com/google/protobuf/TextFormat.java:44 TextFormat.ENABLE_INSERT_SILENT_MARKER
 fn enable_insert_silent_marker() -> bool {
     std::env::var_os("SILENT_MARKER_INSERTION_ENABLED").is_some_and(|v| v == "true")
 }
 
 /// Helper class for converting protobufs to text.
-// Java: com/google/protobuf/TextFormat.java:124 TextFormat.Printer
+// Java: com/google/protobuf/TextFormat.java:131 TextFormat.Printer
 #[derive(Clone, Debug)]
 pub struct Printer {
     /// Whether to escape non ASCII characters with backslash and octal.
@@ -110,7 +110,7 @@ impl Printer {
     }
 
     /// `print(message, output)`: appends the text of `message` to `output`.
-    // Java: com/google/protobuf/TextFormat.java:238 TextFormat.Printer.print
+    // Java: com/google/protobuf/TextFormat.java:373 TextFormat.Printer.print
     pub fn print<M: JavaMessage>(&self, message: &M, output: &mut String) {
         self.print_dynamic(&DynamicMessage::from_message(message), output);
     }
@@ -122,7 +122,7 @@ impl Printer {
     }
 
     /// `printToString(message)`.
-    // Java: com/google/protobuf/TextFormat.java:538 TextFormat.Printer.printToString
+    // Java: com/google/protobuf/TextFormat.java:673 TextFormat.Printer.printToString
     pub fn print_to_string<M: JavaMessage>(&self, message: &M) -> String {
         let mut text = String::new();
         self.print(message, &mut text);
@@ -168,7 +168,7 @@ impl Printer {
         text
     }
 
-    // Java: com/google/protobuf/TextFormat.java:256 TextFormat.Printer.print
+    // Java: com/google/protobuf/TextFormat.java:395 TextFormat.Printer.print
     fn print_message_or_any(&self, message: &DynamicMessage, generator: &mut TextGenerator<'_>) {
         if message.get_descriptor_for_type().full_name == "google.protobuf.Any"
             && self.print_any(message, generator)
@@ -181,7 +181,7 @@ impl Printer {
     /// Attempt to print the 'google.protobuf.Any' message in a human-friendly format. Returns
     /// false if the message isn't a valid 'google.protobuf.Any' message (in which case the
     /// message should be rendered just like a regular message to help debugging).
-    // Java: com/google/protobuf/TextFormat.java:278 TextFormat.Printer.printAny
+    // Java: com/google/protobuf/TextFormat.java:417 TextFormat.Printer.printAny
     fn print_any(&self, message: &DynamicMessage, generator: &mut TextGenerator<'_>) -> bool {
         let message_type = message.get_descriptor_for_type();
         let type_url_field = message_type.find_field_by_number(1);
@@ -235,7 +235,7 @@ impl Printer {
         true
     }
 
-    // Java: com/google/protobuf/TextFormat.java:346 TextFormat.Printer.printField
+    // Java: com/google/protobuf/TextFormat.java:485 TextFormat.Printer.printField
     fn print_field(
         &self,
         field: &FieldDescriptor,
@@ -267,7 +267,7 @@ impl Printer {
     }
 
     /// Outputs a textual representation of the value of given field value.
-    // Java: com/google/protobuf/TextFormat.java:443 TextFormat.Printer.printFieldValue
+    // Java: com/google/protobuf/TextFormat.java:582 TextFormat.Printer.printFieldValue
     fn print_field_value(
         &self,
         field: &FieldDescriptor,
@@ -321,7 +321,7 @@ impl Printer {
         }
     }
 
-    // Java: com/google/protobuf/TextFormat.java:653 TextFormat.Printer.printMessage
+    // Java: com/google/protobuf/TextFormat.java:792 TextFormat.Printer.printMessage
     fn print_message(&self, message: &DynamicMessage, generator: &mut TextGenerator<'_>) {
         for (field, values) in message.get_all_fields() {
             self.print_field(field, values, generator);
@@ -329,7 +329,7 @@ impl Printer {
         print_unknown_fields(message.get_unknown_fields(), generator);
     }
 
-    // Java: com/google/protobuf/TextFormat.java:661 TextFormat.Printer.printShortRepeatedField
+    // Java: com/google/protobuf/TextFormat.java:800 TextFormat.Printer.printShortRepeatedField
     fn print_short_repeated_field(
         &self,
         field: &FieldDescriptor,
@@ -349,7 +349,7 @@ impl Printer {
         generator.eol();
     }
 
-    // Java: com/google/protobuf/TextFormat.java:677 TextFormat.Printer.printSingleField
+    // Java: com/google/protobuf/TextFormat.java:816 TextFormat.Printer.printSingleField
     fn print_single_field(
         &self,
         field: &FieldDescriptor,
@@ -400,7 +400,7 @@ impl Printer {
 }
 
 /// An adapter class that can take a `MapEntry` and returns its key and entry.
-// Java: com/google/protobuf/TextFormat.java:373 TextFormat.Printer.MapEntryAdapter
+// Java: com/google/protobuf/TextFormat.java:512 TextFormat.Printer.MapEntryAdapter
 struct MapEntryAdapter<'a> {
     entry: &'a Value,
     key_field: Option<&'static FieldDescriptor>,
@@ -428,7 +428,7 @@ impl<'a> MapEntryAdapter<'a> {
         }
     }
 
-    // Java: com/google/protobuf/TextFormat.java:402 MapEntryAdapter.compareTo
+    // Java: com/google/protobuf/TextFormat.java:541 MapEntryAdapter.compareTo
     fn compare_to(&self, b: &MapEntryAdapter<'_>) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         let a_key = self.get_key();
@@ -471,7 +471,7 @@ fn default_scalar(field: &FieldDescriptor) -> Value {
     }
 }
 
-// Java: com/google/protobuf/TextFormat.java:721 TextFormat.Printer.printUnknownFields
+// Java: com/google/protobuf/TextFormat.java:860 TextFormat.Printer.printUnknownFields
 fn print_unknown_fields(unknown_fields: &UnknownFieldSet, generator: &mut TextGenerator<'_>) {
     if unknown_fields.is_empty() {
         return;
@@ -528,7 +528,7 @@ fn print_unknown_fields(unknown_fields: &UnknownFieldSet, generator: &mut TextGe
 }
 
 /// `printUnknownField`'s `number` `:` and marker before each value.
-// Java: com/google/protobuf/TextFormat.java:756 TextFormat.Printer.printUnknownField
+// Java: com/google/protobuf/TextFormat.java:895 TextFormat.Printer.printUnknownField
 fn print_unknown_field_prefix(number: i32, generator: &mut TextGenerator<'_>) {
     generator.print(&number.to_string());
     generator.print(":");
@@ -536,19 +536,19 @@ fn print_unknown_field_prefix(number: i32, generator: &mut TextGenerator<'_>) {
 }
 
 /// Convert an unsigned 32-bit integer to a string.
-// Java: com/google/protobuf/TextFormat.java:845 TextFormat.unsignedToString
+// Java: com/google/protobuf/TextFormat.java:984 TextFormat.unsignedToString
 pub fn unsigned_to_string_32(value: i32) -> String {
     (value as u32).to_string()
 }
 
 /// Convert an unsigned 64-bit integer to a string.
-// Java: com/google/protobuf/TextFormat.java:854 TextFormat.unsignedToString
+// Java: com/google/protobuf/TextFormat.java:993 TextFormat.unsignedToString
 pub fn unsigned_to_string_64(value: i64) -> String {
     (value as u64).to_string()
 }
 
 /// An inner class for writing text to the output stream.
-// Java: com/google/protobuf/TextFormat.java:880 TextFormat.TextGenerator
+// Java: com/google/protobuf/TextFormat.java:1019 TextFormat.TextGenerator
 struct TextGenerator<'a> {
     output: &'a mut String,
     indent: String,
@@ -670,7 +670,95 @@ pub fn escape_double_quotes_and_backslashes(input: &str) -> String {
     input.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// `TypeRegistry.getDescriptorForTypeUrl`'s lookup by full name in the pool.
-pub(super) fn find_message_type(name: &str) -> Option<&'static Descriptor> {
-    pool().find_message_type_by_name(name)
+#[cfg(test)]
+mod tests {
+    use super::MapEntryAdapter;
+    use crate::descriptors::{DescriptorPool, build_from_descriptor_set};
+    use crate::dynamic_message::{DynamicMessage, Value};
+    use std::cmp::Ordering;
+
+    /// The test types of `tests/text_format_test.rs` (see `tests/data/test_protos/README.md`).
+    fn test_pool() -> &'static DescriptorPool {
+        static POOL: std::sync::OnceLock<&'static DescriptorPool> = std::sync::OnceLock::new();
+        *POOL.get_or_init(|| {
+            build_from_descriptor_set(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/test_protos/test_protos.desc"
+            )))
+        })
+    }
+
+    fn new_builder(full_name: &str) -> DynamicMessage {
+        DynamicMessage::new(test_pool().find_message_type_by_name(full_name).unwrap())
+    }
+
+    /// `putInt32ToStringField(key, value)`: one entry message of the map field.
+    fn entry(map: &DynamicMessage, key: i32, value: &str) -> Value {
+        let field = map
+            .get_descriptor_for_type()
+            .find_field_by_name("int32_to_string_field")
+            .unwrap();
+        let mut entry = DynamicMessage::new(field.get_message_type());
+        let message_type = field.get_message_type();
+        entry.set_field(
+            message_type.find_field_by_name("key").unwrap(),
+            Value::Int(key),
+        );
+        entry.set_field(
+            message_type.find_field_by_name("value").unwrap(),
+            Value::String(value.as_bytes().to_vec()),
+        );
+        Value::Message(entry)
+    }
+
+    /// `assertThat(a).isEquivalentAccordingToCompareTo(b)`, `isLessThan`, `isGreaterThan`.
+    fn assert_compare(a: &MapEntryAdapter<'_>, b: &MapEntryAdapter<'_>, want: Ordering) {
+        assert_eq!(a.compare_to(b), want);
+    }
+
+    // protobuf-java 33.4 java/core/src/test/java/com/google/protobuf/TextFormatTest.java:2005 TextFormatTest.testMapKeyAdapterComparison
+    #[test]
+    fn test_map_key_adapter_comparison() {
+        let map = new_builder("map_test.TestMap");
+        // `TestMap.INT32_TO_STRING_FIELD_FIELD_NUMBER` is 2 (map_test.TestMap in Java's
+        // com/google/protobuf/map_test.proto).
+        let int32_to_string_field = map
+            .get_descriptor_for_type()
+            .find_field_by_number(2)
+            .unwrap();
+        assert_eq!(int32_to_string_field.name, "int32_to_string_field");
+        let values = [entry(&map, 10, "apple"), entry(&map, 20, "banana")];
+        // PORT: Java passes `null` as the entry. A `Value` cannot be null; any value that is not
+        // a message takes the same branch of the Java constructor (`entry` set, `messageEntry`
+        // null), where `getKey()` is null as for `null`.
+        let null_value = Value::Int(0);
+        let null_entry = MapEntryAdapter::new(&null_value, int32_to_string_field);
+        let entry1 = MapEntryAdapter::new(&values[0], int32_to_string_field);
+        let entry2 = MapEntryAdapter::new(&values[1], int32_to_string_field);
+        assert_compare(&null_entry, &null_entry, Ordering::Equal);
+        assert_compare(&entry1, &entry1, Ordering::Equal);
+        assert_compare(&entry2, &entry2, Ordering::Equal);
+        assert_compare(&null_entry, &entry1, Ordering::Less);
+        assert_compare(&entry1, &null_entry, Ordering::Greater);
+        assert_compare(&null_entry, &entry2, Ordering::Less);
+        assert_compare(&entry2, &null_entry, Ordering::Greater);
+        assert_compare(&entry1, &entry2, Ordering::Less);
+        assert_compare(&entry2, &entry1, Ordering::Greater);
+    }
+
+    // protobuf-java 33.4 java/core/src/test/java/com/google/protobuf/TextFormatTest.java:2033 TextFormatTest.testMapKeyAdapterComparisonInvalidType
+    #[test]
+    fn test_map_key_adapter_comparison_invalid_type() {
+        let oneof2 = new_builder("proto2_unittest.TestOneof2");
+        // `TestOneof2.FOO_MESSAGE_FIELD_NUMBER` is 7 (proto2_unittest.TestOneof2 in
+        // google/protobuf/unittest.proto).
+        let foo_message = oneof2
+            .get_descriptor_for_type()
+            .find_field_by_number(7)
+            .unwrap();
+        assert_eq!(foo_message.name, "foo_message");
+        let default_instance = Value::Message(DynamicMessage::new(foo_message.get_message_type()));
+        let invalid_entry = MapEntryAdapter::new(&default_instance, foo_message);
+        assert_compare(&invalid_entry, &invalid_entry, Ordering::Equal);
+    }
 }

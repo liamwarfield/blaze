@@ -639,8 +639,8 @@ mod tests {
         fn get_mnemonic(&self) -> String {
             "Test".to_owned()
         }
-        fn java_class_name(&self) -> Option<&'static str> {
-            Some(self.java_class)
+        fn java_class_name(&self) -> &'static str {
+            self.java_class
         }
         fn is_shareable(&self) -> bool {
             self.shareable.unwrap_or(true)
