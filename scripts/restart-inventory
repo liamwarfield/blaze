@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Lists the SkyFunction registrations outside the engine, for the restart-model plan.
+
+Usage:
+  scripts/restart-inventory list            every registration: file:line, then the key type or name
+  scripts/restart-inventory check [PLAN]    every registered name must appear in PLAN
+                                            (default docs/skyframe-restart.md) between backticks;
+                                            prints the missing ones and exits 1 if any
+  scripts/restart-inventory help            this text
+
+A registration is a call of `EvaluatorBuilder::function` or `typed_function` in crates/, outside
+blaze_skyframe and outside test files (tests/, *_test.rs, tests.rs, testing). The name printed is
+the key type of `typed_function::<K, _>`, or the first argument of `function(` (`<K as Key>::FUNCTION`
+gives K). The engine's own registrations (blaze_skyframe) are not listed.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CALL = re.compile(r"\.(typed_function|function)(::<[^>]*>)?\s*\(")
+SKIP = re.compile(r"/tests/|_test\.rs$|/tests\.rs$|testing")
+
+
+def registrations():
+    out = subprocess.run(
+        ["grep", "-rnE", r"\.(typed_function|function)(::<[^>]*>)?\s*\(", "--include=*.rs", "."],
+        cwd=os.path.join(ROOT, "crates"),
+        capture_output=True,
+        text=True,
+    ).stdout
+    rows = []
+    for line in out.splitlines():
+        path, num, text = line.split(":", 2)
+        path = path[2:]
+        if SKIP.search(path) or path.startswith("blaze_skyframe/"):
+            continue
+        m = re.search(r"typed_function::<\s*([\w:]+)", text)
+        if m:
+            name = m.group(1)
+        else:
+            with open(os.path.join(ROOT, "crates", path)) as f:
+                lines = f.read().splitlines()
+            nxt = " ".join(lines[int(num) - 1 : int(num) + 2])
+            m = re.search(r"function\(\s*(<\s*([\w:]+)\s+as[^>]*>::FUNCTION|[\w:\.]+)", nxt)
+            name = (m.group(2) or m.group(1)) if m else "?"
+        rows.append((f"crates/{path}:{num}", name.split("::")[-1]))
+    return rows
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "help"
+    if cmd == "list":
+        rows = registrations()
+        for where, name in rows:
+            print(f"{where}\t{name}")
+        print(f"# {len(rows)} registrations, {len({n for _, n in rows})} distinct names")
+        return 0
+    if cmd == "check":
+        plan = argv[2] if len(argv) > 2 else os.path.join(ROOT, "docs/skyframe-restart.md")
+        with open(plan) as f:
+            text = f.read()
+        missing = sorted({n for _, n in registrations() if f"`{n}`" not in text})
+        for n in missing:
+            print(f"missing: {n}")
+        print(f"# {len(missing)} registered names not in {plan}")
+        return 1 if missing else 0
+    print(__doc__.strip())
+    return 0 if cmd == "help" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

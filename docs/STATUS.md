@@ -63,9 +63,10 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 tests ported since checkpoint 56. Not measured: neither suite nor guard has run on it, because
 the systemd user manager has started no new unit since about 18:29 (see "Waiting on the user",
 (e)); all Cargo, records, suite and guard wait on that. Two read-only reviews bound to
-`27a89211` run (`docs/reviews/2026-12-12-performance-commits-recheck.md`,
-`…-performance-rest.md`); the engine's re-check starts when its owner confirms what the commit
-holds. The driver for suite then guard is ready (`root-runs/suites-driver-1212a.sh`; the guard
+`27a89211` were started at 18:39 and **failed to start** (new agent sessions time out while
+the manager is stalled); they are to be started again as new tasks, with the engine's
+re-check (its owner confirms `27a89211` holds the S1-1 and S4 repairs) and the review of
+revision 2 of the restart plan. The driver for suite then guard is ready (`root-runs/suites-driver-1212a.sh`; the guard
 script still has to pass `--no-scope`, see decisions).
 
 **Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four

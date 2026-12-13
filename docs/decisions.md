@@ -2950,3 +2950,25 @@ Each entry: date, decision, why, who decided.
   collector mask in its test harness; granted: one `java_to_string()` on
   `OutputServiceFileStatus` in `blaze_exec` for the stat warning of
   `FilesystemValueChecker.java:409`. Root.
+- 2026-12-12, 19:01. The two reviews started at 18:39 (the re-check of F-1 to F-9, the first
+  review of the files not reached) **never started**: their sessions timed out behind the
+  stalled manager, as did the new runs of the configuration, query and server threads. To be
+  started again as new tasks; the messages to those three threads are to be sent again.
+  Engine owner (I3): nothing it changed in the engine after 18:14 belongs to S1-1 or the S4
+  repairs, so the engine's re-check binds to `27a89211`. **The engine is ready to freeze**:
+  24 files of `crates/blaze_skyframe` differ from `aad6e198` (14 product, 10 test; its
+  list), four of them changed after checkpoint 57 (the F-3 and F-7 repairs of the
+  deferring-lookup review and three stale comments); one check of the crate hangs in the
+  stall. Its figures: lib suite 554 passed, 0 failed, 118 ignored before the comment edits;
+  the whole lib suite under AddressSanitizer 550 passed, 0 failed, no error (leak reports
+  only for the tests' intended `Box::leak`), its build subtree deleted. O-1 (a node rewound
+  and re-claimed between commit and publish) fixed with a test. F-1 to F-7 of the paused
+  engine review answered in `docs/reviews/2026-12-04-deferring-lookup-response.md`: five
+  fixed with a test that fails without the fix; F-5 fixed with a residual it ranks S2 (if
+  every requester has taken a non-root dep back, bubbling still fails; untested). The
+  restart plan is at revision 2 (`docs/skyframe-restart.md`, sha256 `a42b253b…`, 701
+  lines): every finding of the paused plan review answered, stages redrawn by SkyFunction
+  with a new first stage (driver ownership), all 91 registered names placed, checked by
+  the new tool `scripts/restart-inventory`; its estimate 44 to 61 owner days plus 11 of
+  its own. No restart-model code exists. The engine-diff review and the plan review need
+  a commit that holds the four files and revision 2: the next checkpoint. Root.
