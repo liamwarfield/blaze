@@ -3520,3 +3520,36 @@ Each entry: date, decision, why, who decided.
   22:43. Cargo is free for the implementers; order given: the patch owner's 0097 (running),
   the sweep thread's `os_path_policy::of`, the engine owner's NEW-1 test and repair, then
   each thread's staged swaps one at a time, the tree compiling after each. Root.
+- 2026-12-12, 23:31. **Since Cargo was freed at 22:43** (all on the uncommitted tree, focused
+  runs reported by the owners unless said otherwise). In and checked: patch 0097 (weak
+  frozen-heap reference); the amendment of patch 0008 (Java's Double.toString digits; 128
+  conformance tests passed); the depset repair N-1b with three new tests shown failing
+  before it (6 passed); NEW-1 of the engine-diff review (the report's test fails on the old
+  code with "no signal to take back", passes 20 of 20 with the repair); R-3 with its test
+  and the R-5 markers; `os_path_policy::of`, the in-memory file system, `getFlag`; the config
+  thread's five swaps; the server thread's ab, p2, p3, p4; the remote thread's test sets
+  (StarlarkOptionsParsingTest, StarlarkRuleClassFunctionsTest, StarlarkIntegrationTest's
+  base class, StarlarkTestingModuleTest, XcodeConfigTest); the `--experimental_async_execution`
+  option error (`dispatcher.rs:480-500`, written by the server thread, the file's owner; row
+  added to `docs/not-ported.md`). **Three incidents and their repairs.** (1) 22:49: the
+  server thread's swap put two stand-ins behind the `testing` feature while the plain lib
+  still used them; its own check ran with cfg(test) and passed, dependents failed. Repaired
+  by passing the real lookups from the real caller. Rule: a swap that gates anything behind
+  the feature also checks `-p <crate> --lib` without features and `-p blaze --bins`. (2)
+  `scripts/try-swap` polled for a Cargo slot and starved behind blocking waiters; it now
+  blocks for a slot, takes it before copying and holds it through the check (117fe8b7). (3)
+  23:22: a stale whole copy of `crates/blaze_sky_top/src/tests/mod.rs` (staged 20:40) was
+  swapped in and dropped 14 test modules from the crate (1,751 tests to 1,635; the check
+  cannot see a file that is outside the crate). Restored by the remote thread; root checked
+  every test file under `crates/*/src/tests` against its module list. `try-swap` now locks
+  each target and refuses a staged copy older than its target (3d8ca0c6, 099f2410). Rule: a
+  shared file is never swapped in from a stored whole copy; root runs the module-list check
+  before each checkpoint snapshot. **A permission refusal**: the execution thread's session
+  refused its edit of `dispatcher.rs` (another thread's file) under root's scoped grant;
+  root withdrew the grant and the owner wrote the change. A scoped grant that a session's
+  permissions refuse is not worked around; the owner does the edit. **New findings routed**:
+  DefaultInfo's creation location (S1, repaired by the analysis thread, two tests pass);
+  the header compile action does not path-map paths inside javacopts (S1,
+  `java_header_compile_action.rs:842`, JavaHeaderCompileAction.java:511 with
+  CustomCommandLine.java:1313 and StrippingPathMapper.java:206; to the query thread);
+  `repr(range(3))` (patch 0099, staged); `range` and sets as tag values (p5, staged). Root.
