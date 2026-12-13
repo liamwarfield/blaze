@@ -58,6 +58,20 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 12:59.** **Checkpoint 57j (`f16ce89e`): guard equal to 57i in both modes
+(145,498 of 145,505; 145,504 of 145,507); the engine re-check and the JDK-skew re-check 2
+both STOP; no suite ran on it.** Blocking, all routed: N1 (the action meter's permit held
+across a wait; execution thread), N2 (order of actions at one execution thread; engine
+thread lands fix4, which reverses root's ruling of 12:42), N4 (JDK comment text copied into
+three files; server and configuration threads), with N5 (S2) and the red
+`whole_dict_readers_test`. **Next: checkpoint 57k when those are in, then guard, the suite
+in both modes, and re-checks by both reviewer roles.** Running: the restart-plan reviewer
+on plan revision 5 (stage 0b does not start before its PASS and fix4's re-check). The
+working list of unported sites is `~/.cache/blaze/work/sweep-2/reports/unported-all.tsv`
+(53 `unported!(` lines, 18 of them reachable by valid input). The sweep thread still
+cannot swap (waiting on the user); repo-tests-1 goes on with single steps. Details:
+`docs/decisions.md`, entry of 12:59.
+
 **2026-12-13 12:42.** **Checkpoint 57j is `e9959782` with `f16ce89e`** (binary
 `root-runs/blaze-f16ce89`; 51 `unported!(`, 111 `unimplemented!(`, 721 `#[ignore` at the
 commit). It answers the engine review's F1 and F2 (action meter; batch order) and the skew
@@ -568,6 +582,15 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   texts are followed and lines are cited. Also `blaze_repo_fetch`'s `socket_transport.rs`
   (where the JDK puts its own proxy header) and the whole `java.net.URI` parser in
   `blaze_bzlmod_model java_uri.rs`, each read from the JDK 25.0.1 source and cited by line.
+  Also the SOCKS4 and SOCKS5 proxy code in `socket_transport.rs` (in the tree since 12:45).
+  **Correction, 12:59: the sentence above, that nothing of JDK source text is copied, was
+  not true at checkpoint 57j.** The skew reviewer found the JDK's own comment lines, word for
+  word or nearly so, in `java_uri.rs` (about 45 lines), `java_file.rs:51` and three places of
+  `consistency_test.rs` (`docs/reviews/2026-12-13-jdk-version-skew-recheck2.md`, N4; no code
+  was found copied). The lines are being replaced by Blaze's own words, and the owners of
+  the other JDK-following files are reading theirs for the same; but the copied comments are
+  in the pushed history of the private repository (`e9959782` and after). Whether that
+  history needs anything done to it is yours to say; root rewrites no history on its own.
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration

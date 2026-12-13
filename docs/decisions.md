@@ -4644,3 +4644,69 @@ Each entry: date, decision, why, who decided.
   JDK-skew re-check 2 (Fable; reports to `docs/reviews/2026-12-13-engine-diff-57i-recheck1.md`
   and `2026-12-13-jdk-version-skew-recheck2.md`). The suite in both modes follows the guard.
   Disk: cleaned 12:18:57 (79 to 130 GB free); 102 GB at 12:40. Root.
+- 2026-12-13, 12:59. **Checkpoint 57j (`f16ce89e`): guard equal to 57i in both modes; both
+  reviews STOP; no suite on 57j.**
+  Guard (unit `root-guard-f16ce89`, 12:40:09 to 12:57:51, binary `root-runs/blaze-f16ce89`,
+  against `corpus/scores/blaze-ef66f55e904e.referee4.json`): one process 145,498 matching,
+  58 allowed, of 145,505; server mode 145,504 matching, 56 allowed, of 145,507. Both equal to
+  57i (`b6d5c8b2`).
+  **JDK-skew re-check 2: STOP** (`docs/reviews/2026-12-13-jdk-version-skew-recheck2.md`,
+  `95745703`). N1 to N3 and F5 repaired. Blocking N4, a rule finding with no behaviour: about
+  45 comment lines of `crates/blaze_bzlmod_model/src/java_uri.rs` are the JDK's own comments,
+  as are `blaze_shell/src/java_file.rs:51` and three places of
+  `blaze_build_config/tests/consistency_test.rs`. They are in pushed history (private
+  repository); that is added to the licence question for the user. N5 (S2, masked):
+  `percent_decode` lacks `URI.decode`'s between-brackets rule (URI.java:2913-2946). Routed:
+  the server thread (the URI file, N5, and by a one-line grant `java_file.rs:51`, since the
+  sweep thread cannot swap), the configuration thread (`consistency_test.rs`); the remote
+  thread reads its three JDK-following downloader files for the same thing.
+  **Engine re-check 1: STOP** (`docs/reviews/2026-12-13-engine-diff-57i-recheck1.md`,
+  `33ccb739`). F1 (count), F2 (one pool), F3 and F4 (count) repaired. Blocking N1 (S1): the
+  action meter's permit is held while the action function waits for a dependency requested
+  inside the block (Java returns null, releases and acquires again on the restart,
+  ActionExecutionFunction.java:340-368); with C++20 modules at `--jobs=1` the thread waits
+  for the permit it holds. To the execution thread: release and re-acquire through the
+  engine's fetch informees (`Environment::set_fetch_informees`, `environment.rs:746`), the
+  shared action's wait separately, three tests. Blocking N2 (S1): at one execution thread the
+  order of actions is not Java's, because a regular-pool thread computes the completion key
+  inline and takes each batch from its last key while the execution pool starts from the
+  first. **This reverses root's ruling of 12:42 on fix4** (option 2, no separate change): a
+  STOP is not root's to overrule and the finding is right on the code, so fix4 lands in stage
+  0a's tail, before stage 0b; the engine thread first runs the reviewer's `--jobs=1` probe on
+  both sides (equal orders in every run would be the evidence against N2). Both findings were
+  read from the code, not run: the guard held the probes.
+  **No suite on 57j**: both fixes change the engine's behaviour again, so the suite in both
+  modes runs on 57k (it holds all Cargo for its whole length). 57k waits for N1, N2, N4, N5
+  and the `whole_dict_readers_test` fix.
+  Started 12:51: the restart-plan reviewer (Fable, high) on the engine owner's plan revision
+  5 (`~/.cache/blaze/work/i3/review/skyframe-restart-r5.md`, sha256 `e9be246d…`; revision 4
+  in the repository was never reviewed), told that 4.4's routing paragraph is superseded.
+  **The list of every `unported!` and `unimplemented!` site** is the sweep thread's
+  `~/.cache/blaze/work/sweep-2/reports/unported-all.tsv` (read against `95745703` plus the
+  tree): 53 `unported!(` lines = 18 reachable by valid input (7 downloader: Digest, NTLM,
+  SOCKS unresolved names; 5 repository rules, 3 of them WebAssembly behind an experimental
+  flag; 2 printers of `dump --skyframe`; 4 others), 17 unreachable candidates, 9 test
+  stand-ins or harness sites, 9 not sites (1 comment, 8 deliberate calls in test bodies);
+  111 `unimplemented!(` = 103 stubs of skipped engine tests (98 with a stage in plan
+  revision 5) and 8 unused methods of test fakes. Rulings: the four engine candidates stay
+  `unported!` until stage 0b (no Java line excludes them); the six in `blaze_util`
+  concurrent are class A; `java_uri.rs:1290` is `unreachable!` on the Rust type; harness
+  sites leave the count only by being ported; the WebAssembly three are valid input and are
+  ported, last. Every row is with its owner (messages of 12:55 to 12:56).
+  Landed in the tree since 57j's copy (uncommitted): the analysis thread's forward of
+  change-pruned actions (12:36:30); the remote thread's SOCKS proxies (12:40:14 to 12:45:09;
+  lib 62/0/0, proxy test 54/0/0; root created six empty `stderr.txt` recording files at its
+  request, the tool refuses empty files); the engine thread's step LOW (12:46:57, comments
+  and one four-line move; 574/0/119); repo-tests-1 groups 1 and 2 (9/0/0, 9/0/0, 3/0/0).
+  Refused: repo-tests-1's background chain of five swaps behind a sleep loop was refused by
+  its session's permission check; it stopped; root told it to drop that form and go on with
+  single foreground steps as before, and to stop if a single step is refused.
+  Not-ported rows added after reading the Java: `ec74b6db` (a PackageOverheadEstimator
+  other than the no-op), `a3634215` (printableType given a native JavaInfo).
+  Other rulings: the kept-graph harness may re-fetch the graph through the server's state
+  (PORT, with a test of a read after a second update); the option-diff predicate of the
+  rule class provider goes to the server thread (26 tests wait on it); a literal
+  `"a" + "b"` not folded by the parser is an S1 candidate with the patch owner;
+  `java_semantics.rs:20/:24` constants (`_source_jars`, `_direct_source_jars`,
+  JavaSemantics.java:39/:42) are fixed by the query thread with its two tests.
+  Disk: cleaned again 12:50 to about 12:57 (84 to 125 GB free). Root.
