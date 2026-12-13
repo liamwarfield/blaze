@@ -2929,3 +2929,24 @@ Each entry: date, decision, why, who decided.
   directories' size: shared extents). Remote thread: batches 6 and 7 of its fenced file
   (29 tests) are written and wait staged for Cargo; the two `expand_location` findings
   are taken by the analysis thread. Root.
+- 2026-12-12, 19:00. The stall is intermittent: the manager served its queue once at 18:56:26
+  (queued Cargo runs and one record started; five agent sessions that had waited too long
+  failed to start) and stopped again (three trivial units of root's timed out at 60 s each
+  at 18:58 to 19:00); the daemon still sends about 1,200 calls a second. No all-clear.
+  Patch owner, written and not compiled: ruling B as changed (Bazel's side of the CPU-load
+  scheduling ported on a provider trait; the leaf is the declared gap and is never called;
+  with the flag one WARNING per command, text in the shape of the JVM flags' warnings; the
+  four `ResourceManagerTest` cases ported on the mock); `executor_setup.rs:445` as an
+  invariant with Java's lines and `:372` as a caller contract, not a harness limit (no
+  replay binary reaches it); `DirectoryExpander.expand` checks the `File` type first;
+  `JsonEncodable` for `File`. It says `blaze_exec` is at 0 sites once this compiles. Its
+  edit went into the tree unchecked and broke `blaze_buildtool`'s call
+  (`execution_tool.rs:820`, a new reporter argument); root granted that one line and gave
+  its check the first Cargo slot; from now on what cannot be checked is staged outside the
+  tree. `action_cache_checker_test` 42 passed, 0 failed, 0 ignored on the source as it was
+  at 18:3x (the 12 tree tests among them). The CPU-load row is in `docs/not-ported.md`.
+  Execution thread, staged: the identity rule of `ArtifactNestedSetKey` with three tests
+  (the shared empty array is one key as in Java; a singleton is refused), the Java
+  collector mask in its test harness; granted: one `java_to_string()` on
+  `OutputServiceFileStatus` in `blaze_exec` for the stat warning of
+  `FilesystemValueChecker.java:409`. Root.

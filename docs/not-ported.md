@@ -130,3 +130,47 @@ Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisio
 - **Leftover inside the ruling:** a malformed external identifier (no space before the system
   literal, `PUBLIC` without a system literal, a bad pubid character) is an exception in Java
   and a warning in Blaze; the detail is left out on both sides, so only the message differs.
+
+## Ruled not ported on 2026-12-12: the JVM's CPU load (`--experimental_cpu_load_scheduling`)
+
+Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisions.md, 2026-12-12).
+
+- **Not ported:** `OperatingSystemMXBean.getCpuLoad()` (JDK 25.0.2), the one reading behind
+  `MachineLoadProvider.getCurrentCpuUsage()` (MachineLoadProvider.java:38, which multiplies
+  it by `Runtime.availableProcessors()`). That covers `jdk.management`'s `OperatingSystemImpl.getCpuLoad`:
+  `containerMetrics != null ? systemLoadTicks.getContainerCpuLoad() : getCpuLoad0()`.
+  `getContainerCpuLoad` then takes one of these branches:
+  - a CPU quota: cgroup usage over quota times periods;
+  - CPU shares: host ticks scaled to the container's CPUs;
+  - otherwise the cpuset's per-CPU load, or the host load.
+
+  Under it sit the `jdk.internal.platform` cgroup v1/v2 CPU metrics and the native
+  `libmanagement_ext` tick arithmetic over `/proc/stat`. About 900 to 1,100 lines of Rust if
+  ported.
+- **What Blaze does:** Bazel's side is ported: `MachineLoadProvider` (a trait, the tests' mock),
+  `ResourceManager.initializeCpuLoadFunctionality`, `windowUpdate`, `scheduleCpuLoadWindowUpdate`
+  (a fixed-rate window update thread) and the CPU-load branch of `isCpuAvailable`. The singleton's
+  `getCurrentCpuUsage` is the declared gap. With `--experimental_cpu_load_scheduling` set,
+  `configure_resource_manager` posts one WARNING per command:
+  `--experimental_cpu_load_scheduling has no effect in Blaze: it reads the JVM's CPU load; local
+  actions are scheduled as without it`. It then initialises the manager with
+  `cpuLoadScheduling = false`, so no load is ever read and no window thread starts. The leaf and
+  the warning carry `// PORT: not applicable (root, 2026-12-12, jdk-internal)`
+  (`blaze_exec/src/actions/machine_load_provider.rs`, `resource_manager.rs`).
+- **Effect:** only with `--experimental_cpu_load_scheduling` (experimental, off by default). Bazel
+  then admits a local action by the machine's measured CPU load plus the window's estimate, at
+  most 3 actions per CPU. Blaze admits by the resources the actions declare, as without the flag.
+  That changes how many local actions run at once, never an output.
+- **Evidence:** the oracle JDK's own classes, read with ASM 9.9 from Bazel's `third_party/asm`
+  (`~/.cache/blaze/work/debugger-fix/jdk-classdump/run.sh jdk.management/com/sun/management/internal`).
+  Its `getCpuLoad()D` is exactly the branch above. On this machine, the probe
+  `jdk-classdump/CpuProbe` under the oracle JDK, run in the agents' slice, gave:
+  - `Container.metrics()` is `CgroupMetrics` (cgroupv2);
+  - `getCpuQuota` -1, `getCpuShares` -1, `getEffectiveCpuSetCpus` and `getCpuSetCpus` null;
+  - so it ends in the host branch (`getSystemCpuLoad0`, native);
+  - three samples 500 ms apart: 0.5, 0.19, 0.21.
+
+  The repository cache's `src.zip` files are Zulu JDK 8 trees, not JDK 25. Tests: the four
+  `ResourceManagerTest` cases (`test_cpu_load_scheduling_*`, with a mocked provider as in Java)
+  and `configure_resource_manager_warns_about_cpu_load_scheduling`
+  (`blaze_exec/tests/resource_manager_test.rs`).
