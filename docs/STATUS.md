@@ -486,6 +486,13 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   `BLAZE_NO_NETWORK=1` (`scripts/cargo-capped`: loopback only), the affected targets are held,
   and the execution thread ports the Java harness's module setup. A test that still reaches
   outside under the old way of running will be named here.
+- A question on the same subject (2026-12-13 10:35): every oracle or Blaze probe that starts a
+  server on a workspace asks https://bcr.bazel.build/ for module files (184 to 211 files per
+  start in the execution thread's profiles of today), with or without a lockfile, because the
+  real `@bazel_tools` names eleven modules. That is what real Bazel does on any machine, and
+  the project has always run the oracle so; root has ruled that probes go on as before. Say
+  if you want probes moved to a local copy of the registry instead (it would change the
+  registry URL wherever one is printed, on both sides).
 - A tool refused in a thread (2026-12-13): the remote thread's session permission check
   refused that thread's own diagnostic script `scripts/remote/diag-test-run`. Root dropped
   the run and did not run it in the thread's place. It is reopened only if you approve it
