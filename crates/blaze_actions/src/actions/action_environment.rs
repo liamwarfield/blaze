@@ -1,10 +1,11 @@
 //! Port of `lib/actions/ActionEnvironment.java`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use blaze_util::Fingerprint;
+use blaze_util::{FastHashMap, Fingerprint};
 use indexmap::{IndexMap, IndexSet};
+use parking_lot::Mutex;
 
 /// Environment variables for build or test actions.
 ///
@@ -22,22 +23,139 @@ use indexmap::{IndexMap, IndexSet};
 /// action cache), such that Bazel knows exactly which actions it needs to rerun, and does not
 /// have to reanalyze the entire dependency graph.
 // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:48 ActionEnvironment
-// PORT: Java's three subclasses (Empty, Simple, Compound) are one enum; ImmutableMap/ImmutableSet
-// iteration order (insertion order) is kept with IndexMap/IndexSet. Interning is not ported.
+// PORT: Java's three subclasses (Empty, Simple, Compound) are one enum whose Simple and Compound
+// variants hold the interned instance; ImmutableMap/ImmutableSet iteration order (insertion
+// order) is kept with IndexMap/IndexSet, whose `==` ignores order as Java's `equals` does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionEnvironment {
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:155 ActionEnvironment.EmptyActionEnvironment
     Empty,
-    // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:177 ActionEnvironment.SimpleActionEnvironment
-    Simple {
-        fixed_env: IndexMap<String, String>,
-        inherited_env: IndexSet<String>,
-    },
-    // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:215 ActionEnvironment.CompoundActionEnvironment
-    Compound {
-        base: Arc<ActionEnvironment>,
-        fixed_vars: IndexMap<String, String>,
-    },
+    Simple(Arc<SimpleActionEnvironment>),
+    Compound(Arc<CompoundActionEnvironment>),
+}
+
+/// An `ActionEnvironment` that contains fixed and inherited variables.
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:177 ActionEnvironment.SimpleActionEnvironment
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:199 ActionEnvironment.SimpleActionEnvironment.equals
+#[derive(Debug, PartialEq, Eq)]
+pub struct SimpleActionEnvironment {
+    fixed_env: Arc<IndexMap<String, String>>,
+    inherited_env: IndexSet<String>,
+}
+
+/// An `ActionEnvironment` that adds fixed variables to a base environment.
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:215 ActionEnvironment.CompoundActionEnvironment
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:244 ActionEnvironment.CompoundActionEnvironment.equals
+#[derive(Debug, PartialEq, Eq)]
+pub struct CompoundActionEnvironment {
+    base: Arc<ActionEnvironment>,
+    fixed_vars: IndexMap<String, String>,
+}
+
+/// A weak interner: an equal value interned while an earlier one is alive gets the earlier one.
+// Java: com/google/devtools/build/lib/concurrent/BlazeInterners.java:43 BlazeInterners.newWeakInterner
+// PORT: an entry lives while some `Arc` holds it and is dropped with the last one; Java's entry
+// lives until the garbage collector clears the weak reference, which happens at no fixed time.
+// `hash` is supplied by the caller and must agree with `Eq`.
+pub(crate) struct WeakInterner<T> {
+    state: Mutex<WeakInternerState<T>>,
+}
+
+struct WeakInternerState<T> {
+    buckets: FastHashMap<u64, Vec<Weak<T>>>,
+    inserts_since_sweep: usize,
+}
+
+impl<T: Eq> WeakInterner<T> {
+    const SWEEP_EVERY: usize = 4096;
+
+    pub(crate) fn new() -> WeakInterner<T> {
+        WeakInterner {
+            state: Mutex::new(WeakInternerState {
+                buckets: FastHashMap::default(),
+                inserts_since_sweep: 0,
+            }),
+        }
+    }
+
+    /// Guava `Interner.intern`: the live instance equal to `value`, or `value` itself, interned.
+    pub(crate) fn intern(&self, hash: u64, value: T) -> Arc<T> {
+        let mut state = self.state.lock();
+        let bucket = state.buckets.entry(hash).or_default();
+        let mut found = None;
+        bucket.retain(|w| match w.upgrade() {
+            Some(a) => {
+                if found.is_none() && *a == value {
+                    found = Some(a);
+                }
+                true
+            }
+            None => false,
+        });
+        if let Some(a) = found {
+            return a;
+        }
+        let a = Arc::new(value);
+        bucket.push(Arc::downgrade(&a));
+        state.inserts_since_sweep += 1;
+        if state.inserts_since_sweep >= Self::SWEEP_EVERY {
+            state.inserts_since_sweep = 0;
+            state.buckets.retain(|_, b| {
+                b.retain(|w| w.strong_count() > 0);
+                !b.is_empty()
+            });
+        }
+        a
+    }
+}
+
+/// A hash of `map` that ignores order, as Java's `Map.hashCode` (the sum of the entries' hashes).
+pub(crate) fn unordered_map_hash(map: &IndexMap<String, String>) -> u64 {
+    map.iter().fold(map.len() as u64, |acc, entry| {
+        acc.wrapping_add(blaze_util::fast_hash_one(&entry))
+    })
+}
+
+fn unordered_set_hash(set: &IndexSet<String>) -> u64 {
+    set.iter().fold(set.len() as u64, |acc, e| {
+        acc.wrapping_add(blaze_util::fast_hash_one(e))
+    })
+}
+
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:210 ActionEnvironment.SimpleActionEnvironment.hashCode
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:255 ActionEnvironment.CompoundActionEnvironment.hashCode
+fn environment_hash(env: &ActionEnvironment) -> u64 {
+    match env {
+        ActionEnvironment::Empty => 0,
+        ActionEnvironment::Simple(s) => {
+            unordered_map_hash(&s.fixed_env) ^ unordered_set_hash(&s.inherited_env).rotate_left(1)
+        }
+        ActionEnvironment::Compound(c) => {
+            environment_hash(&c.base).rotate_left(7) ^ unordered_map_hash(&c.fixed_vars)
+        }
+    }
+}
+
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:52 ActionEnvironment.actionEnvironmentInterner
+// PORT: Java's one interner holds both subclasses; equal instances are always of one class, so
+// one table per class gives the same answers.
+static SIMPLE_INTERNER: std::sync::LazyLock<WeakInterner<SimpleActionEnvironment>> =
+    std::sync::LazyLock::new(WeakInterner::new);
+static COMPOUND_INTERNER: std::sync::LazyLock<WeakInterner<CompoundActionEnvironment>> =
+    std::sync::LazyLock::new(WeakInterner::new);
+
+fn intern_simple(
+    fixed_env: Arc<IndexMap<String, String>>,
+    inherited_env: IndexSet<String>,
+) -> ActionEnvironment {
+    let hash = unordered_map_hash(&fixed_env) ^ unordered_set_hash(&inherited_env).rotate_left(1);
+    ActionEnvironment::Simple(SIMPLE_INTERNER.intern(
+        hash,
+        SimpleActionEnvironment {
+            fixed_env,
+            inherited_env,
+        },
+    ))
 }
 
 /// Java `ActionEnvironment.EMPTY`.
@@ -54,13 +172,20 @@ impl ActionEnvironment {
         fixed_env: IndexMap<String, String>,
         inherited_env: IndexSet<String>,
     ) -> ActionEnvironment {
+        ActionEnvironment::create_shared(Arc::new(fixed_env), inherited_env)
+    }
+
+    /// [`Self::create`] with a fixed map that may be shared (Java passes the `ImmutableMap`
+    /// instance on, so the interned map and the environment hold one instance).
+    // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:67 ActionEnvironment.create
+    pub(crate) fn create_shared(
+        fixed_env: Arc<IndexMap<String, String>>,
+        inherited_env: IndexSet<String>,
+    ) -> ActionEnvironment {
         if fixed_env.is_empty() && inherited_env.is_empty() {
             return ActionEnvironment::Empty;
         }
-        ActionEnvironment::Simple {
-            fixed_env,
-            inherited_env,
-        }
+        intern_simple(fixed_env, inherited_env)
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:56 ActionEnvironment.create
@@ -105,13 +230,13 @@ impl ActionEnvironment {
     pub fn get_fixed_env(&self) -> IndexMap<String, String> {
         match self {
             ActionEnvironment::Empty => IndexMap::new(),
-            ActionEnvironment::Simple { fixed_env, .. } => fixed_env.clone(),
+            ActionEnvironment::Simple(s) => (*s.fixed_env).clone(),
             // Java: ImmutableMap.builder().putAll(base).putAll(fixedVars).buildKeepingLast().
             // PORT: Guava's buildKeepingLast keeps each key at the position of its first
             // occurrence with the last value; IndexMap::insert does the same.
-            ActionEnvironment::Compound { base, fixed_vars } => {
-                let mut m = base.get_fixed_env();
-                for (k, v) in fixed_vars {
+            ActionEnvironment::Compound(c) => {
+                let mut m = c.base.get_fixed_env();
+                for (k, v) in &c.fixed_vars {
                     m.insert(k.clone(), v.clone());
                 }
                 m
@@ -130,8 +255,8 @@ impl ActionEnvironment {
     pub fn get_inherited_env(&self) -> IndexSet<String> {
         match self {
             ActionEnvironment::Empty => IndexSet::new(),
-            ActionEnvironment::Simple { inherited_env, .. } => inherited_env.clone(),
-            ActionEnvironment::Compound { base, .. } => base.get_inherited_env(),
+            ActionEnvironment::Simple(s) => s.inherited_env.clone(),
+            ActionEnvironment::Compound(c) => c.base.get_inherited_env(),
         }
     }
 
@@ -145,13 +270,8 @@ impl ActionEnvironment {
     pub fn estimated_size(&self) -> usize {
         match self {
             ActionEnvironment::Empty => 0,
-            ActionEnvironment::Simple {
-                fixed_env,
-                inherited_env,
-            } => fixed_env.len() + inherited_env.len(),
-            ActionEnvironment::Compound { base, fixed_vars } => {
-                base.estimated_size() + fixed_vars.len()
-            }
+            ActionEnvironment::Simple(s) => s.fixed_env.len() + s.inherited_env.len(),
+            ActionEnvironment::Compound(c) => c.base.estimated_size() + c.fixed_vars.len(),
         }
     }
 
@@ -195,14 +315,15 @@ impl ActionEnvironment {
             return Arc::clone(self);
         }
         if **self == ActionEnvironment::Empty {
-            return Arc::new(ActionEnvironment::Simple {
-                fixed_env: fixed_vars,
-                inherited_env: IndexSet::new(),
-            });
+            return Arc::new(intern_simple(Arc::new(fixed_vars), IndexSet::new()));
         }
-        Arc::new(ActionEnvironment::Compound {
-            base: Arc::clone(self),
-            fixed_vars,
-        })
+        let hash = environment_hash(self).rotate_left(7) ^ unordered_map_hash(&fixed_vars);
+        Arc::new(ActionEnvironment::Compound(COMPOUND_INTERNER.intern(
+            hash,
+            CompoundActionEnvironment {
+                base: Arc::clone(self),
+                fixed_vars,
+            },
+        )))
     }
 }

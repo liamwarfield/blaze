@@ -46,8 +46,13 @@ fn check(document: &[u8], expected: Option<&[Node]>) {
     assert_eq!(actual, expected);
 }
 
-fn parse(document: &[u8]) {
-    let _ = TestXmlOutputParser::new().parse_xml_into_test_result(&mut &document[..]);
+/// The document uses a construct Blaze's reader does not support: the parser fails with
+/// `not_supported` set to `what` (root, 2026-12-12, jdk-internal).
+fn check_not_supported(document: &[u8], what: &str) {
+    match TestXmlOutputParser::new().parse_xml_into_test_result(&mut &document[..]) {
+        Err(Err(e)) => assert_eq!(e.not_supported.as_deref(), Some(what), "{}", e.message),
+        other => panic!("expected a not-supported error, got {other:?}"),
+    }
 }
 
 #[test]
@@ -566,11 +571,14 @@ fn oracle_utf8_nodecl_nonascii() {
     );
 }
 
-// Java parses this document; the port fails loudly (XML 1.1).
+// Java parses this document; Blaze's reader does not support it (root, 2026-12-12,
+// jdk-internal): the details are left out with a warning.
 #[test]
-#[should_panic(expected = "not ported yet")]
 fn oracle_version_11() {
-    parse(b"<?xml version=\"1.1\"?><testsuites><testsuite name=\"s\"><testcase name=\"t\" time=\"1.5\"></testcase></testsuite></testsuites>");
+    check_not_supported(
+        b"<?xml version=\"1.1\"?><testsuites><testsuite name=\"s\"><testcase name=\"t\" time=\"1.5\"></testcase></testsuite></testsuites>",
+        "XML 1.1",
+    );
 }
 
 #[test]
@@ -768,11 +776,14 @@ fn oracle_doctype_after_root() {
     );
 }
 
-// Java parses this document; the port fails loudly (document type definition).
+// Java parses this document; Blaze's reader does not support it (root, 2026-12-12,
+// jdk-internal): the details are left out with a warning.
 #[test]
-#[should_panic(expected = "not ported yet")]
 fn oracle_doctype_internal() {
-    parse(b"<!DOCTYPE testsuites [<!ENTITY nbsp \"&#160;\">]><testsuites><testsuite name=\"a&nbsp;b\"/></testsuites>");
+    check_not_supported(
+        b"<!DOCTYPE testsuites [<!ENTITY nbsp \"&#160;\">]><testsuites><testsuite name=\"a&nbsp;b\"/></testsuites>",
+        "a DTD internal subset",
+    );
 }
 
 #[test]
@@ -863,11 +874,14 @@ fn oracle_enc_utf8_nodash() {
     );
 }
 
-// Java parses this document; the port fails loudly (encoding windows-1252).
+// Java parses this document; Blaze's reader does not support it (root, 2026-12-12,
+// jdk-internal): the details are left out with a warning.
 #[test]
-#[should_panic(expected = "not ported yet")]
 fn oracle_enc_windows1252() {
-    parse(b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><testsuites><testsuite name=\"s\"><testcase name=\"t\x80\" time=\"1.5\"/></testsuite></testsuites>");
+    check_not_supported(
+        b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><testsuites><testsuite name=\"s\"><testcase name=\"t\x80\" time=\"1.5\"/></testsuite></testsuites>",
+        "encoding windows-1252",
+    );
 }
 
 #[test]
@@ -944,11 +958,14 @@ fn oracle_text_cr_only_lines() {
     );
 }
 
-// Java parses this document; the port fails loudly (UCS-4).
+// Java parses this document; Blaze's reader does not support it (root, 2026-12-12,
+// jdk-internal): the details are left out with a warning.
 #[test]
-#[should_panic(expected = "not ported yet")]
 fn oracle_ucs4() {
-    parse(b"\x00\x00\x00<\x00\x00\x00t\x00\x00\x00e\x00\x00\x00s\x00\x00\x00t\x00\x00\x00s\x00\x00\x00u\x00\x00\x00i\x00\x00\x00t\x00\x00\x00e\x00\x00\x00s\x00\x00\x00/\x00\x00\x00>");
+    check_not_supported(
+        b"\x00\x00\x00<\x00\x00\x00t\x00\x00\x00e\x00\x00\x00s\x00\x00\x00t\x00\x00\x00s\x00\x00\x00u\x00\x00\x00i\x00\x00\x00t\x00\x00\x00e\x00\x00\x00s\x00\x00\x00/\x00\x00\x00>",
+        "encoding ISO-10646-UCS-4",
+    );
 }
 
 #[test]
@@ -1191,11 +1208,14 @@ fn oracle_q_doctype_lowercase() {
     check(b"<!doctype testsuites><testsuites/>", None);
 }
 
-// Java parses this document; the port fails loudly (document type definition).
+// Java parses this document; Blaze's reader does not support it (root, 2026-12-12,
+// jdk-internal): the details are left out with a warning.
 #[test]
-#[should_panic(expected = "not ported yet")]
 fn oracle_q_doctype_system() {
-    parse(b"<!DOCTYPE testsuites SYSTEM \"nonexistent.dtd\"><testsuites><testsuite name=\"s\"/></testsuites>");
+    check_not_supported(
+        b"<!DOCTYPE testsuites SYSTEM \"nonexistent.dtd\"><testsuites><testsuite name=\"s\"/></testsuites>",
+        "a DTD external subset",
+    );
 }
 
 #[test]
@@ -1384,9 +1404,12 @@ fn oracle_q_xmlns_attr_dup() {
     );
 }
 
-// Java parses this document; the port fails loudly (document type definition).
+// Java parses this document; Blaze's reader does not support it (root, 2026-12-12,
+// jdk-internal): the details are left out with a warning.
 #[test]
-#[should_panic(expected = "not ported yet")]
 fn oracle_int_noentity() {
-    parse(b"<!DOCTYPE testsuites [<!ELEMENT testsuites ANY>]><testsuites><testsuite name=\"ab\"/></testsuites>");
+    check_not_supported(
+        b"<!DOCTYPE testsuites [<!ELEMENT testsuites ANY>]><testsuites><testsuite name=\"ab\"/></testsuites>",
+        "a DTD internal subset",
+    );
 }

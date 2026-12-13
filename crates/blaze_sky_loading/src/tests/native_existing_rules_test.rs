@@ -721,12 +721,12 @@ macro_rules! ignored {
 }
 
 ignored! {
-    existing_rule_handles_select: "loads @rules_cc//cc:cc_library.bzl and sets cc_library's srcs: needs the @rules_cc repository in the scratch workspace (the harness has no external repositories)",
-    existing_rule_returns_none: "loads @rules_cc//cc:cc_library.bzl: needs the @rules_cc repository in the scratch workspace (the harness has no external repositories)",
-    existing_rule_round_trips_select: "asserts on values captured by the test-only bzl toplevel test.save (Java TestStarlarkBuiltin added to the rule class provider), and loads @rules_cc; the harness has neither",
-    existing_rule_label_stringification: "asserts on a value captured by the test-only bzl toplevel test.save (Java TestStarlarkBuiltin added to the rule class provider), and loads @rules_cc; the harness has neither",
-    existing_rule_as_dict_argument: "asserts on values captured by the test-only bzl toplevel test.save (Java TestStarlarkBuiltin added to the rule class provider), and loads @rules_cc; the harness has neither",
-    existing_rule_as_dict_update_argument: "asserts on values captured by the test-only bzl toplevel test.save (Java TestStarlarkBuiltin added to the rule class provider), and loads @rules_cc; the harness has neither",
-    existing_rule_unionable_with_dict: "asserts on values captured by the test-only bzl toplevel test.save (Java TestStarlarkBuiltin added to the rule class provider), and loads @rules_cc; the harness has neither",
-    existing_rule_as_kwargs: "asserts on values captured by the test-only bzl toplevel test.save (Java TestStarlarkBuiltin added to the rule class provider), and loads @rules_cc; the harness has neither",
+    // Java: NativeExistingRulesTest.existingRule_handlesSelect runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_returnsNone runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_roundTripsSelect runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_labelStringification runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_asDictArgument runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_asDictUpdateArgument runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_unionableWithDict runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
+    // Java: NativeExistingRulesTest.existingRule_asKwargs runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 }

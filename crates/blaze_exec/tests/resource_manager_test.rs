@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use blaze_exec::actions::machine_load_provider::MachineLoadProvider;
 use blaze_exec::actions::resource_manager::{ResourceHandle, ResourceManager, ResourcePriority};
 use blaze_exec::actions::{ExecException, FakeOwner, ResourceSet, ResourceSetConverter};
 use indexmap::IndexMap;
@@ -720,21 +721,163 @@ fn test_acquire_with_worker_acquire_and_release() {}
 #[ignore = "needs persistent workers (WorkerPool, WorkerKey), which are not ported"]
 fn test_invalidate_and_close() {}
 
-#[test]
-#[ignore = "needs MachineLoadProvider (CPU load scheduling), which is not ported"]
-fn test_cpu_load_scheduling_cant_acquire_while_window_full() {}
+/// `mock(MachineLoadProvider.class)`: `getCurrentCpuUsage()` answers what the test set with
+/// `when(...).thenReturn(...)`, else Mockito's default 0.0.
+#[derive(Debug, Default)]
+struct FakeMachineLoadProvider {
+    usage: Mutex<f64>,
+}
+
+impl FakeMachineLoadProvider {
+    fn then_return(&self, usage: f64) {
+        *self.usage.lock() = usage;
+    }
+}
+
+impl MachineLoadProvider for FakeMachineLoadProvider {
+    fn get_current_cpu_usage(&self) -> f64 {
+        *self.usage.lock()
+    }
+}
+
+fn initialize_cpu_load(f: &Fixture) -> Arc<FakeMachineLoadProvider> {
+    let machine_load_provider = Arc::new(FakeMachineLoadProvider::default());
+    f.manager.initialize_cpu_load_functionality(
+        machine_load_provider.clone(),
+        true,
+        Duration::from_secs(5),
+    );
+    machine_load_provider
+}
 
 #[test]
-#[ignore = "needs MachineLoadProvider (CPU load scheduling), which is not ported"]
-fn test_cpu_load_scheduling_cant_acquire_while_cpu_loaded() {}
+fn test_cpu_load_scheduling_cant_acquire_while_window_full() {
+    let f = configure_resource_manager();
+    let machine_load_provider = initialize_cpu_load(&f);
+    // Acquire 1 CPU
+    let _h = f.acquire(0.0, 1.0, 0).unwrap();
+    // Set load only for 0.1 CPU
+    machine_load_provider.then_return(0.1);
+    let f1 = f.clone();
+    let thread = TestThread::start(move || {
+        let handle = f1.acquire(0.0, 1.0, 0).unwrap();
+        f1.release(handle);
+    });
+
+    // Can't allocate because window contains estimation for the first action
+    let e = thread.join_and_assert_state(1000).unwrap_err();
+    assert!(e.contains("is still alive"));
+}
 
 #[test]
-#[ignore = "needs MachineLoadProvider (CPU load scheduling), which is not ported"]
-fn test_cpu_load_scheduling_success() {}
+fn test_cpu_load_scheduling_cant_acquire_while_cpu_loaded() {
+    let f = configure_resource_manager();
+    let machine_load_provider = initialize_cpu_load(&f);
+    // Acquire 1 CPU
+    let _h = f.acquire(0.0, 1.0, 0).unwrap();
+    machine_load_provider.then_return(0.9);
+    // clean the window
+    f.manager.window_update().unwrap();
+
+    let f1 = f.clone();
+    let thread = TestThread::start(move || {
+        let handle = f1.acquire(0.0, 1.0, 0).unwrap();
+        f1.release(handle);
+    });
+
+    // Can't allocate because cpu load is too high.
+    let e = thread.join_and_assert_state(1000).unwrap_err();
+    assert!(e.contains("is still alive"));
+}
 
 #[test]
-#[ignore = "needs MachineLoadProvider (CPU load scheduling), which is not ported"]
-fn test_cpu_load_scheduling_cant_acquire_x3_cpu() {}
+fn test_cpu_load_scheduling_success() {
+    let f = configure_resource_manager();
+    let machine_load_provider = initialize_cpu_load(&f);
+    // Acquire 1 CPU
+    let _h = f.acquire(0.0, 1.0, 0).unwrap();
+    // Set load only for 0.1 CPU
+    machine_load_provider.then_return(0.1);
+    let f1 = f.clone();
+    f.manager.window_update().unwrap();
+
+    let thread = TestThread::start(move || {
+        let handle = f1.acquire(0.0, 1.0, 0).unwrap();
+        f1.release(handle);
+    });
+
+    thread.join_and_assert_state(10000).unwrap();
+}
+
+#[test]
+fn test_cpu_load_scheduling_cant_acquire_x3_cpu() {
+    let f = configure_resource_manager();
+    let machine_load_provider = initialize_cpu_load(&f);
+    // Set load only for 0.1 CPU
+    machine_load_provider.then_return(0.1);
+    for _ in 0..3 {
+        // CountDownLatch latch = new CountDownLatch(1)
+        let (latch_tx, latch) = mpsc::channel();
+        let f1 = f.clone();
+        let thread = TestThread::start(move || {
+            // Java never releases these handles.
+            std::mem::forget(f1.acquire(0.0, 1.0, 0).unwrap());
+            latch_tx.send(()).unwrap();
+        });
+        latch.recv().unwrap();
+        drop(thread);
+        f.manager.window_update().unwrap();
+    }
+    let f4 = f.clone();
+    let thread4 = TestThread::start(move || {
+        let handle = f4.acquire(0.0, 1.0, 0).unwrap();
+        f4.release(handle);
+    });
+
+    // Can't allocate because there is a hard limit x3 total CPU number.
+    let e = thread4.join_and_assert_state(1000).unwrap_err();
+    assert!(e.contains("is still alive"));
+}
+
+/// `--experimental_cpu_load_scheduling` (root, 2026-12-12, jdk-internal): one warning, and local
+/// actions are scheduled as without it (here: the window does not hold back a second action).
+/// PORT: no Java counterpart (Blaze does not read the JVM's CPU load).
+#[test]
+fn configure_resource_manager_warns_about_cpu_load_scheduling() {
+    let manager = ResourceManager::new();
+    let mut options = blaze_options::Options::<
+        blaze_optdefs::command::execution_options::ExecutionOptions,
+    >::get_defaults();
+    options.experimental_cpu_load_scheduling = true;
+    options
+        .local_resources
+        .push((ResourceSet::CPU.to_string(), 1.0));
+    let handler = blaze_events::StoredEventHandler::new();
+
+    blaze_exec::actions::resource_manager::configure_resource_manager(&manager, &options, &handler);
+
+    let events = handler.get_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].get_kind(), blaze_events::EventKind::Warning);
+    assert_eq!(
+        events[0].get_message(),
+        "--experimental_cpu_load_scheduling has no effect in Blaze: it reads the JVM's CPU load; \
+         local actions are scheduled as without it"
+    );
+    // Without CPU load scheduling the used CPU decides: 0.5 + 0.5 fits in 1 CPU.
+    let _h1 = manager
+        .acquire_resources(
+            &resource_owner(),
+            &ResourceSet::create(0.0, 0.5, 0),
+            ResourcePriority::Local,
+        )
+        .unwrap();
+    assert!(
+        manager
+            .are_resources_available(&ResourceSet::create(0.0, 0.5, 0))
+            .unwrap()
+    );
+}
 
 // ---- ResourceSetTest ----
 

@@ -923,13 +923,13 @@ fn compute_completion(
                         RootCause::ActionFailed(c) => {
                             root_causes.push(Some(c.label.clone()));
                             // Java: com/google/devtools/build/lib/causes/ActionFailed.java:38 ActionFailed.<init>
-                            // PORT: blaze_exec's ActionFailed does not keep its
-                            // DetailedExitCode; the exception's failure detail stands for it
-                            // (exact for the exception's own cause, the failing action's).
+                            // `getDetailedExitCode()`, which the constructor's
+                            // `checkNotNull(detailedExitCode)` (:46) makes non-null.
                             let failure_detail =
-                                e.get_failure_detail().cloned().unwrap_or_else(|| {
-                                    blaze_util::unported!(
-                                        "ActionFailed.getDetailedExitCode (no failure detail)"
+                                c.get_failure_detail().cloned().unwrap_or_else(|| {
+                                    panic!(
+                                        "NullPointerException: ActionFailed.detailedExitCode of {}",
+                                        c.exec_path.get_path_string()
                                     )
                                 });
                             push_unique(

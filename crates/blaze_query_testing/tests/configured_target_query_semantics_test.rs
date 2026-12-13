@@ -597,7 +597,7 @@ fn test_config_null_config() {
 }
 
 #[test]
-#[ignore = "config_setting values {'foo': ...} needs DummyTestFragment (--foo), which setRuleClassProviders adds to the rule class provider; not ported"]
+#[ignore = "config_setting values {'foo': ...} needs a --foo option. Java lines read for it: ConfiguredTargetQuerySemanticsTest.java:71 (the test, which does not call setRuleClassProviders); AbstractQueryTest.java:583 writeBuildFilesWithConfigurableAttributesUnconditionally and :99-106 setRuleClassProviders (the only place adding DummyTestFragment, whose DummyTestOptions declares --foo); PostAnalysisQueryTest.java:150 testConfigurableAttributes; PostAnalysisQueryHelper.java:379 AnalysisHelper.useRuleClassProvider; AnalysisTestCase.java:192 (the default provider is analysisMock.createRuleClassProvider()); LoadingMock.java:39 (TestRuleClassProvider.getRuleClassProvider()); TestRuleClassProvider.java:70-93 (BazelRuleClassProvider.setup + TestingDummyRule + MockToolchainRule, no fragment with --foo); no main-source option is named foo. How --foo exists in this test in Java is not found; not guessed"]
 fn test_configuration_respected() {
     common::configured_target_query_semantics_tests::test_configuration_respected(
         &mut AbstractQueryTest::new(Suite::Cquery),

@@ -46,14 +46,10 @@ impl InMemoryNodeEntry {
 
     /// See [`IncrementalInMemoryNodeEntry::take_back_check`] (Blaze-only). An entry without
     /// edges has no dirty reverse deps, so no `CHECK` to take back.
-    pub(crate) fn take_back_check(&mut self, reverse_dep: &SkyKey) {
+    pub(crate) fn take_back_check(&mut self, reverse_dep: &SkyKey) -> bool {
         match self {
             InMemoryNodeEntry::Incremental(e) => e.take_back_check(reverse_dep),
-            InMemoryNodeEntry::NonIncremental(_) => blaze_util::check_state!(
-                false,
-                "No CHECK to take back on an entry without edges: {:?}",
-                reverse_dep
-            ),
+            InMemoryNodeEntry::NonIncremental(_) => false,
         }
     }
 

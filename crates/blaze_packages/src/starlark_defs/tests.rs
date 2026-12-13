@@ -2550,3 +2550,242 @@ fn test_depset_good_composite_item() {
     assert_eq!(result.len(), 1);
     assert!(blaze_starlark::structs::StarlarkInfo::from_value(result[0]).is_some());
 }
+
+// Java: StarlarkRuleClassFunctionsTest.extendRule_execGroups_overwritten. The relative labels
+// resolve against the package of the evaluated file (`//test` in Java's harness, `//pkg` here).
+#[test]
+fn extend_rule_exec_groups_overwritten() {
+    let m = exec_bzl(
+        "te1.bzl",
+        r#"
+def impl(): pass
+parent_test = rule(
+    implementation = impl,
+    test = True,
+    exec_groups = {
+        "parent_group": exec_group(
+            exec_compatible_with=[':cv1'],
+        ),
+        "overridden_group": exec_group(
+            exec_compatible_with=[':cv2'],
+        ),
+    },
+)
+
+my_test = rule(
+    implementation = impl,
+    parent = parent_test,
+    exec_groups = {
+        "test": exec_group(
+            exec_compatible_with=[':cv3'],
+        ),
+        "child_group": exec_group(
+            exec_compatible_with=[':cv4'],
+        ),
+        "overridden_group": exec_group(
+            exec_compatible_with=[':cv5'],
+        ),
+    },
+)
+"#,
+    );
+    let rule_class = get_rule_class(&m, "my_test");
+    let groups = rule_class.get_declared_exec_groups();
+    let mut keys: Vec<&str> = groups.keys().map(String::as_str).collect();
+    keys.sort();
+    // containsExactly (any order).
+    assert_eq!(
+        keys,
+        vec!["child_group", "overridden_group", "parent_group", "test"]
+    );
+    let has = |group: &str, cv: &str| {
+        groups[group]
+            .exec_compatible_with
+            .contains(&Label::parse_canonical(cv).unwrap())
+    };
+    assert!(has("test", "//pkg:cv3"));
+    assert!(has("parent_group", "//pkg:cv1"));
+    assert!(has("child_group", "//pkg:cv4"));
+    assert!(has("overridden_group", "//pkg:cv5"));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.ruleClass (a normal rule class with a `tags` attribute).
+fn rule_class_named(name: &str) -> RuleClass {
+    let mut b = crate::rule_class::RuleClassBuilder::new(
+        name,
+        crate::rule_class::RuleClassType::Normal,
+        false,
+        &[],
+    );
+    b.factory("DummyConfiguredTargetFactory")
+        .add(&crate::attribute::attr("tags", Type::StringList))
+        .build()
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrAllowedRuleClassesSpecificRuleClasses
+#[test]
+fn test_attr_allowed_rule_classes_specific_rule_classes() {
+    let attr = build_attribute(
+        "te2.bzl",
+        "a",
+        "attr.label_list(allow_rules = ['java_binary'], allow_files = True)",
+    );
+    assert!(attr.get_allowed_rule_class_object_predicate(&rule_class_named("java_binary")));
+    assert!(!attr.get_allowed_rule_class_object_predicate(&rule_class_named("genrule")));
+}
+
+/// Java's `null` AttributeMap argument: every use is a NullPointerException.
+struct NullAttributeMap;
+
+impl crate::attribute::AttributeMap for NullAttributeMap {
+    fn get_label(&self) -> &Label {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn has(&self, _attr_name: &str) -> bool {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn has_typed(&self, _attr_name: &str, _type_: Type) -> bool {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn get(&self, _attribute_name: &str, _type_: Type) -> Option<AttrValue> {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn is_configurable(&self, _attribute_name: &str) -> bool {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn get_attribute_names(&self) -> Vec<String> {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn get_attribute_type(&self, _attr_name: &str) -> Option<Type> {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn get_attribute_definition(&self, _attr_name: &str) -> Option<&Attribute> {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn is_attribute_value_explicitly_specified(&self, _attribute_name: &str) -> bool {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn visit_all_labels(&self, _consumer: &mut dyn FnMut(&Attribute, &Label)) {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn visit_labels(&self, _attribute_name: &str, _consumer: &mut dyn FnMut(&Label)) {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn visit_labels_with_filter(
+        &self,
+        _filter: &crate::attribute::DependencyFilter,
+        _consumer: &mut dyn FnMut(&Attribute, &Label),
+    ) {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+    fn get_package_args(&self) -> crate::package::PackageArgs {
+        panic!("NullPointerException: AttributeMap is null")
+    }
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleOutputs
+#[test]
+fn test_rule_outputs() {
+    let m = exec_bzl(
+        "tr16.bzl",
+        "def impl(ctx): return None\nr1 = rule(impl, outputs = {'a': 'a.txt'})\n",
+    );
+    let c = get_rule_class(&m, "r1");
+    let function = c.get_default_implicit_outputs_function();
+    let events = blaze_events::StoredEventHandler::new();
+    assert_eq!(
+        function
+            .get_implicit_outputs(&events, &NullAttributeMap)
+            .unwrap(),
+        vec!["a.txt".to_owned()]
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testSymbolicMacro_macroFunctionApi. Java's
+// `ev.eval("repr(...)")` after the export are the globals `repr_exported` and
+// `repr_unexported` here (computed after `exported` is exported; `s.unexported` is never
+// assigned to a global, so it stays unexported).
+#[test]
+fn test_symbolic_macro_macro_function_api() {
+    let m = exec_bzl(
+        "tm1.bzl",
+        r#"
+def _impl(name, visibility):
+    pass
+exported = macro(
+    implementation=_impl,
+    doc = "Exported macro",
+    attrs = {
+        "abc": attr.int(),
+        "xyz": attr.string(),
+    }
+)
+s = struct(
+    unexported = macro(
+        implementation=_impl,
+        doc = "Unexported macro",
+        attrs = {
+            "abc": attr.int(),
+            "xyz": attr.string(),
+        }
+    ),
+)
+repr_exported = repr(exported)
+repr_unexported = repr(s.unexported)
+"#,
+    );
+    let exported_value = m.get("exported").unwrap();
+    let exported = super::macro_function::macro_function_state(exported_value.value().to_value())
+        .expect("a MacroFunction");
+    let s_value = m.get("s").unwrap();
+    let s = blaze_starlark::structs::StarlarkInfo::from_value(s_value.value().to_value()).unwrap();
+    let unexported =
+        super::macro_function::macro_function_state(s.get_field("unexported").unwrap())
+            .expect("a MacroFunction");
+
+    assert_eq!(exported.get_name(), "exported");
+    assert_eq!(unexported.get_name(), "unexported macro");
+
+    assert!(exported.is_exported());
+    assert!(!unexported.is_exported());
+
+    let global_str = |name: &str| {
+        m.get(name)
+            .unwrap()
+            .value()
+            .unpack_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(global_str("repr_exported"), "<macro exported>");
+    assert_eq!(global_str("repr_unexported"), "<macro>");
+
+    assert_eq!(exported.get_documentation(), Some("Exported macro"));
+    assert_eq!(unexported.get_documentation(), Some("Unexported macro"));
+
+    assert_eq!(
+        exported.get_extension_label(),
+        Some(&Label::parse_canonical("//pkg:tm1.bzl").unwrap())
+    );
+    assert_eq!(unexported.get_extension_label(), None);
+
+    let macro_class = exported.get_macro_class().expect("exported");
+    assert_eq!(macro_class.get_name(), "exported");
+    let mut abc = crate::attribute::attr("abc", Type::Integer);
+    abc.starlark_defined();
+    let mut xyz = crate::attribute::attr("xyz", Type::String);
+    xyz.starlark_defined();
+    let expected = [
+        crate::rule_class::rule_class::NAME_ATTRIBUTE.clone(),
+        crate::macros::macro_class::VISIBILITY_ATTRIBUTE.clone(),
+        abc.build(),
+        xyz.build(),
+    ];
+    let actual = macro_class.get_attribute_provider().get_attributes();
+    // containsExactly (any order).
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for e in &expected {
+        assert!(actual.contains(e), "missing {e:?} in {actual:?}");
+    }
+    assert!(unexported.get_macro_class().is_none());
+}

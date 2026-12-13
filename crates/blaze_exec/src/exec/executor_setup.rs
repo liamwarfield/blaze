@@ -368,11 +368,17 @@ fn remote_module_register_spawn_strategies(
             .is_some_and(|p| !p.get().is_empty())
         || !is_null_or_empty(&remote_options.remote_output_service)
         || !is_null_or_empty(&remote_options.remote_downloader);
-    if any_remote && remote.remote_spawn_strategy.is_none() {
-        blaze_util::unported!(
-            "RemoteModule.setup (remote caching, execution or downloader without the remote module's contributions)"
-        );
-    }
+    // Invariant: with any of these options set, Java's setup() leaves a non-placeholder
+    // provider (RemoteModule.java:526 installs the placeholder only when none is enabled) and
+    // registerSpawnStrategies (RemoteModule.java:1176) always registers its remote strategy. The
+    // runtime passes the module's contributions (`RemoteSupport::contributions`); the callers of
+    // `build_spawn_strategy_registry` (the replay harnesses) pass default `RemoteOptions`. So
+    // only a caller that breaks that contract gets here.
+    assert!(
+        !(any_remote && remote.remote_spawn_strategy.is_none()),
+        "remote options are set but the remote module's contributions are missing: use \
+         build_spawn_strategy_registry_with_remote"
+    );
 
     registry_builder.set_remote_local_fallback_strategy_identifier(
         &remote_options.remote_local_fallback_strategy,
@@ -442,7 +448,11 @@ impl SpawnRunner for PlaceholderRemoteSpawnRunner {
         _spawn: &dyn Spawn,
         _context: &dyn SpawnExecutionContext,
     ) -> Result<SpawnResult, ExecException> {
-        blaze_util::unported!("RemoteSpawnRunner.exec")
+        // Invariant: `can_exec` below is false for every spawn (the placeholder's combined cache
+        // is null: RemoteExecutionService.java:369 mayBeExecutedRemotely), and every caller of a
+        // strategy's exec filters by canExec first (SpawnStrategyResolver.java:74,
+        // LocalBranch.java:124, RemoteBranch.java:85).
+        unreachable!("RemoteSpawnRunner.exec of the placeholder provider: canExec is false")
     }
 
     // Java: com/google/devtools/build/lib/remote/RemoteSpawnRunner.java:517 RemoteSpawnRunner.canExec

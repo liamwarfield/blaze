@@ -84,10 +84,11 @@ pub struct AspectDescriptor {
 #[derive(Clone)]
 pub struct ActionOwner(Arc<ActionOwnerInner>);
 
+// PORT: no Java counterpart (performance, baab60e9). Strings equal by `equals` are
+// indistinguishable, so sharing one copy changes no behaviour.
 fn intern_target_kind(s: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<
-        parking_lot::RwLock<std::collections::HashSet<Arc<str>>>,
-    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 512;
     if let Some(existing) = INTERNED.read().get(s) {
         return Arc::clone(existing);
@@ -103,20 +104,31 @@ fn intern_target_kind(s: &str) -> Arc<str> {
     arc
 }
 
+/// Whether `a` and `b` hold the same entries in the same order. `IndexMap`'s `==` ignores order.
+// PORT: no Java counterpart (performance, baab60e9). The interner below may share a map only
+// with one that iterates identically, because the order reaches the action key.
+fn same_entries_in_order(a: &IndexMap<String, String>, b: &IndexMap<String, String>) -> bool {
+    a.len() == b.len() && a.iter().eq(b.iter())
+}
+
+// PORT: no Java counterpart (performance, baab60e9). Java keeps each owner's own `ImmutableMap`
+// (ActionOwner.java:189 getExecProperties, built in insertion order at
+// analysis/ExecGroupCollection.java:175-180); its order reaches the action key
+// (ActionKeyComputer.java:56 `fp.addStringMap(getExecProperties())`). A map is therefore shared
+// only with one holding the same entries in the same order.
 fn intern_exec_properties(map: IndexMap<String, String>) -> Arc<IndexMap<String, String>> {
     static EMPTY: std::sync::LazyLock<Arc<IndexMap<String, String>>> =
         std::sync::LazyLock::new(|| Arc::new(IndexMap::new()));
     if map.is_empty() {
         return Arc::clone(&EMPTY);
     }
-    static INTERNED: std::sync::LazyLock<
-        parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>,
-    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
     const MAX_INTERNED: usize = 128;
     {
         let guard = INTERNED.read();
         for existing in guard.iter() {
-            if **existing == map {
+            if same_entries_in_order(existing, &map) {
                 return Arc::clone(existing);
             }
         }
@@ -124,7 +136,7 @@ fn intern_exec_properties(map: IndexMap<String, String>) -> Arc<IndexMap<String,
     let arc = Arc::new(map);
     let mut guard = INTERNED.write();
     for existing in guard.iter() {
-        if **existing == *arc {
+        if same_entries_in_order(existing, &arc) {
             return Arc::clone(existing);
         }
     }
@@ -168,6 +180,9 @@ impl ActionOwner {
     }
 
     /// Creates a new `ActionOwner` sharing a cached [`BuildConfigurationInfo`].
+    // Java: com/google/devtools/build/lib/actions/ActionOwner.java:56 ActionOwner.create
+    // PORT: no Java counterpart for the shared `Arc<BuildConfigurationInfo>` parameter
+    // (performance, 43a077f9); otherwise `create`.
     pub fn create_shared(
         label: Option<Label>,
         location: Location,
@@ -332,5 +347,56 @@ impl fmt::Debug for ActionOwner {
             .field("aspect_descriptors", &self.0.aspect_descriptors)
             .field("exec_properties", &self.0.exec_properties)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn props(entries: &[(&str, &str)]) -> IndexMap<String, String> {
+        entries
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn owner(exec_properties: IndexMap<String, String>) -> ActionOwner {
+        ActionOwner::create_dummy(
+            None,
+            Location::builtin().clone(),
+            "dummy_kind",
+            "k8-fastbuild",
+            "checksum",
+            None,
+            false,
+            None,
+            Vec::new(),
+            exec_properties,
+        )
+    }
+
+    fn keys(owner: &ActionOwner) -> Vec<&str> {
+        owner
+            .get_exec_properties()
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    // Review 2026-12-12-performance-rest R-1: two owners whose exec properties hold the same
+    // entries in opposite order each keep their own order (Java keeps each owner's own map).
+    #[test]
+    fn intern_exec_properties_keeps_each_order() {
+        let first = owner(props(&[("r1_zed_7f3a", "1"), ("r1_alpha_7f3a", "2")]));
+        let second = owner(props(&[("r1_alpha_7f3a", "2"), ("r1_zed_7f3a", "1")]));
+        assert_eq!(keys(&first), vec!["r1_zed_7f3a", "r1_alpha_7f3a"]);
+        assert_eq!(keys(&second), vec!["r1_alpha_7f3a", "r1_zed_7f3a"]);
+        // The same entries in the same order are still shared.
+        let third = owner(props(&[("r1_zed_7f3a", "1"), ("r1_alpha_7f3a", "2")]));
+        assert!(Arc::ptr_eq(
+            &first.0.exec_properties,
+            &third.0.exec_properties
+        ));
     }
 }

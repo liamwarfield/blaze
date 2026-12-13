@@ -3,21 +3,13 @@
 use blaze_actions::actions::path_mapper::OutputPathsMode;
 use blaze_vfs::PathFragment;
 
-#[test]
-#[ignore = "needs BuildViewTestCase (java_library analysis and spawn creation with StrippingPathMapper)"]
-fn java_library_with_javacopts() {}
+// Java: PathMappersTest.javaLibraryWithJavacopts runs in blaze_sky_top/src/tests/path_mappers_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase (Starlark rule analysis) and StrippingPathMapper"]
-fn starlark_rule_opted_in_via_execution_requirements() {}
+// Java: PathMappersTest.starlarkRule_optedInViaExecutionRequirements runs in blaze_sky_top/src/tests/path_mappers_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase (Starlark rule analysis) and StrippingPathMapper"]
-fn starlark_rule_opted_in_via_modify_execution_info() {}
+// Java: PathMappersTest.starlarkRule_optedInViaModifyExecutionInfo runs in blaze_sky_top/src/tests/path_mappers_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase (Starlark rule analysis) and StrippingPathMapper"]
-fn starlark_rule_string_executable_path() {}
+// Java: PathMappersTest.starlarkRule_stringExecutablePath runs in blaze_sky_top/src/tests/path_mappers_test.rs
 
 #[test]
 fn for_action_key() {
@@ -35,6 +27,4 @@ fn for_action_key() {
     );
 }
 
-#[test]
-#[ignore = "needs BuildViewTestCase (Starlark rule analysis, execution) and StrippingPathMapper"]
-fn starlark_rule_inputs_outputs_collision() {}
+// Java: PathMappersTest.starlarkRule_inputsOutputsCollision runs in blaze_sky_top/src/tests/path_mappers_test.rs

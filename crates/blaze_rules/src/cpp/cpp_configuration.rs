@@ -587,35 +587,12 @@ mod tests {
     // These run a Starlark rule reading `ctx.fragments.cpp`; they need the analysis test harness
     // (BuildViewTestCase).
 
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_minimum_os_version() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_null_minimum_os_version() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_copts() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_cxxopts() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_conlyopts() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_objcopts() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_linkopts() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (Starlark rule analysis harness)"]
-    fn test_expanded_api_blocked() {}
+    // Java: CppConfigurationStarlarkTest.testMinimumOsVersion runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testNullMinimumOsVersion runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testCopts runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testCxxopts runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testConlyopts runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testObjcopts runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testLinkopts runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
+    // Java: CppConfigurationStarlarkTest.testExpandedApiBlocked runs in blaze_sky_top/src/tests/cpp_configuration_starlark_test.rs
 }

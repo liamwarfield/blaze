@@ -1431,7 +1431,6 @@ fn test_non_top_level_errors_printed_exactly_once_action_listener_keep_going() {
 ///
 /// This test asserts that both actions are reported.
 #[test]
-#[ignore = "BLAZE GAP: unported AnalysisResult.getArtifactsToBuild (blaze_sky_top build_view.rs create_result: BuildView.createResult's artifactsToBuild, with addExtraActionsIfRequested, the coverage artifacts and filterActionConflictsForTopLevelArtifacts)"]
 fn rule_extra_actions_dont_hide_aspect_extra_actions() {
     let mut t = new_test();
     t.use_configuration(&["--experimental_action_listener=//pkg:listener"]);
@@ -1471,12 +1470,20 @@ action_listener(name='listener', mnemonics=['Mnemonic'], extra_actions=[':xa'])
 "#],
     );
 
-    t.update(&["//x:a"]).unwrap();
+    let analysis_result = t.update(&["//x:a"]).unwrap();
 
-    // Java: for (Artifact artifact : analysisResult.getArtifactsToBuild()) { if ("xa".equals(
-    // artifact.getExtension())) owners.add(artifact.getOwnerLabel().toString()); }
-    // assertThat(owners).containsExactly("//x:b", "//x:b");
-    blaze_util::unported!("AnalysisResult.getArtifactsToBuild");
+    let mut owners: Vec<String> = Vec::new();
+    for artifact in analysis_result.get_artifacts_to_build() {
+        if "xa" == artifact.get_extension() {
+            owners.push(
+                artifact
+                    .get_owner_label()
+                    .expect("getOwnerLabel()")
+                    .to_string(),
+            );
+        }
+    }
+    crate::testing::assert_contains_exactly(&owners, &["//x:b", "//x:b"]);
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/BuildViewTest.java:1478 BuildViewTest.testErrorMessageForMissingPackageGroup

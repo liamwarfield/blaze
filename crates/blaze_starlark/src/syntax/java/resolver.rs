@@ -4,10 +4,16 @@
 //! Java: net/starlark/java/syntax/Resolver.java (resolveFile, createBindings, bind, use,
 //! resolveFunction and the visit methods), NodeVisitor.java (the default traversal order).
 //!
-//! PORT: the binding indices, frames and cell/free-variable bookkeeping Java computes for the
-//! evaluator are not needed for the errors and are not kept. `resolveTypeSyntax` (type
-//! checking, off in Bazel unless `--experimental_starlark_type_checking`) is not ported: type
-//! expressions are not resolved, as in Bazel's default.
+//! Each binding keeps Java's scope (a local captured by a nested function becomes a `cell`) and
+//! index (its frame slot, or its slot among the module's globals), which `TypeResolver` shows in
+//! its error text (`Binding.toString`); [`resolve_file_with_bindings`] returns them with the
+//! binding of each identifier that binds a name. `resolveTypeSyntax` (type checking, off in
+//! Bazel unless `--experimental_starlark_type_checking`) resolves type expressions.
+//!
+//! PORT: Java's implicit `FREE` bindings (the hidden parameters that carry a captured variable
+//! through enclosing functions) and the frames' cell lists are for the evaluator, which is
+//! starlark-rust's; they are not made. No identifier that binds a name gets a `FREE` binding
+//! (`createBindings` binds a block's names before any use in it is resolved).
 
 use starlark_map::small_map::SmallMap;
 use std::collections::HashSet;
@@ -22,8 +28,25 @@ use super::lexer::TokenKind;
 pub enum Scope {
     Local,
     Global,
+    /// A local shared with nested functions (set on a `Local` binding that a nested function
+    /// uses).
+    Cell,
     Predeclared,
     Universal,
+}
+
+impl Scope {
+    /// `Scope.toString()`: the lower-case name.
+    // Java: net/starlark/java/syntax/Resolver.java:73 Resolver.Scope.toString
+    fn java_name(self) -> &'static str {
+        match self {
+            Scope::Local => "local",
+            Scope::Global => "global",
+            Scope::Cell => "cell",
+            Scope::Predeclared => "predeclared",
+            Scope::Universal => "universal",
+        }
+    }
 }
 
 /// Java `Resolver.Module.Undefined`.
@@ -45,14 +68,60 @@ enum BlockKind {
     Comprehension,
 }
 
+// Java: net/starlark/java/syntax/Resolver.java:82 Resolver.Binding
 struct Binding {
     scope: Scope,
+    /// Index within the frame (`Local`/`Cell`) or among the module's globals (`Global`); 0 for
+    /// predeclared and universal names (not used).
+    index: usize,
     is_syntactic: bool,
     first_start: usize,
+    /// The name of the first identifier bound to it.
+    first_name: String,
+}
+
+/// The bindings of a resolved file: Java's `Identifier.getBinding()` of each identifier that
+/// binds a name (by its offset), and each binding's `toString()`.
+#[derive(Default)]
+pub struct ResolvedBindings {
+    bindings: Vec<Binding>,
+    by_identifier: std::collections::HashMap<usize, usize>,
+}
+
+impl ResolvedBindings {
+    /// The binding (an index into this table) of the identifier at `offset`, if it binds a name.
+    pub fn binding_of(&self, offset: usize) -> Option<usize> {
+        self.by_identifier.get(&offset).copied()
+    }
+
+    /// `Binding.toString()`: `"<scope>[<index>] <name> @ <where first declared>"`, with
+    /// `location` giving the text of an offset's location.
+    // Java: net/starlark/java/syntax/Resolver.java:132 Resolver.Binding.toString
+    pub fn describe(&self, binding: usize, location: &dyn Fn(usize) -> String) -> String {
+        let b = &self.bindings[binding];
+        let declared_at = if b.is_syntactic {
+            location(b.first_start)
+        } else if matches!(b.scope, Scope::Universal | Scope::Predeclared) {
+            "<builtin>".to_owned()
+        } else {
+            // e.g., on a previous input of the REPL
+            "<previously defined>".to_owned()
+        };
+        format!(
+            "{}[{}] {} @ {}",
+            b.scope.java_name(),
+            b.index,
+            b.first_name,
+            declared_at
+        )
+    }
 }
 
 struct Block<'t> {
     kind: BlockKind,
+    /// The frame this block's locals go in (an index into `Resolver::frames`): its own for the
+    /// file and a function, the enclosing one for a comprehension.
+    frame: usize,
     /// Java's `HashMap`; kept in insertion order so that its Java iteration order can be
     /// computed (`java_hash_set_order`), see `get_all_symbols`.
     bindings: SmallMap<&'t str, usize>,
@@ -64,6 +133,12 @@ struct Resolver<'m, 't> {
     options: JavaOptions,
     module: &'m dyn ResolverModule,
     bindings: Vec<Binding>,
+    /// The binding of each identifier that binds a name, by offset (`Identifier.setBinding`).
+    by_identifier: std::collections::HashMap<usize, usize>,
+    /// The size of each frame (Java's `frame` lists).
+    frames: Vec<usize>,
+    /// Java's `globals.size()`.
+    globals: usize,
     /// Java's `HashMap`, in insertion order (see `Block::bindings`).
     toplevel: SmallMap<&'t str, usize>,
     /// Innermost last.
@@ -83,6 +158,18 @@ pub fn resolve_file(
     resolve_file_with_doc_comments(stmts, module, options).0
 }
 
+/// [`resolve_file`], also returning the bindings of the identifiers that bind names (for
+/// `TypeResolver`, which runs on the resolved file).
+// Java: net/starlark/java/syntax/Resolver.java:1323 Resolver.resolveFile
+pub fn resolve_file_with_bindings(
+    stmts: &[Stmt],
+    module: &dyn ResolverModule,
+    options: JavaOptions,
+) -> (Vec<OffsetError>, ResolvedBindings) {
+    let (errors, _, bindings) = run(stmts, module, options);
+    (errors, bindings)
+}
+
 /// [`resolve_file`], also returning the doc comments of the file's new global bindings (Java's
 /// `StarlarkFile.docCommentsMap`, which `resolveFile` fills).
 // Java: net/starlark/java/syntax/Resolver.java:1323 Resolver.resolveFile
@@ -91,12 +178,29 @@ pub fn resolve_file_with_doc_comments(
     module: &dyn ResolverModule,
     options: JavaOptions,
 ) -> (Vec<OffsetError>, SmallMap<String, super::ast::DocComments>) {
+    let (errors, doc_comments_map, _) = run(stmts, module, options);
+    (errors, doc_comments_map)
+}
+
+// Java: net/starlark/java/syntax/Resolver.java:1323 Resolver.resolveFile
+fn run(
+    stmts: &[Stmt],
+    module: &dyn ResolverModule,
+    options: JavaOptions,
+) -> (
+    Vec<OffsetError>,
+    SmallMap<String, super::ast::DocComments>,
+    ResolvedBindings,
+) {
     let mut r = Resolver {
         doc_comments_map: SmallMap::new(),
         errors: Vec::new(),
         options,
         module,
         bindings: Vec::new(),
+        by_identifier: std::collections::HashMap::new(),
+        frames: Vec::new(),
+        globals: 0,
         toplevel: SmallMap::new(),
         blocks: Vec::new(),
         loop_count: 0,
@@ -110,7 +214,14 @@ pub fn resolve_file_with_doc_comments(
         r.visit_stmt(s);
     }
     r.blocks.pop();
-    (r.errors, r.doc_comments_map)
+    (
+        r.errors,
+        r.doc_comments_map,
+        ResolvedBindings {
+            bindings: r.bindings,
+            by_identifier: r.by_identifier,
+        },
+    )
 }
 
 impl<'t> Resolver<'_, 't> {
@@ -119,8 +230,18 @@ impl<'t> Resolver<'_, 't> {
     }
 
     fn push_block(&mut self, kind: BlockKind) {
+        // Java: a new `frame` for the file (Resolver.java:1322) and a function (:1040); a
+        // comprehension shares the enclosing frame.
+        let frame = match kind {
+            BlockKind::File | BlockKind::Function => {
+                self.frames.push(0);
+                self.frames.len() - 1
+            }
+            BlockKind::Comprehension => self.locals().frame,
+        };
         self.blocks.push(Block {
             kind,
+            frame,
             bindings: SmallMap::new(),
         });
     }
@@ -202,8 +323,13 @@ impl<'t> Resolver<'_, 't> {
                     }
                 }
             }
-            // TYPE_ALIAS binds only when resolveTypeSyntax (not ported, off by default).
-            Stmt::TypeAlias { .. } | Stmt::Expr(_) | Stmt::Flow { .. } | Stmt::Return { .. } => {}
+            // Java: Resolver.java:623 (TYPE_ALIAS): binds only when resolveTypeSyntax.
+            Stmt::TypeAlias { name, .. } => {
+                if self.options.resolve_type_syntax {
+                    self.bind(name, false, false);
+                }
+            }
+            Stmt::Expr(_) | Stmt::Flow { .. } | Stmt::Return { .. } => {}
         }
     }
 
@@ -248,9 +374,12 @@ impl<'t> Resolver<'_, 't> {
                     bind = self.bindings.len();
                     self.bindings.push(Binding {
                         scope: Scope::Global,
+                        index: self.globals,
                         is_syntactic: true,
                         first_start: id.start,
+                        first_name: name.to_owned(),
                     });
+                    self.globals += 1;
                     if let Some(doc_comments) = doc_comments {
                         self.doc_comments_map
                             .insert(name.to_owned(), doc_comments.clone());
@@ -270,11 +399,15 @@ impl<'t> Resolver<'_, 't> {
                 None => {
                     is_new = true;
                     bind = self.bindings.len();
+                    let frame = self.locals().frame;
                     self.bindings.push(Binding {
                         scope: Scope::Local,
+                        index: self.frames[frame],
                         is_syntactic: true,
                         first_start: id.start,
+                        first_name: name.to_owned(),
                     });
+                    self.frames[frame] += 1;
                     self.blocks.last_mut().unwrap().bindings.insert(name, bind);
                 }
                 Some(&b) => bind = b,
@@ -291,6 +424,8 @@ impl<'t> Resolver<'_, 't> {
                 }
             }
         }
+        // Java: id.setBinding(bind).
+        self.by_identifier.insert(id.start, bind);
         if has_type && !is_new {
             if self.bindings[bind].is_syntactic {
                 self.errorf(
@@ -387,10 +522,17 @@ impl<'t> Resolver<'_, 't> {
     // Java: net/starlark/java/syntax/Resolver.java:922 Resolver.use
     fn use_ident(&mut self, id: &'t Ident) {
         let name = &id.name;
+        // Java: lookupLexical (Resolver.java:973). A local of an enclosing block used across a
+        // function boundary becomes a CELL.
+        let mut crosses_function = false;
         for b in self.blocks.iter().rev() {
-            if b.bindings.contains_key(name.as_str()) {
+            if let Some(&bind) = b.bindings.get(name.as_str()) {
+                if crosses_function && self.bindings[bind].scope == Scope::Local {
+                    self.bindings[bind].scope = Scope::Cell;
+                }
                 return;
             }
+            crosses_function |= b.kind == BlockKind::Function;
         }
         if self.toplevel.contains_key(name.as_str()) {
             return;
@@ -398,10 +540,19 @@ impl<'t> Resolver<'_, 't> {
         match self.module.resolve(name) {
             Ok(scope) => {
                 let bind = self.bindings.len();
+                // Java: GLOBAL takes the next global index; PREDECLARED and UNIVERSAL 0.
+                let index = if scope == Scope::Global {
+                    self.globals += 1;
+                    self.globals - 1
+                } else {
+                    0
+                };
                 self.bindings.push(Binding {
                     scope,
+                    index,
                     is_syntactic: false,
                     first_start: id.start,
+                    first_name: name.clone(),
                 });
                 self.toplevel.insert(name, bind);
             }
@@ -452,6 +603,7 @@ impl<'t> Resolver<'_, 't> {
             // Java: Resolver.visit(AssignmentStatement)
             Stmt::Assign {
                 lhs,
+                ty,
                 op,
                 op_offset,
                 rhs,
@@ -464,6 +616,12 @@ impl<'t> Resolver<'_, 't> {
                         "cannot perform augmented assignment on a list or tuple expression"
                             .to_owned(),
                     );
+                }
+                // Java: Resolver.java:874
+                if let Some(ty) = ty
+                    && self.options.resolve_type_syntax
+                {
+                    self.visit_expr(ty);
                 }
                 self.assign(lhs);
             }
@@ -510,8 +668,7 @@ impl<'t> Resolver<'_, 't> {
             Stmt::Def {
                 params, ret, body, ..
             } => {
-                let _ = ret;
-                self.resolve_function(params, body, None);
+                self.resolve_function(params, ret.as_ref(), body, None);
             }
             // Java: Resolver.visit(ReturnStatement)
             Stmt::Return { start, result } => {
@@ -541,12 +698,21 @@ impl<'t> Resolver<'_, 't> {
                 }
             }
             // Java: Resolver.visit(TypeAliasStatement)
-            Stmt::TypeAlias { start, .. } => {
+            Stmt::TypeAlias { start, def, .. } => {
                 if !self.at_file() {
                     self.errorf(*start, "type alias statement not at top level".to_owned());
                 }
+                // Java: Resolver.java:911
+                if self.options.resolve_type_syntax {
+                    self.visit_expr(def);
+                }
             }
-            Stmt::Var { .. } => {}
+            // Java: Resolver.java:881 Resolver.visit(VarStatement)
+            Stmt::Var { ty, .. } => {
+                if self.options.resolve_type_syntax {
+                    self.visit_expr(ty);
+                }
+            }
         }
     }
 
@@ -554,13 +720,26 @@ impl<'t> Resolver<'_, 't> {
     fn resolve_function(
         &mut self,
         params: &'t [Parameter],
+        return_type: Option<&'t Expr>,
         body: &'t [Stmt],
         lambda_body: Option<&'t Expr>,
     ) {
+        // Resolve parameter types and default initializer exprs in enclosing environment.
         for p in params {
             if let Parameter::Optional(_, _, d) = p {
                 self.visit_expr(d);
             }
+            if let Some(ty) = p.ty()
+                && self.options.resolve_type_syntax
+            {
+                self.visit_expr(ty);
+            }
+        }
+        // Resolve return type in enclosing environment.
+        if let Some(ty) = return_type
+            && self.options.resolve_type_syntax
+        {
+            self.visit_expr(ty);
         }
         self.push_block(BlockKind::Function);
         let mut star: Option<&Parameter> = None;
@@ -808,10 +987,15 @@ impl<'t> Resolver<'_, 't> {
             }
             // Java: Resolver.visit(LambdaExpression)
             Expr::Lambda { params, body, .. } => {
-                self.resolve_function(params, &[], Some(body));
+                self.resolve_function(params, None, &[], Some(body));
             }
-            // Java: Resolver.visit(CastExpression): the type only when resolveTypeSyntax.
-            Expr::Cast { value, .. } => self.visit_expr(value),
+            // Java: Resolver.java:888 Resolver.visit(CastExpression)
+            Expr::Cast { ty, value, .. } => {
+                if self.options.resolve_type_syntax {
+                    self.visit_expr(ty);
+                }
+                self.visit_expr(value);
+            }
             // Java: Resolver.visit(IsInstanceExpression)
             Expr::IsInstance { start, .. } => {
                 self.errorf(*start, "isinstance() is not yet supported".to_owned());

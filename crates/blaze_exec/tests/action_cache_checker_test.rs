@@ -12,7 +12,7 @@ use blaze_events::{Clock, NullEventHandler};
 use blaze_exec::actions::action_cache_checker::{
     ActionCacheChecker, ActionCacheCheckerCacheConfig, ArtifactResolver, CacheCheckAction,
     OutputChecker, PackageRootExceptionOrInterrupted, PackageRootResolver, ProxyMetadataFactory,
-    Token, TrustAll,
+    Token, TreeArtifactFactory, TrustAll,
 };
 use blaze_exec::actions::cache::action_cache::{
     ActionCache, ActionCacheEntry, ActionCacheStatistics, MissDetail, MissReason,
@@ -29,7 +29,7 @@ use blaze_exec::actions::{
 };
 use blaze_shell::InterruptedException;
 use blaze_util::Fingerprint;
-use blaze_vfs::{DigestHashFunction, Path, PathFragment, UnixFileSystem};
+use blaze_vfs::{DigestHashFunction, DirentType, Path, PathFragment, UnixFileSystem};
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 
@@ -407,7 +407,39 @@ impl OutputMetadataStore for FakeInputMetadataHandler {
             )
             .into());
         }
-        panic!("needs TreeArtifactValue.visitTree and TreeArtifactValue.Builder");
+
+        let mut children = Vec::new();
+        TreeArtifactValue::visit_tree(
+            &tree_dir,
+            &mut |parent_relative_path, type_, _traversed_symlink| {
+                if type_ == DirentType::Directory {
+                    return Ok(());
+                }
+                let child = create_tree_output(output, parent_relative_path.get_path_string());
+                let metadata = FileArtifactValue::create_for_testing(
+                    &tree_dir.get_relative(parent_relative_path),
+                )?;
+                children.push((child, metadata));
+                Ok(())
+            },
+        )?;
+
+        let archived_tree_artifact = create_archived_for_tree(output);
+        let archived_path = artifact_path(&archived_tree_artifact);
+        let archived_representation = if archived_path.exists() {
+            Some((
+                archived_tree_artifact,
+                FileArtifactValue::create_for_testing(&archived_path)?,
+            ))
+        } else {
+            None
+        };
+
+        Ok(TreeArtifactValue::build(
+            children,
+            archived_representation,
+            None,
+        ))
     }
     fn mark_omitted(&self, _output: &ActionInputRef) {
         panic!("UnsupportedOperationException");
@@ -458,6 +490,42 @@ impl ProxyMetadataFactory for FakeProxyMetadataFactory {
             Some(Ok(value)) => Ok(value.clone()),
             Some(Err(message)) => Err(io::Error::other(message.clone())),
         }
+    }
+}
+
+/// `TreeFileArtifact.createTreeOutput`, `ArchivedTreeArtifact.createForTree` and
+/// `TreeArtifactValue.Builder` of the test's artifacts (Java calls them directly; the checker's
+/// default factory builds `blaze_actions` artifacts).
+struct FakeTreeArtifactFactory;
+
+impl TreeArtifactFactory for FakeTreeArtifactFactory {
+    fn create_tree_output(
+        &self,
+        parent: &ActionInputRef,
+        parent_relative_path: &PathFragment,
+    ) -> ActionInputRef {
+        create_tree_output(parent, parent_relative_path.get_path_string())
+    }
+
+    fn create_archived_tree_artifact(&self, parent: &ActionInputRef) -> ActionInputRef {
+        create_archived_for_tree(parent)
+    }
+
+    fn build_tree_artifact_value(
+        &self,
+        _parent: &ActionInputRef,
+        children: Vec<(ActionInputRef, FileArtifactValue)>,
+        archived_representation: Option<(ActionInputRef, FileArtifactValue)>,
+    ) -> TreeArtifactValue {
+        TreeArtifactValue::build(children, archived_representation, None)
+    }
+
+    fn construct_proxy_tree_metadata(
+        &self,
+        _parent: &ActionInputRef,
+        _proxy_metadata_factory: &dyn ProxyMetadataFactory,
+    ) -> Result<TreeArtifactValue, IoOrInterruptedException> {
+        panic!("not reached: no test of ActionCacheCheckerTest has a proxy tree output")
     }
 }
 
@@ -696,6 +764,28 @@ impl Fixture {
         output_metadata_store: &dyn OutputMetadataStore,
         output_checker: Option<&dyn OutputChecker>,
     ) {
+        self.run_action_archived(
+            action,
+            client_env,
+            action_execution_salt,
+            input_metadata_provider,
+            output_metadata_store,
+            output_checker,
+            /* use_archived_tree_artifacts= */ false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_action_archived(
+        &self,
+        action: &FakeAction,
+        client_env: &IndexMap<String, String>,
+        action_execution_salt: &str,
+        input_metadata_provider: &dyn InputMetadataProvider,
+        output_metadata_store: &dyn OutputMetadataStore,
+        output_checker: Option<&dyn OutputChecker>,
+        use_archived_tree_artifacts: bool,
+    ) {
         let token = self
             .cache_checker
             .get_token_if_need_to_execute(
@@ -708,16 +798,17 @@ impl Fixture {
                 output_metadata_store,
                 action_execution_salt,
                 output_checker,
-                /* use_archived_tree_artifacts= */ false,
+                use_archived_tree_artifacts,
             )
             .unwrap();
-        self.run_action_with_token(
+        self.run_action_with_token_archived(
             action,
             client_env,
             action_execution_salt,
             input_metadata_provider,
             output_metadata_store,
             token.as_ref(),
+            use_archived_tree_artifacts,
         );
     }
 
@@ -729,6 +820,28 @@ impl Fixture {
         input_metadata_provider: &dyn InputMetadataProvider,
         output_metadata_store: &dyn OutputMetadataStore,
         token: Option<&Token>,
+    ) {
+        self.run_action_with_token_archived(
+            action,
+            client_env,
+            action_execution_salt,
+            input_metadata_provider,
+            output_metadata_store,
+            token,
+            /* use_archived_tree_artifacts= */ false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_action_with_token_archived(
+        &self,
+        action: &FakeAction,
+        client_env: &IndexMap<String, String>,
+        action_execution_salt: &str,
+        input_metadata_provider: &dyn InputMetadataProvider,
+        output_metadata_store: &dyn OutputMetadataStore,
+        token: Option<&Token>,
+        use_archived_tree_artifacts: bool,
     ) {
         if let Some(token) = token {
             for artifact in action.get_outputs() {
@@ -750,7 +863,7 @@ impl Fixture {
                     client_env,
                     OutputPermissions::Readonly,
                     action_execution_salt,
-                    /* use_archived_tree_artifacts= */ false,
+                    use_archived_tree_artifacts,
                 )
                 .unwrap();
         }
@@ -807,7 +920,7 @@ fn create_action_cache_checker(
 ) -> ActionCacheChecker {
     let action_cache: Arc<dyn ActionCache> = cache.clone();
     let proxy_metadata_factory: Arc<dyn ProxyMetadataFactory> = proxy_metadata_factory.clone();
-    ActionCacheChecker::new(
+    let mut checker = ActionCacheChecker::new(
         Some(action_cache),
         Arc::new(FakeArtifactResolverBase),
         Box::new(|_: &dyn CacheCheckAction| true),
@@ -818,7 +931,9 @@ fn create_action_cache_checker(
                 .set_store_output_metadata(store_output_metadata)
                 .build(),
         ),
-    )
+    );
+    checker.set_tree_artifact_factory(Arc::new(FakeTreeArtifactFactory));
+    checker
 }
 
 fn create_remote_metadata(content: &str) -> FileArtifactValue {
@@ -892,20 +1007,15 @@ fn create_tree_metadata(
     archived_artifact_value: Option<FileArtifactValue>,
     resolved_path: Option<PathFragment>,
 ) -> TreeArtifactValue {
-    let mut child_values: Vec<(ActionInputRef, FileArtifactValue)> = children
+    let child_values: Vec<(ActionInputRef, FileArtifactValue)> = children
         .iter()
         .map(|(name, value)| (create_tree_output(parent, name), value.clone()))
         .collect();
-    child_values.sort_by(|a, b| a.0.get_exec_path().cmp(b.0.get_exec_path()));
-    TreeArtifactValue {
+    TreeArtifactValue::build(
         child_values,
-        archived_representation: archived_artifact_value
-            .map(|metadata| (create_archived_for_tree(parent), metadata)),
-        // PORT: TreeArtifactValue.Builder.build computes the aggregate metadata; these tests only
-        // assert the serialized tree, so a fixed aggregate stands in.
-        metadata: Some(FileArtifactValue::create_for_directory_with_mtime(0)),
+        archived_artifact_value.map(|metadata| (create_archived_for_tree(parent), metadata)),
         resolved_path,
-    }
+    )
 }
 
 fn children_map(children: &[(&str, FileArtifactValue)]) -> IndexMap<String, FileArtifactValue> {
@@ -1637,53 +1747,593 @@ fn save_output_metadata_tree_metadata_local_archived_artifact_not_saved() {
     );
 }
 
-#[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_empty_tree_metadata_saved() {}
+fn inject_tree_action(output: &ActionInputRef, trees: Vec<TreeArtifactValue>) -> FakeAction {
+    FakeAction::new(
+        vec![output.clone()],
+        Behavior::InjectTree(Mutex::new(VecDeque::from(trees))),
+    )
+}
+
+/// `cacheChecker.getTokenIfNeedToExecute(action, null, ImmutableMap.of(), READONLY, null,
+/// handler, handler, "", outputChecker, useArchivedTreeArtifacts)`.
+fn get_token_with(
+    f: &Fixture,
+    action: &FakeAction,
+    handler: &FakeInputMetadataHandler,
+    output_checker: &dyn OutputChecker,
+    use_archived_tree_artifacts: bool,
+) -> Option<Token> {
+    f.cache_checker
+        .get_token_if_need_to_execute(
+            action,
+            /* resolved_cache_artifacts= */ None,
+            /* client_env= */ &IndexMap::new(),
+            OutputPermissions::Readonly,
+            /* handler= */ None,
+            handler,
+            handler,
+            /* action_execution_salt= */ "",
+            Some(output_checker),
+            use_archived_tree_artifacts,
+        )
+        .unwrap()
+}
+
+fn assert_entry_tree(
+    f: &Fixture,
+    output: &ActionInputRef,
+    expected: &SerializableTreeArtifactValue,
+) {
+    let entry = f.cache.get(&output.get_exec_path_string());
+    assert!(entry.is_some());
+    assert_eq!(entry.unwrap().get_output_tree(&**output), Some(expected));
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_tree_metadata_remote_file_metadata_loaded() {}
+fn save_output_metadata_empty_tree_metadata_saved() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let tree_metadata = create_tree_metadata(&output, &[], None, None);
+    let action = inject_tree_action(&output, vec![tree_metadata]);
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    let token = get_token_with(&f, &action, &metadata_handler, &TrustAll, false);
+
+    assert!(token.is_none());
+    assert!(!artifact_path(&output).exists());
+    assert_entry_tree(
+        &f,
+        &output,
+        &SerializableTreeArtifactValue::new(IndexMap::new(), None, None),
+    );
+    f.assert_statistics(
+        1,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_tree_metadata_local_file_metadata_loaded() {}
+fn save_output_metadata_tree_metadata_remote_file_metadata_loaded() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let children = [
+        ("file1", create_remote_metadata("content1")),
+        ("file2", create_remote_metadata("content2")),
+    ];
+    let action = inject_tree_action(
+        &output,
+        vec![create_tree_metadata(&output, &children, None, None)],
+    );
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    let token = get_token_with(&f, &action, &metadata_handler, &TrustAll, false);
+
+    let expected_metadata = create_tree_metadata(&output, &children, None, None);
+    assert!(token.is_none());
+    assert!(!artifact_path(&output).exists());
+    assert_entry_tree(
+        &f,
+        &output,
+        &SerializableTreeArtifactValue::create(&expected_metadata),
+    );
+    assert_eq!(
+        metadata_handler.get_tree_artifact_value(&output).unwrap(),
+        expected_metadata
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_tree_metadata_local_archived_artifact_loaded() {}
+fn save_output_metadata_tree_metadata_local_file_metadata_loaded() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let children1 = [
+        ("file1", create_remote_metadata("content1")),
+        ("file2", create_remote_metadata("content2")),
+    ];
+    let children2 = [
+        ("file1", create_remote_metadata("content1")),
+        ("file2", create_remote_metadata("modified_remote")),
+    ];
+    let action = inject_tree_action(
+        &output,
+        vec![
+            create_tree_metadata(&output, &children1, None, None),
+            create_tree_metadata(&output, &children2, None, None),
+        ],
+    );
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    write_content_as_latin1(
+        &artifact_path(&output).get_relative_str("file2"),
+        "modified_local",
+    );
+    let output_checker = RecordingOutputChecker::new(true);
+    let token = get_token_with(&f, &action, &metadata_handler, &output_checker, false);
+    // verify(outputChecker).shouldTrustMetadata(<...file1>, any()) and (<...file2>, any())
+    let calls = output_checker.calls.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|c| c.ends_with("file1")).count(), 1);
+    assert_eq!(calls.iter().filter(|c| c.ends_with("file2")).count(), 1);
+    // Not cached since local file changed
+    f.run_action_with_token(
+        &action,
+        &IndexMap::new(),
+        "",
+        &metadata_handler,
+        &metadata_handler,
+        token.as_ref(),
+    );
+
+    f.assert_statistics(
+        0,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .set(MissReason::DigestMismatch, 1)
+            .build(),
+    );
+    assert!(artifact_path(&output).exists());
+    let expected_metadata = create_tree_metadata(
+        &output,
+        &[
+            ("file1", create_remote_metadata("content1")),
+            ("file2", create_remote_metadata("modified_remote")),
+        ],
+        None,
+        None,
+    );
+    assert_entry_tree(
+        &f,
+        &output,
+        &SerializableTreeArtifactValue::create(&expected_metadata),
+    );
+    assert_eq!(
+        metadata_handler.get_tree_artifact_value(&output).unwrap(),
+        expected_metadata
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_tree_file_expired_tree_metadata_not_loaded() {}
+fn save_output_metadata_tree_metadata_local_archived_artifact_loaded() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let action = inject_tree_action(
+        &output,
+        vec![
+            create_tree_metadata(&output, &[], Some(create_remote_metadata("content")), None),
+            create_tree_metadata(&output, &[], Some(create_remote_metadata("modified")), None),
+        ],
+    );
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    artifact_path(&output)
+        .create_directory_and_parents()
+        .unwrap();
+    write_content_as_latin1(
+        &artifact_path(&create_archived_for_tree(&output)),
+        "modified",
+    );
+
+    let output_checker = RecordingOutputChecker::new(true);
+    let token = get_token_with(&f, &action, &metadata_handler, &output_checker, false);
+    // Not cached since local file changed
+    f.run_action_with_token(
+        &action,
+        &IndexMap::new(),
+        "",
+        &metadata_handler,
+        &metadata_handler,
+        token.as_ref(),
+    );
+
+    f.assert_statistics(
+        0,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .set(MissReason::DigestMismatch, 1)
+            .build(),
+    );
+    let expected_metadata =
+        create_tree_metadata(&output, &[], Some(create_remote_metadata("modified")), None);
+    assert_entry_tree(
+        &f,
+        &output,
+        &SerializableTreeArtifactValue::create(&expected_metadata),
+    );
+    assert_eq!(
+        metadata_handler.get_tree_artifact_value(&output).unwrap(),
+        expected_metadata
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_archived_representation_expired_tree_metadata_not_loaded() {}
+fn save_output_metadata_tree_file_expired_tree_metadata_not_loaded() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let children = [
+        ("file1", create_remote_metadata("content1")),
+        (
+            "file2",
+            create_remote_metadata_full("content2", /* expiration_time= */ Some(1), None),
+        ),
+    ];
+    let action = inject_tree_action(
+        &output,
+        vec![create_tree_metadata(&output, &children, None, None)],
+    );
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    let token = get_token_with(&f, &action, &metadata_handler, &CheckTtl, false);
+
+    assert!(!artifact_path(&output).exists());
+    assert!(token.is_some());
+    assert!(f.cache.get(&output.get_exec_path_string()).is_none());
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_toggle_archived_tree_artifacts_not_loaded() {}
+fn save_output_metadata_archived_representation_expired_tree_metadata_not_loaded() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let children = [
+        ("file1", create_remote_metadata("content1")),
+        ("file2", create_remote_metadata("content2")),
+    ];
+    let action = inject_tree_action(
+        &output,
+        vec![create_tree_metadata(
+            &output,
+            &children,
+            Some(create_remote_metadata_full(
+                "archived",
+                /* expiration_time= */ Some(1),
+                None,
+            )),
+            None,
+        )],
+    );
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    let token = get_token_with(&f, &action, &metadata_handler, &CheckTtl, false);
+
+    assert!(!artifact_path(&output).exists());
+    assert!(token.is_some());
+    assert!(f.cache.get(&output.get_exec_path_string()).is_none());
+}
+
+/// Java's `@TestParameter boolean initiallyEnabled`: both values, in turn.
+#[test]
+fn save_output_metadata_toggle_archived_tree_artifacts_not_loaded() {
+    for initially_enabled in [false, true] {
+        let mut f = Fixture::new();
+        f.use_store_output_metadata(true);
+        let output = f.create_tree_artifact("bin/dummy");
+        let children = [
+            ("file1", create_remote_metadata("content1")),
+            ("file2", create_remote_metadata("content2")),
+        ];
+        let action = inject_tree_action(
+            &output,
+            vec![create_tree_metadata(
+                &output,
+                &children,
+                if initially_enabled {
+                    Some(create_remote_metadata("archived"))
+                } else {
+                    None
+                },
+                None,
+            )],
+        );
+        let metadata_handler = FakeInputMetadataHandler::default();
+
+        f.run_action_archived(
+            &action,
+            &IndexMap::new(),
+            "",
+            &metadata_handler,
+            &metadata_handler,
+            Some(&TrustAll),
+            initially_enabled,
+        );
+
+        assert!(
+            f.cache.get(&output.get_exec_path_string()).is_some(),
+            "initially_enabled={initially_enabled}"
+        );
+
+        let token = get_token_with(
+            &f,
+            &action,
+            &metadata_handler,
+            &CheckTtl,
+            !initially_enabled,
+        );
+
+        assert!(token.is_some(), "initially_enabled={initially_enabled}");
+        assert!(
+            f.cache.get(&output.get_exec_path_string()).is_none(),
+            "initially_enabled={initially_enabled}"
+        );
+    }
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_tree_metadata_with_same_local_file_metadata_cached() {}
+fn save_output_metadata_tree_metadata_with_same_local_file_metadata_cached() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let children = [
+        ("file1", create_remote_metadata("content1")),
+        ("file2", create_remote_metadata("content2")),
+    ];
+    let action = inject_tree_action(
+        &output,
+        vec![create_tree_metadata(&output, &children, None, None)],
+    );
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    write_content_as_latin1(
+        &artifact_path(&output).get_relative_str("file1"),
+        "content1",
+    );
+    // Cache hit
+    let token = get_token_with(&f, &action, &metadata_handler, &TrustAll, false);
+
+    assert!(token.is_none());
+    f.assert_statistics(
+        1,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+    assert!(artifact_path(&output).exists());
+    assert_entry_tree(
+        &f,
+        &output,
+        &SerializableTreeArtifactValue::new(children_map(&children), None, None),
+    );
+
+    assert_eq!(
+        metadata_handler.get_tree_artifact_value(&output).unwrap(),
+        create_tree_metadata(
+            &output,
+            &[
+                (
+                    "file1",
+                    FileArtifactValue::create_for_testing(
+                        &artifact_path(&output).get_relative_str("file1")
+                    )
+                    .unwrap(),
+                ),
+                ("file2", create_remote_metadata("content2")),
+            ],
+            None,
+            None,
+        )
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_tree_metadata_with_same_local_archived_artifact_cached() {}
+fn save_output_metadata_tree_metadata_with_same_local_archived_artifact_cached() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let output = f.create_tree_artifact("bin/dummy");
+    let action = inject_tree_action(
+        &output,
+        vec![create_tree_metadata(
+            &output,
+            &[],
+            Some(create_remote_metadata("content")),
+            None,
+        )],
+    );
+    let archived_artifact = create_archived_for_tree(&output);
+    let metadata_handler = FakeInputMetadataHandler::default();
+
+    f.run_action(&action);
+    artifact_path(&output)
+        .create_directory_and_parents()
+        .unwrap();
+    write_content_as_latin1(&artifact_path(&archived_artifact), "content");
+    // Cache hit
+    f.run_action_full(
+        &action,
+        &IndexMap::new(),
+        "",
+        &metadata_handler,
+        &metadata_handler,
+        Some(&TrustAll),
+    );
+
+    f.assert_statistics(
+        1,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+    assert_entry_tree(
+        &f,
+        &output,
+        &SerializableTreeArtifactValue::new(
+            IndexMap::new(),
+            Some(create_remote_metadata("content")),
+            None,
+        ),
+    );
+    assert_eq!(
+        metadata_handler.get_tree_artifact_value(&output).unwrap(),
+        create_tree_metadata(
+            &output,
+            &[],
+            Some(
+                FileArtifactValue::create_for_testing(&artifact_path(&archived_artifact)).unwrap()
+            ),
+            None,
+        )
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_trusted_remote_tree_metadata_from_output_store_cached() {}
+fn save_output_metadata_trusted_remote_tree_metadata_from_output_store_cached() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let tree = f.create_tree_artifact("bin/dummy");
+    let children = [("file", create_remote_metadata("content"))];
+    let tree_metadata = create_tree_metadata(&tree, &children, None, None);
+    let action = inject_tree_action(&tree, vec![tree_metadata.clone(), tree_metadata.clone()]);
+    f.run_action(&action);
+    f.assert_statistics(
+        0,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+
+    let fake_output_metadata_store = FakeInputMetadataHandler::default();
+    f.run_action_full(
+        &action,
+        &IndexMap::new(),
+        "",
+        &FakeInputMetadataHandler::default(),
+        &fake_output_metadata_store,
+        Some(&TrustAll),
+    );
+
+    f.assert_statistics(
+        1,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+    assert_eq!(
+        *fake_output_metadata_store.tree_metadata.lock().unwrap(),
+        HashMap::from([(tree.clone(), tree_metadata)])
+    );
+
+    assert_entry_tree(
+        &f,
+        &tree,
+        &SerializableTreeArtifactValue::new(children_map(&children), None, None),
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_empty_tree_metadata_from_output_store_cached() {}
+fn save_output_metadata_empty_tree_metadata_from_output_store_cached() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let tree = f.create_tree_artifact("bin/dummy");
+    let tree_metadata = create_tree_metadata(&tree, &[], None, None);
+    let action = inject_tree_action(&tree, vec![tree_metadata.clone(), tree_metadata.clone()]);
+    f.run_action(&action);
+    f.assert_statistics(
+        0,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+
+    let fake_output_metadata_store = FakeInputMetadataHandler::default();
+    f.run_action_full(
+        &action,
+        &IndexMap::new(),
+        "",
+        &FakeInputMetadataHandler::default(),
+        &fake_output_metadata_store,
+        Some(&TrustAll),
+    );
+
+    f.assert_statistics(
+        1,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+    assert_eq!(
+        *fake_output_metadata_store.tree_metadata.lock().unwrap(),
+        HashMap::from([(tree.clone(), tree_metadata)])
+    );
+
+    assert_entry_tree(
+        &f,
+        &tree,
+        &SerializableTreeArtifactValue::new(IndexMap::new(), None, None),
+    );
+}
 
 #[test]
-#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
-fn save_output_metadata_untrusted_remote_tree_metadata_from_output_store_not_cached() {}
+fn save_output_metadata_untrusted_remote_tree_metadata_from_output_store_not_cached() {
+    let mut f = Fixture::new();
+    f.use_store_output_metadata(true);
+    let tree = f.create_tree_artifact("bin/dummy");
+    let children = [("file", create_remote_metadata("content"))];
+    let tree_metadata = create_tree_metadata(&tree, &children, None, None);
+    let action = inject_tree_action(&tree, vec![tree_metadata.clone(), tree_metadata.clone()]);
+    f.run_action(&action);
+    f.assert_statistics(
+        0,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .build(),
+    );
+
+    let output_checker = RecordingOutputChecker::new(false);
+
+    f.run_action_full(
+        &action,
+        &IndexMap::new(),
+        "",
+        &FakeInputMetadataHandler::default(),
+        &FakeInputMetadataHandler::default(),
+        Some(&output_checker),
+    );
+
+    f.assert_statistics(
+        0,
+        MissDetailsBuilder::new()
+            .set(MissReason::NotCached, 1)
+            .set(MissReason::DigestMismatch, 1)
+            .build(),
+    );
+
+    assert_entry_tree(
+        &f,
+        &tree,
+        &SerializableTreeArtifactValue::new(children_map(&children), None, None),
+    );
+}
 
 /// Shared body of the proxy-metadata tests: run once, then re-run with the local metadata hidden
 /// from the output store (emulating an action file system).

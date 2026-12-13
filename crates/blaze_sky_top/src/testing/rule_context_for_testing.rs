@@ -8,8 +8,9 @@
 //! harness registers in its executor, and the rule context is its value. The configured target is
 //! already evaluated, so every dependency it requests is done. The analysis environment is a
 //! `CachingAnalysisEnvironment` (Java's Starlark variant, `getRuleContextForStarlark`; Java's
-//! `getRuleContext` passes a `StubAnalysisEnvironment`), and its events are stored, not reported
-//! to the test's reporter.
+//! `getRuleContext` passes a `StubAnalysisEnvironment`); its events are stored and passed on to
+//! the test's reporter (Java: `getRuleContextForStarlark`'s handler, BuildViewTestCase.java:827;
+//! `getRuleContext` gives the reporter itself).
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -46,6 +47,9 @@ pub struct RuleContextForTestingKey {
     /// Distinguishes the requests for a fresh rule context (Java builds a new one for each
     /// `getRuleContextForStarlark`), 0 for `getRuleContext`.
     pub nonce: u64,
+    /// The test's reporter, which the rule context's events are passed on to. Not part of the
+    /// key's identity.
+    pub reporter: Arc<dyn blaze_events::EventHandler>,
 }
 
 impl PartialEq for RuleContextForTestingKey {
@@ -171,7 +175,7 @@ pub fn register(builder: EvaluatorBuilder, slot: AnalysisServicesSlot) -> Evalua
             ActionLookupKeyRef::new(key.configured_target_key.clone()),
             core_options.is_some_and(|o| o.extended_sanity_checks),
             core_options.is_some_and(|o| o.allow_analysis_failures),
-            Arc::new(StoredEventHandler::new()),
+            Arc::new(StoredEventHandler::forwarding_to(key.reporter.clone())),
             starlark_builtins_value.starlark_semantics.clone(),
             Some(Arc::new(starlark_defined_builtins)),
             services.main_repo_mapping.read().clone(),

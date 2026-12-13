@@ -353,8 +353,8 @@ fn get_command_log_path(output_base: &blaze_vfs::Path) -> blaze_vfs::Path {
 }
 
 /// Module that tracks memory pressure.
-/// PORT: skipped, memory instrumentation (beforeCommand, afterCommand).
-// PORT: skipped, JVM only: HighWaterMarkLimiter clears the syscall cache (and drops temporary Skyframe state) on a MemoryPressureEvent, which MemoryPressureListener builds from the JVM's tenured-space GC notifications; Blaze has no garbage collector to notify: HighWaterMarkLimiter.<init> HighWaterMarkLimiter.handle
+// PORT: the JVM's trigger is not ported: Java's HighWaterMarkLimiter acts on a MemoryPressureEvent, which MemoryPressureListener builds from the JVM's tenured-space GC notifications (JVM only). Blaze has a limiter of its own with a trigger that has no Java counterpart (blaze_sky_top high_water_mark_limiter.rs), which reads the command's MemoryPressureOptions through SkyframeExecutor::memory_pressure_options (MemoryPressureModule.java:46): MemoryPressureModule.beforeCommand HighWaterMarkLimiter.<init> HighWaterMarkLimiter.handle
+// PORT: no-op: afterCommand and onCrash post MemoryPressureStats (MemoryPressureModule.java:76-87), which nothing subscribes to at the pin (no method in src/main/java takes a MemoryPressureStats event): MemoryPressureModule.afterCommand MemoryPressureModule.onCrash MemoryPressureModule.postStats
 // Java: com/google/devtools/build/lib/runtime/MemoryPressureModule.java:31 MemoryPressureModule
 pub struct MemoryPressureModule;
 

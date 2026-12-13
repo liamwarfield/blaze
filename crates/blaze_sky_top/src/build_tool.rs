@@ -80,6 +80,18 @@ pub struct BuildRequest {
     /// `getViewOptions().versionWindowForDirtyNodeGc` (`--version_window_for_dirty_node_gc`).
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:349 BuildRequest.getViewOptions
     pub version_window_for_dirty_node_gc: i64,
+    /// `getViewOptions().extraActionTopLevelOnly` (`--experimental_extra_action_top_level_only`).
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:349 BuildRequest.getViewOptions
+    pub extra_action_top_level_only: bool,
+    /// `getViewOptions().extraActionFilter` (`--experimental_extra_action_filter`).
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:349 BuildRequest.getViewOptions
+    pub extra_action_filter: blaze_optdefs::common::regex_filter::RegexFilter,
+    /// The `BuildView`'s memoized coverage artifacts (`None`: no coverage report action factory).
+    ///
+    /// PORT: not a field of Java's BuildRequest. AnalysisPhaseRunner builds the `BuildView` with
+    /// `env.getRuntime().getCoverageReportActionFactory(request)` (AnalysisPhaseRunner.java:391);
+    /// the command (blaze_runtime) owns the factory and sets this.
+    pub coverage_artifacts: Option<crate::build_view::CoverageArtifactsHelper>,
     /// `getOptions(RemoteAnalysisCachingOptions.class)` (`None`: the command has no such
     /// options).
     remote_analysis_caching_options: Option<RemoteAnalysisCachingOptions>,
@@ -195,6 +207,15 @@ impl BuildRequest {
                 .get_options::<AnalysisOptions>()
                 .unwrap_or_else(Options::<AnalysisOptions>::get_defaults)
                 .version_window_for_dirty_node_gc,
+            extra_action_top_level_only: options
+                .get_options::<AnalysisOptions>()
+                .unwrap_or_else(Options::<AnalysisOptions>::get_defaults)
+                .extra_action_top_level_only,
+            extra_action_filter: options
+                .get_options::<AnalysisOptions>()
+                .unwrap_or_else(Options::<AnalysisOptions>::get_defaults)
+                .extra_action_filter,
+            coverage_artifacts: None,
             remote_analysis_caching_options: options.get_options::<RemoteAnalysisCachingOptions>(),
             build_request_options: build_options,
             local_test_jobs: options

@@ -713,9 +713,187 @@ fn test_rule_class_inheritance() {
 #[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
 fn test_duplicated_deps() {}
 
+// ---- RuleClassTest.createRule: a rule of a test rule class on a dummy package builder.
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:260 RuleClassTest.TEST_PACKAGE_NAME
+const TEST_PACKAGE_NAME: &str = "testpackage";
+const TEST_RULE_NAME: &str = "my-rule-A";
+const TEST_RULE_DEFINED_AT_LINE: usize = 42;
+/// `TEST_RULE_LABEL.substring(1)`.
+const TEST_RULE_LABEL_NO_AT: &str = "//testpackage:my-rule-A";
+/// `root.getRelative("testpackage/BUILD")` (PackageLoadingTestCase's root is `/workspace`).
+const TEST_BUILDFILE_PATH: &str = "/workspace/testpackage/BUILD";
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:278 RuleClassTest.createDummyPackageBuilder
+fn create_dummy_package_builder() -> crate::package::TargetDefinitionContext {
+    let fs =
+        blaze_vfs::unix_file_system::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256);
+    let root = blaze_vfs::Root::from_path(blaze_vfs::Path::create_from_str("/workspace", &fs));
+    let build_file = blaze_vfs::RootedPath::to_rooted_path(
+        root,
+        &blaze_vfs::PathFragment::create(&format!("{TEST_PACKAGE_NAME}/BUILD")),
+    );
+    crate::package::Package::new_package_builder(
+        crate::package::PackageSettings::default(),
+        blaze_cmdline::PackageIdentifier::create_in_main_repo_str(TEST_PACKAGE_NAME),
+        build_file,
+        "_main".to_owned(),
+        None,
+        None,
+        /* no_implicit_file_export= */ false,
+        /* simplify_unconditional_selects_in_rule_attrs= */ true,
+        blaze_cmdline::repository_mapping::EMPTY.clone(),
+        blaze_cmdline::repository_mapping::EMPTY.clone(),
+        None,
+        None,
+        None,
+        /* enable_name_conflict_checking= */ true,
+        /* track_full_macro_information= */ true,
+        crate::package::PackageLimits::default(),
+    )
+}
+
+/// Java `createRule(ruleClass, name, attributeValues)`: the rule and the builder's error events
+/// (Java replays the local events on the reporter, whose collector keeps the errors). `values`
+/// builds the attribute values on a heap; `name` is added as `my-name` unless given
+/// (`ensureNameAttrValuePresent`).
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1250 RuleClassTest.createRule
+fn create_rule(
+    rule_class: &Arc<RuleClass>,
+    name: &str,
+    values: impl for<'v> FnOnce(
+        starlark::values::Heap<'v>,
+    ) -> Vec<(&'static str, starlark::values::Value<'v>)>,
+) -> (crate::target::Rule, Vec<blaze_events::Event>) {
+    let pkg_builder = create_dummy_package_builder();
+    let rule_label = pkg_builder
+        .create_label(name)
+        .unwrap_or_else(|e| panic!("IllegalArgumentException: Rule has illegal label: {e:?}"));
+    let rule = starlark::environment::Module::with_temp_heap(|module| {
+        let heap = module.heap();
+        let mut attribute_values: IndexMap<String, starlark::values::Value> = values(heap)
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        if !attribute_values.contains_key("name") {
+            attribute_values.insert("name".to_owned(), heap.alloc_str("my-name").to_value());
+        }
+        rule_class
+            .create_rule(
+                &pkg_builder,
+                rule_label,
+                &crate::package::rule_factory::BuildLangTypedAttributeValuesMap::new(
+                    attribute_values,
+                ),
+                true,
+                &[blaze_starlark::error::StackEntry {
+                    name: "<toplevel>".to_owned(),
+                    location: Some(blaze_starlark::Location {
+                        file: TEST_BUILDFILE_PATH.to_owned(),
+                        line: TEST_RULE_DEFINED_AT_LINE,
+                        column: 0,
+                    }),
+                    source_line: None,
+                }],
+            )
+            .unwrap_or_else(|e| panic!("{e}"))
+    });
+    let errors = pkg_builder
+        .get_local_event_handler()
+        .get_events()
+        .into_iter()
+        .filter(|e| e.get_kind() == blaze_events::EventKind::Error)
+        .collect();
+    (rule, errors)
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:824 RuleClassTest.testCreateRule
 #[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_create_rule() {}
+fn test_create_rule() {
+    let rule_class_a = Arc::new(create_rule_class_a());
+
+    let (rule, errors) = create_rule(&rule_class_a, TEST_RULE_NAME, |heap| {
+        vec![
+            ("my-labellist-attr", heap.alloc_str("foobar").to_value()), // wrong type
+            ("bogus-attr", heap.alloc_str("foobar").to_value()),        // no such attr
+            (
+                "my-stringlist-attr",
+                heap.alloc(starlark::values::list::AllocList(["foo", "bar"])),
+            ),
+        ]
+    });
+
+    let expected_messages = [
+        "expected value of type 'list(label)' for attribute 'my-labellist-attr' of 'ruleA', but \
+         got \"foobar\" (string)",
+        "no such attribute 'bogus-attr' in 'ruleA' rule",
+        "missing value for mandatory attribute 'my-string-attr' in 'ruleA' rule",
+        "missing value for mandatory attribute 'my-label-attr' in 'ruleA' rule",
+        "missing value for mandatory attribute 'my-labellist-attr' in 'ruleA' rule",
+        "missing value for mandatory attribute 'my-string-attr2' in 'ruleA' rule",
+    ];
+    // Java iterates the collected events with the expected messages (an extra event fails on
+    // `expectedMessages.next()`).
+    assert!(errors.len() <= expected_messages.len(), "{errors:?}");
+    for (event, expected) in errors.iter().zip(expected_messages) {
+        let location = event.get_location().expect("a location");
+        assert_eq!(location.line(), TEST_RULE_DEFINED_AT_LINE as i32);
+        assert_eq!(location.file(), TEST_BUILDFILE_PATH);
+        assert_eq!(
+            event.get_message(),
+            format!("{TEST_RULE_LABEL_NO_AT}: {expected}")
+        );
+    }
+
+    // Test basic rule properties:
+    assert_eq!(rule.get_rule_class(), "ruleA");
+    assert_eq!(rule.get_name(), TEST_RULE_NAME);
+    assert_eq!(rule.get_label().to_string(), TEST_RULE_LABEL_NO_AT);
+
+    // Test attribute access:
+    use crate::attribute::AttributeMap;
+    let attributes = crate::attribute::raw_attribute_mapper::RawAttributeMapper::of(&rule);
+    assert_eq!(
+        attributes.get("my-label-attr", Type::Label),
+        Some(AttrValue::Label(label("//default:label")))
+    );
+    assert_eq!(
+        attributes.get("my-integer-attr", Type::Integer),
+        Some(AttrValue::Int(42))
+    );
+    // missing attribute -> default chosen based on type
+    assert_eq!(
+        attributes.get("my-string-attr", Type::String),
+        Some(AttrValue::String(String::new()))
+    );
+    assert_eq!(
+        attributes.get("my-labellist-attr", Type::LabelList),
+        Some(AttrValue::LabelList(Vec::new()))
+    );
+    assert_eq!(
+        attributes.get("my-stringlist-attr", Type::StringList),
+        Some(AttrValue::StringList(vec![
+            "foo".to_owned(),
+            "bar".to_owned()
+        ]))
+    );
+    let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        attributes.get("my-labellist-attr", Type::String)
+    }))
+    .unwrap_err();
+    let message = e
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default();
+    assert!(
+        message.ends_with(
+            "Attribute my-labellist-attr is of type list(label) and not of type string in ruleA \
+             rule //testpackage:my-rule-A"
+        ),
+        "{message}"
+    );
+}
 
 #[test]
 #[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]

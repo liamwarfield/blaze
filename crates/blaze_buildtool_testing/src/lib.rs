@@ -154,6 +154,8 @@ pub struct BuildIntegrationTestCase {
     /// `runtimeWrapper.getOptions()`.
     options: Vec<String>,
     collector: Arc<EventCollector>,
+    /// `additionalEventsToCollect()`: kinds collected beside `ERRORS_WARNINGS_AND_INFO`.
+    additional_events_to_collect: Vec<EventKind>,
     hooks: Arc<Mutex<Vec<BeforeCommandHook>>>,
     /// The `BuildResultListener` of the last command (see [`TestModule`]).
     build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>>,
@@ -341,6 +343,7 @@ impl BuildIntegrationTestCase {
             workspace,
             output_base,
             options: Vec::new(),
+            additional_events_to_collect: Vec::new(),
             collector,
             hooks,
             build_result_listener,
@@ -528,18 +531,37 @@ impl BuildIntegrationTestCase {
         self.collector.events.lock().clear();
     }
 
-    /// `assertContainsEvent(expectedEvent)`: an error, warning or info event containing it.
+    /// The test's `additionalEventsToCollect()` override: the collector keeps these kinds
+    /// besides `EventKind.ERRORS_WARNINGS_AND_INFO`.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:207 BuildIntegrationTestCase.events
+    pub fn set_additional_events_to_collect(&mut self, kinds: &[EventKind]) {
+        self.additional_events_to_collect = kinds.to_vec();
+    }
+
+    /// Whether the collector (`Sets.union(EventKind.ERRORS_WARNINGS_AND_INFO,
+    /// additionalEventsToCollect())`) keeps an event of `kind`.
+    // Java: com/google/devtools/build/lib/events/EventKind.java:107 EventKind.ERRORS_WARNINGS_AND_INFO
+    fn is_collected(&self, kind: EventKind) -> bool {
+        matches!(
+            kind,
+            EventKind::Fatal
+                | EventKind::Error
+                | EventKind::Warning
+                | EventKind::Debug
+                | EventKind::Pass
+                | EventKind::Fail
+                | EventKind::Timeout
+                | EventKind::Info
+        ) || self.additional_events_to_collect.contains(&kind)
+    }
+
+    /// `assertContainsEvent(expectedEvent)`: a collected event containing it.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1227 BuildIntegrationTestCase.assertContainsEvent
     pub fn assert_contains_event(&self, expected_event: &str) -> Event {
         let events = self.events();
         events
             .iter()
-            .find(|e| {
-                matches!(
-                    e.get_kind(),
-                    EventKind::Error | EventKind::Warning | EventKind::Info
-                ) && e.get_message().contains(expected_event)
-            })
+            .find(|e| self.is_collected(e.get_kind()) && e.get_message().contains(expected_event))
             .cloned()
             .unwrap_or_else(|| {
                 panic!(
@@ -555,7 +577,7 @@ impl BuildIntegrationTestCase {
         let events = self.events();
         if let Some(e) = events
             .iter()
-            .find(|e| e.get_message().contains(unexpected_event))
+            .find(|e| self.is_collected(e.get_kind()) && e.get_message().contains(unexpected_event))
         {
             panic!("unexpected event {:?}", e.get_message());
         }

@@ -39,6 +39,36 @@ pub enum OutputServiceFileStatus {
     Directory,
 }
 
+impl OutputServiceFileStatus {
+    /// The record's `toString()`: `Name[field=value]`, each field by its own `toString()`. The
+    /// `Digest` field prints as the proto's `toString()` (the text format, one line per field,
+    /// each ending in a newline), from the Java proto's rules as `blaze_protos` ports them
+    /// (`AbstractMessage.toString`), with the hash as the lowercase hex string the record was
+    /// built from (`DigestUtil.buildDigest`). A missing path (`null` in Java's list) is printed
+    /// by the caller.
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:509 BazelOutputService.BazelOutputServiceFile
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:557 BazelOutputService.BazelOutputServiceSymlink
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:605 BazelOutputService.BazelOutputServiceDirectory
+    pub fn java_to_string(&self) -> String {
+        match self {
+            OutputServiceFileStatus::File { digest, size } => {
+                let digest = blaze_protos::build::bazel::remote::execution::v2::Digest {
+                    hash: hex::encode(digest),
+                    size_bytes: *size,
+                };
+                format!(
+                    "BazelOutputServiceFile[digest={}]",
+                    blaze_protos::text_format::message_to_string(&digest)
+                )
+            }
+            OutputServiceFileStatus::Symlink { target } => {
+                format!("BazelOutputServiceSymlink[target={target}]")
+            }
+            OutputServiceFileStatus::Directory => "BazelOutputServiceDirectory[]".to_owned(),
+        }
+    }
+}
+
 /// The `OutputService` operations of a module's output service that Bazel calls outside the
 /// remote module (see the module documentation).
 // Java: com/google/devtools/build/lib/vfs/OutputService.java:56 OutputService

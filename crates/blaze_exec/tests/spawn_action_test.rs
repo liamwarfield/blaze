@@ -15,13 +15,14 @@ use std::sync::Arc;
 use blaze_actions::actions::action_lookup::ActionLookupKey;
 use blaze_actions::actions::command_line;
 use blaze_actions::actions::path_mapper::OutputPathsMode;
+use blaze_actions::actions::platform_info::empty_platform_info;
 use blaze_actions::analysis::actions::custom_command_line::CustomCommandLine;
 use blaze_actions::analysis::actions::spawn_action::{
     SpawnAction, SpawnActionBuilder, SpawnActionConfiguration,
 };
 use blaze_actions::{
     Action, ActionEnvironment, ActionKeyContext, ActionLookupKeyRef, ActionOwner, Artifact,
-    ArtifactOwner, ArtifactRoot, CommandAction, RootType,
+    ArtifactOwner, ArtifactRoot, BuildConfigurationEvent, CommandAction, RootType,
 };
 use blaze_cmdline::Label;
 use blaze_collect::{NestedSetBuilder, Order};
@@ -216,8 +217,44 @@ fn test_execution_info_copied() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:132 SpawnActionTest.testExecutionInfo_fromExecutionPlatform
 #[test]
-#[ignore = "needs BuildViewTestCase analysis of a rule on an execution platform with exec_properties (getConfiguredTarget, getGeneratingAction), which the builder-level fixture does not have"]
-fn test_execution_info_from_execution_platform() {}
+fn test_execution_info_from_execution_platform() {
+    let mut exec_properties = IndexMap::new();
+    exec_properties.insert("prop1".to_owned(), "foo".to_owned());
+    exec_properties.insert("prop2".to_owned(), "bar".to_owned());
+    let action_owner = ActionOwner::create_dummy(
+        Some(Label::parse_canonical("//target").unwrap()),
+        Location::new("dummy-file", 0, 0),
+        /* target_kind= */ "dummy-kind",
+        /* build_configuration_mnemonic= */ "dummy-configuration-mnemonic",
+        /* configuration_checksum= */ "dummy-configuration",
+        // `new BuildConfigurationEvent(BuildEventId.getDefaultInstance(),
+        // BuildEvent.getDefaultInstance())`.
+        Some(BuildConfigurationEvent {
+            event_id: String::new(),
+            configuration: Default::default(),
+        }),
+        /* is_tool_configuration= */ false,
+        /* execution_platform= */ Some(empty_platform_info()),
+        Vec::new(),
+        exec_properties,
+    );
+
+    // Overwrite the value from ActionOwner's exec properties.
+    let mut execution_info = IndexMap::new();
+    execution_info.insert("prop2".to_owned(), "quux".to_owned());
+    let mut b = builder();
+    b.add_input(welcome_artifact())
+        .add_output(destination_artifact())
+        .set_execution_info(execution_info)
+        .set_executable_path(&PathFragment::create("/bin/xxx"))
+        .set_progress_message("hi, mom!")
+        .set_mnemonic("Dummy");
+    let action = b.build(action_owner, &TargetConfig);
+
+    let result = action.get_execution_info();
+    assert_eq!(result.get("prop1").map(String::as_str), Some("foo"));
+    assert_eq!(result.get("prop2").map(String::as_str), Some("quux"));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:170 SpawnActionTest.testBuilder
 #[test]
@@ -504,9 +541,7 @@ fn test_progress_message_placeholders() {
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:443 SpawnActionTest.testGetExtraActionInfoOnAspects
-#[test]
-#[ignore = "needs BuildViewTestCase analysis of an aspect (getConfiguredTarget, the aspect's generating action), which the builder-level fixture does not have"]
-fn test_get_extra_action_info_on_aspects() {}
+// Java: SpawnActionTest.testGetExtraActionInfoOnAspects runs in blaze_sky_top/src/tests/spawn_action_test.rs
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:498 SpawnActionTest.createWorkerSupportSpawn
 fn create_worker_support_spawn(execution_info_variables: &[(&str, &str)]) -> SpawnAction {

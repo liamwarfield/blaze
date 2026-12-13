@@ -18,9 +18,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail, local_execution};
@@ -28,6 +28,7 @@ use blaze_util::profiler::{AutoProfiler, Profiler, ProfilerTask};
 use indexmap::IndexMap;
 use parking_lot::{Condvar, Mutex};
 
+use crate::actions::machine_load_provider::MachineLoadProvider;
 use crate::actions::{ActionExecutionMetadata, ExecException, ResourceSet, UserExecException};
 use crate::worker::worker::Worker;
 use crate::worker::worker_pool::{BorrowError, WorkerPool};
@@ -234,9 +235,27 @@ struct WaitingRequest {
     resource_latch: ResourceLatch,
 }
 
+/// `windowUpdateFuture`: the periodic window update that `scheduleCpuLoadWindowUpdate` started
+/// (`windowUpdateExecutor.scheduleAtFixedRate`); `cancel` stops it.
+///
+/// PORT: Java runs it on the manager's single-thread scheduled executor; here each schedule has
+/// its own thread, and a cancelled one exits before its next run (Java's `cancel(true)` also
+/// interrupts a run in progress; `windowUpdate` does not wait on anything).
+#[derive(Debug)]
+struct WindowUpdateFuture {
+    cancelled: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl WindowUpdateFuture {
+    // Java: java/util/concurrent/Future.java cancel(true)
+    fn cancel(&self) {
+        let (lock, cv) = &*self.cancelled;
+        *lock.lock() = true;
+        cv.notify_all();
+    }
+}
+
 /// The state Java guards with the manager's monitor.
-// PORT: `window_size` is only read by the unported CPU-load window updater.
-#[allow(dead_code)]
 #[derive(Debug)]
 struct State {
     allow_one_action_on_resource_unavailable: bool,
@@ -264,6 +283,10 @@ struct State {
     window_request_ids: HashSet<i32>,
     // Total number of actions running locally.
     running_actions: i32,
+    // Future for periodic window update.
+    window_update_future: Option<WindowUpdateFuture>,
+    // Collects the information about the load of a machine.
+    machine_load_provider: Option<Arc<dyn MachineLoadProvider>>,
 }
 
 /// Schedules local execution against the available resources (`--local_resources`).
@@ -272,6 +295,9 @@ pub struct ResourceManager {
     state: Mutex<State>,
     /// `workerPool`.
     worker_pool: parking_lot::RwLock<Option<Arc<dyn WorkerPool>>>,
+    /// PORT: no Java counterpart; the manager itself, for the window update thread
+    /// (`new WindowUpdateRunner(...)`, an inner class of the manager).
+    self_ref: Weak<ResourceManager>,
 }
 
 impl std::fmt::Debug for ResourceManager {
@@ -413,7 +439,7 @@ impl ResourceManager {
     /// `new ResourceManager()`, one per server (`CommandEnvironment.getLocalResourceManager`).
     // Java: com/google/devtools/build/lib/actions/ResourceManager.java:171 ResourceManager.<init>
     pub fn new() -> Arc<ResourceManager> {
-        Arc::new(ResourceManager {
+        Arc::new_cyclic(|self_ref| ResourceManager {
             state: Mutex::new(State {
                 allow_one_action_on_resource_unavailable: false,
                 local_requests: VecDeque::new(),
@@ -427,8 +453,11 @@ impl ResourceManager {
                 window_estimation_cpu: 0.0,
                 window_request_ids: HashSet::new(),
                 running_actions: 0,
+                window_update_future: None,
+                machine_load_provider: None,
             }),
             worker_pool: parking_lot::RwLock::new(None),
+            self_ref: self_ref.clone(),
         })
     }
 
@@ -496,19 +525,37 @@ impl ResourceManager {
     // Java: com/google/devtools/build/lib/actions/ResourceManager.java:267 ResourceManager.initializeCpuLoadFunctionality
     pub fn initialize_cpu_load_functionality(
         &self,
+        machine_load_provider: Arc<dyn MachineLoadProvider>,
         cpu_load_scheduling: bool,
         window_size: Duration,
     ) {
-        if cpu_load_scheduling {
-            // PORT: MachineLoadProvider (the machine's CPU load) is not ported.
-            blaze_util::unported!(
-                "MachineLoadProvider.instance",
-                "--experimental_cpu_load_scheduling: needs OperatingSystemMXBean.getCpuLoad, the JDK's native CPU load sampling (/proc/stat deltas or the container's cgroup metrics)"
-            );
-        }
         let mut st = self.state.lock();
+        st.machine_load_provider = Some(machine_load_provider);
         st.cpu_load_scheduling = cpu_load_scheduling;
         st.window_size = window_size;
+    }
+
+    /// `WindowUpdateRunner.run()`: the window update, its exceptions logged.
+    // Java: com/google/devtools/build/lib/actions/ResourceManager.java:279 ResourceManager.WindowUpdateRunner.run
+    fn run_window_update(&self) {
+        if let Err(e) = self.window_update() {
+            let e = e.into_exec();
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.actions.ResourceManager$WindowUpdateRunner",
+                "run",
+                &format!("Exception while updating window of locally scheduled action: {e}"),
+                Some(&e.to_string()),
+            );
+        }
+    }
+
+    /// `windowUpdate()` (package-private in Java; the tests call it).
+    // Java: com/google/devtools/build/lib/actions/ResourceManager.java:290 ResourceManager.windowUpdate
+    pub fn window_update(&self) -> Result<(), AcquireResourcesError> {
+        let mut st = self.state.lock();
+        st.window_request_ids.clear();
+        st.window_estimation_cpu = 0.0;
+        self.process_all_waiting_requests(&mut st)
     }
 
     /// Resets resource manager state and releases all thread locks.
@@ -566,13 +613,46 @@ impl ResourceManager {
     /// `scheduleCpuLoadWindowUpdate()`.
     // Java: com/google/devtools/build/lib/actions/ResourceManager.java:334 ResourceManager.scheduleCpuLoadWindowUpdate
     pub fn schedule_cpu_load_window_update(&self) {
-        // PORT: no window update is ever scheduled without CPU load scheduling, which needs the
-        // unported MachineLoadProvider (initialize_cpu_load_functionality fails loudly).
-        if self.state.lock().cpu_load_scheduling {
-            blaze_util::unported!(
-                "ResourceManager.scheduleCpuLoadWindowUpdate",
-                "--experimental_cpu_load_scheduling: needs OperatingSystemMXBean.getCpuLoad, the JDK's native CPU load sampling (/proc/stat deltas or the container's cgroup metrics)"
-            );
+        let mut st = self.state.lock();
+        if let Some(future) = st.window_update_future.take() {
+            future.cancel();
+        }
+
+        if st.cpu_load_scheduling {
+            // windowUpdateExecutor.scheduleAtFixedRate(new WindowUpdateRunner("window-update"),
+            //     0, windowSize.toMillis(), MILLISECONDS)
+            let cancelled = Arc::new((Mutex::new(false), Condvar::new()));
+            let period = Duration::from_millis(st.window_size.as_millis() as u64);
+            let manager = self.self_ref.clone();
+            let thread_cancelled = cancelled.clone();
+            std::thread::Builder::new()
+                .name("window-update".to_string())
+                .spawn(move || {
+                    let start = Instant::now();
+                    let mut runs: u32 = 0;
+                    loop {
+                        // Fixed rate: the n-th run starts at start + n * period (at once if the
+                        // previous run took longer).
+                        let next = start + period * runs;
+                        {
+                            let (lock, cv) = &*thread_cancelled;
+                            let mut cancelled = lock.lock();
+                            while !*cancelled && Instant::now() < next {
+                                cv.wait_until(&mut cancelled, next);
+                            }
+                            if *cancelled {
+                                return;
+                            }
+                        }
+                        let Some(manager) = manager.upgrade() else {
+                            return;
+                        };
+                        manager.run_window_update();
+                        runs = runs.saturating_add(1);
+                    }
+                })
+                .expect("RejectedExecutionException: cannot start the window update thread");
+            st.window_update_future = Some(WindowUpdateFuture { cancelled });
         }
     }
 
@@ -1040,16 +1120,24 @@ impl ResourceManager {
         let used = st.used_resources.get(key).copied().unwrap_or(0.0);
 
         if st.cpu_load_scheduling {
+            let current_usage = st
+                .machine_load_provider
+                .as_ref()
+                .expect("NullPointerException: machineLoadProvider")
+                .get_current_cpu_usage();
+            let window_estimation = st.window_estimation_cpu;
             // Don't allow to run more than x3 of number cores actions simultaneously.
             if st.running_actions as f64
                 >= MAX_ACTIONS_PER_CPU as f64 * available_resources.get(ResourceSet::CPU)
             {
                 return Ok(false);
             }
-            let _ = st.window_estimation_cpu;
-            blaze_util::unported!(
-                "MachineLoadProvider.getCurrentCpuUsage",
-                "--experimental_cpu_load_scheduling: needs OperatingSystemMXBean.getCpuLoad, the JDK's native CPU load sampling (/proc/stat deltas or the container's cgroup metrics)"
+            return ResourceManager::is_available(
+                st,
+                available,
+                window_estimation + current_usage,
+                requested,
+                key,
             );
         }
 
@@ -1103,8 +1191,15 @@ pub fn get_local_resources(options: &ExecutionOptions) -> IndexMap<String, f64> 
 }
 
 /// `ExecutionTool.configureResourceManager(resourceMgr, request)`.
+///
+/// PORT: `event_handler` has no Java counterpart; it carries the warning about
+/// `--experimental_cpu_load_scheduling` (root, 2026-12-12, jdk-internal).
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:953 ExecutionTool.configureResourceManager
-pub fn configure_resource_manager(resource_mgr: &ResourceManager, options: &ExecutionOptions) {
+pub fn configure_resource_manager(
+    resource_mgr: &ResourceManager,
+    options: &ExecutionOptions,
+    event_handler: &dyn blaze_events::EventHandler,
+) {
     resource_mgr.set_available_resources(ResourceSet::create_from_map(
         get_local_resources(options),
         // ExecutionOptions.usingLocalTestJobs()
@@ -1115,8 +1210,18 @@ pub fn configure_resource_manager(resource_mgr: &ResourceManager, options: &Exec
         },
     ));
 
+    // PORT: not applicable (root, 2026-12-12, jdk-internal). CPU load scheduling reads the JVM's
+    // CPU load (`OperatingSystemMXBean.getCpuLoad`, not ported; `docs/not-ported.md`): with the
+    // flag set, one warning, and local actions are scheduled as without it.
+    if options.experimental_cpu_load_scheduling {
+        event_handler.handle(&blaze_events::Event::warn(
+            "--experimental_cpu_load_scheduling has no effect in Blaze: it reads the JVM's CPU \
+             load; local actions are scheduled as without it",
+        ));
+    }
     resource_mgr.initialize_cpu_load_functionality(
-        options.experimental_cpu_load_scheduling,
+        crate::actions::machine_load_provider::instance(),
+        /* cpu_load_scheduling= */ false,
         options.experimental_cpu_load_scheduling_window_size,
     );
     resource_mgr.schedule_cpu_load_window_update();

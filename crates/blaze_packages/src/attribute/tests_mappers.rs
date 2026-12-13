@@ -149,9 +149,7 @@ fn get_all_values_may_treat_multiple_as_none() {
 #[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
 fn test_visitation_configurable_attribute() {}
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_get_reachable_labels() {}
+// Java: AggregatingAttributeMapperTest.testGetReachableLabels runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
 #[test]
 #[ignore = "the rule comes from a BUILD file (Java scratchRule) and is of a test-only native rule class added to the test rule class provider (rule_with_default / rule_with_computed_defaults): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) and a way to add a native rule class to its rule class provider"]
@@ -171,33 +169,19 @@ fn test_computed_default_without_configurable_deps() {}
 
 // ---- AbstractAttributeMapperTest
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_rule_properties() {}
+// Java: AbstractAttributeMapperTest.testRuleProperties (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_package_default_properties() {}
+// Java: AbstractAttributeMapperTest.testPackageDefaultProperties (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_attribute_type_checking() {}
+// Java: AbstractAttributeMapperTest.testAttributeTypeChecking (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_get_attribute_type() {}
+// Java: AbstractAttributeMapperTest.testGetAttributeType (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_get_attribute_definition() {}
+// Java: AbstractAttributeMapperTest.testGetAttributeDefinition (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_is_attribute_explicitly_specified() {}
+// Java: AbstractAttributeMapperTest.testIsAttributeExplicitlySpecified (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_visitation() {}
+// Java: AbstractAttributeMapperTest.testVisitation (with each of its subclasses' mappers) runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
 // ---- RawAttributeMapperTest
 
@@ -227,22 +211,12 @@ fn test_merged_values_with_concatenated_selects() {}
 
 // ---- NonconfigurableAttributeMapperTest
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_get_nonconfigurable_attribute() {}
+// Java: NonconfigurableAttributeMapperTest.testGetNonconfigurableAttribute runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_get_configurable_attribute() {}
+// Java: NonconfigurableAttributeMapperTest.testGetConfigurableAttribute runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_get_nonexistent_attribute() {}
+// Java: NonconfigurableAttributeMapperTest.testGet_nonexistentAttribute runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_nonconfigurable_attribute_type_checking() {}
+// Java: NonconfigurableAttributeMapperTest.testAttributeTypeChecking runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "the rule comes from a BUILD file that loads @rules_cc//cc:cc_binary.bzl (Java scratchRule): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) with an @rules_cc repository in the scratch workspace, which the harness does not have"]
-fn test_nonconfigurable_visitation() {}
+// Java: NonconfigurableAttributeMapperTest.testVisitation runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs

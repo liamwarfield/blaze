@@ -22,7 +22,7 @@ use crate::actions::action::{
     AbstractAction, Action, ActionRef, CommandAction, CommandLineError, ComputeKeyError,
     InputMetadataProvider, merge_maps,
 };
-use crate::actions::action_environment::ActionEnvironment;
+use crate::actions::action_environment::{ActionEnvironment, WeakInterner, unordered_map_hash};
 use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::action_owner::ActionOwner;
 use crate::actions::artifact::Artifact;
@@ -194,6 +194,9 @@ pub struct EnhancedStarlarkData {
     inputs_discovered: Arc<parking_lot::Mutex<bool>>,
 }
 
+// Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:103 SpawnAction.executionInfoInterner
+// PORT: strong and bounded (256) in place of Java's weak interner (performance, baab60e9).
+// Unobservable: equal sorted maps have the same entries in the same order.
 fn intern_sorted_execution_info(
     execution_info: &IndexMap<String, String>,
 ) -> Arc<BTreeMap<String, String>> {
@@ -234,39 +237,11 @@ fn intern_sorted_execution_info(
     arc
 }
 
-fn intern_fixed_action_environment(
-    environment: &IndexMap<String, String>,
-) -> Arc<ActionEnvironment> {
-    static EMPTY: std::sync::LazyLock<Arc<ActionEnvironment>> =
-        std::sync::LazyLock::new(|| Arc::new(ActionEnvironment::create_fixed(IndexMap::new())));
-    if environment.is_empty() {
-        return Arc::clone(&EMPTY);
-    }
-    static INTERNED: std::sync::LazyLock<
-        parking_lot::RwLock<Vec<(IndexMap<String, String>, Arc<ActionEnvironment>)>>,
-    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
-    const MAX_INTERNED: usize = 256;
-    {
-        let guard = INTERNED.read();
-        for (k, v) in guard.iter() {
-            if k == environment {
-                return Arc::clone(v);
-            }
-        }
-    }
-    let arc = Arc::new(ActionEnvironment::create_fixed(environment.clone()));
-    let mut guard = INTERNED.write();
-    for (k, v) in guard.iter() {
-        if k == environment {
-            return Arc::clone(v);
-        }
-    }
-    if guard.len() < MAX_INTERNED {
-        guard.push((environment.clone(), Arc::clone(&arc)));
-    }
-    arc
-}
+// Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:891 SpawnAction.Builder.envInterner
+static ENV_INTERNER: std::sync::LazyLock<WeakInterner<IndexMap<String, String>>> =
+    std::sync::LazyLock::new(WeakInterner::new);
 
+// PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
 fn intern_mnemonic(s: &str) -> Arc<str> {
     static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<str>>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
@@ -295,6 +270,7 @@ fn intern_mnemonic(s: &str) -> Arc<str> {
 /// Compact `ResourceSetOrBuilder` storage on [`SpawnAction`]: avoids 72 bytes of inline
 /// `ResourceSet` + 16 bytes of `Option<Arc<dyn ResourceSetBuilder>>` on the ~99.9% of actions
 /// that use `AbstractAction.DEFAULT_RESOURCE_SET`.
+// PORT: no Java counterpart (performance, baab60e9). Java holds a `ResourceSetOrBuilder` field.
 enum StoredResourceSet {
     Default,
     Fixed(Box<ResourceSet>),
@@ -501,6 +477,21 @@ impl SpawnAction {
         use_default_shell_environment: bool,
         environment: &IndexMap<String, String>,
     ) -> Arc<ActionEnvironment> {
+        SpawnAction::create_action_environment_shared(
+            configuration,
+            use_default_shell_environment,
+            &Arc::new(environment.clone()),
+        )
+    }
+
+    /// [`Self::create_action_environment`] with the builder's map instance, which the fixed
+    /// environment then holds (Java passes the `ImmutableMap` on).
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:584 SpawnAction.createActionEnvironment
+    fn create_action_environment_shared(
+        configuration: &dyn SpawnActionConfiguration,
+        use_default_shell_environment: bool,
+        environment: &Arc<IndexMap<String, String>>,
+    ) -> Arc<ActionEnvironment> {
         let env: Arc<ActionEnvironment>;
         if use_default_shell_environment && !environment.is_empty() {
             // Inherited variables override fixed variables in ActionEnvironment. Since we want the
@@ -523,12 +514,15 @@ impl SpawnAction {
                     user_filtered_inherited_env,
                 ))
             };
-            env = base.with_additional_fixed_variables(environment.clone());
+            env = base.with_additional_fixed_variables((**environment).clone());
         } else if use_default_shell_environment {
             // This produces the same result as the previous case, but without the overhead.
             env = configuration.get_action_environment();
         } else {
-            env = intern_fixed_action_environment(environment);
+            env = Arc::new(ActionEnvironment::create_shared(
+                Arc::clone(environment),
+                IndexSet::new(),
+            ));
         }
         env
     }
@@ -972,7 +966,7 @@ pub struct SpawnActionBuilder {
     outputs: Vec<Artifact>,
     resource_set: ResourceSet,
     resource_set_builder: Option<Arc<dyn ResourceSetBuilder>>,
-    environment: IndexMap<String, String>,
+    environment: Arc<IndexMap<String, String>>,
     action_environment: Option<Arc<ActionEnvironment>>,
     output_paths_mode: Option<OutputPathsMode>,
     execution_info: IndexMap<String, String>,
@@ -1017,7 +1011,7 @@ impl SpawnActionBuilder {
             outputs: Vec::new(),
             resource_set: ResourceSet::default_resource_set(),
             resource_set_builder: None,
-            environment: IndexMap::new(),
+            environment: Arc::new(IndexMap::new()),
             action_environment: None,
             output_paths_mode: None,
             execution_info: IndexMap::new(),
@@ -1105,7 +1099,7 @@ impl SpawnActionBuilder {
             result.add_command_line_and_param_file_info(pair.clone());
         }
         let command_lines = result.build();
-        let env = SpawnAction::create_action_environment(
+        let env = SpawnAction::create_action_environment_shared(
             configuration,
             self.use_default_shell_environment,
             &self.environment,
@@ -1119,7 +1113,10 @@ impl SpawnActionBuilder {
             owner,
             self.build_command_lines(),
             None,
-            Arc::new(ActionEnvironment::create_fixed(self.environment.clone())),
+            Arc::new(ActionEnvironment::create_shared(
+                Arc::clone(&self.environment),
+                IndexSet::new(),
+            )),
         )
     }
 
@@ -1390,7 +1387,8 @@ impl SpawnActionBuilder {
     /// `use_default_shell_environment`.
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:899 SpawnAction.Builder.setEnvironment
     pub fn set_environment(&mut self, environment: IndexMap<String, String>) -> &mut Self {
-        self.environment = environment;
+        // Java: envInterner.intern(ImmutableMap.copyOf(environment)).
+        self.environment = ENV_INTERNER.intern(unordered_map_hash(&environment), environment);
         self.use_default_shell_environment = false;
         self
     }
@@ -1424,7 +1422,7 @@ impl SpawnActionBuilder {
         &mut self,
         environment: IndexMap<String, String>,
     ) -> &mut Self {
-        self.environment = environment;
+        self.environment = Arc::new(environment);
         self.use_default_shell_environment = true;
         self
     }

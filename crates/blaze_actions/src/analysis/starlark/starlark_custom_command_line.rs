@@ -76,6 +76,7 @@ use super::starlark_file::{StarlarkFile, alloc_file_root, unpack_file_root};
 
 /// Bounded sharded interner for short command-line strings (`len <= 64`, e.g. `-I`, `--output`,
 /// format templates, join separators) repeated across hundreds of thousands of Starlark actions.
+// PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
 pub(crate) fn intern_arg_str(s: &str) -> Arc<str> {
     if s.len() > 64 {
         return Arc::from(s);
@@ -83,7 +84,9 @@ pub(crate) fn intern_arg_str(s: &str) -> Arc<str> {
     const SHARDS: usize = 32;
     const MAX_PER_SHARD: usize = 2048;
     static TABLE: std::sync::LazyLock<[parking_lot::RwLock<HashSet<Arc<str>>>; SHARDS]> =
-        std::sync::LazyLock::new(|| std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::new())));
+        std::sync::LazyLock::new(|| {
+            std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::new()))
+        });
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
@@ -143,6 +146,7 @@ impl StarlarkObject {
         }
     }
 
+    // PORT: no Java counterpart (performance, d52c52e1). Caches the Starlark hash of the value.
     fn get_hash(&self) -> u32 {
         let cached = self.hash.load(Ordering::Relaxed);
         if cached != 0 {
@@ -261,6 +265,7 @@ impl ArgValue {
     /// Converts a Starlark value that needs no frozen heap ownership (`str`, `File`, `Label`,
     /// `root`, or `mapped_root`) directly into an [`ArgValue`]. Returns `None` for arbitrary
     /// Starlark objects that must be frozen onto a heap first.
+    // PORT: no Java counterpart (performance, baab60e9).
     pub fn try_from_pure_value(v: Value) -> Option<ArgValue> {
         if let Some(s) = v.unpack_str() {
             return Some(ArgValue::String(intern_arg_str(s)));
@@ -448,6 +453,8 @@ enum Entry {
 }
 
 impl Entry {
+    // PORT: no Java counterpart (performance, baab60e9). Java stores the `Object` itself in
+    // `arguments`.
     fn from_arg_value(v: ArgValue) -> Self {
         match v {
             ArgValue::String(s) => Entry::Str(s),
@@ -466,6 +473,7 @@ impl Entry {
         }
     }
 
+    // PORT: no Java counterpart (performance, baab60e9). Inverse of `from_arg_value`.
     fn to_arg_value(&self) -> ArgValue {
         match self {
             Entry::Str(s) => ArgValue::String(Arc::clone(s)),
@@ -1275,6 +1283,7 @@ impl Builder {
     }
 
     /// Consuming version of [`Builder::build`] that moves `arguments` without cloning.
+    // PORT: no Java counterpart (performance, 43a077f9). `build` without cloning `arguments`.
     pub fn build_owned(
         mut self,
         flag_per_line: bool,
@@ -1843,18 +1852,27 @@ fn directory_expander_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] file: Value<'v>,
         heap: Heap<'v>,
     ) -> starlark::Result<Value<'v>> {
+        // Java: com/google/devtools/build/lib/starlarkbuildapi/DirectoryExpander.java:47 DirectoryExpander.list
+        // The parameter is typed `FileApi` (Starlark name "File"): the call checks it before
+        // either expander runs (BuiltinFunction.checkParamValue, ParamDescriptor
+        // getTypeErrorMessage), so a non-File fails the map_each function and arguments()
+        // throws CommandLineExpansionException.
+        if file.downcast_ref::<StarlarkFile>().is_none() {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "in call to expand(), parameter 'file' got value of type '{}', want 'File'",
+                file.get_type()
+            )));
+        }
         let Some(provider) = this.provider else {
             // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1092 NoopExpander.list
             return Ok(heap.alloc(AllocList([file])));
         };
         // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1107 FullExpander.list
-        let artifact = match file.downcast_ref::<StarlarkFile>() {
-            Some(f) => f.0.clone(),
-            None => panic!(
-                "ClassCastException: class {} cannot be cast to class Artifact",
-                file.get_type()
-            ),
-        };
+        let artifact = file
+            .downcast_ref::<StarlarkFile>()
+            .expect("checked above")
+            .0
+            .clone();
         if artifact.is_tree_artifact() {
             let Some(children) = provider.get_tree_children(&artifact) else {
                 return Err(starlark::Error::new_other(anyhow::anyhow!(

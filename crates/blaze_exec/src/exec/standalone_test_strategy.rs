@@ -901,7 +901,15 @@ impl StandaloneTestStrategy {
             spawn_results.extend(xml_spawn_results);
         }
 
-        if let Some(details) = self.base.parse_test_result(&xml_output_path) {
+        let label = test_action
+            .get_owner()
+            .get_label()
+            .expect("NullPointerException: getOwner().getLabel()");
+        if let Some(details) = self.base.parse_test_result(
+            &xml_output_path,
+            label,
+            action_execution_context.get_event_handler(),
+        ) {
             test_result_data_builder.test_case = Some(details);
         }
 

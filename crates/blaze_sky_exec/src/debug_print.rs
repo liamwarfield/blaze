@@ -175,7 +175,7 @@ fn action_input_to_string(input: &blaze_exec::actions::action_input::ActionInput
 /// `debug_print`): derived from the object's address, fixed for the object's life and different
 /// between objects (Java's differs between runs of the same build too).
 // Java (JDK): java/lang/Object.java Object.hashCode
-fn identity_hash_code(address: *const ()) -> u32 {
+pub(crate) fn identity_hash_code(address: *const ()) -> u32 {
     let address = address as usize as u64;
     ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
 }

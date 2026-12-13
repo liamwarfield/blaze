@@ -122,6 +122,10 @@ pub struct CompiledFile {
     /// takes it (so that a compiled file Skyframe keeps does not pin it). Empty otherwise;
     /// `resolve` then parses again.
     pub java_tree: std::sync::Mutex<Option<Box<crate::syntax::java::ParsedFile>>>,
+    /// Whether the file was compiled with type checking (`FileOptions.type_checking`), so that
+    /// a [`resolve`] that parses again (the kept tree already taken: a second resolve of a
+    /// compiled file Skyframe kept) runs the type pass as the first did.
+    pub type_checking: bool,
 }
 
 impl std::fmt::Debug for CompiledFile {
@@ -185,18 +189,56 @@ fn java_resolver_errors(
     module: &dyn crate::syntax::java::resolver::ResolverModule,
     options: crate::file_kind::FileOptions,
 ) -> Vec<SyntaxError> {
+    java_resolve(parsed, module, options).0
+}
+
+/// [`java_resolver_errors`] and the resolver's bindings (for the type pass).
+fn java_resolve(
+    parsed: &crate::syntax::java::ParsedFile,
+    module: &dyn crate::syntax::java::resolver::ResolverModule,
+    options: crate::file_kind::FileOptions,
+) -> (
+    Vec<SyntaxError>,
+    crate::syntax::java::resolver::ResolvedBindings,
+) {
     use crate::syntax::java;
-    java::resolver::resolve_file(
+    let (errors, bindings) = java::resolver::resolve_file_with_bindings(
         &parsed.statements,
         module,
         java::JavaOptions::from_file_options(options),
-    )
-    .into_iter()
-    .map(|e| SyntaxError {
-        location: parsed.locs.location(e.offset),
-        message: e.message,
-    })
-    .collect()
+    );
+    let errors = errors
+        .into_iter()
+        .map(|e| SyntaxError {
+            location: parsed.locs.location(e.offset),
+            message: e.message,
+        })
+        .collect();
+    (errors, bindings)
+}
+
+/// `TypeResolver.annotateFile` of a file the resolver accepted, when the file is type checked
+/// (Java `Program.compileFile`: after `Resolver.resolveFile` without errors, if the options say
+/// `resolveTypeSyntax`): its errors as the file's syntax errors.
+// Java: net/starlark/java/syntax/Program.java:108 Program.compileFile
+fn java_type_errors(
+    parsed: &crate::syntax::java::ParsedFile,
+    bindings: &crate::syntax::java::resolver::ResolvedBindings,
+) -> Vec<SyntaxError> {
+    if !parsed.options.resolve_type_syntax {
+        return Vec::new();
+    }
+    let (errors, _) =
+        crate::syntax::java::type_resolver::annotate_file(&parsed.statements, bindings, &|o| {
+            parsed.locs.location(o).to_string()
+        });
+    errors
+        .into_iter()
+        .map(|e| SyntaxError {
+            location: parsed.locs.location(e.offset),
+            message: e.message,
+        })
+        .collect()
 }
 
 /// A resolver module in which every valid name is predeclared: the resolver's errors that do
@@ -282,9 +324,14 @@ pub fn compile_and_resolve(
     if !errors.is_empty() && (kind.dot_bazel_checker_config().is_some() || !parse_failed) {
         return Err(EvalError::syntax(errors));
     }
-    errors.extend(java_resolver_errors(&parsed, &module, options));
+    let (resolver_errors, bindings) = java_resolve(&parsed, &module, options);
+    errors.extend(resolver_errors);
     if !errors.is_empty() {
         return Err(EvalError::syntax(errors));
+    }
+    let type_errors = java_type_errors(&parsed, &bindings);
+    if !type_errors.is_empty() {
+        return Err(EvalError::syntax(type_errors));
     }
     compile_starlark_rust(kind, options, file_name, source)
 }
@@ -322,6 +369,7 @@ fn compile_starlark_rust(
         loads,
         build_facts,
         java_tree: std::sync::Mutex::new(None),
+        type_checking: options.type_checking,
     })
 }
 
@@ -347,12 +395,14 @@ pub fn resolve(compiled: &CompiledFile, globals: &Globals) -> Result<(), EvalErr
             let span = ast.file_span(ast.statement().span);
             let source = span.file.source().to_owned();
             let file_name = span.filename().to_owned();
-            // The type syntax setting the file was compiled with (`compile_with_options`).
+            // The type syntax and type checking settings the file was compiled with
+            // (`compile_with_options`).
             {
                 use starlark_syntax::syntax::module::AstModuleFields;
                 options.allow_type_syntax =
                     ast.dialect().enable_types == starlark::syntax::DialectTypes::ParseOnly;
             }
+            options.type_checking = compiled.type_checking;
             crate::syntax::java::parse_file(
                 &file_name,
                 &source,
@@ -360,16 +410,23 @@ pub fn resolve(compiled: &CompiledFile, globals: &Globals) -> Result<(), EvalErr
             )
         }
     };
+    // Type checking as the file was compiled with it (kept with Java's tree, or given to the
+    // parse again above).
+    options.type_checking = parsed.options.resolve_type_syntax;
     let no_guard = |_: &str| None;
     let module = crate::syntax::java::PredeclaredModule::new(
         globals.names().map(|n| n.as_str().to_owned()).collect(),
         &no_guard,
     );
-    let errors = java_resolver_errors(&parsed, &module, options);
-    if errors.is_empty() {
+    let (errors, bindings) = java_resolve(&parsed, &module, options);
+    if !errors.is_empty() {
+        return Err(EvalError::syntax(errors));
+    }
+    let type_errors = java_type_errors(&parsed, &bindings);
+    if type_errors.is_empty() {
         Ok(())
     } else {
-        Err(EvalError::syntax(errors))
+        Err(EvalError::syntax(type_errors))
     }
 }
 
@@ -718,6 +775,8 @@ pub fn exec_module(
 /// When no debugger is attached, skips `freeze(module)` so the module's heap chunks are never
 /// split into `starlark-rust`'s per-thread chunk cache (which would otherwise let long-lived
 /// configured-target heaps pin entire BUILD-file chunks in memory for the rest of the build).
+///
+/// PORT: no Java counterpart (performance, baab60e9).
 pub fn exec_module_discard(
     compiled: CompiledFile,
     globals: &Globals,
@@ -973,4 +1032,105 @@ pub fn front_ends(
         }
     };
     (java, rust)
+}
+
+#[cfg(test)]
+mod type_checking_tests {
+    //! `--experimental_starlark_type_checking` at compile time (BzlCompileFunction with
+    //! `doTypeChecking`): the strict parse, the resolve of annotation names, then
+    //! `TypeResolver.annotateFile`. Expected: the oracle (sweep-2 ws-types/probe.sh, `bad.bzl`)
+    //! and TypeResolverTest's messages.
+
+    use super::compile_and_resolve;
+    use crate::error::EvalErrorKind;
+    use crate::file_kind::{FileKind, FileOptions};
+
+    fn errors(src: &str) -> Vec<String> {
+        let options = FileOptions {
+            allow_type_syntax: true,
+            type_checking: true,
+            ..FileKind::Bzl.file_options()
+        };
+        let names = [
+            "None", "True", "False", "int", "str", "bool", "float", "list", "dict",
+        ]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+        match compile_and_resolve(
+            FileKind::Bzl,
+            options,
+            "test.bzl",
+            src.to_owned(),
+            names,
+            &|_| None,
+        ) {
+            Ok(_) => Vec::new(),
+            Err(e) => match e.kind {
+                EvalErrorKind::Syntax(errors) => errors.iter().map(|e| e.to_string()).collect(),
+                other => panic!("not a syntax error: {other:?}"),
+            },
+        }
+    }
+
+    // The oracle on `def g(x: Foo, y: list[int, str], z: 1 + 2): pass`: the strict parse's
+    // error, then the resolver's on the recovered tree; the type pass does not run.
+    #[test]
+    fn parse_and_resolve_errors_come_first() {
+        assert_eq!(
+            errors("def g(x: Foo, y: list[int, str], z: 1 + 2):\n    pass\n"),
+            [
+                "test.bzl:1:37: syntax error at '1': expected a type",
+                "test.bzl:1:10: name 'Foo' is not defined",
+                "test.bzl:1:37: contains syntax errors",
+            ]
+        );
+    }
+
+    // A file the resolver accepts: the type pass's errors (TypeResolverTest's messages).
+    #[test]
+    fn the_type_pass_reports_invalid_types() {
+        assert_eq!(
+            errors("x : list[int, str] = []\n"),
+            ["test.bzl:1:5: list[] accepts exactly 1 argument but got 2"]
+        );
+        assert_eq!(
+            errors("def f(x : int) -> str:\n    return x\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// BZL_LOAD resolves a compiled file each time it is evaluated (Java
+    /// `Program.compileFile`, BzlCompileFunction.java:157) and the compiled file can be kept
+    /// across builds: the second resolve, which parses again, reports the type error too.
+    // Java: net/starlark/java/syntax/Program.java:108 Program.compileFile
+    #[test]
+    fn a_second_resolve_of_a_compiled_file_runs_the_type_pass_again() {
+        let options = FileOptions {
+            allow_type_syntax: true,
+            type_checking: true,
+            ..FileKind::Bzl.file_options()
+        };
+        let compiled = super::compile_with_options(
+            FileKind::Bzl,
+            options,
+            "test.bzl",
+            "x : list[int, str] = []\n".to_owned(),
+        )
+        .expect("compiles");
+        let globals = starlark::environment::Globals::standard();
+        let resolve = || match super::resolve(&compiled, &globals) {
+            Ok(()) => Vec::new(),
+            Err(e) => match e.kind {
+                EvalErrorKind::Syntax(errors) => {
+                    errors.iter().map(|e| e.to_string()).collect::<Vec<_>>()
+                }
+                other => panic!("not a syntax error: {other:?}"),
+            },
+        };
+        let want = ["test.bzl:1:5: list[] accepts exactly 1 argument but got 2"];
+        assert_eq!(resolve(), want);
+        assert!(compiled.java_tree.lock().unwrap().is_none());
+        assert_eq!(resolve(), want);
+    }
 }

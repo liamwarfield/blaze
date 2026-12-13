@@ -35,6 +35,8 @@ impl Location {
     }
 
     /// Shared `Arc<Location>` for `Location.BUILTIN`.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn builtin_arc() -> Arc<Location> {
         static BUILTIN: LazyLock<Arc<Location>> = LazyLock::new(|| Arc::new(Location::builtin()));
         BUILTIN.clone()
@@ -42,6 +44,8 @@ impl Location {
 
     /// Cached shared `Arc<Location>` for `bazel_position(span)` so millions of Starlark provider
     /// and struct instances created at the same `.bzl` call site share one `Location`.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn bazel_position_arc(span: &FileSpan) -> Arc<Location> {
         const LOCATION_CACHE_MAX: usize = 16_384;
         // PORT: no Java counterpart (performance, c44eaf05); Java computes the location each time
@@ -117,6 +121,7 @@ impl Location {
     }
 }
 
+/// PORT: no Java counterpart (performance, d52c52e1).
 struct CachedOperatorOffset {
     text: String,
     offset: Option<usize>,
@@ -129,6 +134,7 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+/// PORT: no Java counterpart (performance, d52c52e1).
 fn cached_operator_offset(file_id: CodeMapId, span: Span, text: &str) -> Option<usize> {
     if let Some(hit) = OPERATOR_OFFSET_CACHE.with(|cache| {
         cache

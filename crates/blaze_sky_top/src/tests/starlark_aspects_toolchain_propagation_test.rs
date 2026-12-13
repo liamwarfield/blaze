@@ -31,7 +31,9 @@ use crate::build_view::{self, AnalysisResult, BuildViewUpdateOptions};
 use crate::skyframe_executor::TargetPatternPhaseError;
 use crate::testing::UpdateError;
 use crate::testing::build_view_test_case::{LOADING_PHASE_THREADS, parse_label};
+use crate::testing::test_rule_class_provider::MockRule;
 use crate::testing::{AnalysisTestCase, BuildViewTestCase, assert_contains_exactly};
+use blaze_packages::rule_class::ToolchainResolutionMode;
 
 /// The test class's `@Before setup()` on a fresh `AnalysisTestCase`.
 fn new_test() -> AnalysisTestCase {
@@ -297,6 +299,12 @@ fn update_with_aspects_parameters(
         skip_incompatible_explicit_targets: analysis_options.skip_incompatible_explicit_targets,
         report_incompatible_targets: true,
         include_execution_phase: false,
+        extra_action_top_level_only: false,
+        extra_action_filter: blaze_options::Options::<
+            blaze_optdefs::command::analysis_options::AnalysisOptions,
+        >::get_defaults()
+        .extra_action_filter,
+        coverage_artifacts: None,
     };
     let parameters: IndexMap<String, String> = aspects_parameters
         .iter()
@@ -2223,15 +2231,22 @@ r1(name = 't2')
 }
 
 // Java: StarlarkAspectsToolchainPropagationTest.toolchainAspectOnTargetWithoutToolchain_success
-#[allow(unreachable_code, unused_variables, clippy::diverging_sub_expression)]
 fn toolchain_aspect_on_target_without_toolchain_success(auto_exec_groups: &str) {
     // Java:
     //   MockRule ruleWithoutToolchain =
     //       () -> MockRule.define("rule_without_toolchain",
     //           (builder, env) -> builder.toolchainResolutionMode(ToolchainResolutionMode.DISABLED));
     //   setRulesAndAspectsAvailableInTests(ImmutableList.of(), ImmutableList.of(ruleWithoutToolchain));
-    blaze_util::unported!("MockRule.define", "rule_without_toolchain");
     let mut t = new_test();
+    let rule_without_toolchain = MockRule::new(|| {
+        MockRule::define_custom(
+            "rule_without_toolchain",
+            Arc::new(|builder, _env| {
+                builder.toolchain_resolution_mode(ToolchainResolutionMode::Disabled);
+            }),
+        )
+    });
+    t.set_rules_and_aspects_available_in_tests(vec![], vec![Box::new(rule_without_toolchain)]);
     t.scratch.file(
         "test/defs.bzl",
         &[r##"AspectProvider = provider()
@@ -2294,27 +2309,32 @@ rule_without_toolchain(name = 'target_without_toolchain')
 }
 
 #[test]
-#[ignore = "needs TestRuleClassProvider's MockRule (rule_without_toolchain) and setRulesAndAspectsAvailableInTests"]
 fn toolchain_aspect_on_target_without_toolchain_success_auto_exec_groups_true() {
     toolchain_aspect_on_target_without_toolchain_success("True");
 }
 
 #[test]
-#[ignore = "needs TestRuleClassProvider's MockRule (rule_without_toolchain) and setRulesAndAspectsAvailableInTests"]
 fn toolchain_aspect_on_target_without_toolchain_success_auto_exec_groups_false() {
     toolchain_aspect_on_target_without_toolchain_success("False");
 }
 
 // Java: StarlarkAspectsToolchainPropagationTest.requiredToolchainAspectOnTargetWithoutToolchain_success
-#[allow(unreachable_code, unused_variables, clippy::diverging_sub_expression)]
 fn required_toolchain_aspect_on_target_without_toolchain_success(auto_exec_groups: &str) {
     // Java:
     //   MockRule ruleWithoutToolchain =
     //       () -> MockRule.define("rule_without_toolchain",
     //           (builder, env) -> builder.toolchainResolutionMode(ToolchainResolutionMode.DISABLED));
     //   setRulesAndAspectsAvailableInTests(ImmutableList.of(), ImmutableList.of(ruleWithoutToolchain));
-    blaze_util::unported!("MockRule.define", "rule_without_toolchain");
     let mut t = new_test();
+    let rule_without_toolchain = MockRule::new(|| {
+        MockRule::define_custom(
+            "rule_without_toolchain",
+            Arc::new(|builder, _env| {
+                builder.toolchain_resolution_mode(ToolchainResolutionMode::Disabled);
+            }),
+        )
+    });
+    t.set_rules_and_aspects_available_in_tests(vec![], vec![Box::new(rule_without_toolchain)]);
     t.scratch.file(
         "test/defs.bzl",
         &[r##"MainAspectProvider = provider()
@@ -2428,13 +2448,11 @@ rule_without_toolchain(name = 'target_without_toolchain')
 }
 
 #[test]
-#[ignore = "needs TestRuleClassProvider's MockRule (rule_without_toolchain) and setRulesAndAspectsAvailableInTests"]
 fn required_toolchain_aspect_on_target_without_toolchain_success_auto_exec_groups_true() {
     required_toolchain_aspect_on_target_without_toolchain_success("True");
 }
 
 #[test]
-#[ignore = "needs TestRuleClassProvider's MockRule (rule_without_toolchain) and setRulesAndAspectsAvailableInTests"]
 fn required_toolchain_aspect_on_target_without_toolchain_success_auto_exec_groups_false() {
     required_toolchain_aspect_on_target_without_toolchain_success("False");
 }

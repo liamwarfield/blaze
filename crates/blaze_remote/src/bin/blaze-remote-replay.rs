@@ -402,6 +402,7 @@ fn main() -> ExitCode {
     blaze_exec::actions::resource_manager::configure_resource_manager(
         &env.resource_manager,
         &env.execution_options,
+        &*env.reporter,
     );
     if !LinuxSandboxedSpawnRunner::is_supported(&env).unwrap_or(false) {
         eprintln!("linux-sandbox is not supported here");

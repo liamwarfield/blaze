@@ -664,7 +664,6 @@ null_rule(name = "e")
 /// aspect2.
 // Java: AspectTest.extraActionsAreEmitted_topLevel
 #[test]
-#[ignore = "BLAZE GAP: unported AnalysisResult.getArtifactsToBuild (Java BuildView.update collects the extra-action artifacts with addExtraActionsIfRequested; blaze_sky_top build_view.rs AnalysisResult has no artifactsToBuild)"]
 fn extra_actions_are_emitted_top_level() {
     let mut t = new_test();
     t.use_configuration(&[
@@ -713,27 +712,41 @@ action_listener(
 
     // Check: //x:d injects an aspect which produces some extra-action.
     {
-        t.update(&["//x:d"]).unwrap();
+        let analysis_result = t.update(&["//x:d"]).unwrap();
 
         // Get owners of all extra-action artifacts.
-        // for (Artifact artifact : analysisResult.getArtifactsToBuild()) {
-        //   if (artifact.getRootRelativePathString().endsWith(".xa")) {
-        //     extraArtifactOwners.add(artifact.getOwnerLabel());
-        //   }
-        // }
-        // assertThat(extraArtifactOwners).containsExactly(Label.create("@//x", "e"));
+        let extra_artifact_owners = extra_artifact_owners(analysis_result);
+        crate::testing::assert_contains_exactly(&extra_artifact_owners, &["//x:e"]);
     }
 
     // Actual test: //x:a reports actions registered by the aspect it injects.
     {
-        t.update(&["//x:a"]).unwrap();
+        let analysis_result = t.update(&["//x:a"]).unwrap();
 
-        // Get owners of all extra-action artifacts (as above).
-        // assertThat(extraArtifactOwners)
-        //     .containsExactly(
-        //         Label.create("@//x", "b"), Label.create("@//x", "c"), Label.create("@//x", "d"));
+        // Get owners of all extra-action artifacts.
+        let extra_artifact_owners = extra_artifact_owners(analysis_result);
+        crate::testing::assert_contains_exactly(
+            &extra_artifact_owners,
+            &["//x:b", "//x:c", "//x:d"],
+        );
     }
-    unreachable!("needs AnalysisResult.getArtifactsToBuild");
+}
+
+/// The owners of the `.xa` artifacts of `analysisResult.getArtifactsToBuild()`, in order
+/// (`Label.create("@//x", ..)` prints as `//x:..`).
+fn extra_artifact_owners(analysis_result: &crate::build_view::AnalysisResult) -> Vec<String> {
+    let mut extra_artifact_owners = Vec::new();
+    for artifact in analysis_result.get_artifacts_to_build() {
+        if artifact.get_root_relative_path_string().ends_with(".xa") {
+            extra_artifact_owners.push(
+                artifact
+                    .get_owner_label()
+                    .expect("getOwnerLabel()")
+                    .to_string(),
+            );
+        }
+    }
+    extra_artifact_owners
 }
 
 // Java: AspectTest.extraActionsFromDifferentAspectsDontConflict

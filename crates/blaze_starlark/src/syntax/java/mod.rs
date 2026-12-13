@@ -10,6 +10,7 @@ pub mod dot_bazel;
 pub mod lexer;
 pub mod parser;
 pub mod resolver;
+pub mod type_resolver;
 
 use crate::error::Location;
 use crate::error::SyntaxError;
@@ -24,6 +25,7 @@ pub struct JavaOptions {
     pub string_literals_are_ascii_only: bool,
     pub allow_type_syntax: bool,
     pub tolerate_invalid_type_expressions: bool,
+    pub resolve_type_syntax: bool,
 }
 
 impl JavaOptions {
@@ -36,11 +38,13 @@ impl JavaOptions {
         string_literals_are_ascii_only: false,
         allow_type_syntax: false,
         tolerate_invalid_type_expressions: false,
+        resolve_type_syntax: false,
     };
 
     /// The options Bazel parses a file of this kind with: Blaze's [`crate::file_kind::FileOptions`]
-    /// and, for type syntax, BzlCompileFunction's `tolerateInvalidTypeExpressions(!doTypeChecking)`
-    /// (type checking is off by default).
+    /// and, for type syntax, BzlCompileFunction's `resolveTypeSyntax(doTypeChecking)` and
+    /// `tolerateInvalidTypeExpressions(!doTypeChecking)`.
+    // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:199 BzlCompileFunction.compileInternal
     pub fn from_file_options(o: crate::file_kind::FileOptions) -> JavaOptions {
         JavaOptions {
             allow_load_private_symbols: o.allow_load_private_symbols,
@@ -49,7 +53,8 @@ impl JavaOptions {
             require_load_statements_first: o.require_load_statements_first,
             string_literals_are_ascii_only: o.string_literals_are_ascii_only,
             allow_type_syntax: o.allow_type_syntax,
-            tolerate_invalid_type_expressions: true,
+            tolerate_invalid_type_expressions: !o.type_checking,
+            resolve_type_syntax: o.type_checking,
         }
     }
 }
@@ -97,6 +102,8 @@ pub struct ParsedFile {
     /// The `#:` comment lines of the file (Java `StarlarkFile.getComments()` with a doc comment
     /// prefix).
     pub doc_comment_lines: Vec<ast::DocCommentLine>,
+    /// The options the file was parsed with (Java `StarlarkFile.getOptions()`).
+    pub options: JavaOptions,
 }
 
 /// Java `StarlarkFile.parse`: scans and parses `source` (an internal string: one char per byte),
@@ -128,6 +135,7 @@ pub fn parse_file(file: &str, source: &str, options: JavaOptions) -> ParsedFile 
         errors,
         locs,
         doc_comment_lines,
+        options,
     }
 }
 

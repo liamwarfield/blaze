@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, ReentrantMutex};
 
 use crate::event::Event;
 use crate::event_kind::{EventKind, EventKindSet};
@@ -149,11 +149,31 @@ struct Stored {
 #[derive(Default)]
 pub struct StoredEventHandler {
     inner: Mutex<Stored>,
+    /// The handler each event is also passed to, with the monitor held across both (see
+    /// [`StoredEventHandler::forwarding_to`]).
+    forward: Option<(Arc<dyn EventHandler>, ReentrantMutex<()>)>,
 }
 
 impl StoredEventHandler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A handler that stores each event and then passes it to `handler`: the anonymous subclass
+    /// of `BuildViewTestCase.getRuleContextForStarlark`, whose `synchronized handle` calls
+    /// `super.handle(e)` and then `reporter.handle(e)`.
+    ///
+    /// PORT: Rust has no subclass of `StoredEventHandler`, and the code that takes the handler
+    /// (`BuildView.getRuleContextForTesting`) needs this concrete type, so the override is a
+    /// field here. Java's monitor is held across storing and forwarding (a reentrant lock, so a
+    /// forwarded handler may call back into this one), which keeps concurrent events in the
+    /// same order in both places.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:826 BuildViewTestCase.getRuleContextForStarlark
+    pub fn forwarding_to(handler: Arc<dyn EventHandler>) -> Self {
+        StoredEventHandler {
+            inner: Mutex::default(),
+            forward: Some((handler, ReentrantMutex::new(()))),
+        }
     }
 
     // Java: com/google/devtools/build/lib/events/StoredEventHandler.java:29 StoredEventHandler.getEvents
@@ -204,9 +224,15 @@ impl StoredEventHandler {
 impl EventHandler for StoredEventHandler {
     // Java: com/google/devtools/build/lib/events/StoredEventHandler.java:44 StoredEventHandler.handle
     fn handle(&self, e: &Event) {
-        let mut inner = self.inner.lock();
-        inner.has_errors |= e.get_kind() == EventKind::Error;
-        inner.events.push(e.clone());
+        let _monitor = self.forward.as_ref().map(|(_, monitor)| monitor.lock());
+        {
+            let mut inner = self.inner.lock();
+            inner.has_errors |= e.get_kind() == EventKind::Error;
+            inner.events.push(e.clone());
+        }
+        if let Some((handler, _)) = &self.forward {
+            handler.handle(e);
+        }
     }
 
     fn as_extended_event_handler(&self) -> Option<&dyn ExtendedEventHandler> {
@@ -319,5 +345,30 @@ mod tests {
 
         event_handler.replay_on(&sink);
         assert_eq!(sink.get_events(), events);
+    }
+
+    /// `getRuleContextForStarlark`'s handler: each event is stored and also reaches the
+    /// reporter, in order; posts are not forwarded (Java's subclass overrides only `handle`).
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:826 BuildViewTestCase.getRuleContextForStarlark
+    #[test]
+    fn a_forwarding_handler_stores_and_passes_each_event_on() {
+        let (event, _) = template();
+        let error = Event::of_at(EventKind::Error, None, "boom");
+        let reporter = Arc::new(EventCollector::new());
+        let handler = StoredEventHandler::forwarding_to(reporter.clone());
+        handler.handle(&event);
+        handler.handle(&error);
+        assert!(handler.has_errors());
+        let stored: Vec<String> = handler
+            .get_events()
+            .iter()
+            .map(|e| e.get_message().into_owned())
+            .collect();
+        let forwarded: Vec<String> = reporter
+            .iter()
+            .map(|e| e.get_message().into_owned())
+            .collect();
+        assert_eq!(stored, ["This is not an error message.", "boom"]);
+        assert_eq!(forwarded, stored);
     }
 }

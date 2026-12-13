@@ -1,7 +1,7 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/analysis/config/BuildOptionsTest.java`.
 //!
-//! Most tests of the Java class use its test-only `DummyTestOptions`/`SecondDummyTestOptions`
-//! fragment options classes, or Bazel's serialization framework. Those are kept as ignored tests.
+//! The Java class's test-only `DummyTestOptions`/`SecondDummyTestOptions` fragment options
+//! classes are declared below; the serialization tests are ruled not applicable.
 
 use blaze_build_config::build_options::{BuildOptions, ScopeType, StarlarkOptionValue};
 use blaze_cmdline::Label;
@@ -24,14 +24,6 @@ fn parser_with_starlark_options(entries: &[(&str, &str)]) -> OptionsParser {
 }
 
 #[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions)"]
-fn option_set_caching() {}
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions, SecondDummyTestOptions)"]
-fn options_equality() {}
-
-#[test]
 #[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (SerializationTester, OptionsChecksumCache) and test-only FragmentOptions class"]
 fn serialization() {}
 
@@ -46,14 +38,6 @@ fn deserialize_unprimed_cache_throws() {}
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (ObjectCodecs, MapBackedChecksumCache) and test-only FragmentOptions class"]
 fn deserialize_primed_cache_returns_primed_instance() {}
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions)"]
-fn test_multi_value_option_immutability() {}
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions)"]
-fn parsing_result_match() {}
 
 #[test]
 fn parsing_result_match_starlark() {
@@ -72,18 +56,6 @@ fn parsing_result_match_starlark() {
 }
 
 #[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions, SecondDummyTestOptions)"]
-fn parsing_result_match_missing_fragment() {}
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions, SecondDummyTestOptions)"]
-fn parsing_result_match_empty_native_match() {}
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions, SecondDummyTestOptions): the parser parses --second_str_option"]
-fn parsing_result_match_empty_native_match_with_starlark() {}
-
-#[test]
 fn parsing_result_match_starlark_option_missing() {
     let original = BuildOptions::builder()
         .add_starlark_option(
@@ -96,14 +68,6 @@ fn parsing_result_match_starlark_option_missing() {
 
     assert!(!original.matches(&parser).unwrap());
 }
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class and OptionsParser.setStarlarkOptions"]
-fn parsing_result_match_null_option() {}
-
-#[test]
-#[ignore = "needs test-only FragmentOptions class (BuildOptionsTest.DummyTestOptions, SecondDummyTestOptions)"]
-fn native_options_ordered_lexicographically() {}
 
 #[test]
 fn starlark_options_ordered_by_label() {
@@ -277,4 +241,307 @@ fn scope_type_allowed_attribute_values() {
         ScopeType::allowed_attribute_values(),
         vec!["universal", "target", "project"]
     );
+}
+
+// ---- The test-only fragment options classes of BuildOptionsTest
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/config/BuildOptionsTest.java:52 (test) BuildOptionsTest.DummyTestOptions
+blaze_options::options! {
+    /// `BuildOptionsTest.DummyTestOptions`.
+    pub struct DummyTestOptions {
+        #[option(
+            name = "str_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "defVal",
+        )]
+        pub str_option: String,
+
+        #[option(
+            name = "another_str_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "defVal",
+        )]
+        pub another_str_option: String,
+
+        #[option(
+            name = "bool_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "false",
+        )]
+        pub bool_option: bool,
+
+        #[option(
+            name = "list_option",
+            converter = blaze_options::CommaSeparatedOptionListConverter,
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "null",
+        )]
+        pub list_option: Option<Vec<String>>,
+
+        #[option(
+            name = "null_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "null",
+        )]
+        pub null_option: Option<String>,
+
+        #[option(
+            name = "accumulating_option",
+            allow_multiple = true,
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "null",
+        )]
+        pub accumulating_option: Vec<String>,
+
+        #[option(
+            name = "dummy_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "internal_default",
+            implicit_requirements = ["--implicit_option=set_implicitly"],
+        )]
+        pub dummy_option: String,
+
+        #[option(
+            name = "implicit_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "implicit_default",
+        )]
+        pub implicit_option: String,
+    }
+}
+
+impl blaze_optdefs::fragment::FragmentOptions for DummyTestOptions {}
+
+static DUMMY_TEST_OPTIONS: blaze_build_config::fragment_options_class::FragmentOptionsClassInfo =
+    blaze_build_config::fragment_options_class::FragmentOptionsClassInfo::of::<DummyTestOptions>(
+        "com.google.devtools.build.lib.analysis.config.BuildOptionsTest$DummyTestOptions",
+    );
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/config/BuildOptionsTest.java:116 (test) BuildOptionsTest.SecondDummyTestOptions
+blaze_options::options! {
+    /// `BuildOptionsTest.SecondDummyTestOptions`.
+    pub struct SecondDummyTestOptions {
+        #[option(
+            name = "second_str_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "defVal",
+        )]
+        pub str_option: String,
+    }
+}
+
+impl blaze_optdefs::fragment::FragmentOptions for SecondDummyTestOptions {}
+
+static SECOND_DUMMY_TEST_OPTIONS:
+    blaze_build_config::fragment_options_class::FragmentOptionsClassInfo =
+    blaze_build_config::fragment_options_class::FragmentOptionsClassInfo::of::<
+        SecondDummyTestOptions,
+    >("com.google.devtools.build.lib.analysis.config.BuildOptionsTest$SecondDummyTestOptions");
+
+/// `BUILD_CONFIG_OPTIONS`.
+fn build_config_options() -> Vec<blaze_build_config::fragment_options_class::FragmentOptionsClass> {
+    vec![&DUMMY_TEST_OPTIONS]
+}
+
+fn both_options() -> Vec<blaze_build_config::fragment_options_class::FragmentOptionsClass> {
+    vec![&DUMMY_TEST_OPTIONS, &SECOND_DUMMY_TEST_OPTIONS]
+}
+
+/// `OptionsParser.builder().optionsClasses(classes).build()`.
+fn parser_for(
+    classes: &[blaze_build_config::fragment_options_class::FragmentOptionsClass],
+) -> OptionsParser {
+    let classes: Vec<_> = classes.iter().map(|c| c.options_class()).collect();
+    OptionsParser::builder()
+        .options_classes(&classes)
+        .build()
+        .unwrap_or_else(|e| panic!("{}", e.get_message()))
+}
+
+// Java: BuildOptionsTest.optionSetCaching
+#[test]
+fn option_set_caching() {
+    let a = BuildOptions::of(
+        &build_config_options(),
+        &parser_for(&build_config_options()),
+    );
+    let b = BuildOptions::of(
+        &build_config_options(),
+        &parser_for(&build_config_options()),
+    );
+    // The cache keys of the OptionSets must be equal even if these are
+    // different objects, if they were created with the same options (no options in this case).
+    assert_eq!(format!("{b:?}"), format!("{a:?}"));
+    assert_eq!(b.checksum(), a.checksum());
+    assert_eq!(a, b);
+}
+
+// Java: BuildOptionsTest.optionsEquality
+#[test]
+fn options_equality() {
+    let options1 = ["--str_option=foo"];
+    let options2 = ["--str_option=bar"];
+    let of = |classes: &[_], args: &[&str]| BuildOptions::of_args(classes, args).unwrap();
+    // Distinct instances with the same values are equal:
+    assert_eq!(
+        of(&build_config_options(), &options1),
+        of(&build_config_options(), &options1)
+    );
+    // Same fragments, different values aren't equal:
+    assert!(of(&build_config_options(), &options1) != of(&build_config_options(), &options2));
+    // Same values, different fragments aren't equal:
+    assert!(of(&build_config_options(), &options1) != of(&both_options(), &options1));
+}
+
+// Java: BuildOptionsTest.testMultiValueOptionImmutability
+#[test]
+fn test_multi_value_option_immutability() {
+    let options = BuildOptions::of(
+        &build_config_options(),
+        &parser_for(&build_config_options()),
+    );
+    // PORT: Java's `dummyTestOptions.accumulatingOption.add("foo")` throws
+    // UnsupportedOperationException (an immutable list); `BuildOptions::get` hands out a shared
+    // reference, so the mutation does not compile here. The value is the immutable default.
+    // `options.get(DummyTestOptions.class)` (a class handle: the test class is not in the
+    // product's registry that `get::<T>` reads).
+    let dummy_test_options: &DummyTestOptions = options
+        .get_dyn(&DUMMY_TEST_OPTIONS)
+        .and_then(|o| o.as_any().downcast_ref::<DummyTestOptions>())
+        .unwrap();
+    assert!(dummy_test_options.accumulating_option.is_empty());
+}
+
+// Java: BuildOptionsTest.parsingResultMatch
+#[test]
+fn parsing_result_match() {
+    let original = BuildOptions::of_args(
+        &build_config_options(),
+        &["--str_option=foo", "--bool_option"],
+    )
+    .unwrap();
+
+    let mut matching_parser = parser_for(&build_config_options());
+    matching_parser
+        .parse(&["--str_option=foo", "--bool_option"])
+        .unwrap();
+
+    let mut not_matching_parser = parser_for(&build_config_options());
+    not_matching_parser
+        .parse(&["--str_option=foo", "--nobool_option"])
+        .unwrap();
+
+    assert!(original.matches(&matching_parser).unwrap());
+    assert!(!original.matches(&not_matching_parser).unwrap());
+}
+
+// Java: BuildOptionsTest.parsingResultMatchMissingFragment
+#[test]
+fn parsing_result_match_missing_fragment() {
+    let original = BuildOptions::of_args(&build_config_options(), &["--str_option=foo"]).unwrap();
+
+    let mut parser = parser_for(&both_options());
+    parser
+        .parse(&["--str_option=foo", "--second_str_option=bar"])
+        .unwrap();
+
+    assert!(original.matches(&parser).unwrap());
+}
+
+// Java: BuildOptionsTest.parsingResultMatchEmptyNativeMatch
+#[test]
+fn parsing_result_match_empty_native_match() {
+    let original = BuildOptions::of_args(&build_config_options(), &["--str_option=foo"]).unwrap();
+
+    let mut parser = parser_for(&both_options());
+    parser.parse(&["--second_str_option=bar"]).unwrap();
+
+    assert!(!original.matches(&parser).unwrap());
+}
+
+// Java: BuildOptionsTest.parsingResultMatchEmptyNativeMatchWithStarlark
+#[test]
+fn parsing_result_match_empty_native_match_with_starlark() {
+    let original = BuildOptions::builder()
+        .add_starlark_option(
+            Label::parse_canonical_unchecked("//custom:flag"),
+            StarlarkOptionValue::Str("hello".to_string()),
+        )
+        .build();
+
+    let mut parser = parser_for(&both_options());
+    parser.parse(&["--second_str_option=bar"]).unwrap();
+    parser.set_starlark_options(
+        [("//custom:flag".to_string(), Value::new("hello".to_string()))]
+            .into_iter()
+            .collect(),
+    );
+
+    assert!(original.matches(&parser).unwrap());
+}
+
+// Java: BuildOptionsTest.parsingResultMatchNullOption
+#[test]
+fn parsing_result_match_null_option() {
+    let original = BuildOptions::of_args(&build_config_options(), &[]).unwrap();
+
+    let mut parser = parser_for(&build_config_options());
+    parser.parse(&["--null_option=foo"]).unwrap(); // Note: null_option is null by default.
+
+    assert!(!original.matches(&parser).unwrap());
+}
+
+// Java: BuildOptionsTest.nativeOptionsOrderedLexicographically
+#[test]
+fn native_options_ordered_lexicographically() {
+    let options1 = DummyTestOptions::default();
+    let options2 = SecondDummyTestOptions::default();
+
+    let forward = BuildOptions::builder()
+        .add_fragment_options_dyn(&DUMMY_TEST_OPTIONS, &options1)
+        .add_fragment_options_dyn(&SECOND_DUMMY_TEST_OPTIONS, &options2)
+        .build();
+    let backward = BuildOptions::builder()
+        .add_fragment_options_dyn(&SECOND_DUMMY_TEST_OPTIONS, &options2)
+        .add_fragment_options_dyn(&DUMMY_TEST_OPTIONS, &options1)
+        .build();
+
+    // isInOrder(LEXICAL_FRAGMENT_OPTIONS_COMPARATOR): by Class.getName.
+    for options in [&forward, &backward] {
+        let names: Vec<&str> = options
+            .get_fragment_classes()
+            .iter()
+            .map(|c| c.get_name())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        // getNativeOptions(): containsExactly(options1, options2).inOrder()
+        let get = |class| options.get_dyn(class).map(|o| o.as_any());
+        assert_eq!(
+            get(&DUMMY_TEST_OPTIONS).and_then(|o| o.downcast_ref::<DummyTestOptions>()),
+            Some(&options1)
+        );
+        assert_eq!(
+            get(&SECOND_DUMMY_TEST_OPTIONS)
+                .and_then(|o| o.downcast_ref::<SecondDummyTestOptions>()),
+            Some(&options2)
+        );
+        assert_eq!(
+            names,
+            vec![
+                DUMMY_TEST_OPTIONS.get_name(),
+                SECOND_DUMMY_TEST_OPTIONS.get_name()
+            ]
+        );
+    }
 }

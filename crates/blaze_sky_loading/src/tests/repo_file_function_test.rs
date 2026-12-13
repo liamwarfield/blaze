@@ -16,13 +16,9 @@ use starlark::values::dict::DictRef;
 use crate::repo_file::{BadRepoFileException, RepoFileKey, RepoPackageArgsKey};
 use crate::test_util::{FakeRepos, TestSetup, evaluate, value_of};
 
-#[test]
-#[ignore = "needs PACKAGE and analysis (getConfiguredTarget, rule attributes)"]
-fn repo_file_in_the_main_repo() {}
+// Java: RepoFileFunctionTest.repoFileInTheMainRepo runs in blaze_sky_top/src/tests/repo_file_function_test.rs
 
-#[test]
-#[ignore = "needs Bzlmod (MODULE.bazel registry), PACKAGE and analysis"]
-fn repo_file_in_an_external_repo() {}
+// Java: RepoFileFunctionTest.repoFileInAnExternalRepo runs in blaze_sky_top/src/tests/repo_file_function_test.rs
 
 // Java: RepoFileFunctionTest.cantCallRepoTwice
 #[test]
@@ -39,9 +35,7 @@ fn cant_call_repo_twice() {
     t.assert_target_error("abc/def", "what", "'repo' can only be called once");
 }
 
-#[test]
-#[ignore = "needs PACKAGE and analysis (feature merging)"]
-fn feature_merger() {}
+// Java: RepoFileFunctionTest.featureMerger runs in blaze_sky_top/src/tests/repo_file_function_test.rs
 
 // Java: RepoFileFunctionTest.restrictedSyntax
 #[test]

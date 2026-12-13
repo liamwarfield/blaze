@@ -33,7 +33,7 @@ use crate::actions::{ExecException, UserExecException};
 use crate::exec::action_execution_context::ActionExecutionContext;
 use crate::exec::streamed_test_output::StreamedTestOutput;
 use crate::exec::test_log_helper;
-use crate::exec::test_xml_output_parser::TestXmlOutputParser;
+use crate::exec::test_xml_output_parser::{TestXmlOutputParser, TestXmlOutputParserException};
 
 /// `TestStrategy.TEST_TMP_ROOT`.
 // Java: com/google/devtools/build/lib/analysis/test/TestStrategy.java:154 TestStrategy.TEST_TMP_ROOT
@@ -351,8 +351,18 @@ impl TestStrategy {
     }
 
     /// Parse a test result XML file into a `TestCase`.
+    ///
+    /// PORT: `label` and `event_handler` have no Java counterpart. When the test.xml uses a
+    /// construct Java's reader reads and Blaze's does not (root, 2026-12-12, jdk-internal;
+    /// `docs/not-ported.md`), the details are left out as when Java returns null, and one warning
+    /// says why.
     // Java: com/google/devtools/build/lib/analysis/test/TestStrategy.java:353 TestStrategy.parseTestResult
-    pub fn parse_test_result(&self, result_file: &Path) -> Option<TestCase> {
+    pub fn parse_test_result(
+        &self,
+        result_file: &Path,
+        label: &Label,
+        event_handler: &dyn blaze_events::ExtendedEventHandler,
+    ) -> Option<TestCase> {
         // xml files. We avoid parsing it unnecessarily, since test results can potentially
         // consume a large amount of memory.
         // Java: TestStrategy.PARSE_TEST_RESULT_FORMATS
@@ -367,10 +377,20 @@ impl TestStrategy {
 
         let mut file_stream = result_file.get_input_stream().ok()?;
         // catch (IOException | TestXmlOutputParserException e): return null
-        TestXmlOutputParser::new()
-            .parse_xml_into_test_result(&mut file_stream)
-            .ok()
-            .flatten()
+        match TestXmlOutputParser::new().parse_xml_into_test_result(&mut file_stream) {
+            Ok(result) => result,
+            Err(Err(TestXmlOutputParserException {
+                not_supported: Some(what),
+                ..
+            })) => {
+                event_handler.handle(&Event::warn(format!(
+                    "test.xml of {label}: {what} is not supported by Blaze's reader; \
+                     per-test-case details are left out"
+                )));
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// Outputs test result to the stdout after test has finished (e.g. for --test_output=all or

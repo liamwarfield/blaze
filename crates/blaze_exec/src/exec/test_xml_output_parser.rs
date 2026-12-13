@@ -16,10 +16,15 @@ use xml_stream_reader::{StartElement, XmlEvent, XmlStreamException, XmlStreamRea
 
 /// An exception thrown when the test.xml cannot be parsed.
 // Java: com/google/devtools/build/lib/exec/TestXmlOutputParserException.java:19 TestXmlOutputParserException
+///
+/// PORT: `not_supported` has no Java counterpart: it is set when the document uses a construct
+/// Java's reader reads and Blaze's does not (root, 2026-12-12, jdk-internal), and names it for
+/// `TestStrategy.parse_test_result`'s warning.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct TestXmlOutputParserException {
     pub message: String,
+    pub not_supported: Option<String>,
 }
 
 impl TestXmlOutputParserException {
@@ -27,6 +32,16 @@ impl TestXmlOutputParserException {
     fn new(message: impl Into<String>) -> TestXmlOutputParserException {
         TestXmlOutputParserException {
             message: message.into(),
+            not_supported: None,
+        }
+    }
+
+    /// From an `XMLStreamException` of the reader (Java wraps it:
+    /// TestXmlOutputParser.java:73 `new TestXmlOutputParserException(e)`).
+    fn from_xml(e: XmlStreamException) -> TestXmlOutputParserException {
+        TestXmlOutputParserException {
+            message: e.0,
+            not_supported: e.1,
         }
     }
 }
@@ -38,14 +53,14 @@ const TOPLEVEL_ELEMENT_NAMES: [&str; 2] = ["testsuites", "testsuite"];
 /// The parse failures Java distinguishes: `XMLStreamException` and `NumberFormatException` (both
 /// become a `TestXmlOutputParserException`), and the parser's own exception.
 enum ParseError {
-    Xml(String),
+    Xml(XmlStreamException),
     NumberFormat,
     Parser(TestXmlOutputParserException),
 }
 
 impl From<XmlStreamException> for ParseError {
     fn from(e: XmlStreamException) -> ParseError {
-        ParseError::Xml(e.0)
+        ParseError::Xml(e)
     }
 }
 
@@ -83,7 +98,7 @@ impl TestXmlOutputParser {
     ) -> Result<Option<TestCase>, TestXmlOutputParserException> {
         let mut parser = match XmlStreamReader::new(xml) {
             Ok(parser) => parser,
-            Err(e) => return Err(TestXmlOutputParserException::new(e.0)),
+            Err(e) => return Err(TestXmlOutputParserException::from_xml(e)),
         };
         let result = (|| -> Result<Option<TestCase>, ParseError> {
             loop {
@@ -105,7 +120,7 @@ impl TestXmlOutputParser {
         })();
         match result {
             Ok(r) => Ok(r),
-            Err(ParseError::Xml(message)) => Err(TestXmlOutputParserException::new(message)),
+            Err(ParseError::Xml(e)) => Err(TestXmlOutputParserException::from_xml(e)),
             // The parser is definitely != null here.
             Err(ParseError::NumberFormat) => Err(TestXmlOutputParserException::new(format!(
                 "Number could not be parsed at {}",
@@ -261,10 +276,11 @@ impl TestXmlOutputParser {
                 }
                 // PORT: StAX throws at a premature end of the document.
                 XmlEvent::EndDocument => {
-                    return Err(ParseError::Xml(
+                    return Err(ParseError::Xml(XmlStreamException(
                         "XML document structures must start and end within the same entity."
                             .to_owned(),
-                    ));
+                        None,
+                    )));
                 }
                 XmlEvent::Other => {}
             }
@@ -452,9 +468,10 @@ fn skip_complete_element(parser: &mut XmlStreamReader) -> Result<(), ParseError>
             }
             // PORT: StAX throws at a premature end of the document.
             XmlEvent::EndDocument => {
-                return Err(ParseError::Xml(
+                return Err(ParseError::Xml(XmlStreamException(
                     "XML document structures must start and end within the same entity.".to_owned(),
-                ));
+                    None,
+                )));
             }
             XmlEvent::Other => {}
         }

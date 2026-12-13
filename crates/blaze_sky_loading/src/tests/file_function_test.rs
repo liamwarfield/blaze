@@ -69,8 +69,16 @@ impl Fixture {
             .symlink(self.path(link).get_path_string(), target)
     }
 
+    // Java: FileFunctionTest.rootedPath (the package locator's entries, then the output base)
     fn rooted_path(&self, path_string: &str) -> RootedPath {
-        let roots = [self.pkg_root.clone(), self.output_base_root.clone()];
+        let mut roots: Vec<Root> = self
+            .setup
+            .config
+            .pkg_locator
+            .read()
+            .get_path_entries()
+            .to_vec();
+        roots.push(self.output_base_root.clone());
         RootedPath::to_rooted_path_maybe_under_root(&self.path(path_string), roots.iter())
     }
 
@@ -694,8 +702,7 @@ fn is_instance_of_different_real_path_with_stored_chain(v: &FileValue) -> bool {
 fn is_instance_of_different_real_path_without_stored_chain(v: &FileValue) -> bool {
     matches!(
         v,
-        FileValue::DifferentRealPathWithoutStoredChain(_)
-            | FileValue::SymlinkWithoutStoredChain(_)
+        FileValue::DifferentRealPathWithoutStoredChain(_) | FileValue::SymlinkWithoutStoredChain(_)
     )
 }
 
@@ -1526,6 +1533,71 @@ fn test_absolute_symlinks_back_into_sources_ok_when_external_disallowed() {
     );
 }
 
+// Java: FileFunctionTest.testSymlinkAcrossPackageRoots
+#[test]
+fn test_symlink_across_package_roots() {
+    let f = Fixture::new();
+    // Java's `/other_root`: a second package root beside the scratch workspace.
+    let other_pkg_root = f.setup.scratch.dir("other_root");
+    *f.setup.config.pkg_locator.write() = crate::pkgcache::PathPackageLocator::new(
+        Some(f.setup.config.directories.get_output_base().clone()),
+        vec![f.pkg_root.clone(), Root::from_path(other_pkg_root.clone())],
+        crate::skyframe_executor::bazel_skyframe_executor_constants::BUILD_FILES_BY_PRIORITY
+            .to_vec(),
+    );
+    let other_b = format!("{}/b", other_pkg_root.get_path_string());
+    f.symlink("a", &other_b);
+    f.assert_value_changes_if_contents_of_file_changes(&other_b, true, "a");
+}
+
+/// The FileValue of `path_string` from an evaluator made with
+/// `ExternalFileAction.ASSUME_NON_EXISTENT_AND_IMMUTABLE_FOR_EXTERNAL_PATHS`.
+fn value_assuming_external_non_existent(f: &mut Fixture, path_string: &str) -> Arc<FileValue> {
+    f.setup.config.external_file_action =
+        crate::file_state::ExternalFileAction::AssumeNonExistentAndImmutableForExternalPaths;
+    let evaluator = f.make_evaluator();
+    let key = f.sky_key(path_string);
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{result:?}");
+    result.get(&key).expect("the value")
+}
+
+// Java: FileFunctionTest.testFilesOutsideRootWhenExternalAssumedNonExistentAndImmutable
+#[test]
+fn test_files_outside_root_when_external_assumed_non_existent_and_immutable() {
+    let mut f = Fixture::new();
+    // Java's `/outsideroot` (pkgRoot is `/root`): outside the package root and the output base.
+    let outside_root = f.setup.scratch.file("outsideroot", "");
+    let value = value_assuming_external_non_existent(&mut f, outside_root.get_path_string());
+    assert!(!value.exists());
+}
+
+// Java: FileFunctionTest.testAbsoluteSymlinksToFilesOutsideRootWhenExternalAssumedNonExistentAndImmutable
+#[test]
+fn test_absolute_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable() {
+    let mut f = Fixture::new();
+    let outside_root = f.setup.scratch.file("outsideroot", "");
+    f.symlink("a", outside_root.get_path_string());
+    let value = value_assuming_external_non_existent(&mut f, "a");
+    assert!(!value.exists());
+}
+
+// Java: FileFunctionTest.testRelativeSymlinksToFilesOutsideRootWhenExternalAssumedNonExistentAndImmutable
+#[test]
+fn test_relative_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable() {
+    let mut f = Fixture::new();
+    // `../outsideroot` from the package root (the scratch workspace) is beside it, as in Java.
+    f.file("../outsideroot");
+    f.symlink("a", "../outsideroot");
+    let value = value_assuming_external_non_existent(&mut f, "a");
+    assert!(!value.exists());
+}
+
 macro_rules! ignored {
     ($($name:ident: $reason:literal,)*) => {
         $(
@@ -1546,10 +1618,6 @@ ignored! {
     test_mod_time_vs_digest: "needs incremental re-evaluation (differencer)",
     test_symlink_target_contents_change_c_time: "needs incremental re-evaluation (differencer)",
     test_symlink_target_contents_change_digest: "needs incremental re-evaluation (differencer)",
-    test_symlink_across_package_roots: "needs incremental re-evaluation (differencer)",
-    test_files_outside_root_when_external_assumed_non_existent_and_immutable: "needs incremental re-evaluation (differencer)",
-    test_absolute_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable: "needs incremental re-evaluation (differencer)",
-    test_relative_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable: "needs incremental re-evaluation (differencer)",
     test_size: "needs Java's in-memory file system (manual clock)",
     test_digest: "needs Java's in-memory file system (fast digests)",
     test_doesnt_stat_child_if_parent_doesnt_exist: "needs Java's in-memory file system (stat recording)",

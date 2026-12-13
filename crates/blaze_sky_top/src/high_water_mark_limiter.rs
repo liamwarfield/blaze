@@ -134,9 +134,11 @@ impl DropDecider {
 /// It does not clear state that carries identity: the memo of native sets
 /// (`blaze_analysis::rule::depsets`, one `NestedSet` gives one depset node, Depset.java:180) and
 /// the memo of Args depsets (`blaze_actions` args.rs, one depset gives one `NestedSet`) are
-/// cleared only by [`drop_temporary_state_after_analysis`]; clearing them while analysis runs
-/// would give a second node for a set already converted (`dep_a.files == dep_b.files` false
-/// where Java says true; NestedSet.java:233-246 dedups by children-array identity).
+/// released only when the command's arena ends (`blaze_util::build_arena::end_command`, both
+/// are per-command slots); clearing them earlier would give a second node for a set already
+/// converted (`dep_a.files == dep_b.files` false where Java says true; NestedSet.java:233-246
+/// dedups by children-array identity), also after analysis: `cquery --output=starlark` converts
+/// providers' sets once analysis is over (review N-1).
 // PORT: no Java counterpart (performance, c44eaf05): Java's two lines plus the allocator trim.
 pub fn drop_unnecessary_temporary_state(syscall_cache: &dyn SyscallCache) {
     static DROPPING: AtomicBool = AtomicBool::new(false);
@@ -147,18 +149,19 @@ pub fn drop_unnecessary_temporary_state(syscall_cache: &dyn SyscallCache) {
         return;
     }
     syscall_cache.clear();
+    // PORT: no Java counterpart (performance, c44eaf05): returns the allocator's free pages to
+    // the OS; Java's garbage collector does its own.
     blaze_util::trim_allocator();
     DROPPING.store(false, Ordering::Release);
 }
 
-/// The drop once analysis has finished (before conflict checking allocates its action graph):
-/// the drop of [`drop_unnecessary_temporary_state`] and the two per-command conversion memos,
-/// whose identities no later conversion of this command's analysis can need.
-// PORT: no Java counterpart (performance, c44eaf05): Java keeps the `NestedSet` inside its
-// `Depset` and has neither memo.
+/// The drop once analysis has finished (before conflict checking allocates its action graph).
+/// It keeps the two conversion memos, which carry identity until the command ends (see
+/// [`drop_unnecessary_temporary_state`]).
+// PORT: no Java counterpart (performance, c44eaf05): only the syscall cache and the allocator
+// trim of `drop_unnecessary_temporary_state`; the memos are released by the command's arena
+// (root's ruling on review N-1, 2026-12-12).
 pub fn drop_temporary_state_after_analysis(syscall_cache: &dyn SyscallCache) {
-    blaze_analysis::rule::depsets::clear_native_set_memo();
-    blaze_actions::analysis::starlark::args::clear_arg_depset_memo();
     drop_unnecessary_temporary_state(syscall_cache);
 }
 
@@ -203,8 +206,9 @@ fn monitor_loop(
         };
         last_drop = Some(Instant::now());
         // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here:
-        // RSS against MemTotal / cgroup memory.max), performance, c44eaf05. The facility's own
-        // line: Java's says "in response to minor GC and memory pressure" (:89-93).
+        // RSS against MemTotal / cgroup memory.max), performance, c44eaf05. The java.log text is
+        // Blaze's own, not Java's: Java's lines (:79-83, :89-93) say "in response to minor GC
+        // and memory pressure" (or "full GC"), and the trigger here is not a GC.
         blaze_util::server_logger::info(
             "com.google.devtools.build.lib.skyframe.HighWaterMarkLimiter",
             "handle",
@@ -304,6 +308,57 @@ mod tests {
         drop(guard);
     }
 
+    const INTEGER_MAX_VALUE: &str = "2147483647";
+
+    /// Java `createOptions(threshold, minorGcDropLimit, fullGcDropLimit)`.
+    fn create_options(
+        threshold: i32,
+        minor_gc_drop_limit: &str,
+        full_gc_drop_limit: &str,
+    ) -> DropDecider {
+        DropDecider::new(&options(&[
+            &format!("--skyframe_high_water_mark_threshold={threshold}"),
+            &format!(
+                "--skyframe_high_water_mark_minor_gc_drops_per_invocation={minor_gc_drop_limit}"
+            ),
+            &format!(
+                "--skyframe_high_water_mark_full_gc_drops_per_invocation={full_gc_drop_limit}"
+            ),
+        ]))
+    }
+
+    /// Java's `MINOR` event: tenured space 91 of 100 bytes after a minor GC.
+    const MINOR: i32 = 91;
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/HighWaterMarkLimiterTest.java:60 HighWaterMarkLimiterTest.testHandle_belowThreshold
+    #[test]
+    fn test_handle_below_threshold() {
+        let mut under_test = create_options(90, INTEGER_MAX_VALUE, INTEGER_MAX_VALUE);
+        // belowThreshold: 89 of 100 bytes. Nothing is dropped (no syscall cache clear).
+        assert_eq!(under_test.handle(89), None);
+        // assertStats: minorGcDrops 0 (fullGcDrops: no full-GC branch here).
+        assert_eq!(under_test.minor_gc_drops_remaining, i32::MAX);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/HighWaterMarkLimiterTest.java:86 HighWaterMarkLimiterTest.testHandle_minorLimitFullUnlimited
+    // PORT: the `handle(FULL)` steps have no counterpart (no full-GC events without a garbage
+    // collector; root, 2026-12-12); the minor-GC steps are Java's.
+    #[test]
+    fn test_handle_minor_limit_full_unlimited() {
+        let mut under_test = create_options(90, "1", INTEGER_MAX_VALUE);
+        // handle(MINOR): one drop.
+        assert_eq!(under_test.handle(MINOR), Some(0));
+        // handle(MINOR): the minor-GC limit is reached; no further drop.
+        assert_eq!(under_test.handle(MINOR), None);
+        // assertStats: minorGcDrops 1.
+        assert_eq!(under_test.minor_gc_drops_remaining, 0);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/HighWaterMarkLimiterTest.java:123 HighWaterMarkLimiterTest.testHandle_minorUnlimitedFullLimit
+    #[test]
+    #[ignore = "not applicable (root, 2026-12-12, no full-GC events): the full-GC branch of HighWaterMarkLimiter.handle has no counterpart in a trigger without a garbage collector"]
+    fn test_handle_minor_unlimited_full_limit() {}
+
     /// `--skyframe_high_water_mark_threshold=100`: no sample below the whole budget drops.
     #[test]
     fn threshold_100_never_drops() {
@@ -375,8 +430,13 @@ mod tests {
             "a mid-analysis drop gave a second depset node for one NestedSet"
         );
 
+        // Review N-1: the after-analysis drop keeps the identity too (cquery's providers(target)
+        // converts after analysis; Depset.java:180, :559).
         drop_temporary_state_after_analysis(cache.as_ref());
         let after = nested_set_to_depset(&set, "string", &convert);
-        assert!(!dep_a_files.value().ptr_eq(after.value()));
+        assert!(
+            dep_a_files.value().ptr_eq(after.value()),
+            "the after-analysis drop gave a second depset node for one NestedSet"
+        );
     }
 }

@@ -267,8 +267,8 @@ impl ExtendedEventHandler for NoopEventHandler {
 // PORT: skipped, (as above): ParallelEvaluatorContext.RunnableMaker.make, ParallelEvaluatorContext.getGraph, ParallelEvaluatorContext.getMinimalVersion, ParallelEvaluatorContext.keepGoing, ParallelEvaluatorContext.getVisitor, ParallelEvaluatorContext.getProgressReceiver, ParallelEvaluatorContext.getEmittedEventState
 // PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager, ParallelEvaluatorContext.getExecutor, ParallelEvaluatorContext.stateCache, ParallelEvaluatorContext.NestedSetEventReceiver.<init>
 // PORT: skipped, (as above; an error or an interrupt ends the evaluation through Result values, not a scheduler exception): SchedulerException.ofInterruption, SchedulerException.getFailedValue, SchedulerException.getErrorInfo, SchedulerException.getRdepsToBubbleUpTo
-// PORT: skipped, (as above; deps are declared as they are requested): GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing, GraphTraversingHelper.<init>
-// PORT: skipped, the one caller, QueryTransitivePackagePreloader (detectCycles(false)), runs with SimpleCycleDetector here; its errors and output matched the oracle (server-4 cycle cases q_target, q_suite): ShortCircuitingCycleDetector.<init>, ShortCircuitingCycleDetector.checkForCycles, ShortCircuitingCycleDetector.MarkCycle.<init>, ShortCircuitingCycleDetector.MarkCycle.run
+// PORT: skipped, a private constructor of a static-only class (graph_traversing_helper.rs holds the functions): GraphTraversingHelper.<init>
+// PORT: skipped, constructors without behaviour (a unit struct, and a function in place of the runnable; short_circuiting_cycle_detector.rs): ShortCircuitingCycleDetector.<init>, ShortCircuitingCycleDetector.MarkCycle.<init>
 pub struct EvaluationContext {
     pub keep_going: bool,
     pub parallelism: usize,
@@ -276,7 +276,8 @@ pub struct EvaluationContext {
     pub event_handler: Arc<dyn ExtendedEventHandler>,
     /// Java default true. When false, cycles are reported without details.
     pub store_exact_cycles: bool,
-    /// Java default true. When false Java uses `ShortCircuitingCycleDetector` (not ported).
+    /// Java default true. When false, `ShortCircuitingCycleDetector` runs instead of
+    /// `SimpleCycleDetector`.
     pub detect_cycles: bool,
     /// PORT: Blaze only. Stack size of evaluator threads. Starlark evaluation is stack hungry;
     /// the memory is reserved, not committed.
@@ -2218,7 +2219,7 @@ impl<'e> Run<'e> {
     }
 
     /// Whether a parked thread's condition is met (the gate is not closed, the node has an
-    /// outcome or its waiter has seen one, a joined thread has ended): that thread runs again
+    /// outcome or no owner, or its waiter has seen one, a joined thread has ended): that thread runs again
     /// without any other thread's help. `activity` is locked by the caller.
     fn some_parked_condition_met(&self, activity: &Activity) -> bool {
         use crate::stall_gate::StallGateState;
@@ -2228,9 +2229,11 @@ impl<'e> Run<'e> {
                 .stall_gate
                 .as_ref()
                 .is_some_and(|gate| gate.state() != StallGateState::Closed),
+            // The waiter's own exit conditions (`Node::wait_for_outcome_noting`): an outcome, or no
+            // owner (released without an outcome, review N-3 of 2026-12-12).
             Parked::Node(node, _, seen) => {
                 let state = node.lock();
-                seen.load(Ordering::SeqCst) || state.has_outcome()
+                seen.load(Ordering::SeqCst) || state.has_outcome() || state.owner().is_none()
             }
             Parked::Join(running) => running.load(Ordering::SeqCst) == 0,
         })
@@ -2540,13 +2543,12 @@ impl<'e> Run<'e> {
                 drop(state);
                 notify_after();
                 let entry = self.wait_for(key, &node, requester.map(|r| r.key));
-                if entry.kind == DoneKind::Pending {
-                    // Rewound after its commit, and nothing evaluates it: a requester runs again
-                    // and requests it anew; a root is requested anew now.
-                    match requester {
-                        Some(r) => r.node.lock().set_restart_requested(true),
-                        None => return self.eval_dep(key, None),
-                    }
+                if entry.kind == DoneKind::Rewound && requester.is_none() {
+                    // Rewound after its commit, and nothing evaluates it: a root is requested
+                    // anew now. A requester reads it as `DoneKind::Rewound` says: a function as
+                    // a missing value (`Environment`'s requests), a dirty check as the signal of
+                    // the commit (`maybe_handle_dirty_node`).
+                    return self.eval_dep(key, None);
                 }
                 Requested {
                     entry,
@@ -3311,7 +3313,11 @@ impl<'e> Run<'e> {
             let mut kind: Option<DoneKind> = None;
             for r in results {
                 let entry = self.entry_seen_in_normal_evaluation(r);
-                if entry.is_undone_view() {
+                // A dep rewound after its commit signalled this node at the commit: the check
+                // goes on, as Java's signalled node does without reading the dep again
+                // (ParallelEvaluatorContext.java:124, AbstractParallelEvaluator.java:425-431;
+                // review N-2 of 2026-12-12).
+                if entry.is_undone_view() && entry.kind != DoneKind::Rewound {
                     kind = Some(match (kind, entry.kind) {
                         (Some(DoneKind::Interrupted), _) | (_, DoneKind::Interrupted) => {
                             DoneKind::Interrupted
@@ -3677,7 +3683,7 @@ impl<'e> Run<'e> {
                 }
                 drop(state);
                 let outcome = self.wait_for(key, node, Some(requester));
-                if outcome.kind == DoneKind::Pending {
+                if outcome.kind == DoneKind::Rewound {
                     // Rewound after its commit while this thread waited: as above.
                     return None;
                 }
@@ -3716,7 +3722,8 @@ impl<'e> Run<'e> {
     ///   signals;
     /// - a dep another thread evaluates and has not committed: the reverse dep is taken back under
     ///   the dep's lock, so its commit, which reads its reverse deps under that lock, does not
-    ///   signal the node (a dep of the last build keeps its reverse dep and is waited for, below);
+    ///   signal the node (for a dep of the last build, the `CHECK` the registration added is
+    ///   taken back instead, and the reverse dep of the last build stays);
     /// - a dep that is done (committed, now or before the registration): its outcome is waited
     ///   for, which is published after its signals, and its one signal is taken back.
     ///
@@ -3774,7 +3781,13 @@ impl<'e> Run<'e> {
                 // last build loses the `CHECK` this registration added, or the next request's
                 // `CHECK` would be a second one (review F-3 of 2026-12-04).
                 if old {
-                    dep_state.entry.take_back_check(sky_key);
+                    // A claim nobody started is not done, so it holds this registration's CHECK.
+                    check_state!(
+                        dep_state.entry.take_back_check(sky_key),
+                        "No CHECK of {:?} on the unstarted claim {:?}",
+                        sky_key,
+                        dep
+                    );
                 } else {
                     dep_state.entry.remove_reverse_dep(sky_key.clone());
                 }
@@ -3805,8 +3818,17 @@ impl<'e> Run<'e> {
                 // Nothing evaluates it (rewound after it finished): nothing will signal.
                 continue;
             }
-            // Committed, or ended, or a dep of the last build that another thread evaluates (its
-            // reverse dep is the last build's and stays): wait until its signals are sent. The
+            if !committed_or_ended && dep_state.entry.take_back_check(sky_key) {
+                // A dep of the last build another thread evaluates, not committed: its commit,
+                // which consolidates the operations under this lock, no longer finds this
+                // registration and does not signal the node; the reverse dep of the last build
+                // stays, as in Java, which never registered the dep. No wait for the dep's end
+                // (review F-7 of 2026-12-04).
+                continue;
+            }
+            // Committed, or ended, or a dep of the last build that another thread evaluates and
+            // whose registration added no CHECK (it was done then, and rewound since): wait until
+            // its signals are sent. The
             // owner publishes the outcome after them; a dep done before this evaluation has no
             // owner and no outcome, and signalled the node when it registered.
             let in_flight = !dep_state.has_outcome() && dep_state.owner().is_some();
@@ -4541,9 +4563,8 @@ impl<'e> Run<'e> {
 
     /// Blocks until `node` has an outcome in this evaluation, detecting cycles first. Releases
     /// the permit while blocked. Returns an "in cycle" entry when waiting would close a cycle,
-    /// and a [`DoneKind::Pending`] entry when the node was rewound after its commit and nothing
-    /// evaluates it now (`Node::wait_for_outcome_noting`): the caller requests it anew, or its
-    /// requester runs again (`restart_requested`).
+    /// and a [`DoneKind::Rewound`] entry when the node was rewound after its commit and nothing
+    /// evaluates it now (`Node::wait_for_outcome_noting`).
     fn wait_for(
         &self,
         key: &SkyKey,
@@ -4588,7 +4609,7 @@ impl<'e> Run<'e> {
         let token = self.park(Parked::Node(node.clone(), key.clone(), seen.clone()));
         let result = node
             .wait_for_outcome_noting(&seen)
-            .unwrap_or_else(|| Arc::new(DoneEntry::undone(DoneKind::Pending)));
+            .unwrap_or_else(|| Arc::new(DoneEntry::undone(DoneKind::Rewound)));
         #[cfg(test)]
         if let Some(delay) = wake_delay_for_testing(key) {
             std::thread::sleep(delay);
@@ -4764,7 +4785,7 @@ impl<'e> Run<'e> {
     /// `requester` with: the restart of a function that deferred them. A dep done by now is
     /// read; an unstarted claim is taken and evaluated; a dep another thread evaluates is waited
     /// for. A dep with none of these (it finished and was rewound since) has nothing evaluating
-    /// it: it reads as [`DoneKind::Pending`] and the node's function runs again
+    /// it: it reads as [`DoneKind::Rewound`] and the node's function runs again
     /// (`restart_requested`).
     pub(crate) fn eval_registered_deps(
         &self,
@@ -4818,7 +4839,7 @@ impl<'e> Run<'e> {
         if state.owner().is_some() {
             drop(state);
             let entry = self.wait_for(&d.key, &d.node, Some(requester.key));
-            if entry.kind == DoneKind::Pending {
+            if entry.kind == DoneKind::Rewound {
                 // Rewound after its commit while this thread waited: as below.
                 requester.node.lock().set_restart_requested(true);
             }
@@ -4838,7 +4859,7 @@ impl<'e> Run<'e> {
         drop(state);
         requester.node.lock().set_restart_requested(true);
         Requested {
-            entry: Arc::new(DoneEntry::undone(DoneKind::Pending)),
+            entry: Arc::new(DoneEntry::undone(DoneKind::Rewound)),
             was_done: false,
         }
     }

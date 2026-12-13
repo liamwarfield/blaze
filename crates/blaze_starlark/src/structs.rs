@@ -235,6 +235,8 @@ pub fn register_struct(builder: &mut GlobalsBuilder) {
 // StarlarkInfo
 
 /// Interns a `StarlarkInfo` field name so repeated provider/struct field names share one `Arc<str>`.
+///
+/// PORT: no Java counterpart (performance, 43a077f9).
 pub fn intern_field_name(name: &str) -> Arc<str> {
     const SHARDS: usize = 32;
     const MAX_PER_SHARD: usize = 1024;
@@ -260,6 +262,8 @@ pub fn intern_field_name(name: &str) -> Arc<str> {
 
 /// Interns a sorted field-name schema so all instances of a provider or struct with the same
 /// fields share one `Arc<[Arc<str>]>` and store only a compact `Box<[V]>` of field values.
+///
+/// PORT: no Java counterpart (performance, 43a077f9).
 fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<[Arc<str>]> {
     if keys.is_empty() {
         static EMPTY: LazyLock<Arc<[Arc<str>]>> = LazyLock::new(|| Arc::from(Vec::new()));
@@ -351,6 +355,8 @@ impl<'v> StarlarkInfo<'v> {
     }
 
     /// Like [`StarlarkInfo::new`], taking pre-interned field names.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn new_interned(provider: Value<'v>, mut fields: Vec<(Arc<str>, Value<'v>)>) -> Self {
         // Java sorts by `String.compareTo` (UTF-16 code units).
         fields.sort_by(|a, b| java_string_compare(&a.0, &b.0));
@@ -386,6 +392,8 @@ impl<'v> StarlarkInfo<'v> {
     }
 
     /// The instance created at a shared `location`.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn with_creation_location_arc(mut self, location: Arc<crate::Location>) -> Self {
         self.creation_location = Some(location);
         self

@@ -920,7 +920,8 @@ fn batch_helper_notifies_after_the_requester_left_the_batch() {
         *ev.batch_completion_delay_for_testing.lock() = Some(Duration::from_millis(1000));
         let r = eval(&ev, true, 2, &[k("top")]);
         assert_eq!(*r.get(&T("top")).unwrap(), "top");
-        // Joins the pool, so the helper's notification has finished.
+        // The pool belongs to the evaluation (`Run`) and was joined when `eval` returned, so the
+        // helper's notification has finished by now (review N-4 of 2026-12-12).
         drop(ev);
         tx.send(()).unwrap();
     });

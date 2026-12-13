@@ -19,6 +19,7 @@ pub mod scratch;
 pub mod test_aspects;
 pub mod test_deps;
 pub mod test_rule_class_provider;
+pub mod test_starlark_builtin;
 
 pub use configuration_test_case::ConfigurationTestCase;
 pub use fake_registry::{FakeRegistry, create_module_key};

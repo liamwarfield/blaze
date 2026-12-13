@@ -18,10 +18,7 @@
 
 // Java: StarlarkRuleClassFunctionsTest.testImplicitArgsAttribute runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testSymbolicMacro_macroFunctionApi
-#[test]
-#[ignore = "inspects the MacroFunction object behind ev.lookup (getName, getDocumentation, getMacroClass attributes); portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_symbolic_macro_macro_function_api() {}
+// Java: StarlarkRuleClassFunctionsTest.testSymbolicMacro_macroFunctionApi runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testAttrEquality
 #[test]
@@ -62,10 +59,7 @@ fn test_attr_equality() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testAspectAddToolchain runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrAllowedRuleClassesSpecificRuleClasses
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_allowed_rule_classes_specific_rule_classes() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrAllowedRuleClassesSpecificRuleClasses runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testAttrDefaultValue runs in blaze_packages/src/starlark_defs/tests.rs
 
@@ -101,10 +95,7 @@ fn test_starlark_label_and_name() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleAttributeFlag runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleOutputs
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_outputs() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleOutputs runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testLabel
 #[test]
@@ -432,10 +423,7 @@ fn extend_rule_exec_compatible_with_merged() {}
 
 // Moved: extend_rule_exec_groups_merged is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_execGroups_overwritten
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn extend_rule_exec_groups_overwritten() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_execGroups_overwritten runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Moved: extend_rule_cfg_from_parent is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 

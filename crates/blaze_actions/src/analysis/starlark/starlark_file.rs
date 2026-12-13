@@ -10,6 +10,7 @@ use std::fmt;
 use std::hash::Hash;
 
 use allocative::Allocative;
+use blaze_starlark::json::{JsonEncodable, JsonEncodableRef};
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::structs::DeeplyImmutable;
 use starlark::any::ProvidesStaticType;
@@ -142,8 +143,33 @@ impl<'v> StarlarkValue<'v> for StarlarkFile {
     }
 
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1251 Artifact.isImmutable
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:711 Artifact.objectForEncoding (Json.Encodable)
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        demand.provide_value(JsonEncodableRef(self));
+    }
+}
+
+impl<'v> JsonEncodable<'v> for StarlarkFile {
+    /// `ImmutableMap.of("path", getExecPathStringForStarlark(semantics), "root",
+    /// getRootForStarlark(semantics).getExecPathString(), "short_path", getRunfilesPathString())`.
+    ///
+    /// PORT: the semantics select the path mapper in Java; here the loaded path mapper is
+    /// read as by the `path` and `root` attributes (`with_loaded_path_mapper`).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:711 Artifact.objectForEncoding
+    fn object_for_encoding(
+        &self,
+        heap: Heap<'v>,
+        _semantics: &blaze_starlark::semantics::StarlarkSemantics,
+    ) -> Value<'v> {
+        heap.alloc(starlark::values::dict::AllocDict([
+            ("path", get_exec_path_string_for_starlark(&self.0)),
+            (
+                "root",
+                get_root_for_starlark(&self.0).get_exec_path_string(),
+            ),
+            ("short_path", self.0.get_runfiles_path_string()),
+        ]))
     }
 }
 

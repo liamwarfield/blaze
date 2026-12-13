@@ -4,8 +4,8 @@
 //!
 //! Ported so far: the case of `__do_not_use_fail_with_incompatible_use_cc_configure_from_rules_cc`
 //! (`StarlarkRepositoryModule.failWithIncompatibleUseCcConfigureFromRulesCc`, blaze_repo_rules),
-//! and a Blaze case for the flag set, whose expected output is the oracle's. The class's other
-//! cases are ignored below, names kept.
+//! and a Blaze case for the flag set, whose expected output is the oracle's, and the class's
+//! other cases.
 //!
 //! PORT: the Java class is a `BuildViewTestCase` and analyzes the target
 //! (`getConfiguredTargetAndData`); here `BuildIntegrationTestCase` builds it (a filegroup of a
@@ -100,23 +100,298 @@ fn fail_with_incompatible_use_cc_configure_from_rules_cc_fails_with_the_flag() {
     t.assert_contains_event("initialization of module 'def.bzl' failed");
 }
 
-macro_rules! not_ported {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[test]
-            #[ignore = "not ported yet: only the cc_configure flag case is"]
-            fn $name() {}
-        )*
-    };
+/// A directory beside the workspace, standing for Java's absolute `/<name>` of its in-memory
+/// file system, with `files` written in it.
+fn outside_dir(t: &BuildIntegrationTestCase, name: &str, files: &[(&str, &str)]) -> String {
+    let dir = t.get_workspace().parent().unwrap().join(name);
+    for (path, content) in files {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+    dir.display().to_string()
 }
 
-// The class's other cases (Java names in snake_case).
-not_ported!(
-    test_starlark_local_repository,
-    test_starlark_symlink_file_from_repository,
-    test_starlark_repository_template,
-    test_starlark_repository_name,
-    test_starlark_repository_cannot_override_built_in_attribute,
-    test_call_repository_rule_from_build_file,
-    test_package_and_repository_name_functions_in_external_repository,
-);
+/// `scratch.overwriteFile("MODULE.bazel", lines)`, after the fixture's `platforms` line.
+fn write_module(t: &BuildIntegrationTestCase, lines: &[&str]) {
+    let mut all = vec![
+        // PORT: the fixture's line, needed by its --platforms=@platforms//host.
+        "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
+    ];
+    all.extend_from_slice(lines);
+    t.write("MODULE.bazel", &all);
+}
+
+/// `getConfiguredTargetAndData(label)`: the target is analyzed (`--nobuild`).
+fn analyze(t: &mut BuildIntegrationTestCase, label: &str) {
+    t.add_options(&["--nobuild"]);
+    let result = t.build_target(&[label]);
+    assert!(
+        result.is_success(),
+        "analysis of {label} failed: {:?}",
+        result.get_exit_code()
+    );
+}
+
+/// `getAssociatedRule().getAttr("srcs", LABEL_LIST)`: `query 'labels(srcs, <label>)'`.
+fn srcs_of(t: &mut BuildIntegrationTestCase, label: &str) -> Vec<String> {
+    // The fixture's build options are not query options: `dispatch` passes none.
+    let expression = format!("labels(srcs, {label})");
+    let result = t.dispatch(&["query", &expression]);
+    assert!(result.is_success(), "query {expression} failed");
+    t.out_err()
+        .out_as_latin1()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `repo2` for the template tests: `bar.txt` holds the BUILD file's template.
+fn set_up_template_repo2(t: &BuildIntegrationTestCase, bar_txt: &str) -> String {
+    outside_dir(
+        t,
+        "repo2",
+        &[
+            ("bar.txt", bar_txt),
+            ("BUILD", ""),
+            ("MODULE.bazel", "module(name='repo2')\n"),
+        ],
+    )
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:42 StarlarkRepositoryIntegrationTest.testStarlarkLocalRepository
+#[test]
+fn test_starlark_local_repository() {
+    let mut t = BuildIntegrationTestCase::new();
+    // A simple test that recreates local_repository with Starlark.
+    let repo2 = outside_dir(
+        &t,
+        "repo2",
+        &[
+            ("MODULE.bazel", "module(name='repo2')\n"),
+            ("bar.txt", ""),
+            ("BUILD", "filegroup(name='bar', srcs=['bar.txt'])\n"),
+        ],
+    );
+    t.write(
+        "def.bzl",
+        &[
+            "def _impl(repository_ctx):",
+            "    repository_ctx.symlink(repository_ctx.attr.path, \"\")",
+            "",
+            "repo = repository_rule(",
+            "    implementation = _impl,",
+            "    local = True,",
+            "    attrs = {\"path\": attr.string(mandatory = True)},",
+            ")",
+        ],
+    );
+    t.write("BUILD", &[]);
+    write_module(
+        &t,
+        &[
+            "repo = use_repo_rule('//:def.bzl', 'repo')",
+            &format!("repo(name='foo', path='{repo2}')"),
+        ],
+    );
+    analyze(&mut t, "@@+repo+foo//:bar");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:98 StarlarkRepositoryIntegrationTest.testStarlarkSymlinkFileFromRepository
+#[test]
+fn test_starlark_symlink_file_from_repository() {
+    let mut t = BuildIntegrationTestCase::new();
+    // This test creates a symbolic link BUILD -> bar.txt.
+    let repo2 = outside_dir(
+        &t,
+        "repo2",
+        &[
+            ("bar.txt", "filegroup(name='bar', srcs=['foo.txt'])\n"),
+            ("BUILD", ""),
+            ("MODULE.bazel", "module(name='repo2')\n"),
+        ],
+    );
+    t.write(
+        "def.bzl",
+        &[
+            "def _impl(repository_ctx):",
+            "    repository_ctx.symlink(Label(\"@repo2//:bar.txt\"), \"BUILD\")",
+            "    repository_ctx.file(\"foo.txt\", \"foo\")",
+            "",
+            "repo = repository_rule(",
+            "    implementation = _impl,",
+            "    local = True,",
+            ")",
+        ],
+    );
+    t.write("BUILD", &[]);
+    write_module(
+        &t,
+        &[
+            "bazel_dep(name = 'repo2')",
+            &format!("local_path_override(module_name = 'repo2', path = '{repo2}')"),
+            "repo = use_repo_rule('//:def.bzl', 'repo')",
+            "repo(name='foo')",
+        ],
+    );
+    analyze(&mut t, "@@+repo+foo//:bar");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:127 StarlarkRepositoryIntegrationTest.testStarlarkRepositoryTemplate
+#[test]
+fn test_starlark_repository_template() {
+    let mut t = BuildIntegrationTestCase::new();
+    let repo2 = set_up_template_repo2(&t, "filegroup(name='{target}', srcs=['{path}'])\n");
+    t.write(
+        "def.bzl",
+        &[
+            "def _impl(repository_ctx):",
+            "  repository_ctx.template('BUILD', Label('@repo2//:bar.txt'), \
+             {'{target}': 'bar', '{path}': 'foo'})",
+            "  repository_ctx.file('foo.txt', 'foo')",
+            "",
+            "repo = repository_rule(",
+            "    implementation=_impl,",
+            "    local=True)",
+        ],
+    );
+    t.write("BUILD", &[]);
+    write_module(
+        &t,
+        &[
+            "bazel_dep(name = 'repo2')",
+            &format!("local_path_override(module_name = 'repo2', path = '{repo2}')"),
+            "repo = use_repo_rule('//:def.bzl', 'repo')",
+            "repo(name='foo')",
+        ],
+    );
+    analyze(&mut t, "@@+repo+foo//:bar");
+    assert_eq!(srcs_of(&mut t, "@@+repo+foo//:bar"), ["@@+repo+foo//:foo"]);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:157 StarlarkRepositoryIntegrationTest.testStarlarkRepositoryName
+#[test]
+fn test_starlark_repository_name() {
+    let mut t = BuildIntegrationTestCase::new();
+    // Variation of the template rule to test the repository_ctx.name field.
+    let repo2 = set_up_template_repo2(&t, "filegroup(name='bar', srcs=['{path}'])\n");
+    t.write(
+        "def.bzl",
+        &[
+            "def _impl(repository_ctx):",
+            "  repository_ctx.template('BUILD', Label('@repo2//:bar.txt'), \
+             {'{path}': repository_ctx.name})",
+            "  repository_ctx.file('foo.txt', 'foo')",
+            "",
+            "repo = repository_rule(",
+            "    implementation=_impl,",
+            "    local=True)",
+        ],
+    );
+    t.write("BUILD", &[]);
+    write_module(
+        &t,
+        &[
+            "bazel_dep(name = 'repo2')",
+            &format!("local_path_override(module_name = 'repo2', path = '{repo2}')"),
+            "repo = use_repo_rule('//:def.bzl', 'repo')",
+            "repo(name='foobar')",
+        ],
+    );
+    analyze(&mut t, "@@+repo+foobar//:bar");
+    assert_eq!(
+        srcs_of(&mut t, "@@+repo+foobar//:bar"),
+        ["@@+repo+foobar//:+repo+foobar"]
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:188 StarlarkRepositoryIntegrationTest.testStarlarkRepositoryCannotOverrideBuiltInAttribute
+#[test]
+fn test_starlark_repository_cannot_override_built_in_attribute() {
+    let mut t = BuildIntegrationTestCase::new();
+    t.write(
+        "def.bzl",
+        &[
+            "def _impl(ctx):",
+            "    print(ctx.attr.name)",
+            "",
+            "repo = repository_rule(",
+            "    implementation = _impl,",
+            "    attrs = {\"name\": attr.string(mandatory = True)},",
+            ")",
+        ],
+    );
+    t.write("BUILD", &[]);
+    write_module(
+        &t,
+        &[
+            "repo = use_repo_rule('//:def.bzl', 'repo')",
+            "repo(name='foo')",
+        ],
+    );
+    // assertThrows(AssertionError.class, () -> getConfiguredTarget(...)): the error event the
+    // fail-fast handler turns into the AssertionError.
+    t.add_options(&["--nobuild"]);
+    let result = t.build_target(&["@@+repo+foo//:bar"]);
+    assert!(
+        !result.is_success(),
+        "analysis of @@+repo+foo//:bar succeeded"
+    );
+    t.assert_contains_event(
+        "There is already a built-in attribute 'name' which cannot be overridden",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:215 StarlarkRepositoryIntegrationTest.testCallRepositoryRuleFromBuildFile
+#[test]
+fn test_call_repository_rule_from_build_file() {
+    let mut t = BuildIntegrationTestCase::new();
+    // Check that we get a proper error when calling a repository rule from a BUILD file.
+    t.write(
+        "repo.bzl",
+        &[
+            "def _impl(ctx):",
+            "    pass",
+            "",
+            "repo = repository_rule(implementation = _impl)",
+        ],
+    );
+    t.write(
+        "BUILD",
+        &["load('repo.bzl', 'repo')", "repo(name = 'repository_rule')"],
+    );
+    // reporter.removeHandler(failFastHandler): the outcome of `//:x` is not asserted.
+    t.add_options(&["--nobuild"]);
+    let _ = t.build_target(&["//:x"]);
+    t.assert_contains_event(
+        "repo rules can only be called from within module extension impl functions",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryIntegrationTest.java:236 StarlarkRepositoryIntegrationTest.testPackageAndRepositoryNameFunctionsInExternalRepository
+#[test]
+fn test_package_and_repository_name_functions_in_external_repository() {
+    let mut t = BuildIntegrationTestCase::new();
+    // @foo repo
+    let foo = outside_dir(
+        &t,
+        "foo",
+        &[
+            ("MODULE.bazel", "module(name='foo')\n"),
+            (
+                "p/BUILD",
+                "print('repo='+repository_name()+' pkg='+package_name())\n",
+            ),
+        ],
+    );
+    // main repo
+    write_module(
+        &t,
+        &[
+            "bazel_dep(name='foo')",
+            &format!("local_path_override(module_name='foo', path='{foo}')"),
+        ],
+    );
+    analyze(&mut t, "@@foo+//p:BUILD"); // (loadPackage(@foo//p) would suffice)
+    t.assert_contains_event("repo=@foo+ pkg=p");
+}

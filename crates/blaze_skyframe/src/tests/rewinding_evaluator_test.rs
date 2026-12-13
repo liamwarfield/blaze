@@ -1623,15 +1623,17 @@ fn rewound_and_reclaimed_between_commit_and_publish() {
         let k = r("k");
         let calls = Arc::new(AtomicUsize::new(0));
         let x_requesting = Arc::new(AtomicBool::new(false));
+        let k_started = Arc::new(AtomicBool::new(false));
         let committed = Arc::new(AtomicBool::new(false));
         let rebuild_started = Arc::new(AtomicBool::new(false));
         let published = Arc::new(AtomicBool::new(false));
         let rebuilder: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
         let owner_after_publish: Arc<Mutex<Option<Option<std::thread::ThreadId>>>> = Arc::default();
         {
-            let (calls, x_requesting, rebuild_started, published, rebuilder) = (
+            let (calls, x_requesting, k_started, rebuild_started, published, rebuilder) = (
                 calls.clone(),
                 x_requesting.clone(),
+                k_started.clone(),
                 rebuild_started.clone(),
                 published.clone(),
                 rebuilder.clone(),
@@ -1639,6 +1641,7 @@ fn rewound_and_reclaimed_between_commit_and_publish() {
             builders.set("k", move |_| {
                 let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
                 if call == 1 {
+                    k_started.store(true, Ordering::SeqCst);
                     // Let "x" reach its wait.
                     wait_until(&x_requesting);
                     std::thread::sleep(Duration::from_millis(300));
@@ -1653,9 +1656,11 @@ fn rewound_and_reclaimed_between_commit_and_publish() {
             });
         }
         for (name, flag) in [("w", None), ("x", Some(x_requesting.clone()))] {
-            let k = k.clone();
+            let (k, k_started) = (k.clone(), k_started.clone());
             builders.set(name, move |env| {
                 if let Some(flag) = &flag {
+                    // "x" asks for "k" only once "w"'s thread computes it.
+                    wait_until(&k_started);
                     flag.store(true, Ordering::SeqCst);
                 }
                 let Some(v) = env.get_value_dyn(&k)? else {
@@ -1733,4 +1738,419 @@ fn rewound_and_reclaimed_between_commit_and_publish() {
     assert_eq!(values[2], "p:k2");
     assert_eq!(values[3], "y:k2");
     assert_eq!(owner_after_publish, Some(rebuilder));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review N-1 and N-2 of 2026-12-12 (re-check of the performance commits): a node rewound between
+// its commit and the publication of its outcome. No Java test; each checks the Java behaviour
+// named.
+
+/// Waits until `flag` is set; panics after ten seconds.
+fn await_flag(flag: &AtomicBool, what: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !flag.load(Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Waits until `flag` is set or `millis` have passed; whether it was set.
+fn await_flag_for(flag: &AtomicBool, millis: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+    while !flag.load(Ordering::SeqCst) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    true
+}
+
+/// Runs `body` on its own thread and fails the test if it does not finish within a minute.
+fn within_a_minute<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(body());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the evaluation did not finish (or a builder panicked)")
+}
+
+/// A rewinding node "p": on its first call it waits for `go`, reads "k", and if it reads `stale`
+/// rewinds "k" (`Reset`); on later calls it sets `rerun`, waits until `before_request` says so,
+/// and reads "k" again.
+fn rewinding_p(
+    builders: &Builders,
+    stale: &'static str,
+    go: Arc<AtomicBool>,
+    rerun: Arc<AtomicBool>,
+    before_request: Arc<dyn Fn() + Send + Sync>,
+) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    builders.set("p", move |env| {
+        let k = r("k");
+        let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == 1 {
+            await_flag(&go, "p's go");
+        } else {
+            rerun.store(true, Ordering::SeqCst);
+            before_request();
+        }
+        let Some(v) = env.get_value_dyn(&k)? else {
+            return Ok(None);
+        };
+        if string_of(&v) == stale {
+            let p = r("p");
+            let mut rewind_graph = Reset::new_rewind_graph_for(p.clone());
+            rewind_graph.put_edge(p, k);
+            return Ok(Some(Arc::new(Reset::of(rewind_graph)) as SkyValue));
+        }
+        Ok(Some(Arc::new(format!("p:{}", string_of(&v))) as SkyValue))
+    });
+}
+
+/// A function that reads "k" the way Java's functions do: it checks `values_missing()` and then
+/// relies on the value being there. Its first call asks only once `first_after` is set;
+/// `rerun` is set at each call after the first.
+fn java_style_reader(
+    builders: &Builders,
+    name: &'static str,
+    first_after: Arc<AtomicBool>,
+    rerun: Arc<AtomicBool>,
+) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    builders.set(name, move |env| {
+        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            rerun.store(true, Ordering::SeqCst);
+        } else {
+            await_flag(&first_after, "the first call's precondition");
+        }
+        let v = env.get_value_dyn(&r("k"))?;
+        if env.values_missing() {
+            return Ok(None);
+        }
+        let v = v.expect("values are not missing");
+        Ok(Some(
+            Arc::new(format!("{name}:{}", string_of(&v))) as SkyValue
+        ))
+    });
+}
+
+/// "k": `k<n>` at its n-th call; `on_call(n)` runs first.
+fn counting_k(
+    builders: &Builders,
+    calls: Arc<AtomicUsize>,
+    on_call: impl Fn(usize) + Send + Sync + 'static,
+) {
+    builders.set("k", move |_| {
+        let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+        on_call(call);
+        Ok(Some(Arc::new(format!("k{call}")) as SkyValue))
+    });
+}
+
+/// "w" (or any name): reads "k" and returns `<name>:<k>`, or null while it is missing.
+fn plain_reader(builders: &Builders, name: &'static str) {
+    builders.set(name, move |env| {
+        let Some(v) = env.get_value_dyn(&r("k"))? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            Arc::new(format!("{name}:{}", string_of(&v))) as SkyValue
+        ))
+    });
+}
+
+/// N-1: "w"'s thread (A) commits "k" = k1 and has decided to publish it; before it publishes,
+/// "p" reads k1 and rewinds "k", and claims and rebuilds it. A must not publish k1 over p's
+/// claim: "y", which asks for "k" while p rebuilds it, must get p's value, as in Java, where
+/// `setValue` and `markDirty` hold the same lock (IncrementalInMemoryNodeEntry.java:139, :287) and
+/// nothing of A's evaluation reaches a reader after the rewind. With the decision and the
+/// publication under one hold of the node's lock, p's rewind waits for A's publication.
+#[test]
+fn rewound_between_the_publication_check_and_the_publication() {
+    let (values, calls) = within_a_minute(|| {
+        let builders = Arc::new(Builders::default());
+        let go = Arc::new(AtomicBool::new(false));
+        let rebuild_started = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let (go, rebuild_started, published) =
+                (go.clone(), rebuild_started.clone(), published.clone());
+            counting_k(&builders, calls.clone(), move |call| {
+                if call == 1 {
+                    let (go, rebuild_started) = (go.clone(), rebuild_started.clone());
+                    crate::in_memory_graph::PUBLICATION_DECIDED_FOR_TESTING.with(|h| {
+                        *h.borrow_mut() = Some(Box::new(move || {
+                            go.store(true, Ordering::SeqCst);
+                            // On a correct engine p is blocked on the node's lock: wait a while.
+                            await_flag_for(&rebuild_started, 1000);
+                        }));
+                    });
+                } else {
+                    rebuild_started.store(true, Ordering::SeqCst);
+                    await_flag(&published, "A's publication");
+                    // Let "y" reach its request.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            });
+        }
+        plain_reader(&builders, "w");
+        rewinding_p(
+            &builders,
+            "k1",
+            go.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|| {}),
+        );
+        {
+            let (published, rebuild_started) = (published.clone(), rebuild_started.clone());
+            builders.set("y", move |env| {
+                await_flag(&published, "A's publication");
+                await_flag(&rebuild_started, "p's rebuild");
+                let Some(v) = env.get_value_dyn(&r("k"))? else {
+                    return Ok(None);
+                };
+                Ok(Some(Arc::new(format!("y:{}", string_of(&v))) as SkyValue))
+            });
+        }
+        let ev = evaluator(builders, Arc::new(RecordingReceiver::default()));
+        {
+            let published = published.clone();
+            *ev.after_publish_for_testing.lock() = Some(Arc::new(move |_ev, key| {
+                if *key == r("k") {
+                    published.store(true, Ordering::SeqCst);
+                }
+            }));
+        }
+        let roots = [r("w"), r("p"), r("y")];
+        let result = eval(&ev, true, 4, &roots);
+        let values: Vec<String> = roots.iter().map(|key| result_of(&result, key)).collect();
+        (values, calls.load(Ordering::SeqCst))
+    });
+    assert_eq!(calls, 2);
+    // A returns its own value to its requester: Java signalled "w" with the commit.
+    assert_eq!(values[0], "w:k1");
+    assert_eq!(values[1], "p:k2");
+    // Not A's value, published after the rewind.
+    assert_eq!(values[2], "y:k2");
+}
+
+/// The evaluation of N-2's first two tests: "w"'s thread (A) computes "k" while "x" waits for
+/// it (or is held by `hold_x` between its registration and its wait); after A's commit and
+/// before A's publication, "p" reads k1 and rewinds "k", and nobody claims "k" before "x" has
+/// found it rewound. Returns the values of w, x, p and the number of calls of "k".
+fn rewound_while_x_waits(late_waiter: bool) -> (Vec<String>, usize) {
+    within_a_minute(move || {
+        let builders = Arc::new(Builders::default());
+        let x_registered = Arc::new(AtomicBool::new(false));
+        let committed = Arc::new(AtomicBool::new(false));
+        let p_rerun = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(AtomicBool::new(false));
+        let x_rerun = Arc::new(AtomicBool::new(false));
+        let k_started = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let (x_registered, k_started) = (x_registered.clone(), k_started.clone());
+            counting_k(&builders, calls.clone(), move |call| {
+                if call == 1 {
+                    k_started.store(true, Ordering::SeqCst);
+                    await_flag(&x_registered, "x's registration");
+                    // Let "x" reach its wait (or its hold).
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            });
+        }
+        plain_reader(&builders, "w");
+        // "x" asks for "k" only once "w"'s thread computes it.
+        java_style_reader(&builders, "x", k_started.clone(), x_rerun.clone());
+        {
+            // p's second run claims "k" only after "x" ran again (or after two seconds, on an
+            // engine where x never runs again).
+            let x_rerun = x_rerun.clone();
+            rewinding_p(
+                &builders,
+                "k1",
+                committed.clone(),
+                p_rerun.clone(),
+                Arc::new(move || {
+                    await_flag_for(&x_rerun, 2000);
+                }),
+            );
+        }
+        let ev = evaluator(builders, Arc::new(RecordingReceiver::default()));
+        {
+            let (committed, p_rerun) = (committed.clone(), p_rerun.clone());
+            let first = Arc::new(AtomicBool::new(true));
+            *ev.before_publish_for_testing.lock() = Some(Arc::new(move |_ev, key| {
+                if *key == r("k") && first.swap(false, Ordering::SeqCst) {
+                    committed.store(true, Ordering::SeqCst);
+                    // p has rewound "k" (it runs again after its `Reset`).
+                    await_flag(&p_rerun, "p's rewind");
+                }
+            }));
+        }
+        {
+            let published = published.clone();
+            *ev.after_publish_for_testing.lock() = Some(Arc::new(move |_ev, key| {
+                if *key == r("k") {
+                    published.store(true, Ordering::SeqCst);
+                }
+            }));
+        }
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let (x_registered, published) = (x_registered.clone(), published.clone());
+            let held = Arc::new(AtomicBool::new(false));
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if *key == r("k")
+                    && event_type == EventType::AddReverseDep
+                    && order == Order::After
+                    && matches!(context, ListenerContext::Key(k) if *k == r("x"))
+                    && !held.swap(true, Ordering::SeqCst)
+                {
+                    x_registered.store(true, Ordering::SeqCst);
+                    if late_waiter {
+                        // Between x's registration (ALREADY_EVALUATING) and its wait: A
+                        // commits, p rewinds "k", A publishes.
+                        await_flag(&published, "A's publication");
+                    }
+                }
+            }
+        }));
+        let roots = [r("w"), r("x"), r("p")];
+        let result = eval(&ev, true, 4, &roots);
+        let values: Vec<String> = roots.iter().map(|key| result_of(&result, key)).collect();
+        (values, calls.load(Ordering::SeqCst))
+    })
+}
+
+/// N-2, path P1: "x" waits for "k"; "k" is committed, rewound and released without an outcome
+/// before anybody claims it again. "x"'s function sees "k" missing with `values_missing()` set
+/// (Java sets `valuesMissing` for every `NULL_MARKER`, SkyFunctionEnvironment.java:614-615), and
+/// runs again (Java: the parent finds the child undone when it runs, and restarts,
+/// AbstractParallelEvaluator.java:448-449, :795-800).
+#[test]
+fn rewound_while_waited_for_the_waiter_sees_values_missing() {
+    let (values, calls) = rewound_while_x_waits(/* late_waiter= */ false);
+    assert_eq!(calls, 2);
+    assert_eq!(values, ["w:k1", "x:k2", "p:k2"]);
+}
+
+/// N-2, path P2: "x" registers while "k" is evaluated, and reaches its wait only after "k" was
+/// committed, rewound and released. As in P1 (the case worked at `aad6e198` by waiting for the
+/// next claim).
+#[test]
+fn rewound_before_the_waiter_waits_the_waiter_sees_values_missing() {
+    let (values, calls) = rewound_while_x_waits(/* late_waiter= */ true);
+    assert_eq!(calls, 2);
+    assert_eq!(values, ["w:k1", "x:k2", "p:k2"]);
+}
+
+/// N-2, the dirty check: dirty "d" checks its old dep "k" while "w"'s thread (A) rebuilds it;
+/// "k" is committed (signalling "d" with its new version), rewound by "p" and released before
+/// anybody claims it again. "d" was signalled by the commit and goes on with its dirty check, as
+/// Java's does (ParallelEvaluatorContext.java:124, AbstractParallelEvaluator.java:425-431): "k"
+/// changed, so "d" is rebuilt; it does not end "in cycle".
+#[test]
+fn dirty_parent_of_a_dep_rewound_while_it_waited_goes_on() {
+    let (values, calls) = within_a_minute(|| {
+        let builders = Arc::new(Builders::default());
+        let k_started = Arc::new(AtomicBool::new(false));
+        let d_registered = Arc::new(AtomicBool::new(false));
+        let committed = Arc::new(AtomicBool::new(false));
+        let p_rerun = Arc::new(AtomicBool::new(false));
+        let d_rerun = Arc::new(AtomicBool::new(false));
+        let second_build = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let (k_started, d_registered, second_build, calls) = (
+                k_started.clone(),
+                d_registered.clone(),
+                second_build.clone(),
+                calls.clone(),
+            );
+            builders.set("k", move |env| {
+                env.get_value_dyn(&SkyKey::new(NR("leaf")))?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if second_build.load(Ordering::SeqCst) && call == 2 {
+                    k_started.store(true, Ordering::SeqCst);
+                    await_flag(&d_registered, "d's dirty check of k");
+                    // Let "d" reach its wait.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                Ok(Some(Arc::new(format!("k{call}")) as SkyValue))
+            });
+        }
+        {
+            let d_rerun = d_rerun.clone();
+            let second_build = second_build.clone();
+            builders.set("d", move |env| {
+                if second_build.load(Ordering::SeqCst) {
+                    d_rerun.store(true, Ordering::SeqCst);
+                }
+                let Some(v) = env.get_value_dyn(&r("k"))? else {
+                    return Ok(None);
+                };
+                Ok(Some(Arc::new(format!("d:{}", string_of(&v))) as SkyValue))
+            });
+        }
+        plain_reader(&builders, "w");
+        {
+            // p's second run claims "k" only after "d" ran its function (or after two seconds,
+            // on an engine where d never does).
+            let d_rerun = d_rerun.clone();
+            rewinding_p(
+                &builders,
+                "k2",
+                committed.clone(),
+                p_rerun.clone(),
+                Arc::new(move || {
+                    await_flag_for(&d_rerun, 2000);
+                }),
+            );
+        }
+        let ev = evaluator(builders.clone(), Arc::new(RecordingReceiver::default()));
+        ev.inject(NR("leaf"), "leaf1".to_string());
+        let first = eval(&ev, true, 4, &[r("d")]);
+        assert_eq!(result_of(&first, &r("d")), "d:k1");
+        // "d" and "k" are dirty in the second build.
+        ev.inject(NR("leaf"), "leaf2".to_string());
+        second_build.store(true, Ordering::SeqCst);
+        {
+            let (committed, p_rerun) = (committed.clone(), p_rerun.clone());
+            let first = Arc::new(AtomicBool::new(true));
+            *ev.before_publish_for_testing.lock() = Some(Arc::new(move |_ev, key| {
+                if *key == r("k") && first.swap(false, Ordering::SeqCst) {
+                    committed.store(true, Ordering::SeqCst);
+                    await_flag(&p_rerun, "p's rewind");
+                }
+            }));
+        }
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let (k_started, d_registered) = (k_started.clone(), d_registered.clone());
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if *key == r("k")
+                    && event_type == EventType::CheckIfDone
+                    && matches!(context, ListenerContext::Key(k) if *k == r("d"))
+                {
+                    match order {
+                        // A's thread claims "k" first.
+                        Order::Before => await_flag(&k_started, "A's claim of k"),
+                        Order::After => d_registered.store(true, Ordering::SeqCst),
+                    }
+                }
+            }
+        }));
+        let roots = [r("w"), r("d"), r("p")];
+        let result = eval(&ev, true, 4, &roots);
+        let values: Vec<String> = roots.iter().map(|key| result_of(&result, key)).collect();
+        (values, calls.load(Ordering::SeqCst))
+    });
+    // k1 in the first build; k2 by A; k3 after the rewind.
+    assert_eq!(calls, 3);
+    assert_eq!(values, ["w:k2", "d:k3", "p:k3"]);
 }

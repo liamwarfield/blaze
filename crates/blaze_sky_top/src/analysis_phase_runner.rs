@@ -226,6 +226,9 @@ fn run_analysis_phase(
             // A merged (Skymeld) request goes through AnalysisAndExecutionPhaseRunner, which
             // passes true.
             include_execution_phase: false,
+            extra_action_top_level_only: request.extra_action_top_level_only,
+            extra_action_filter: request.extra_action_filter.clone(),
+            coverage_artifacts: request.coverage_artifacts.clone(),
         },
         &aspects_parameters,
         reporter.clone(),

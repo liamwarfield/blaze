@@ -255,6 +255,7 @@ impl<V> ArgsState<V> {
 
 /// Distinct element type for memoizing directory artifacts per `Depset` node without colliding
 /// with `NestedSet<Artifact>` in `DepsetGen::sets`.
+// PORT: no Java counterpart (performance, d52c52e1).
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CachedDirectoryArtifact(Artifact);
 
@@ -666,6 +667,9 @@ impl FrozenMutableArgs {
         )
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:602 MutableArgs.build
+    // PORT: `build` plus the parameter-file info and directory artifacts in one lock, releasing an
+    // ephemeral snapshot's items (performance, 43a077f9).
     fn build_built_args(
         &self,
         owner: &OwnedFrozenValue,
@@ -703,7 +707,9 @@ impl FrozenMutableArgs {
 /// Per-command memo for converting frozen non-primitive depsets (e.g. struct/provider depsets
 /// passed to `args.add_all(..., map_each = ...)`) into `NestedSet<ArgValue>` without rebuilding
 /// shared transitive sub-DAGs (`O(N^2)` -> `O(N)`) and without creating `FrozenHeap` reference
-/// cycles. Cleared post-analysis and at command end via [`blaze_util::build_arena::ArenaSlot`].
+/// cycles. Released at command end (`build_arena::end_command`) via
+/// [`blaze_util::build_arena::ArenaSlot`]; not cleared earlier, as it carries identities.
+// PORT: no Java counterpart (performance, c44eaf05).
 #[derive(Default)]
 struct ArgDepsetMemo(parking_lot::Mutex<blaze_starlark::depset::DepsetMemo<ArgValue>>);
 
@@ -711,14 +717,6 @@ impl blaze_util::build_arena::ArenaSlot for ArgDepsetMemo {
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
         blaze_util::build_arena::ReleaseOrder::State;
     const PER_COMMAND: bool = true;
-}
-
-/// Drops cached non-primitive `NestedSet<ArgValue>` conversions after analysis completes.
-pub fn clear_arg_depset_memo() {
-    blaze_util::build_arena::slot::<ArgDepsetMemo>()
-        .0
-        .lock()
-        .clear();
 }
 
 /// `MutableArgs.build` over the recorded calls of `state`: `to_value` reads a recorded value,
@@ -1188,6 +1186,7 @@ impl fmt::Debug for BuiltArgs {
 /// the rule module's `FrozenHeap`. Succeeds for `RegisteredArgs` (already built) and for any
 /// `MutableArgs` that has no `map_each` callbacks and contains only pure-Rust values (`str`,
 /// `File`, `Label`, `root`, `mapped_root`, or depsets of those types).
+// PORT: no Java counterpart (performance, baab60e9). Same result as freezing and `build_args`.
 pub fn try_build_pure_args<'v>(
     args: Value<'v>,
     main_repo_mapping_supplier: &mut dyn FnMut() -> Option<RepositoryMapping>,
@@ -1268,6 +1267,7 @@ pub fn build_args(
 
 /// Like [`build_args`], releasing the stored `ArgsItem` buffer if `args` is an internal ephemeral
 /// snapshot created by [`snapshot_args`].
+// PORT: no Java counterpart (performance, 43a077f9).
 pub fn build_args_consuming(
     args: &OwnedFrozenValue,
     main_repo_mapping_supplier: &mut dyn FnMut() -> RepositoryMapping,
@@ -1275,6 +1275,7 @@ pub fn build_args_consuming(
     build_args_impl(args, main_repo_mapping_supplier, true)
 }
 
+// PORT: no Java counterpart (performance, 43a077f9).
 fn build_args_impl(
     args: &OwnedFrozenValue,
     main_repo_mapping_supplier: &mut dyn FnMut() -> RepositoryMapping,

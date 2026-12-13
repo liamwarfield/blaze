@@ -30,11 +30,15 @@ pub use fingerprint::Fingerprint;
 
 /// Fast non-cryptographic hasher for internal maps/sets whose iteration order is not observable
 /// (avoids `SipHash-1-3` overhead on hot Skyframe / interner / analysis lookups).
+///
+/// PORT: no Java counterpart (performance, c44eaf05).
 pub type FastBuildHasher = foldhash::fast::RandomState;
 pub type FastHashMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;
 pub type FastHashSet<K> = std::collections::HashSet<K, FastBuildHasher>;
 
 /// Deterministic fast 64-bit hash (for interner keys and cached hashes).
+///
+/// PORT: no Java counterpart (performance, c44eaf05).
 #[inline]
 pub fn fast_hash_one<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
     use std::hash::BuildHasher as _;
@@ -47,12 +51,16 @@ static ALLOCATOR_TRIM_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new
 
 /// Registers an allocator-specific purge function (e.g. `mi_collect(true)` for mimalloc) to run
 /// from [`trim_allocator`].
+///
+/// PORT: no Java counterpart (performance, c44eaf05).
 pub fn register_allocator_trim_hook(hook: fn()) {
     let _ = ALLOCATOR_TRIM_HOOK.set(hook);
 }
 
 /// Returns unused freed pages from allocator arenas back to the OS.
 /// Guarded by a non-blocking flag so concurrent callers skip rather than serialize.
+///
+/// PORT: no Java counterpart (performance, baab60e9).
 pub fn trim_allocator() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static TRIMMING: AtomicBool = AtomicBool::new(false);

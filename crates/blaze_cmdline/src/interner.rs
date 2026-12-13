@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 const SHARDS: usize = 64;
 const SWEEP_EVERY: usize = 4096;
 
+/// PORT: no Java counterpart (performance, baab60e9).
 enum Bucket<T> {
     One(Weak<T>),
     Many(Box<Vec<Weak<T>>>),
@@ -24,6 +25,8 @@ pub(crate) struct WeakInterner<T> {
 }
 
 /// A stable fast 64-bit hash used for cached hash codes and interner buckets.
+///
+/// PORT: no Java counterpart (performance, c44eaf05).
 #[inline]
 pub(crate) fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
     blaze_util::fast_hash_one(value)

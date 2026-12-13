@@ -750,6 +750,8 @@ impl Obj {
         Obj::Str(crate::analysis::starlark::starlark_custom_command_line::intern_arg_str(s))
     }
 
+    // PORT: no Java counterpart (performance, baab60e9). Java stores the `Object` itself in
+    // `arguments`.
     fn from_arg(arg: CommandLineArg) -> Obj {
         match arg {
             CommandLineArg::String(s) => Self::string(&s),

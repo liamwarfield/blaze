@@ -20,6 +20,8 @@ fn write_iso_latin1(path: &std::path::Path, content: &str) {
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SourceDirectoryIntegrationTest.java:48 SourceDirectoryIntegrationTest.setUpGenrule
 fn set_up() -> BuildIntegrationTestCase {
     let mut t = BuildIntegrationTestCase::new();
+    // Java: additionalEventsToCollect() (SourceDirectoryIntegrationTest.java:44): FINISH.
+    t.set_additional_events_to_collect(&[blaze_events::EventKind::Finish]);
     t.write(
         "foo/BUILD",
         &[
@@ -58,14 +60,8 @@ fn set_up() -> BuildIntegrationTestCase {
         "build //foo failed: {:?}",
         result.get_exit_code()
     );
-    // assertContainsEvent(events.collector(), GENRULE_EVENT): the collector also keeps FINISH
-    // events (additionalEventsToCollect), so any kind matches.
-    assert!(
-        t.events()
-            .iter()
-            .any(|e| e.get_message().contains("Executing genrule //foo:foo")),
-        "no event \"Executing genrule //foo:foo\""
-    );
+    // assertContainsEvent(events.collector(), GENRULE_EVENT).
+    t.assert_contains_event(GENRULE_EVENT);
 
     t.clear_events();
     t
@@ -152,10 +148,6 @@ fn source_dir(t: &BuildIntegrationTestCase) -> std::path::PathBuf {
     t.get_workspace().join("foo/dir")
 }
 
-fn has_event(t: &BuildIntegrationTestCase, text: &str) -> bool {
-    t.events().iter().any(|e| e.get_message().contains(text))
-}
-
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SourceDirectoryIntegrationTest.java:373 SourceDirectoryIntegrationTest.assertInvalidatedByBuild
 fn assert_invalidated_by_build(t: &mut BuildIntegrationTestCase) {
     let result = t.build_target(&["//foo"]);
@@ -164,7 +156,7 @@ fn assert_invalidated_by_build(t: &mut BuildIntegrationTestCase) {
         "build //foo failed: {:?}",
         result.get_exit_code()
     );
-    assert!(has_event(t, GENRULE_EVENT), "no event \"{GENRULE_EVENT}\"");
+    t.assert_contains_event(GENRULE_EVENT);
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SourceDirectoryIntegrationTest.java:378 SourceDirectoryIntegrationTest.assertNotInvalidatedByBuild
@@ -175,10 +167,7 @@ fn assert_not_invalidated_by_build(t: &mut BuildIntegrationTestCase) {
         "build //foo failed: {:?}",
         result.get_exit_code()
     );
-    assert!(
-        !has_event(t, GENRULE_EVENT),
-        "unexpected event \"{GENRULE_EVENT}\""
-    );
+    t.assert_does_not_contain_event(GENRULE_EVENT);
 }
 
 /// `FileSystemUtils.touchFile(path)`: the modification time set to now (the file created if

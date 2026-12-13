@@ -1397,7 +1397,8 @@ fn catastrophe_bubbles_into_non_catastrophe() {
 // Java: ParallelEvaluatorTest.catastrophicBuild
 #[test]
 fn catastrophic_build() {
-    for keep_going in [false, true] {
+    // Java: @TestParameter keepGoing and keepEdges, with Assume.assumeTrue(keepGoing || keepEdges).
+    for (keep_going, keep_edges) in [(false, true), (true, false), (true, true)] {
         let catastrophe: SkyError = Arc::new(SomeErrorException("bad".into()));
         let tester = new_tester();
         let c = catastrophe.clone();
@@ -1418,7 +1419,14 @@ fn catastrophic_build() {
                 }
             })
             .add_dependency("top", "catastrophe");
-        let ev = tester_evaluator(tester);
+        // Java: InMemoryGraph.create or createEdgeless, and the graph version or
+        // Version.constant() (the edgeless evaluator's).
+        let ev = EvaluatorBuilder::new()
+            .client(tester)
+            .function(T::FUNCTION, TestFunction)
+            .function(N::FUNCTION, TestFunction)
+            .keep_edges(keep_edges)
+            .build();
         let r = eval(&ev, keep_going, 4, &[k("top"), k("someKey")]);
         assert!(r.get_error(&k("top")).is_some());
         assert!(r.get(&T("someKey")).is_none());

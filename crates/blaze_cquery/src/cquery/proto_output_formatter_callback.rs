@@ -568,13 +568,9 @@ mod tests {
 
     // Java: ProtoOutputFormatterCallbackTest.testAlias_withSelect runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
 
-    #[test]
-    #[ignore = "needs Truth ignoringRepeatedFieldOrder (a deep message compare that ignores the order of repeated fields) for the textproto/jsonproto/streamed outputs; the native mock rule is available (blaze_sky_top testing/test_rule_class_provider.rs)"]
-    fn test_all_output_formats_equivalent_to_proto_output() {}
+    // Java: ProtoOutputFormatterCallbackTest.testAllOutputFormatsEquivalentToProtoOutput runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
 
-    #[test]
-    #[ignore = "needs Truth ignoringRepeatedFieldOrder (a deep message compare that ignores the order of repeated fields) for the textproto/jsonproto/streamed outputs; the native mock rule is available (blaze_sky_top testing/test_rule_class_provider.rs)"]
-    fn test_all_output_formats_equivalent_to_proto_output_no_include_configurations() {}
+    // Java: ProtoOutputFormatterCallbackTest.testAllOutputFormatsEquivalentToProtoOutput_noIncludeConfigurations runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
 
     #[test]
     fn output_type_format_names() {

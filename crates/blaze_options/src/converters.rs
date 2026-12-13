@@ -570,8 +570,8 @@ impl Converter for StringSetConverter {
 // Java: com/google/devtools/common/options/RegexPatternOption.java:34 RegexPatternOption
 /// A compiled regex option. Equality is based solely on the pattern string.
 ///
-/// `java.util.regex.Pattern` is `blaze_util::java_regex::Pattern` (Java's dialect translated to
-/// the `regex` crate; its module docs list what is `unported!`). [`RegexPatternOption::compile`]
+/// `java.util.regex.Pattern` is `blaze_util::java_regex::Pattern` (the port of JDK 25's
+/// matcher). [`RegexPatternOption::compile`]
 /// takes the pattern and the `Pattern.compile` flags the Java caller passes (the converter passes
 /// `Pattern.DOTALL`, see [`RegexPatternConverter`]); a syntax error is
 /// `PatternSyntaxException.getMessage()`.
@@ -604,11 +604,10 @@ static LITERAL_PATTERN_WITH_DOT_UNESCAPED: std::sync::LazyLock<java_regex::Patte
     });
 
 // Java: com/google/devtools/build/lib/util/regex/RegexUtil.java:33 RegexUtil.EXTRACT_SUFFIX_MATCH
-// `Matcher.matches()` with the named group `suffix`: the translation anchored at both ends.
-static EXTRACT_SUFFIX_MATCH: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    let translated = java_regex::translate("(?:\\^|\\\\A)*\\.\\*(?<suffix>[^?+].*)?", 0).unwrap();
-    Regex::new(&format!(r"\A(?:{translated})\z")).unwrap()
-});
+static EXTRACT_SUFFIX_MATCH: std::sync::LazyLock<java_regex::Pattern> =
+    std::sync::LazyLock::new(|| {
+        java_regex::Pattern::compile("(?:\\^|\\\\A)*\\.\\*(?<suffix>[^?+].*)?", 0).unwrap()
+    });
 
 // Java: com/google/devtools/build/lib/util/regex/RegexUtil.java:42 RegexUtil.asOptimizedMatchingPredicate
 fn as_optimized_matching_predicate(pattern: &str) -> Result<MatchingPredicate, String> {
@@ -624,14 +623,18 @@ fn as_optimized_matching_predicate(pattern: &str) -> Result<MatchingPredicate, S
     }
     // Recognize a pattern that starts with ".*" and drop it so that the engine sees the next part
     // of the pattern as the beginning and potentially optimizes the literal search.
-    let Some(suffix_match) = EXTRACT_SUFFIX_MATCH.captures(pattern) else {
+    // Matcher suffixMatcher = EXTRACT_SUFFIX_MATCH.matcher(pattern); if (!matches()) ...
+    let Some(groups) = EXTRACT_SUFFIX_MATCH.matches_groups(pattern) else {
         return Ok(MatchingPredicate::Matches);
     };
     // A null suffixPattern implies the regex is equivalent to ".*", which matches any input string.
-    let Some(suffix_pattern) = suffix_match.name("suffix") else {
+    let suffix = EXTRACT_SUFFIX_MATCH
+        .group_number("suffix")
+        .expect("the pattern names the group suffix");
+    let Some((start, end)) = groups[suffix] else {
         return Ok(MatchingPredicate::Any);
     };
-    let suffix_pattern = suffix_pattern.as_str();
+    let suffix_pattern = &pattern[start..end];
     // If the pattern matches a literal suffix, optimize to a string suffix match.
     if LITERAL_PATTERN_WITH_DOT_UNESCAPED.matches(suffix_pattern) {
         return Ok(MatchingPredicate::EndsWith(

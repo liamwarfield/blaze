@@ -254,3 +254,39 @@ fn delegating_cache_is_no_cache_until_set() {
         Some(DirentTypeWithSkip::File)
     );
 }
+
+/// Review R-2 of 2026-12-12 (performance-rest): Java's cache has no maximum size
+/// (`DefaultSyscallCache.Builder.build` sets one only on `setMaxStats`/`setMaxReaddirs`, which
+/// Bazel never calls), so after more distinct paths than the bound the performance commits had
+/// added (two generations of 32,768 stats and 16,384 readdirs) the first path still gets its
+/// first answer, with no second call to the file system.
+#[test]
+fn an_entry_stays_until_clear_however_many_paths_follow() {
+    let f = Fixture::new("unbounded");
+    let file = f.write("first");
+    let cache = DefaultSyscallCache::new();
+    let first = cache.stat_if_found(&file, Symlinks::Nofollow).unwrap();
+    assert!(first.unwrap().is_file());
+    let names = |dirents: Vec<blaze_vfs::Dirent>| -> Vec<String> {
+        dirents.iter().map(|d| d.get_name().to_owned()).collect()
+    };
+    let first_listing = names(cache.readdir(&f.work).unwrap());
+    assert_eq!(first_listing, vec!["first".to_owned()]);
+    for i in 0..70_000 {
+        let p = f.work.get_relative_str(&format!("missing{i}"));
+        assert_eq!(cache.stat_if_found(&p, Symlinks::Nofollow).unwrap(), None);
+    }
+    for i in 0..40_000 {
+        let p = f.work.get_relative_str(&format!("missing{i}"));
+        assert!(cache.readdir(&p).is_err());
+    }
+    let counts = f.counts();
+    // A fresh stat or listing would now see the file gone.
+    file.delete().unwrap();
+    assert_eq!(
+        cache.stat_if_found(&file, Symlinks::Nofollow).unwrap(),
+        first
+    );
+    assert_eq!(names(cache.readdir(&f.work).unwrap()), first_listing);
+    assert_eq!(f.counts(), counts);
+}

@@ -786,19 +786,6 @@ impl BuildViewTestCase {
         }
     }
 
-    /// `ConfigurationTestCase`: the options of the next configuration (Java parses them per
-    /// `create`), with Starlark options set directly on the parser; the next request builds a
-    /// new executor with them.
-    pub(crate) fn set_configuration_state(
-        &mut self,
-        args: &[&str],
-        starlark_options: std::collections::BTreeMap<String, blaze_options::Value>,
-    ) {
-        self.configuration_args = args.iter().map(|s| s.to_string()).collect();
-        self.starlark_options = starlark_options;
-        self.invalidate_executor();
-    }
-
     /// The options parser of the current state with other configuration arguments and Starlark
     /// options (Java `ConfigurationTestCase.parseBuildOptionsWithTestOptions`).
     pub(crate) fn parse_options_with(
@@ -864,6 +851,7 @@ impl BuildViewTestCase {
                 .expect("ClassCastException: not a ConfiguredTargetKey")
                 .clone(),
             nonce: 0,
+            reporter: self.event_handler(),
         };
         let result = self.evaluate(&[SkyKey::new(key.clone())], false);
         result
@@ -965,6 +953,7 @@ impl BuildViewTestCase {
                 .expect("ClassCastException: not a ConfiguredTargetKey")
                 .clone(),
             nonce: self.rule_context_nonce,
+            reporter: self.event_handler(),
         };
         let result = self.evaluate(&[SkyKey::new(key.clone())], false);
         let rule_context = result
@@ -2129,7 +2118,12 @@ impl BuildViewTestCase {
                 .get_options::<LoadingOptions>()
                 .expect("LoadingOptions")
         };
-        let analysis_options: AnalysisOptions = Options::<AnalysisOptions>::get_defaults();
+        // AnalysisOptions viewOptions = optionsParser.getOptions(AnalysisOptions.class)
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:376 AnalysisTestCase.update
+        let analysis_options: AnalysisOptions = self
+            .parse_options()
+            .get_options::<AnalysisOptions>()
+            .unwrap_or_else(Options::<AnalysisOptions>::get_defaults);
         let handler = self.event_handler();
         let state = self.state();
         let loading_result = match state.executor.load_target_patterns_with_filters(
@@ -2157,6 +2151,11 @@ impl BuildViewTestCase {
             skip_incompatible_explicit_targets: analysis_options.skip_incompatible_explicit_targets,
             report_incompatible_targets: true,
             include_execution_phase: false,
+            extra_action_top_level_only: analysis_options.extra_action_top_level_only,
+            extra_action_filter: analysis_options.extra_action_filter.clone(),
+            // new BuildViewForTesting(directories, ruleClassProvider, skyframeExecutor, null)
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
+            coverage_artifacts: None,
         };
         let build_options = state
             .target_config

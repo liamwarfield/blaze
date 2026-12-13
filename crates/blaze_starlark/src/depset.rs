@@ -79,6 +79,7 @@ pub enum DepsetChild<V: starlark::values::ValueLifetimeless> {
     Array(V),
 }
 
+/// PORT: no Java counterpart (performance, baab60e9).
 #[repr(C, align(8))]
 struct DepsetArrayHeader {
     len: u32,
@@ -92,6 +93,8 @@ struct DepsetArrayHeader {
 ///
 /// Stores each `V` in 8 bytes instead of 16 bytes for `DepsetChild<V>`, and stores the
 /// `is_array` tag in 1 bit per child (inline in the 8-byte header for `len <= 32`).
+///
+/// PORT: no Java counterpart (performance, baab60e9).
 #[repr(transparent)]
 pub struct ThinDepsetArray<V: starlark::values::ValueLifetimeless> {
     ptr: NonNull<DepsetArrayHeader>,
@@ -362,6 +365,7 @@ pub enum DepsetChildren<V: starlark::values::ValueLifetimeless> {
 }
 
 impl<V: starlark::values::ValueLifetimeless> DepsetChildren<V> {
+    /// PORT: no Java counterpart (performance, baab60e9).
     pub fn from_array(children: Vec<DepsetChild<V>>) -> Self {
         DepsetChildren::Array(ThinDepsetArray::from_children(children))
     }
@@ -369,6 +373,8 @@ impl<V: starlark::values::ValueLifetimeless> DepsetChildren<V> {
 
 /// Compact cache storage for `NestedSetCache`: almost every depset has 0 or 1 cached `NestedSet`,
 /// so storing 0/1 inline avoids allocating a `Vec` on the heap.
+///
+/// PORT: no Java counterpart (performance, 43a077f9).
 #[derive(Default)]
 enum CacheEntries {
     #[default]
@@ -400,6 +406,8 @@ enum CacheEntries {
 /// Lazily allocated cache of converted `NestedSet`s: almost all depsets in Starlark rules are
 /// never converted to a Rust `NestedSet`, so storing an 8-byte `AtomicPtr` avoids 48 bytes of
 /// inline `Mutex<CacheEntries>` per depset on every `FrozenHeap`.
+///
+/// PORT: no Java counterpart (performance, 43a077f9).
 #[derive(Default)]
 pub struct NestedSetCache(AtomicPtr<std::sync::Mutex<CacheEntries>>);
 
@@ -640,6 +648,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     }
 
     /// Identity of the array this node's children resolve to, without allocating a `Vec`.
+    ///
+    /// PORT: no Java counterpart (performance, d52c52e1).
     fn array_id(&self) -> Option<usize> {
         match &self.children {
             DepsetChildren::Array(_) => Some(self as *const Self as usize),
@@ -842,7 +852,9 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// references the heap holding it): every node the conversion visits is reachable from this
     /// depset, so it lives as long as `owner`. The memo pins `owner` until it is cleared, so no
     /// visited node can be freed, and its address reused by another depset node, while its entry
-    /// exists (review 2026-12-12 F-9).
+    /// exists (review 2026-12-12 F-9). The condition on `owner` is not asserted: starlark-rust
+    /// cannot tell whether an address belongs to a heap, and the one caller converts only a
+    /// frozen root under that root's own heap (`args.rs`, a runtime condition there).
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn to_nested_set_with_memo<E: Clone + Eq + std::hash::Hash>(
@@ -953,6 +965,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
 
     /// Like [`DepsetGen::to_nested_set_cached`], keeping only elements for which `f` returns
     /// `Some(e)` and memoizing the filtered `NestedSet<E>` per depset node.
+    ///
+    /// PORT: no Java counterpart (performance, d52c52e1).
     pub fn to_nested_set_filtered_cached<
         E: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
     >(

@@ -39,6 +39,11 @@ pub struct FileOptions {
     pub require_load_statements_first: bool,
     pub string_literals_are_ascii_only: bool,
     pub allow_type_syntax: bool,
+    /// BzlCompileFunction's `doTypeChecking` (`--experimental_starlark_type_checking` on a file
+    /// with type syntax): Java's `resolveTypeSyntax(true)` and
+    /// `tolerateInvalidTypeExpressions(false)`, and `TypeResolver.annotateFile` after the
+    /// resolver (Program.compileFile).
+    pub type_checking: bool,
 }
 
 impl FileOptions {
@@ -50,6 +55,7 @@ impl FileOptions {
         require_load_statements_first: true,
         string_literals_are_ascii_only: false,
         allow_type_syntax: false,
+        type_checking: false,
     };
 }
 

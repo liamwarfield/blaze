@@ -277,6 +277,7 @@ pub enum VariableObject {
     Value(Box<VariableValue>),
 }
 
+// PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
 fn intern_var_str(s: &str) -> Arc<str> {
     if s.len() > 64 {
         return Arc::from(s);
@@ -373,9 +374,9 @@ pub fn as_variable_value(o: &VariableObject) -> Option<VariableValue> {
         VariableObject::String(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Label(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Artifact(a) => Some(VariableValue::Artifact(ArtifactValue(a.clone()))),
-        VariableObject::PathFragment(p) => {
-            Some(VariableValue::PathFragment(PathFragmentValue((**p).clone())))
-        }
+        VariableObject::PathFragment(p) => Some(VariableValue::PathFragment(PathFragmentValue(
+            (**p).clone(),
+        ))),
         VariableObject::Iterable(v) => {
             Some(VariableValue::Sequence(Sequence { values: v.clone() }))
         }
@@ -800,8 +801,12 @@ enum VariablesKind {
     Single(SingleVariables),
 }
 
-/// Java: `CcToolchainVariables.MapVariables`.
-// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
+// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:918 CcToolchainVariables.MapVariables.keyInterner
+// PORT: interns the sorted name array (Java interns `keyToIndex`, built from the same sorted
+// names); strong and cleared at 4,096 schemas / 16,384 names in place of Java's weak interner
+// (performance, 43a077f9). Unobservable: equal sorted name arrays are identical, and
+// `PartialEq for CcToolchainVariables` compares the names by content when the arrays are not
+// the same `Arc` (`ptr_eq || ==`), so a schema made again after a clear compares equal.
 fn intern_var_key_schema(sorted_keys: &[&str]) -> Arc<[Arc<str>]> {
     use std::collections::{HashMap, HashSet};
     use std::sync::{LazyLock, RwLock};
@@ -850,6 +855,11 @@ fn intern_var_key_schema(sorted_keys: &[&str]) -> Arc<[Arc<str>]> {
     schema
 }
 
+/// Java: `CcToolchainVariables.MapVariables`.
+// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
+// PORT: the sorted names with the values at the same positions stand for Java's `keyToIndex`
+// (built from `ImmutableList.sortedCopyOf` of the names, so a name's index is its position) and
+// `values` (performance, 43a077f9). Iteration is in name order, as Java's.
 struct MapVariables {
     parent: Option<CcToolchainVariablesRef>,
     /// Sorted variable names, interned and shared across actions with the same variable set.

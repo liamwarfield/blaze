@@ -257,8 +257,9 @@ pub fn configure_targets(
         )
         .collect();
 
-    // Release temporary caches (syscall cache, depset conversion memos) and purge freed allocator
-    // pages before conflict checking allocates its output-artifact map.
+    // Release the syscall cache and purge freed allocator pages before conflict checking
+    // allocates its output-artifact map (the depset conversion memos stay until the command
+    // ends: review N-1).
     // PORT: no Java counterpart (performance, c44eaf05).
     crate::high_water_mark_limiter::drop_temporary_state_after_analysis(
         skyframe_executor.get_syscall_cache().as_ref(),
@@ -510,11 +511,8 @@ pub fn configure_targets(
                 cts_with_action_conflicts.push(configured_target);
             }
         }
-        // PORT: Java resets the nodes in `filterActionConflictsForTopLevelArtifacts` (the
-        // execution phase of a keep-going build), which is not ported; they are reset once this
-        // post-processing is done.
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2675 SkyframeExecutor.filterActionConflictsForTopLevelArtifacts
-        skyframe_executor.reset_action_conflicts_stored_in_skyframe();
+        // The conflict nodes stay until BuildView.createResult's
+        // filterActionConflictsForTopLevelArtifacts resets them.
     }
 
     Ok(SkyframeAnalysisResult {
@@ -1162,6 +1160,30 @@ impl EvaluatedCounts {
         self.configured_target_action_count = 0;
     }
 
+    /// `getEvaluatedActionCountsByMnemonic`: an `ImmutableMap` built from
+    /// `actionCountByMnemonic.entrySet()`, so in the `ConcurrentHashMap`'s iteration order
+    /// (`MetricsCollector` inserts in this order into its own map, so it reaches the BEP's
+    /// `actionData`).
+    ///
+    /// PORT: java-hash-order. The `IndexMap` keeps the order in which mnemonics were first
+    /// counted; Java's map only ever gains keys through `computeIfAbsent`, so replaying that
+    /// order into the shared port of `ConcurrentHashMap` gives Java's table. The order of
+    /// concurrent first insertions of one bin (Java's analysis threads) is not modelled.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:211 SkyframeBuildView.getEvaluatedActionCountsByMnemonic
+    fn evaluated_action_counts_by_mnemonic(&self) -> Vec<(String, i32)> {
+        let counts = self.action_count_by_mnemonic.lock();
+        let mut map = blaze_query_engine::java_concurrent_hash_map::JavaConcurrentHashMap::<
+            String,
+            i32,
+        >::new();
+        for (mnemonic, count) in counts.iter() {
+            map.put_if_absent(mnemonic.clone(), *count);
+        }
+        map.entries()
+            .map(|(mnemonic, count)| (mnemonic.clone(), *count))
+            .collect()
+    }
+
     /// The counts as `AnalysisPhaseRunner` hands them to `AnalysisPhaseCompleteEvent`.
     pub fn to_stats(&self, time_in_ms: i64) -> AnalysisPhaseCompleteStats {
         AnalysisPhaseCompleteStats {
@@ -1171,12 +1193,7 @@ impl EvaluatedCounts {
             targets_configured_configured_targets_only: self.configured_target_count,
             time_in_ms,
             packages_successfully_loaded: self.packages_successfully_loaded,
-            actions_constructed_by_mnemonic: self
-                .action_count_by_mnemonic
-                .lock()
-                .clone()
-                .into_iter()
-                .collect(),
+            actions_constructed_by_mnemonic: self.evaluated_action_counts_by_mnemonic(),
         }
     }
 }
@@ -2345,3 +2362,77 @@ mod should_check_for_conflicts_tests {
 
 // OutputArtifactConflictTest (src/test/java/com/google/devtools/build/lib/buildtool) is ported in
 // blaze_buildtool_testing `tests/output_artifact_conflict_test.rs`.
+
+#[cfg(test)]
+mod evaluated_action_counts_by_mnemonic_tests {
+    use super::EvaluatedCounts;
+    use blaze_query_engine::java_concurrent_hash_map::JavaConcurrentHashMap;
+    use indexmap::IndexMap;
+    use std::sync::Arc;
+
+    /// `MetricsCollector.onAnalysisPhaseComplete` then `ActionSummary.actionData`: the
+    /// collector's `ConcurrentHashMap` filled in the event's order, its values stably sorted by
+    /// executed count (descending).
+    fn action_data_order(event_order: &[(String, i32)], executed: &[&str]) -> Vec<String> {
+        let mut map = JavaConcurrentHashMap::<String, ()>::new();
+        for (mnemonic, _) in event_order {
+            map.put_if_absent(mnemonic.clone(), ());
+        }
+        let mut order: Vec<String> = map.keys().cloned().collect();
+        order.sort_by_key(|m| !executed.contains(&m.as_str()));
+        order
+    }
+
+    // The `blaze test //dvtest:t` (one cc_test) of the server thread, 2026-12-04: the oracle's
+    // BEP lists actionData as TestRunner, RepoMappingManifest, SymlinkTree, CppLink,
+    // SourceSymlinkManifest, BazelWorkspaceStatusAction, RunfilesTree, CppCompile, then the
+    // mnemonics with no executed action (~/.cache/blaze/work/server-5/bep-oracle-test.json).
+    // The mnemonics are counted first for the exec tool @bazel_tools//tools/test:collect_coverage
+    // (a dependency, so evaluated earlier; oracle aquery in ~/.cache/blaze/work/ea-8/aquery-ws20.txt),
+    // then the workspace status, then //dvtest:t.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:211 SkyframeBuildView.getEvaluatedActionCountsByMnemonic
+    #[test]
+    fn action_data_follows_the_concurrent_hash_map_of_the_analysis_counts() {
+        let first_counted = [
+            "RepoMappingManifest",
+            "SourceSymlinkManifest",
+            "SymlinkTree",
+            "RunfilesTree",
+            "Symlink",
+            "BazelWorkspaceStatusAction",
+            "TranslateBuildInfo",
+            "CppCompile",
+            "CppLink",
+            "CcStrip",
+            "FileWrite",
+            "Genrule",
+            "ExecutableSymlink",
+            "TestRunner",
+        ];
+        let counts: IndexMap<String, i32> =
+            first_counted.iter().map(|m| (m.to_string(), 1)).collect();
+        let stats = EvaluatedCounts::with_action_count_by_mnemonic(Arc::new(
+            parking_lot::Mutex::new(counts.clone()),
+        ))
+        .to_stats(0);
+        let executed = [
+            "TestRunner",
+            "RepoMappingManifest",
+            "SymlinkTree",
+            "CppLink",
+            "SourceSymlinkManifest",
+            "BazelWorkspaceStatusAction",
+            "RunfilesTree",
+            "CppCompile",
+        ];
+        let order = action_data_order(&stats.actions_constructed_by_mnemonic, &executed);
+        assert_eq!(&order[..executed.len()], &executed[..]);
+
+        // The first-counted order itself (what the event carried before) puts
+        // RepoMappingManifest first: the two share a bin, and the order of a bin after the
+        // collector's resize depends on the order the keys arrive in.
+        let insertion: Vec<(String, i32)> = counts.into_iter().collect();
+        let old = action_data_order(&insertion, &executed);
+        assert_eq!(&old[..2], &["RepoMappingManifest", "TestRunner"]);
+    }
+}

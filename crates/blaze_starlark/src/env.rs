@@ -146,6 +146,8 @@ pub fn caller_location(eval: &Evaluator) -> Option<Location> {
 
 /// Shared, cached version of [`caller_location`] for values that retain their creation location
 /// (such as `struct` and provider instances).
+///
+/// PORT: no Java counterpart (performance, 43a077f9).
 pub fn caller_location_arc(eval: &Evaluator) -> Option<std::sync::Arc<Location>> {
     eval.call_stack_top_location()
         .map(|l| Location::bazel_position_arc(&l))

@@ -176,6 +176,8 @@ impl ActionLookupData {
         }
     }
 
+    // PORT: no Java counterpart (performance, baab60e9). Rebuilds the key that an artifact's packed
+    // generating-action bits stand for (`artifact.rs` `decode_generating_action`).
     pub(crate) fn from_parts(
         action_lookup_key: ActionLookupKeyRef,
         action_index: i32,

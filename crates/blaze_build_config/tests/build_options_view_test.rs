@@ -48,6 +48,18 @@ fn prohibited_contains() {
     restricted_options.contains(&CPP_OPTIONS);
 }
 
+// Java: BuildOptionsViewTest.cloneTest
 #[test]
-#[ignore = "needs BuildOptionsView.clone (not ported)"]
-fn clone_test() {}
+fn clone_test() {
+    let options = construct_build_options();
+    let restricted_options = BuildOptionsView::new(&options, vec![&CORE_OPTIONS]);
+    let clone = restricted_options.clone();
+    // isNotSameInstanceAs: distinct views, the original bound to `options`, the clone to a copy.
+    assert!(!std::ptr::eq(
+        &clone as *const _ as *const u8,
+        &restricted_options as *const _ as *const u8
+    ));
+    assert!(std::ptr::eq(restricted_options.underlying(), &options));
+    assert!(!std::ptr::eq(clone.underlying(), &options));
+    assert_eq!(*clone.underlying(), options);
+}

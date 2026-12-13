@@ -113,6 +113,8 @@ pub struct ConfiguredRuleClassProviderBuilder {
     configuration_fragments: Vec<FragmentClass>,
     /// `addConfigurationOptions` calls beyond Bazel's.
     configuration_options: Vec<FragmentOptionsClass>,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:164 ConfiguredRuleClassProvider.Builder.starlarkAccessibleTopLevels
+    bzl_toplevels: Vec<(String, blaze_packages::builtins::EnvEntry)>,
 }
 
 impl Default for ConfiguredRuleClassProviderBuilder {
@@ -129,6 +131,7 @@ impl ConfiguredRuleClassProviderBuilder {
             analysis: ConfiguredRuleClassProvider::builder(),
             configuration_fragments: Vec::new(),
             configuration_options: Vec::new(),
+            bzl_toplevels: Vec::new(),
         }
     }
 
@@ -169,6 +172,16 @@ impl ConfiguredRuleClassProviderBuilder {
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:331 ConfiguredRuleClassProvider.Builder.addBzlToplevel
+    pub fn add_bzl_toplevel(
+        &mut self,
+        name: &str,
+        object: blaze_packages::builtins::EnvEntry,
+    ) -> &mut Self {
+        self.bzl_toplevels.push((name.to_owned(), object));
+        self
+    }
+
     /// The loading part, for Bazel's own rule sets.
     pub fn loading_builder(&mut self) -> &mut RuleClassProviderBuilder {
         &mut self.loading
@@ -188,6 +201,7 @@ impl ConfiguredRuleClassProviderBuilder {
                 self.configuration_fragments,
                 self.configuration_options,
             )),
+            bzl_toplevels: self.bzl_toplevels,
         }
     }
 }

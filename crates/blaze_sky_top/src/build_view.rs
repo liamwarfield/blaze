@@ -1,10 +1,11 @@
 //! Port of the analysis-only part of `analysis/BuildView.java` (`update`, `createResult`,
 //! `createAnalysisFailureDetail`) and `analysis/AnalysisResult.java`.
 //!
-//! PORT: the execution-phase parts of `createResult` (workspace status artifacts, extra actions,
-//! coverage artifacts, the artifacts to build, test partitioning by exclusivity, package roots)
-//! are not computed here: they belong to the build driver. `AnalysisResult` carries what the
-//! analysis-only commands (cquery, aquery) read.
+//! PORT: test partitioning by exclusivity and the package roots of `createResult` are not
+//! computed here: they belong to the build driver. `AnalysisResult` carries what the
+//! analysis-only commands (cquery, aquery) read, and the artifacts to build
+//! (`getArtifactsToBuild`: the extra actions, the coverage artifacts and the workspace status
+//! artifacts).
 //!
 //! PORT: incompatible top-level targets. Java has two paths. Without the execution phase
 //! (`includeExecutionPhase` false: cquery, aquery, `--nobuild`,
@@ -72,6 +73,8 @@ pub struct AnalysisResult {
     /// the top-level aspect keys (Java's `topLevelKeys` of
     /// `SkyframeBuildView.analyzeAndExecuteTargets`).
     top_level_key_count: usize,
+    /// `artifactsToBuild` (an `ImmutableSet`: first-insertion order).
+    artifacts_to_build: IndexSet<blaze_actions::Artifact>,
 }
 
 impl AnalysisResult {
@@ -114,6 +117,13 @@ impl AnalysisResult {
     // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:92 AnalysisResult.getConfiguration
     pub fn get_configuration(&self) -> &Arc<BuildConfigurationValue> {
         &self.configuration
+    }
+
+    /// Returns artifacts to build: the extra actions, the coverage artifacts and the workspace
+    /// status artifacts (not the targets' own outputs).
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:117 AnalysisResult.getArtifactsToBuild
+    pub fn get_artifacts_to_build(&self) -> &IndexSet<blaze_actions::Artifact> {
+        &self.artifacts_to_build
     }
 
     /// Returns the configured targets to build.
@@ -222,7 +232,31 @@ pub struct BuildViewUpdateOptions {
     /// `includeExecutionPhase`: the request merges analysis and execution in Java
     /// (`CommandEnvironment.withMergedAnalysisAndExecutionSourceOfTruth()`, Skymeld).
     pub include_execution_phase: bool,
+    /// `viewOptions.extraActionTopLevelOnly` (`--experimental_extra_action_top_level_only`).
+    pub extra_action_top_level_only: bool,
+    /// `viewOptions.extraActionFilter` (`--experimental_extra_action_filter`).
+    pub extra_action_filter: blaze_optdefs::common::regex_filter::RegexFilter,
+    /// `BuildView.memoizedGetCoverageArtifactsHelper` over the `BuildView`'s
+    /// `coverageReportActionFactory` (`None`: Java's null factory, no coverage artifacts).
+    ///
+    /// PORT: Blaze has no `BuildView` object to hold the command's factory and the memo; the
+    /// command passes the memoized helper (Java builds the `BuildView` with
+    /// `env.getRuntime().getCoverageReportActionFactory(request)`, AnalysisPhaseRunner.java:391).
+    pub coverage_artifacts: Option<CoverageArtifactsHelper>,
 }
+
+/// `memoizedGetCoverageArtifactsHelper(configuredTargets, allTargetsToTest, eventHandler,
+/// eventBus)`: the coverage report artifacts of the build, computed once per command.
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:941 BuildView.memoizedGetCoverageArtifactsHelper
+pub type CoverageArtifactsHelper = Arc<
+    dyn Fn(
+            &[ConfiguredTarget],
+            Option<&[ConfiguredTarget]>,
+            &Arc<dyn ExtendedEventHandler>,
+        ) -> Vec<blaze_actions::Artifact>
+        + Send
+        + Sync,
+>;
 
 /// The BuildView is Bazel's main analysis entry point.
 // Java: com/google/devtools/build/lib/analysis/BuildView.java:216 BuildView.update
@@ -687,15 +721,19 @@ pub fn update_with_execution(
     // Sets.union(buildDriverCTKeys, buildDriverAspectKeys).size()
     let top_level_key_count = top_level_ct_keys.len() + aspect_keys.len();
     let result = create_result(
+        skyframe_executor,
+        &event_handler,
         loading_result,
         top_level_config,
+        options,
         skyframe_analysis_result,
         aspect_keys,
         targets_to_skip,
+        build_info_artifacts,
         analysis_phase_complete_stats,
         analysis_phase_complete_event_posted,
         top_level_key_count,
-    );
+    )?;
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:512 BuildView.update
     blaze_util::server_logger::info(
         "com.google.devtools.build.lib.analysis.BuildView",
@@ -905,17 +943,25 @@ fn create_top_level_aspect_keys(
         .collect())
 }
 
+/// PORT: `buildInfoArtifacts` (`skyframeExecutor.getWorkspaceStatusArtifacts(eventHandler)`,
+/// checked to be two) are computed by the caller, before the analysis counters are read (see
+/// there), and passed in.
 // Java: com/google/devtools/build/lib/analysis/BuildView.java:622 BuildView.createResult
+#[allow(clippy::too_many_arguments)]
 fn create_result(
+    skyframe_executor: &SkyframeExecutor,
+    event_handler: &Arc<dyn ExtendedEventHandler>,
     loading_result: &TargetPatternPhaseValue,
     configuration: Arc<BuildConfigurationValue>,
+    view_options: &BuildViewUpdateOptions,
     skyframe_analysis_result: SkyframeAnalysisResult,
     top_level_aspects_keys: Vec<TopLevelAspectsKey>,
     targets_to_skip: Vec<ConfiguredTarget>,
+    build_info_artifacts: Vec<blaze_actions::Artifact>,
     analysis_phase_complete_stats: AnalysisPhaseCompleteStats,
     analysis_phase_complete_event_posted: bool,
     top_level_key_count: usize,
-) -> AnalysisResult {
+) -> Result<AnalysisResult, BuildViewError> {
     let tests_to_run = loading_result.get_tests_to_run_labels();
     let configured_targets: Vec<ConfiguredTarget> =
         skyframe_analysis_result.get_configured_targets().to_vec();
@@ -923,10 +969,49 @@ fn create_result(
     let all_targets_to_test: Option<Vec<ConfiguredTarget>> =
         tests_to_run.map(|tests| filter_tests_by_targets(&configured_targets, tests));
 
+    let mut artifacts_to_build: IndexSet<blaze_actions::Artifact> = IndexSet::new();
+
+    // Extra actions
+    add_extra_actions_if_requested(
+        skyframe_executor,
+        view_options,
+        &configured_targets,
+        skyframe_analysis_result.get_aspects(),
+        &mut artifacts_to_build,
+        event_handler,
+    )?;
+
+    // Coverage
+    if let Some(coverage_artifacts) = &view_options.coverage_artifacts {
+        artifacts_to_build.extend(coverage_artifacts(
+            &configured_targets,
+            all_targets_to_test.as_deref(),
+            event_handler,
+        ));
+    }
+
+    // TODO(cparsons): If extra actions are ever removed, this filtering step can probably be
+    //  removed as well: the only concern would be action conflicts involving coverage artifacts,
+    //  which seems far-fetched.
+    if skyframe_analysis_result.has_action_conflicts() {
+        // We don't remove the (hopefully unnecessary) guard in SkyframeBuildView that enables/
+        // disables analysis, since no new targets should actually be analyzed.
+        let artifacts: Vec<blaze_actions::Artifact> = artifacts_to_build.into_iter().collect();
+        let error_free_artifacts = skyframe_executor
+            .filter_action_conflicts_for_top_level_artifacts(event_handler.clone(), &artifacts)
+            .map_err(|_| BuildViewError::Interrupted)?;
+        artifacts_to_build = artifacts
+            .into_iter()
+            .filter(|a| error_free_artifacts(a))
+            .collect();
+    }
+    // Build-info artifacts are always conflict-free, and can't be checked easily.
+    artifacts_to_build.extend(build_info_artifacts);
+
     let failure_detail =
         create_analysis_failure_detail(loading_result, Some(&skyframe_analysis_result));
 
-    AnalysisResult {
+    Ok(AnalysisResult {
         configuration,
         targets_to_build: configured_targets,
         targets_to_test: all_targets_to_test,
@@ -945,7 +1030,140 @@ fn create_result(
             .cloned(),
         build_graph_metrics: skyframe_analysis_result.get_build_graph_metrics().cloned(),
         top_level_key_count,
+        artifacts_to_build,
+    })
+}
+
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:794 BuildView.addExtraActionsIfRequested
+fn add_extra_actions_if_requested(
+    skyframe_executor: &SkyframeExecutor,
+    view_options: &BuildViewUpdateOptions,
+    configured_targets: &[ConfiguredTarget],
+    aspects: &IndexMap<AspectKey, Arc<AspectValue>>,
+    artifacts_to_build: &mut IndexSet<blaze_actions::Artifact>,
+    event_handler: &Arc<dyn ExtendedEventHandler>,
+) -> Result<(), BuildViewError> {
+    use blaze_analysis::configuredtargets::extra_action_artifacts_provider::ExtraActionArtifactsProvider;
+    use blaze_sky_loading::package_manager::TargetProvider;
+    let filter = &view_options.extra_action_filter;
+    for target in configured_targets {
+        let Some(provider) = target.get_provider::<ExtraActionArtifactsProvider>() else {
+            continue;
+        };
+        if view_options.extra_action_top_level_only {
+            // Collect all aspect-classes that topLevel might inject.
+            let mut aspect_classes: std::collections::HashSet<AspectClass> =
+                std::collections::HashSet::new();
+            let actual_target = match skyframe_executor
+                .get_package_manager()
+                .get_target(event_handler.clone(), &target.get_label())
+            {
+                Ok(t) => Some(t),
+                // catch (NoSuchPackageException | NoSuchTargetException | InterruptedException e)
+                Err(_) => {
+                    event_handler.handle(&Event::error(""));
+                    None
+                }
+            };
+            // actualTarget.getAssociatedRule().getAttributes(): a null target throws.
+            let rule = actual_target
+                .as_ref()
+                .unwrap_or_else(|| panic!("NullPointerException: actualTarget"))
+                .get_associated_rule()
+                .unwrap_or_else(|| panic!("NullPointerException: getAssociatedRule()"))
+                .clone();
+            // Rule.getAttributes(): ruleClass.getAttributeProvider().getAttributes()
+            for attr in rule
+                .get_rule_class_object()
+                .get_attribute_provider()
+                .get_attributes()
+            {
+                aspect_classes.extend(attr.get_aspect_classes());
+            }
+            add_artifacts_to_builder(
+                &provider.get_extra_action_artifacts().to_list(),
+                artifacts_to_build,
+                filter,
+            );
+            if !aspect_classes.is_empty() {
+                add_artifacts_to_builder(
+                    &filter_transitive_extra_actions(provider, &aspect_classes),
+                    artifacts_to_build,
+                    filter,
+                );
+            }
+        } else {
+            add_artifacts_to_builder(
+                &provider.get_transitive_extra_action_artifacts().to_list(),
+                artifacts_to_build,
+                filter,
+            );
+        }
     }
+    for aspect_value in aspects.values() {
+        let providers = aspect_value.get_providers();
+        let Some(provider) = providers.get_provider::<ExtraActionArtifactsProvider>() else {
+            continue;
+        };
+        if view_options.extra_action_top_level_only {
+            add_artifacts_to_builder(
+                &provider.get_extra_action_artifacts().to_list(),
+                artifacts_to_build,
+                filter,
+            );
+        } else {
+            add_artifacts_to_builder(
+                &provider.get_transitive_extra_action_artifacts().to_list(),
+                artifacts_to_build,
+                filter,
+            );
+        }
+    }
+    Ok(())
+}
+
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:845 BuildView.addArtifactsToBuilder
+fn add_artifacts_to_builder(
+    artifacts: &[blaze_actions::Artifact],
+    builder: &mut IndexSet<blaze_actions::Artifact>,
+    filter: &blaze_optdefs::common::regex_filter::RegexFilter,
+) {
+    for artifact in artifacts {
+        let owner_label = artifact
+            .get_owner_label()
+            .unwrap_or_else(|| panic!("NullPointerException: {artifact}.getOwnerLabel()"));
+        if filter.is_included(&owner_label.to_string()) {
+            builder.insert(artifact.clone());
+        }
+    }
+}
+
+/// Returns a list of artifacts from 'provider' that were registered by an aspect from
+/// 'aspectClasses'. All artifacts in 'provider' are considered - both direct and transitive.
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:864 BuildView.filterTransitiveExtraActions
+fn filter_transitive_extra_actions(
+    provider: &blaze_analysis::configuredtargets::extra_action_artifacts_provider::ExtraActionArtifactsProvider,
+    aspect_classes: &std::collections::HashSet<AspectClass>,
+) -> Vec<blaze_actions::Artifact> {
+    let mut artifacts = Vec::new();
+    // Add to 'artifacts' all extra-actions which were registered by aspects which 'topLevel'
+    // might have injected.
+    for artifact in provider
+        .get_transitive_extra_action_artifacts()
+        .to_list()
+        .iter()
+    {
+        let blaze_actions::ArtifactOwner::ActionLookupKey(owner) = artifact.get_artifact_owner()
+        else {
+            panic!("ClassCastException: {artifact} is not a DerivedArtifact");
+        };
+        if let Some(aspect_key) = owner.as_any().downcast_ref::<AspectKey>() {
+            if aspect_classes.contains(aspect_key.get_aspect_class()) {
+                artifacts.push(artifact.clone());
+            }
+        }
+    }
+    artifacts
 }
 
 /// Returns the collection of configured targets corresponding to any of the provided targets.

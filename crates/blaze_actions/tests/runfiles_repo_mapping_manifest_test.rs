@@ -5,35 +5,18 @@
 //! `RepoMappingManifestAction` that analysis registers. Blaze has no analysis layer yet, so the
 //! tests are ignored stubs.
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with a module registry (bzlmod + Starlark rules)"]
-fn diamond() {}
+// Java: RunfilesRepoMappingManifestTest.diamond runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with a module registry and toolchain resolution"]
-fn runfiles_from_toolchain() {}
+// Java: RunfilesRepoMappingManifestTest.runfilesFromToolchain runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with a module registry (bzlmod + Starlark rules)"]
-fn action_reruns_on_repo_mapping_change_repo_name() {}
+// Java: RunfilesRepoMappingManifestTest.actionRerunsOnRepoMappingChange_repoName runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with a module registry (bzlmod + Starlark rules)"]
-fn action_reruns_on_repo_mapping_change_new_entry() {}
+// Java: RunfilesRepoMappingManifestTest.actionRerunsOnRepoMappingChange_newEntry runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with a module registry (bzlmod + Starlark rules)"]
-fn has_mapping_for_symlinks() {}
+// Java: RunfilesRepoMappingManifestTest.hasMappingForSymlinks runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with a module registry and FilesToRunProvider"]
-fn repo_mapping_on_files_to_run_provider() {}
+// Java: RunfilesRepoMappingManifestTest.repoMappingOnFilesToRunProvider runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-/// Java is parameterized over `compactRepoMapping` (true and false).
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with module extensions (compactRepoMapping=true)"]
-fn runfiles_from_extension_compact_repo_mapping_true() {}
+// Java: RunfilesRepoMappingManifestTest.runfilesFromExtension (compactRepoMapping = true) runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs
 
-#[test]
-#[ignore = "needs BuildViewTestCase analysis with module extensions (compactRepoMapping=false)"]
-fn runfiles_from_extension_compact_repo_mapping_false() {}
+// Java: RunfilesRepoMappingManifestTest.runfilesFromExtension (compactRepoMapping = false) runs in blaze_sky_top/src/tests/runfiles_repo_mapping_manifest_test.rs

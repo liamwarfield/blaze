@@ -1094,6 +1094,18 @@ rule_with_dep(name = "dep")
     assert_eq!(dep.labels, vec!["//test:dep".to_owned()]);
 }
 
+/// `Iterables.getOnlyElement(result).getLabel()` of a cquery result: the label of the actual
+/// configured target (an alias's `getOriginalLabel` is the harness's `labels`).
+fn cquery_node_labels(result: &blaze_query_testing::ResultAndTargets) -> String {
+    match &result.nodes {
+        Some(blaze_query_testing::PostAnalysisNodes::Cquery(nodes)) => {
+            assert_eq!(nodes.len(), 1, "getOnlyElement: {:?}", result.labels);
+            nodes[0].get_label().to_string()
+        }
+        _ => panic!("not a cquery result"),
+    }
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:226 ConfiguredTargetQuerySemanticsTest.testAlias_filtering
 pub fn test_alias_filtering(t: &mut AbstractQueryTest) {
     let rule_with_exec_dep = MockRule::new(|| {
@@ -1148,9 +1160,7 @@ simple_rule(name = "impl_dep")
     let my_rule = t.eval_result("//test:my_rule");
     // Note: ConfiguredTarget#getLabel returns the label of the "actual" value not the label of
     // the alias, so we need to check the underlying label.
-    assert_eq!(other.labels.len(), 1);
-    assert_eq!(my_rule.labels.len(), 1);
-    assert_eq!(other.labels, my_rule.labels);
+    assert_eq!(cquery_node_labels(&other), cquery_node_labels(&my_rule));
 
     // Regression test for b/73496081 in which alias-ed configured targets were skipping filtering.
     t.helper

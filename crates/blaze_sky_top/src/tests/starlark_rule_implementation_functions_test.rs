@@ -1134,6 +1134,188 @@ fn info_field_attr<R>(
     })
 }
 
+/// `ev.exec(lines)` with a rule context of `//foo:foo`, then the arguments of the only action
+/// registered (`((SpawnAction) getOnlyElement(registeredActions)).getArguments()`).
+fn spawn_action_arguments(t: &mut BuildViewTestCase, lines: &[&str]) -> Vec<String> {
+    let ((), actions) = t.with_rule_context_eval_registering_actions("//foo:foo", |ev| {
+        ev.exec(lines).unwrap();
+    });
+    only_spawn_action(&actions).get_arguments().unwrap()
+}
+
+use blaze_actions::actions::action::InputMetadataProvider;
+use blaze_actions::actions::command_line::CommandLineRef;
+use blaze_actions::actions::path_mapper::{NOOP, OutputPathsMode, PathMapper};
+
+/// `getCommandLine(mainRepoMapping, lines)` for each `(lines, mainRepoMapping)` of `snippets`, all
+/// in one rule context of `label` (Java calls it repeatedly on the same `ev`): `ev.exec(lines)`,
+/// then `((Args) ev.eval("args")).build(() -> mainRepoMapping)`.
+///
+/// Blaze builds the command line of an Args value once it is frozen (`FrozenMutableArgs::build`,
+/// as for an action a rule implementation registers), so each `args` is bound to a global of its
+/// own and built after the test module is frozen.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4062 StarlarkRuleImplementationFunctionsTest.getCommandLine
+fn get_command_lines(
+    t: &mut BuildViewTestCase,
+    label: &str,
+    snippets: &[(&[&str], blaze_cmdline::RepositoryMapping)],
+) -> Vec<CommandLineRef> {
+    let lines: Vec<Vec<String>> = snippets
+        .iter()
+        .map(|(lines, _)| lines.iter().map(|l| l.to_string()).collect())
+        .collect();
+    let ((), frozen) = t.with_rule_context_eval_frozen(label, |ev| {
+        for (i, lines) in lines.iter().enumerate() {
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            ev.exec(&lines).unwrap();
+            ev.exec(&[format!("command_line_args_{i} = args").as_str()])
+                .unwrap();
+        }
+    });
+    snippets
+        .iter()
+        .enumerate()
+        .map(|(i, (_, main_repo_mapping))| {
+            let owner = frozen
+                .get(&format!("command_line_args_{i}"))
+                .expect("the Args value");
+            let args = starlark::values::ValueLike::downcast_ref::<
+                blaze_actions::analysis::starlark::args::FrozenMutableArgs,
+            >(owner.value())
+            .expect("ClassCastException: Args");
+            args.build(&owner, &mut || main_repo_mapping.clone())
+        })
+        .collect()
+}
+
+/// [`get_command_lines`] with `RepositoryMapping.EMPTY` for each snippet, in a rule context of
+/// `//foo:foo`.
+fn get_command_lines_empty_mapping(
+    t: &mut BuildViewTestCase,
+    snippets: &[&[&str]],
+) -> Vec<CommandLineRef> {
+    let snippets: Vec<(&[&str], blaze_cmdline::RepositoryMapping)> = snippets
+        .iter()
+        .map(|lines| (*lines, blaze_cmdline::repository_mapping::EMPTY.clone()))
+        .collect();
+    get_command_lines(t, "//foo:foo", &snippets)
+}
+
+/// `createInputMetadataProvider(dirRelativePath, files...)`: `getTreeMetadata` of the tree
+/// artifact at `dir_relative_path` has the children `files` (any other tree throws
+/// `IllegalStateException`).
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4008 StarlarkRuleImplementationFunctionsTest.createInputMetadataProvider
+struct TreeInputMetadataProvider {
+    dir_relative_path: String,
+    files: Vec<String>,
+}
+
+fn create_input_metadata_provider(
+    dir_relative_path: &str,
+    files: &[&str],
+) -> TreeInputMetadataProvider {
+    TreeInputMetadataProvider {
+        dir_relative_path: dir_relative_path.to_string(),
+        files: files.iter().map(|f| f.to_string()).collect(),
+    }
+}
+
+impl InputMetadataProvider for TreeInputMetadataProvider {
+    fn get_tree_children(
+        &self,
+        tree: &blaze_actions::Artifact,
+    ) -> Option<Vec<blaze_actions::Artifact>> {
+        assert_eq!(
+            tree.get_root_relative_path_string(),
+            self.dir_relative_path,
+            "IllegalStateException"
+        );
+        if !tree.has_generating_action_key() {
+            let blaze_actions::actions::action_lookup::ArtifactOwner::ActionLookupKey(owner) =
+                tree.get_artifact_owner()
+            else {
+                panic!("ClassCastException: ActionLookupKey");
+            };
+            tree.set_generating_action_key(
+                blaze_actions::actions::action_lookup::ActionLookupData::create(owner, 0),
+            );
+        }
+        Some(
+            self.files
+                .iter()
+                .map(|file| blaze_actions::Artifact::create_tree_output_str(tree, file))
+                .collect(),
+        )
+    }
+}
+
+/// `getDigest(commandLine, inputMetadataProvider, outputPathsMode)`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4051 StarlarkRuleImplementationFunctionsTest.getDigest
+fn try_get_digest(
+    command_line: &CommandLineRef,
+    input_metadata_provider: Option<&dyn InputMetadataProvider>,
+    output_paths_mode: OutputPathsMode,
+) -> Result<String, blaze_actions::actions::action::CommandLineError> {
+    let mut fingerprint = blaze_util::Fingerprint::new();
+    command_line.add_to_fingerprint(
+        &blaze_actions::actions::action_key_context::ActionKeyContext::new(),
+        input_metadata_provider,
+        output_paths_mode,
+        &mut fingerprint,
+    )?;
+    Ok(fingerprint.hex_digest_and_reset())
+}
+
+/// `getDigest(commandLine)`: no input metadata, `OutputPathsMode.OFF`.
+fn get_digest(command_line: &CommandLineRef) -> String {
+    try_get_digest(command_line, None, OutputPathsMode::OFF).unwrap()
+}
+
+/// `getDigest(commandLine, inputMetadataProvider)`.
+fn get_digest_with(
+    command_line: &CommandLineRef,
+    input_metadata_provider: &dyn InputMetadataProvider,
+) -> String {
+    try_get_digest(
+        command_line,
+        Some(input_metadata_provider),
+        OutputPathsMode::OFF,
+    )
+    .unwrap()
+}
+
+/// `getDigest(commandLine, outputPathsMode)`.
+fn get_digest_mode(command_line: &CommandLineRef, output_paths_mode: OutputPathsMode) -> String {
+    try_get_digest(command_line, None, output_paths_mode).unwrap()
+}
+
+/// `NON_TRIVIAL_PATH_MAPPER`: `path.subFragment(0, 1).getChild("cfg").getRelative(path.subFragment(2))`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4068 StarlarkRuleImplementationFunctionsTest.NON_TRIVIAL_PATH_MAPPER
+struct NonTrivialPathMapper;
+
+impl PathMapper for NonTrivialPathMapper {
+    fn map(&self, path: &blaze_vfs::PathFragment) -> blaze_vfs::PathFragment {
+        path.sub_fragment(0, 1)
+            .get_child("cfg")
+            .get_relative(&path.sub_fragment_from(2))
+    }
+}
+
+/// `getArguments(commandLine, pathMapper)`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4071 StarlarkRuleImplementationFunctionsTest.getArguments
+fn get_arguments(command_line: &CommandLineRef, path_mapper: &dyn PathMapper) -> Vec<String> {
+    command_line.arguments_with(None, path_mapper).unwrap()
+}
+
+/// `assertThat(actual).containsExactly(expected...)` (any order).
+fn assert_contains_exactly(actual: Vec<String>, expected: &[&str]) {
+    let mut actual_sorted = actual.clone();
+    actual_sorted.sort();
+    let mut expected_sorted: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+    expected_sorted.sort();
+    assert_eq!(actual_sorted, expected_sorted, "{actual:?}");
+}
+
 // The cases of StarlarkRuleImplementationFunctionsTest not ported yet: one ignored placeholder
 // per Java case, with its name (review 2026-12-04, F4-2).
 
@@ -2991,338 +3173,2360 @@ fn test_code_coverage_configuration_access() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2186 StarlarkRuleImplementationFunctionsTest.testNoStackTraceOnInterrupt
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testNoStackTraceOnInterrupt"]
+#[ignore = "needs a native method that raises InterruptedException (the test's throw2, EvalErrorKind::Cancelled); interrupts in Starlark are the patch owner's (decision of 2026-12-04, patch 0095)"]
 fn test_no_stack_trace_on_interrupt() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2192 StarlarkRuleImplementationFunctionsTest.testGlobInImplicitOutputs
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testGlobInImplicitOutputs"]
-fn test_glob_in_implicit_outputs() {}
+fn test_glob_in_implicit_outputs() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/glob.bzl",
+        &[
+            "def _impl(ctx):",
+            "  ctx.actions.do_nothing(",
+            "    inputs = [],",
+            "  )",
+            "def _foo():",
+            "  return native.glob(['*'])",
+            "glob_rule = rule(",
+            "  implementation = _impl,",
+            "  outputs = _foo,",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:glob.bzl', 'glob_rule')",
+            "glob_rule(name = 'my_glob',",
+            "  srcs = ['foo.bar', 'other_foo.bar'])",
+        ],
+    );
+    t.remove_fail_fast_handler();
+    let _ = t.get_configured_target("//test:my_glob");
+    t.assert_contains_event(
+        "glob() can only be used while evaluating a BUILD file or a legacy macro",
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2220 StarlarkRuleImplementationFunctionsTest.testRuleFromBzlFile
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testRuleFromBzlFile"]
-fn test_rule_from_bzl_file() {}
+fn test_rule_from_bzl_file() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/rule.bzl",
+        &[
+            "def _impl(ctx): return",
+            "foo = rule(implementation = _impl)",
+        ],
+    );
+    t.scratch.file(
+        "test/ext.bzl",
+        &["load('//test:rule.bzl', 'foo')", "a = 1", "foo(name = 'x')"],
+    );
+    t.scratch
+        .file("test/BUILD", &["load('//test:ext.bzl', 'a')"]);
+    t.remove_fail_fast_handler();
+    let _ = t.get_configured_target("//test:x");
+    t.assert_contains_event(
+        "a rule can only be instantiated while evaluating a BUILD file or a legacy or symbolic macro",
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2243 StarlarkRuleImplementationFunctionsTest.testImplicitOutputsFromGlob
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testImplicitOutputsFromGlob"]
-fn test_implicit_outputs_from_glob() {}
+fn test_implicit_outputs_from_glob() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/glob.bzl",
+        &[
+            "def _impl(ctx):",
+            "  outs = ctx.outputs",
+            "  for i in ctx.attr.srcs:",
+            "    o = getattr(outs, 'foo_' + i.label.name)",
+            "    ctx.actions.write(",
+            "      output = o,",
+            "      content = 'hoho')",
+            "def _foo(srcs):",
+            "  outs = {}",
+            "  for i in srcs:",
+            "    outs['foo_' + i.name] = i.name + '.out'",
+            "  return outs",
+            "glob_rule = rule(",
+            "    attrs = {",
+            "        'srcs': attr.label_list(allow_files = True),",
+            "    },",
+            "    outputs = _foo,",
+            "    implementation = _impl,",
+            ")",
+        ],
+    );
+    t.scratch.file("test/a.bar", &["a"]);
+    t.scratch.file("test/b.bar", &["b"]);
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:glob.bzl', 'glob_rule')",
+            "glob_rule(name = 'my_glob', srcs = glob(['*.bar']))",
+        ],
+    );
+    let ct = t
+        .get_configured_target("//test:my_glob")
+        .expect("assertThat(ct).isNotNull()");
+    for name in ["a.bar.out", "b.bar.out"] {
+        let artifact = t.get_bin_artifact(name, &ct);
+        assert!(t.get_generating_action(&artifact).is_some(), "{name}");
+    }
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2284 StarlarkRuleImplementationFunctionsTest.testBuiltInFunctionAsRuleImplementation
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testBuiltInFunctionAsRuleImplementation"]
-fn test_built_in_function_as_rule_implementation() {}
+fn test_built_in_function_as_rule_implementation() {
+    let mut t = set_up();
+    // Using built-in functions as rule implementations shouldn't cause runtime errors
+    t.scratch.file(
+        "test/rule.bzl",
+        &[
+            "silly_rule = rule(",
+            "    implementation = int,",
+            "    attrs = {",
+            "       \"srcs\": attr.label_list(allow_files=True),",
+            "    }",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:rule.bzl', 'silly_rule')",
+            "silly_rule(name = 'silly')",
+        ],
+    );
+    let error = assert_fail_fast(&mut t, "//test:silly");
+    assert!(
+        error.contains(
+            "in call to rule(), parameter 'implementation' got value of type 'builtin_function_or_method', want 'function'"
+        ),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2311 StarlarkRuleImplementationFunctionsTest.testArgsScalarAdd
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsScalarAdd"]
-fn test_args_scalar_add() {}
+fn test_args_scalar_add() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "args = ruleContext.actions.args()",
+            "args.add('--foo')",
+            "args.add('-')",
+            "args.add('foo', format='format%s')",
+            "args.add('-')",
+            "args.add('--foo', 'val')",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(
+        arguments,
+        ["foo/t.exe", "--foo", "-", "formatfoo", "-", "--foo", "val",]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2338 StarlarkRuleImplementationFunctionsTest.testArgsScalarAddThrowsWithVectorArg
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsScalarAddThrowsWithVectorArg"]
-fn test_args_scalar_add_throws_with_vector_arg() {}
+fn test_args_scalar_add_throws_with_vector_arg() {
+    let mut t = set_up();
+    check_eval_error_contains(
+        &mut t,
+        "Args.add() doesn't accept vectorized arguments",
+        &[
+            "args = ruleContext.actions.args()",
+            "args.add([1, 2])",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2354 StarlarkRuleImplementationFunctionsTest.testArgsAddAll
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsAddAll"]
-fn test_args_add_all() {}
+fn test_args_add_all() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "args = ruleContext.actions.args()",
+            "args.add_all([1, 2])",
+            "args.add('-')",
+            "args.add_all('--foo', [1, 2])",
+            "args.add('-')",
+            "args.add_all([1, 2], before_each='-before')",
+            "args.add('-')",
+            "args.add_all([1, 2], format_each='format/%s')",
+            "args.add('-')",
+            "args.add_all(ruleContext.files.srcs)",
+            "args.add('-')",
+            "args.add_all(ruleContext.files.srcs, format_each='format/%s')",
+            "args.add('-')",
+            "args.add_all([1, 2], terminate_with='--terminator')",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(
+        arguments,
+        [
+            "foo/t.exe",
+            "1",
+            "2",
+            "-",
+            "--foo",
+            "1",
+            "2",
+            "-",
+            "-before",
+            "1",
+            "-before",
+            "2",
+            "-",
+            "format/1",
+            "format/2",
+            "-",
+            "foo/a.txt",
+            "foo/b.img",
+            "-",
+            "format/foo/a.txt",
+            "format/foo/b.img",
+            "-",
+            "1",
+            "2",
+            "--terminator",
+        ]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2414 StarlarkRuleImplementationFunctionsTest.testArgsAddAllWithMapEach
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsAddAllWithMapEach"]
-fn test_args_add_all_with_map_each() {}
+fn test_args_add_all_with_map_each() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "def add_one(val): return str(val + 1)",
+            "def expand_to_many(val): return ['hey', 'hey']",
+            "args = ruleContext.actions.args()",
+            "args.add_all([1, 2], map_each=add_one)",
+            "args.add('-')",
+            "args.add_all([1, 2], map_each=expand_to_many)",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(
+        arguments,
+        ["foo/t.exe", "2", "3", "-", "hey", "hey", "hey", "hey",]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2441 StarlarkRuleImplementationFunctionsTest.testOmitIfEmpty
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testOmitIfEmpty"]
-fn test_omit_if_empty() {}
+fn test_omit_if_empty() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "def add_one(val): return str(val + 1)",
+            "def filter(val): return None",
+            "args = ruleContext.actions.args()",
+            "args.add_joined([], join_with=',')",
+            "args.add('-')",
+            "args.add_joined([], join_with=',', omit_if_empty=False)",
+            "args.add('-')",
+            "args.add_all('--foo', [])",
+            "args.add('-')",
+            "args.add_all('--foo', [], omit_if_empty=False)",
+            "args.add('-')",
+            "args.add_all('--foo', [1], map_each=filter, terminate_with='hello')",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(arguments, ["foo/t.exe", "-", "", "-", "-", "--foo", "-",]);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2485 StarlarkRuleImplementationFunctionsTest.testUniquify
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testUniquify"]
-fn test_uniquify() {}
+fn test_uniquify() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "def add_one(val): return str(val + 1)",
+            "args = ruleContext.actions.args()",
+            "args.add_all(['a', 'b', 'a'])",
+            "args.add('-')",
+            "args.add_all(['a', 'b', 'a', 'c', 'b'], uniquify=True)",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(arguments, ["foo/t.exe", "a", "b", "a", "-", "a", "b", "c",]);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2511 StarlarkRuleImplementationFunctionsTest.testArgsAddJoined
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsAddJoined"]
-fn test_args_add_joined() {}
+fn test_args_add_joined() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "def add_one(val): return str(val + 1)",
+            "args = ruleContext.actions.args()",
+            "args.add_joined([1, 2], join_with=':')",
+            "args.add('-')",
+            "args.add_joined([1, 2], join_with=':', format_each='format/%s')",
+            "args.add('-')",
+            "args.add_joined([1, 2], join_with=':', format_each='format/%s', format_joined='--foo=%s')",
+            "args.add('-')",
+            "args.add_joined([1, 2], join_with=':', map_each=add_one)",
+            "args.add('-')",
+            "args.add_joined(ruleContext.files.srcs, join_with=':')",
+            "args.add('-')",
+            "args.add_joined(ruleContext.files.srcs, join_with=':', format_each='format/%s')",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(
+        arguments,
+        [
+            "foo/t.exe",
+            "1:2",
+            "-",
+            "format/1:format/2",
+            "-",
+            "--foo=format/1:format/2",
+            "-",
+            "2:3",
+            "-",
+            "foo/a.txt:foo/b.img",
+            "-",
+            "format/foo/a.txt:format/foo/b.img",
+        ]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2654 StarlarkRuleImplementationFunctionsTest.testArgsAddInvalidTypesForArgAndValues
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsAddInvalidTypesForArgAndValues"]
-fn test_args_add_invalid_types_for_arg_and_values() {}
+fn test_args_add_invalid_types_for_arg_and_values() {
+    let mut t = set_up();
+    t.with_rule_context_eval("//foo:foo", |ev| {
+        ev.check_eval_error_contains(
+            "expected value of type 'string' for arg name, got 'int'",
+            &["args = ruleContext.actions.args()", "args.add(1, 'value')"],
+        );
+        ev.check_eval_error_contains(
+            "expected value of type 'string' for arg name, got 'int'",
+            &["args = ruleContext.actions.args()", "args.add_all(1, [1, 2])"],
+        );
+        ev.check_eval_error_contains(
+            "expected value of type 'sequence or depset' for values, got 'int'",
+            &["args = ruleContext.actions.args()", "args.add_all(1)"],
+        );
+        ev.check_eval_error_contains(
+            "in call to add_all(), parameter 'values' got value of type 'int', want 'sequence or depset'",
+            &["args = ruleContext.actions.args()", "args.add_all('--foo', 1)"],
+        );
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2676 StarlarkRuleImplementationFunctionsTest.testLazyArgIllegalFormatString
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testLazyArgIllegalFormatString"]
-fn test_lazy_arg_illegal_format_string() {}
+fn test_lazy_arg_illegal_format_string() {
+    let mut t = set_up();
+    check_eval_error_contains(
+        &mut t,
+        "Invalid value for parameter \"format\": Expected string with a single \"%s\"",
+        &[
+            "args = ruleContext.actions.args()",
+            "args.add('foo', format='illegal_format')",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2692 StarlarkRuleImplementationFunctionsTest.testMapEachAcceptsBuiltinFunction
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testMapEachAcceptsBuiltinFunction"]
-fn test_map_each_accepts_builtin_function() {}
+fn test_map_each_accepts_builtin_function() {
+    let mut t = set_up();
+    // map_each accepts a non-Starlark built-in function such as str.
+    t.with_rule_context_eval("//foo:foo", |ev| {
+        ev.exec(&["ruleContext.actions.args().add_all(['foo'], map_each = str)"])
+            .unwrap();
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2700 StarlarkRuleImplementationFunctionsTest.testLazyArgMapEachThrowsError
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testLazyArgMapEachThrowsError"]
-fn test_lazy_arg_map_each_throws_error() {}
+fn test_lazy_arg_map_each_throws_error() {
+    let mut t = set_up();
+    let ((), actions) = t.with_rule_context_eval_registering_actions("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "def bad_fn(val): 'hello'.nosuchmethod()",
+            "args.add_all([1, 2], map_each=bad_fn)",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ])
+        .unwrap();
+    });
+    let action = only_spawn_action(&actions);
+    let e = action
+        .get_arguments()
+        .expect_err("expected a CommandLineExpansionException");
+    let message = e.to_string();
+    assert!(
+        message.contains("'string' value has no field or method 'nosuchmethod'"),
+        "{message}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2724 StarlarkRuleImplementationFunctionsTest.testLazyArgMapEachReturnsNone
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testLazyArgMapEachReturnsNone"]
-fn test_lazy_arg_map_each_returns_none() {}
+fn test_lazy_arg_map_each_returns_none() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "args = ruleContext.actions.args()",
+            "def none_fn(val): return None if val == 'nokeep' else val",
+            "args.add_all(['keep', 'nokeep'], map_each=none_fn)",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(arguments, ["foo/t.exe", "keep",]);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2746 StarlarkRuleImplementationFunctionsTest.testLazyArgMapEachReturnsWrongType
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testLazyArgMapEachReturnsWrongType"]
-fn test_lazy_arg_map_each_returns_wrong_type() {}
+fn test_lazy_arg_map_each_returns_wrong_type() {
+    let mut t = set_up();
+    let ((), actions) = t.with_rule_context_eval_registering_actions("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "def bad_fn(val): return 1",
+            "args.add_all([1, 2], map_each=bad_fn)",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ])
+        .unwrap();
+    });
+    let action = only_spawn_action(&actions);
+    let e = action
+        .get_arguments()
+        .expect_err("expected a CommandLineExpansionException");
+    let message = e.to_string();
+    assert!(
+        message.contains("Expected map_each to return string, None, or list of strings, found int"),
+        "{message}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2771 StarlarkRuleImplementationFunctionsTest.createShellWithLazyArgs
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.createShellWithLazyArgs"]
-fn create_shell_with_lazy_args() {}
+fn create_shell_with_lazy_args() {
+    let mut t = set_up();
+    let ((), actions) = t.with_rule_context_eval_registering_actions("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "args.add('--foo')",
+            "ruleContext.actions.run_shell(",
+            "  inputs = ruleContext.files.srcs,",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = [args],",
+            "  mnemonic = 'DummyMnemonic',",
+            "  command = 'dummy_command',",
+            "  progress_message = 'dummy_message',",
+            "  use_default_shell_env = True)",
+        ])
+        .unwrap();
+    });
+    let args = only_spawn_action(&actions).get_arguments().unwrap();
+    // We don't need to assert the entire arg list, just check that
+    // the dummy empty string is inserted followed by '--foo'
+    assert!(args[args.len() - 2].is_empty(), "{args:?}");
+    assert_eq!(args.last().map(String::as_str), Some("--foo"));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2830 StarlarkRuleImplementationFunctionsTest.testArgsMainRepoLabel
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsMainRepoLabel"]
-fn test_args_main_repo_label() {}
+fn test_args_main_repo_label() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "actions = ruleContext.actions",
+            "a = []",
+            "a.append(actions.args().add(Label('//bar')))",
+            "a.append(actions.args().add('-flag', Label('//bar')))",
+            "a.append(actions.args().add('-flag', Label('//bar'), format = '_%s_'))",
+            "a.append(actions.args().add_all(['foo', Label('//bar')]))",
+            "a.append(actions.args().add_all(depset([Label('//foo'), Label('//bar')])))",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = a,",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(
+        arguments,
+        [
+            "foo/t.exe",
+            "//bar:bar",
+            "-flag",
+            "//bar:bar",
+            "-flag",
+            "_//bar:bar_",
+            "foo",
+            "//bar:bar",
+            "//foo:foo",
+            "//bar:bar",
+        ]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2868 StarlarkRuleImplementationFunctionsTest.testArgsCanonicalRepoLabel
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsCanonicalRepoLabel"]
-fn test_args_canonical_repo_label() {}
+fn test_args_canonical_repo_label() {
+    let mut t = set_up();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "actions = ruleContext.actions",
+            "a = []",
+            "a.append(actions.args().add(Label('@@repo+//:foo')))",
+            "a.append(actions.args().add('-flag', Label('@@repo+//:foo')))",
+            "a.append(actions.args().add('-flag', Label('@@repo+//:foo'), format = '_%s_'))",
+            "a.append(actions.args().add_all(['foo', Label('@@repo+//:foo')]))",
+            "a.append(actions.args().add_all(depset([Label('@@other_repo+//:foo'), Label('@@repo+//:foo')])))",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = a,",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    // containsExactly(...).inOrder()
+    assert_eq!(
+        arguments,
+        [
+            "foo/t.exe",
+            "@@repo+//:foo",
+            "-flag",
+            "@@repo+//:foo",
+            "-flag",
+            "_@@repo+//:foo_",
+            "foo",
+            "@@repo+//:foo",
+            "@@other_repo+//:foo",
+            "@@repo+//:foo",
+        ]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2907 StarlarkRuleImplementationFunctionsTest.testArgsApparentRepoLabel
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testArgsApparentRepoLabel"]
-fn test_args_apparent_repo_label() {}
+fn test_args_apparent_repo_label() {
+    let mut t = set_up();
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &["bazel_dep(name = 'foo', version = '1.0')"],
+    );
+    t.registry().add_module(
+        &crate::testing::fake_registry::create_module_key("foo", "1.0"),
+        &["module(name='foo', version='1.0')"],
+    );
+    t.invalidate_packages();
+    let arguments = spawn_action_arguments(
+        &mut t,
+        &[
+            "actions = ruleContext.actions",
+            "a = []",
+            "a.append(actions.args().add(Label('@@foo+//:foo')))",
+            "a.append(actions.args().add('-flag', Label('@@foo+//:foo')))",
+            "a.append(actions.args().add('-flag', Label('@@foo+//:foo'), format = '_%s_'))",
+            "a.append(actions.args().add_all(['foo', Label('@@foo+//:foo')]))",
+            "a.append(actions.args().add_all(depset([Label('@@repo+//:foo'), Label('@@foo+//:foo')])))",
+            "ruleContext.actions.run(",
+            "  inputs = depset(ruleContext.files.srcs),",
+            "  outputs = ruleContext.files.srcs,",
+            "  arguments = a,",
+            "  executable = ruleContext.files.tools[0],",
+            "  toolchain = None",
+            ")",
+        ],
+    );
+    assert_eq!(
+        arguments,
+        [
+            "foo/t.exe",
+            "@foo//:foo",
+            "-flag",
+            "@foo//:foo",
+            "-flag",
+            "_@foo//:foo_",
+            "foo",
+            "@foo//:foo",
+            "@@repo+//:foo",
+            "@foo//:foo",
+        ]
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2980 StarlarkRuleImplementationFunctionsTest.testConfigurationField_starlarkSplitTransitionProhibited
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testConfigurationField_starlarkSplitTransitionProhibited"]
-fn test_configuration_field_starlark_split_transition_prohibited() {}
+fn test_configuration_field_starlark_split_transition_prohibited() {
+    let mut t = set_up();
+    t.scratch.overwrite_file(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        &[
+            "package_group(",
+            "    name = 'function_transition_allowlist',",
+            "    packages = [",
+            "        '//...',",
+            "    ],",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/rule.bzl",
+        &[
+            "def _foo_impl(ctx):",
+            "  return []",
+            "",
+            "def _foo_transition_impl(settings):",
+            "  return {'t1': {}, 't2': {}}",
+            "foo_transition = transition(implementation=_foo_transition_impl, inputs=[], outputs=[])",
+            "",
+            "foo = rule(",
+            "  implementation = _foo_impl,",
+            "  attrs = {",
+            "    '_attr': attr.label(",
+            "        cfg = foo_transition,",
+            "        default = configuration_field(fragment = \"coverage\", name = \"output_generator\"))})",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &["load('//test:rule.bzl', 'foo')", "foo(name='foo')"],
+    );
+    t.remove_fail_fast_handler();
+    let _ = t.get_configured_target("//test:foo");
+    t.assert_contains_event("late-bound attributes must not have a split configuration transition");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3023 StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidFragment
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidFragment"]
-fn test_configuration_field_invalid_fragment() {}
+fn test_configuration_field_invalid_fragment() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/main_rule.bzl",
+        &[
+            "def _impl(ctx):",
+            "  return []",
+            "main_rule = rule(implementation = _impl,",
+            "    attrs = { '_myattr': attr.label(",
+            "        default = configuration_field(",
+            "        fragment = 'notarealfragment', name = 'method_name')),",
+            "    },",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:main_rule.bzl', 'main_rule')",
+            "main_rule(name='main')",
+        ],
+    );
+    let error = assert_fail_fast(&mut t, "//test:main");
+    assert!(
+        error.contains("invalid configuration fragment name 'notarealfragment'"),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3052 StarlarkRuleImplementationFunctionsTest.testConfigurationField_doesNotChangeFragmentAccess
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testConfigurationField_doesNotChangeFragmentAccess"]
-fn test_configuration_field_does_not_change_fragment_access() {}
+fn test_configuration_field_does_not_change_fragment_access() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/main_rule.bzl",
+        &[
+            "load('//myinfo:myinfo.bzl', 'MyInfo')",
+            "def _impl(ctx):",
+            "  return [MyInfo(platform = ctx.fragments.apple.single_arch_platform)]",
+            "main_rule = rule(implementation = _impl,",
+            "    attrs = { '_myattr': attr.label(",
+            "        default = configuration_field(",
+            "        fragment = 'apple', name = 'xcode_config_label')),",
+            "    },",
+            "    fragments = [],",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:main_rule.bzl', 'main_rule')",
+            "main_rule(name='main')",
+        ],
+    );
+    let error = assert_fail_fast(&mut t, "//test:main");
+    assert!(
+        error.contains("has to declare 'apple' as a required fragment"),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3082 StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidFieldName
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidFieldName"]
-fn test_configuration_field_invalid_field_name() {}
+fn test_configuration_field_invalid_field_name() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/main_rule.bzl",
+        &[
+            "def _impl(ctx):",
+            "  return []",
+            "main_rule = rule(implementation = _impl,",
+            "    attrs = { '_myattr': attr.label(",
+            "        default = configuration_field(",
+            "        fragment = 'apple', name = 'notarealfield')),",
+            "    },",
+            "    fragments = ['apple'],",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:main_rule.bzl', 'main_rule')",
+            "main_rule(name='main')",
+        ],
+    );
+    let error = assert_fail_fast(&mut t, "//test:main");
+    assert!(
+        error.contains("invalid configuration field name 'notarealfield' on fragment 'apple'"),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3114 StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidVisibility
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidVisibility"]
-fn test_configuration_field_invalid_visibility() {}
+fn test_configuration_field_invalid_visibility() {
+    let mut t = set_up();
+    // Verifies that configuration_field can only be used on 'private' attributes.
+    t.scratch.file(
+        "test/main_rule.bzl",
+        &[
+            "def _impl(ctx):",
+            "  return []",
+            "main_rule = rule(implementation = _impl,",
+            "    attrs = { 'myattr': attr.label(",
+            "        default = configuration_field(",
+            "        fragment = 'apple', name = 'xcode_config_label')),",
+            "    },",
+            "    fragments = ['apple'],",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:main_rule.bzl', 'main_rule')",
+            "main_rule(name='main')",
+        ],
+    );
+    let error = assert_fail_fast(&mut t, "//test:main");
+    assert!(error.contains("When an attribute value is a function, the attribute must be private (i.e. start with '_')"), "{error}");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3147 StarlarkRuleImplementationFunctionsTest.testFilesToRunInActionsRun
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testFilesToRunInActionsRun"]
-fn test_files_to_run_in_actions_run() {}
+fn test_files_to_run_in_actions_run() {
+    let mut t = set_up();
+    t.scratch.file(
+        "a/a.bzl",
+        &[
+            "def _impl(ctx):",
+            "    f = ctx.actions.declare_file('output')",
+            "    ctx.actions.run(",
+            "        inputs = [],",
+            "        outputs = [f],",
+            "        executable = ctx.attr._tool[DefaultInfo].files_to_run,",
+            "        toolchain = None",
+            "    )",
+            "    return [DefaultInfo(files=depset([f]))]",
+            "r = rule(implementation=_impl, attrs = {'_tool': attr.label(default='//a:tool')})",
+        ],
+    );
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            "load(':a.bzl', 'r')",
+            "load('//test_defs:foo_binary.bzl', 'foo_binary')",
+            "r(name='r')",
+            "foo_binary(name='tool', srcs=['tool.sh'], data=['data'])",
+        ],
+    );
+    let r = t
+        .get_configured_target("//a:r")
+        .expect("the configured target");
+    let files = crate::testing::get_files_to_build(&r).to_list();
+    assert_eq!(files.len(), 1, "getSingleton");
+    let action = t
+        .get_generating_action(&files[0])
+        .expect("a generating action");
+    let names = base_artifact_names(action.get_inputs().to_list().iter());
+    assert!(names.iter().any(|n| n == "tool.runfiles"), "{names:?}");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3179 StarlarkRuleImplementationFunctionsTest.testFilesToRunInActionsTools
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testFilesToRunInActionsTools"]
-fn test_files_to_run_in_actions_tools() {}
+fn test_files_to_run_in_actions_tools() {
+    let mut t = set_up();
+    t.scratch.file(
+        "a/a.bzl",
+        &[
+            "def _impl(ctx):",
+            "    f = ctx.actions.declare_file('output')",
+            "    ctx.actions.run(",
+            "        inputs = [],",
+            "        outputs = [f],",
+            "        tools = [ctx.attr._tool[DefaultInfo].files_to_run],",
+            "        executable = 'a/tool',",
+            "        toolchain = None",
+            "    )",
+            "    return [DefaultInfo(files=depset([f]))]",
+            "r = rule(implementation=_impl, attrs = {'_tool': attr.label(default='//a:tool')})",
+        ],
+    );
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            "load(':a.bzl', 'r')",
+            "load('//test_defs:foo_binary.bzl', 'foo_binary')",
+            "r(name='r')",
+            "foo_binary(name='tool', srcs=['tool.sh'], data=['data'])",
+        ],
+    );
+    let r = t
+        .get_configured_target("//a:r")
+        .expect("the configured target");
+    let files = crate::testing::get_files_to_build(&r).to_list();
+    assert_eq!(files.len(), 1, "getSingleton");
+    let action = t
+        .get_generating_action(&files[0])
+        .expect("a generating action");
+    let names = base_artifact_names(action.get_inputs().to_list().iter());
+    assert!(names.iter().any(|n| n == "tool.runfiles"), "{names:?}");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3213 StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidAttributeType
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testConfigurationField_invalidAttributeType"]
-fn test_configuration_field_invalid_attribute_type() {}
+fn test_configuration_field_invalid_attribute_type() {
+    let mut t = set_up();
+    // Verifies that configuration_field can only be used on 'label' attributes.
+    t.scratch.file(
+        "test/main_rule.bzl",
+        &[
+            "def _impl(ctx):",
+            "  return []",
+            "main_rule = rule(implementation = _impl,",
+            "    attrs = { '_myattr': attr.int(",
+            "        default = configuration_field(",
+            "        fragment = 'apple', name = 'xcode_config_label')),",
+            "    },",
+            "    fragments = ['apple'],",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load('//test:main_rule.bzl', 'main_rule')",
+            "main_rule(name='main')",
+        ],
+    );
+    let error = assert_fail_fast(&mut t, "//test:main");
+    assert!(
+        error.contains(
+            "in call to int(), parameter 'default' got value of type 'LateBoundDefault', want 'int'"
+        ),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3246 StarlarkRuleImplementationFunctionsTest.testStarlarkCustomCommandLineKeyComputation
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testStarlarkCustomCommandLineKeyComputation"]
-fn test_starlark_custom_command_line_key_computation() {}
+fn test_starlark_custom_command_line_key_computation() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &["args = ruleContext.actions.args()"],
+            &["args = ruleContext.actions.args()", "args.add('foo')"],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add('--foo', 'foo')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add('foo', format='--foo=%s')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all(['foo', 'bar'])",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all('-foo', ['foo', 'bar'])",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all(['foo', 'bar'], format_each='format%s')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all(['foo', 'bar'], before_each='-I')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all(['boing', 'boing', 'boing'])",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all(['boing', 'boing', 'boing'], uniquify=True)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_all(['foo', 'bar'], terminate_with='baz')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_joined(['foo', 'bar'], join_with=',')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "args.add_joined(['foo', 'bar'], join_with=',', format_joined='--foo=%s')",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "def _map_each(s): return s + '_mapped'",
+                "args.add_all(['foo', 'bar'], map_each=_map_each)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "values = depset(['a', 'b'])",
+                "args.add_all(values)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "def _map_each(s): return s + '_mapped'",
+                "values = depset(['a', 'b'])",
+                "args.add_all(values, map_each=_map_each)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "def _map_each(s): return s + '_mapped_again'",
+                "values = depset(['a', 'b'])",
+                "args.add_all(values, map_each=_map_each)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "def _bad_fn(s): return s.doesnotexist()",
+                "values = depset(['a', 'b'])",
+                "args.add_all(values, map_each=_bad_fn)",
+            ],
+        ],
+    );
+    let (command_line, command_lines) = command_lines.split_last().unwrap();
+
+    // Ensure all these command lines have distinct keys
+    let mut digests: std::collections::HashMap<String, &CommandLineRef> =
+        std::collections::HashMap::new();
+    for command_line in command_lines {
+        let digest = get_digest(command_line);
+        if let Some(previous) = digests.insert(digest.clone(), command_line) {
+            panic!(
+                "Found two command lines with identical digest {digest}: '{}' and '{}'",
+                previous.arguments().unwrap().join(" "),
+                command_line.arguments().unwrap().join(" ")
+            );
+        }
+    }
+
+    // Ensure errors are handled
+    let result = try_get_digest(command_line, None, OutputPathsMode::OFF);
+    assert!(
+        matches!(
+            result,
+            Err(blaze_collect::command_line_item::MapFnError::CommandLineExpansion(_))
+        ),
+        "assertThrows(CommandLineExpansionException): {result:?}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3343 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_differentMapEach
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_differentMapEach"]
-fn starlark_custom_command_line_key_computation_different_map_each() {}
+fn starlark_custom_command_line_key_computation_different_map_each() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "def _fun1(arg): return 'val1'",
+                "def _fun2(arg): return 'val2'",
+                "args.add_all(['a'], map_each=_fun1)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "def _fun1(arg): return 'val1'",
+                "def _fun2(arg): return 'val2'",
+                "args.add_all(['a'], map_each=_fun2)",
+            ],
+        ],
+    );
+    assert_ne!(get_digest(&command_lines[0]), get_digest(&command_lines[1]));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3363 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_differentArg
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_differentArg"]
-fn starlark_custom_command_line_key_computation_different_arg() {}
+fn starlark_custom_command_line_key_computation_different_arg() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "def _fun(arg): return arg",
+                "args.add_all(['a'], map_each=_fun)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "def _fun(arg): return arg",
+                "args.add_all(['b'], map_each=_fun)",
+            ],
+        ],
+    );
+    assert_ne!(get_digest(&command_lines[0]), get_digest(&command_lines[1]));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3381 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_equivalentMapEach_sameKey
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_equivalentMapEach_sameKey"]
-fn starlark_custom_command_line_key_computation_with_expander_equivalent_map_each_same_key() {}
+fn starlark_custom_command_line_key_computation_with_expander_equivalent_map_each_same_key() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "args.add_joined([directory], join_with=',', map_each=str, expand_directories=True)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "def mystr(file): return str(file)",
+                "args.add_joined([directory], join_with=',', map_each=mystr, expand_directories=True)",
+            ],
+        ],
+    );
+    let input_metadata_provider = create_input_metadata_provider("foo/dir", &["file"]);
+    assert_eq!(
+        get_digest_with(&command_lines[0], &input_metadata_provider),
+        get_digest_with(&command_lines[1], &input_metadata_provider)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3403 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_mapEachConstantForDir
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_mapEachConstantForDir"]
-fn starlark_custom_command_line_key_computation_with_expander_map_each_constant_for_dir() {}
+fn starlark_custom_command_line_key_computation_with_expander_map_each_constant_for_dir() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "def _constant_for_dir(f): return 'constant' if f.path.endswith('dir') else 'value1'",
+                "args.add_all([directory], map_each=_constant_for_dir, expand_directories=True)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "def _constant_for_dir(f): return 'constant' if f.path.endswith('dir') else 'value2'",
+                "args.add_all([directory], map_each=_constant_for_dir, expand_directories=True)",
+            ],
+        ],
+    );
+    let input_metadata_provider = create_input_metadata_provider("foo/dir", &["file"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider),
+        get_digest_with(&command_lines[1], &input_metadata_provider)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3426 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_constantForDirWithNestedSet
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_constantForDirWithNestedSet"]
-fn starlark_custom_command_line_key_computation_with_expander_constant_for_dir_with_nested_set() {}
+fn starlark_custom_command_line_key_computation_with_expander_constant_for_dir_with_nested_set() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "dir = ruleContext.actions.declare_directory('dir')",
+                "def _constant_for_dir(f): return 'constant' if f.path.endswith('dir') else 'value1'",
+                "args.add_all(depset([dir]), map_each=_constant_for_dir, expand_directories=True)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "dir = ruleContext.actions.declare_directory('dir')",
+                "def _constant_for_dir(f): return 'constant' if f.path.endswith('dir') else 'value2'",
+                "args.add_all(depset([dir]), map_each=_constant_for_dir, expand_directories=True)",
+            ],
+        ],
+    );
+    let input_metadata_provider = create_input_metadata_provider("foo/dir", &["file"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider),
+        get_digest_with(&command_lines[1], &input_metadata_provider)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3449 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_mapEachFailsForDir
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_mapEachFailsForDir"]
-fn starlark_custom_command_line_key_computation_with_expander_map_each_fails_for_dir() {}
+fn starlark_custom_command_line_key_computation_with_expander_map_each_fails_for_dir() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "ruleContext.actions.run_shell(outputs=[directory], command='')",
+                "def _fail_for_dir(file):",
+                "   if file.path.endswith('dir'): fail('hello')",
+                "   return 'value1'",
+                "args.add_all([directory], map_each=_fail_for_dir, expand_directories=True)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "ruleContext.actions.run_shell(outputs=[directory], command='')",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "def _fail_for_dir(file):",
+                "   if file.path.endswith('dir'): fail('hello')",
+                "   return 'value2'",
+                "args.add_all([directory], map_each=_fail_for_dir, expand_directories=True)",
+            ],
+        ],
+    );
+    let input_metadata_provider = create_input_metadata_provider("foo/dir", &["file"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider),
+        get_digest_with(&command_lines[1], &input_metadata_provider)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3478 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_differentExpansion
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_differentExpansion"]
-fn starlark_custom_command_line_key_computation_with_expander_different_expansion() {}
+fn starlark_custom_command_line_key_computation_with_expander_different_expansion() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "ruleContext.actions.run_shell(outputs=[directory], command='')",
+            "def _get_path(file): return file.path",
+            "args.add_all([directory], map_each=_get_path, expand_directories=True)",
+        ]],
+    );
+    let input_metadata_provider1 = create_input_metadata_provider("foo/dir", &["file1"]);
+    let input_metadata_provider2 = create_input_metadata_provider("foo/dir", &["file2"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider1),
+        get_digest_with(&command_lines[0], &input_metadata_provider2)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3496 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_differentExpansionNoMapEach
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_differentExpansionNoMapEach"]
-fn starlark_custom_command_line_key_computation_with_expander_different_expansion_no_map_each() {}
+fn starlark_custom_command_line_key_computation_with_expander_different_expansion_no_map_each() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "args.add_all([directory])",
+        ]],
+    );
+    let input_metadata_provider1 = create_input_metadata_provider("foo/dir", &["file1"]);
+    let input_metadata_provider2 = create_input_metadata_provider("foo/dir", &["file2"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider1),
+        get_digest_with(&command_lines[0], &input_metadata_provider2)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3512 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_extraFileInExpansionNoMapEach
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_extraFileInExpansionNoMapEach"]
 fn starlark_custom_command_line_key_computation_with_expander_extra_file_in_expansion_no_map_each()
 {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "args.add_all([directory])",
+        ]],
+    );
+    let input_metadata_provider1 = create_input_metadata_provider("foo/dir", &["file1"]);
+    let input_metadata_provider2 = create_input_metadata_provider("foo/dir", &["file1", "file2"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider1),
+        get_digest_with(&command_lines[0], &input_metadata_provider2)
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3527 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_constantForDirAddJoined
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputationWithExpander_constantForDirAddJoined"]
-fn starlark_custom_command_line_key_computation_with_expander_constant_for_dir_add_joined() {}
+fn starlark_custom_command_line_key_computation_with_expander_constant_for_dir_add_joined() {
+    let mut t = set_up();
+    let command_lines = get_command_lines_empty_mapping(
+        &mut t,
+        &[
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "def _constant_for_dir(f): return 'constant' if f.path.endswith('dir') else 'value1'",
+                "args.add_joined([directory], join_with=',', map_each=_constant_for_dir, expand_directories=True)",
+            ],
+            &[
+                "args = ruleContext.actions.args()",
+                "directory = ruleContext.actions.declare_directory('dir')",
+                "def _constant_for_dir(f): return 'constant' if f.path.endswith('dir') else 'value2'",
+                "args.add_joined([directory], join_with=',', map_each=_constant_for_dir, expand_directories=True)",
+            ],
+        ],
+    );
+    let input_metadata_provider = create_input_metadata_provider("foo/dir", &["file"]);
+    assert_ne!(
+        get_digest_with(&command_lines[0], &input_metadata_provider),
+        get_digest_with(&command_lines[1], &input_metadata_provider)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3552 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_inconsequentialChangeToStarlarkSemantics
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_inconsequentialChangeToStarlarkSemantics"]
-fn starlark_custom_command_line_key_computation_inconsequential_change_to_starlark_semantics() {}
+fn starlark_custom_command_line_key_computation_inconsequential_change_to_starlark_semantics() {
+    let mut t = set_up();
+    let command_lines1 = get_command_lines_empty_mapping(
+        &mut t,
+        &[&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "def _path(f): return f.path",
+            "args.add_all([directory], map_each=_path)",
+        ]],
+    );
+
+    t.set_build_language_options(&["--incompatible_run_shell_command_string=false"]);
+    // setBuildLanguageOptions reinitializes the thread -- set the ruleContext on the new one.
+    let command_lines2 = get_command_lines_empty_mapping(
+        &mut t,
+        &[&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "def _path(f): return f.path",
+            "args.add_all([directory], map_each=_path)",
+        ]],
+    );
+
+    assert_eq!(
+        get_digest(&command_lines1[0]),
+        get_digest(&command_lines2[0])
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3577 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_singleLabel_repoMappingChanges_relevant
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_singleLabel_repoMappingChanges_relevant"]
-fn starlark_custom_command_line_key_computation_single_label_repo_mapping_changes_relevant() {}
+fn starlark_custom_command_line_key_computation_single_label_repo_mapping_changes_relevant() {
+    let mut t = set_up();
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping1 = blaze_cmdline::RepositoryMapping::create(
+        [(
+            "apparent1",
+            RepositoryName::create_unvalidated("canonical+"),
+        )],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let main_repo_mapping2 = blaze_cmdline::RepositoryMapping::create(
+        [(
+            "apparent2",
+            RepositoryName::create_unvalidated("canonical+"),
+        )],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                ],
+                main_repo_mapping1,
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                ],
+                main_repo_mapping2,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_ne!(
+        command_line1.arguments().unwrap(),
+        command_line2.arguments().unwrap()
+    );
+    assert_ne!(get_digest(command_line1), get_digest(command_line2));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3603 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_singleLabel_repoMappingChanges_notRelevant
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_singleLabel_repoMappingChanges_notRelevant"]
-fn starlark_custom_command_line_key_computation_single_label_repo_mapping_changes_not_relevant() {}
+fn starlark_custom_command_line_key_computation_single_label_repo_mapping_changes_not_relevant() {
+    let mut t = set_up();
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping1 = blaze_cmdline::RepositoryMapping::create(
+        [
+            ("apparent", RepositoryName::create_unvalidated("canonical+")),
+            (
+                "other_repo1",
+                RepositoryName::create_unvalidated("other_repo+"),
+            ),
+        ],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let main_repo_mapping2 = blaze_cmdline::RepositoryMapping::create(
+        [
+            ("apparent", RepositoryName::create_unvalidated("canonical+")),
+            (
+                "other_repo2",
+                RepositoryName::create_unvalidated("other_repo+"),
+            ),
+        ],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                ],
+                main_repo_mapping1,
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                ],
+                main_repo_mapping2,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    // containsExactlyElementsIn(...).inOrder()
+    assert_eq!(
+        command_line1.arguments().unwrap(),
+        command_line2.arguments().unwrap()
+    );
+    assert_eq!(get_digest(command_line1), get_digest(command_line2));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3634 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_listOfLabels_repoMappingChanges_relevant
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_listOfLabels_repoMappingChanges_relevant"]
-fn starlark_custom_command_line_key_computation_list_of_labels_repo_mapping_changes_relevant() {}
+fn starlark_custom_command_line_key_computation_list_of_labels_repo_mapping_changes_relevant() {
+    let mut t = set_up();
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping1 = blaze_cmdline::RepositoryMapping::create(
+        [(
+            "apparent1",
+            RepositoryName::create_unvalidated("canonical+"),
+        )],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let main_repo_mapping2 = blaze_cmdline::RepositoryMapping::create(
+        [(
+            "apparent2",
+            RepositoryName::create_unvalidated("canonical+"),
+        )],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([Label(\"@@canonical+//foo:bar\"), Label(\"@@canonical+//foo:baz\")])",
+                ],
+                main_repo_mapping1,
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([Label(\"@@canonical+//foo:bar\"), Label(\"@@canonical+//foo:baz\")])",
+                ],
+                main_repo_mapping2,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_ne!(
+        command_line1.arguments().unwrap(),
+        command_line2.arguments().unwrap()
+    );
+    assert_ne!(get_digest(command_line1), get_digest(command_line2));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3660 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_listOfLabels_repoMappingChanges_notRelevant
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_listOfLabels_repoMappingChanges_notRelevant"]
 fn starlark_custom_command_line_key_computation_list_of_labels_repo_mapping_changes_not_relevant() {
+    let mut t = set_up();
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping1 = blaze_cmdline::RepositoryMapping::create(
+        [
+            ("apparent", RepositoryName::create_unvalidated("canonical+")),
+            (
+                "other_repo1",
+                RepositoryName::create_unvalidated("other_repo+"),
+            ),
+        ],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let main_repo_mapping2 = blaze_cmdline::RepositoryMapping::create(
+        [
+            ("apparent", RepositoryName::create_unvalidated("canonical+")),
+            (
+                "other_repo2",
+                RepositoryName::create_unvalidated("other_repo+"),
+            ),
+        ],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([Label(\"@@canonical+//foo:bar\"), Label(\"@@canonical+//foo:baz\")])",
+                ],
+                main_repo_mapping1,
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([Label(\"@@canonical+//foo:bar\"), Label(\"@@canonical+//foo:baz\")])",
+                ],
+                main_repo_mapping2,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    // containsExactlyElementsIn(...).inOrder()
+    assert_eq!(
+        command_line1.arguments().unwrap(),
+        command_line2.arguments().unwrap()
+    );
+    assert_eq!(get_digest(command_line1), get_digest(command_line2));
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3695 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_nestedSetOfLabels_repoMappingChanges_relevant
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_nestedSetOfLabels_repoMappingChanges_relevant"]
 fn starlark_custom_command_line_key_computation_nested_set_of_labels_repo_mapping_changes_relevant()
 {
+    let mut t = set_up();
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping1 = blaze_cmdline::RepositoryMapping::create(
+        [(
+            "apparent1",
+            RepositoryName::create_unvalidated("canonical+"),
+        )],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let main_repo_mapping2 = blaze_cmdline::RepositoryMapping::create(
+        [(
+            "apparent2",
+            RepositoryName::create_unvalidated("canonical+"),
+        )],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([Label(\"@@canonical+//foo:bar\"), Label(\"@@canonical+//foo:baz\")]))",
+                ],
+                main_repo_mapping1,
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([Label(\"@@canonical+//foo:bar\"), Label(\"@@canonical+//foo:baz\")]))",
+                ],
+                main_repo_mapping2,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_ne!(
+        command_line1.arguments().unwrap(),
+        command_line2.arguments().unwrap()
+    );
+    assert_ne!(get_digest(command_line1), get_digest(command_line2));
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3722 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_labelVsString
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_labelVsString"]
-fn starlark_custom_command_line_key_computation_label_vs_string() {}
+fn starlark_custom_command_line_key_computation_label_vs_string() {
+    let mut t = set_up();
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping = blaze_cmdline::RepositoryMapping::create(
+        [("apparent", RepositoryName::create_unvalidated("canonical+"))],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                    "args.add(str(Label(\"@@canonical+//foo:bar\")))",
+                ],
+                main_repo_mapping.clone(),
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                    "args.add(Label(\"@@canonical+//foo:bar\"))",
+                ],
+                main_repo_mapping,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_ne!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_ne!(get_digest(command_line1), get_digest(command_line2));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3752 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_labelDepsetVsMixedList
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_labelDepsetVsMixedList"]
-fn starlark_custom_command_line_key_computation_label_depset_vs_mixed_list() {}
+fn starlark_custom_command_line_key_computation_label_depset_vs_mixed_list() {
+    let mut t = set_up();
+    // Verify that a depset with elements of type Label and a list that starts with a Label and has
+    // elements with identical string representation to those of the depset have different keys.
+    use blaze_cmdline::repository_name::RepositoryName;
+    let main_repo_mapping = blaze_cmdline::RepositoryMapping::create(
+        [
+            (
+                "apparent1",
+                RepositoryName::create_unvalidated("canonical1+"),
+            ),
+            (
+                "apparent2",
+                RepositoryName::create_unvalidated("canonical2+"),
+            ),
+        ],
+        blaze_cmdline::repository_name::MAIN.clone(),
+    );
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([Label(\"@@canonical1+//foo:bar\"), Label(\"@@canonical2+//foo:bar\")]))",
+                ],
+                main_repo_mapping.clone(),
+            ),
+            (
+                &[
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([Label(\"@@canonical1+//foo:bar\"), str(Label(\"@@canonical2+//foo:bar\"))])",
+                ],
+                main_repo_mapping,
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_ne!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_ne!(get_digest(command_line1), get_digest(command_line2));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3786 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAdd
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAdd"]
-fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add() {}
+fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add() {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add(file)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add(file.path)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_ne!(
+        get_arguments(command_line1, &NonTrivialPathMapper),
+        get_arguments(command_line2, &NonTrivialPathMapper)
+    );
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3813 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddFormatted
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddFormatted"]
-fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_formatted() {}
+fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_formatted() {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add(file, format = '--%s')",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add(file.path, format = '--%s')",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_ne!(
+        get_arguments(command_line1, &NonTrivialPathMapper),
+        get_arguments(command_line2, &NonTrivialPathMapper)
+    );
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3841 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllList
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllList"]
-fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_all_list() {}
+fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_all_list() {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([file])",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all([file.path])",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_ne!(
+        get_arguments(command_line1, &NonTrivialPathMapper),
+        get_arguments(command_line2, &NonTrivialPathMapper)
+    );
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3869 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllDepset
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllDepset"]
-fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_all_depset() {}
+fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_all_depset() {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([file]))",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([file.path]))",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_ne!(
+        get_arguments(command_line1, &NonTrivialPathMapper),
+        get_arguments(command_line2, &NonTrivialPathMapper)
+    );
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3897 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllDepsetMapEach
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllDepsetMapEach"]
 fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_all_depset_map_each()
 {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "def _map_each(x):",
+                    "  if type(x.obj) == \"File\":",
+                    "    return x.obj.path",
+                    "  return str(x.obj)",
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([struct(obj = file.path)]), map_each=_map_each)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "def _map_each(x):",
+                    "  if type(x.obj) == \"File\":",
+                    "    return x.obj.path",
+                    "  return str(x.obj)",
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([struct(obj = file)]), map_each=_map_each)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_eq!(get_digest(command_line1), get_digest(command_line2));
+
+    assert_ne!(
+        get_arguments(command_line1, &NonTrivialPathMapper),
+        get_arguments(command_line2, &NonTrivialPathMapper)
+    );
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3935 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllListMapEach
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringInAddAllListMapEach"]
 fn starlark_custom_command_line_key_computation_artifact_vs_path_string_in_add_all_list_map_each() {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:foo",
+        &[
+            (
+                &[
+                    "def _map_each(x):",
+                    "  if type(x.obj) == \"File\":",
+                    "    return x.obj.path",
+                    "  return str(x.obj)",
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([struct(obj = file.path)]), map_each=_map_each)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "def _map_each(x):",
+                    "  if type(x.obj) == \"File\":",
+                    "    return x.obj.path",
+                    "  return str(x.obj)",
+                    "file = ruleContext.actions.declare_file('file')",
+                    "args = ruleContext.actions.args()",
+                    "args.add_all(depset([struct(obj = file)]), map_each=_map_each)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_eq!(get_digest(command_line1), get_digest(command_line2));
+
+    assert_ne!(
+        get_arguments(command_line1, &NonTrivialPathMapper),
+        get_arguments(command_line2, &NonTrivialPathMapper)
+    );
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3973 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringMapEachWithUniquify
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_artifactVsPathStringMapEachWithUniquify"]
-fn starlark_custom_command_line_key_computation_artifact_vs_path_string_map_each_with_uniquify() {}
+fn starlark_custom_command_line_key_computation_artifact_vs_path_string_map_each_with_uniquify() {
+    let mut t = set_up();
+    let command_lines = get_command_lines(
+        &mut t,
+        "//foo:mixed_cfgs",
+        &[
+            (
+                &[
+                    "def _map_each(x):",
+                    "  return x.field.root.path",
+                    "args = ruleContext.actions.args()",
+                    "d = depset([struct(field = f) for f in ruleContext.files.srcs + ruleContext.files.tools])",
+                    "args.add_all(d, map_each = _map_each, uniquify = True)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+            (
+                &[
+                    "def _map_each(x):",
+                    "  return x.field",
+                    "args = ruleContext.actions.args()",
+                    "d = depset([struct(field = f.root.path) for f in ruleContext.files.srcs + ruleContext.files.tools])",
+                    "args.add_all(d, map_each = _map_each, uniquify = True)",
+                ],
+                blaze_cmdline::repository_mapping::EMPTY.clone(),
+            ),
+        ],
+    );
+    let (command_line1, command_line2) = (&command_lines[0], &command_lines[1]);
+
+    assert_eq!(
+        get_arguments(command_line1, &NOOP),
+        get_arguments(command_line2, &NOOP)
+    );
+    assert_eq!(get_digest(command_line1), get_digest(command_line2));
+
+    let arguments1 = get_arguments(command_line1, &NonTrivialPathMapper);
+    let arguments2 = get_arguments(command_line2, &NonTrivialPathMapper);
+    assert_ne!(arguments1, arguments2);
+    assert_ne!(arguments1.len(), arguments2.len());
+    assert_ne!(
+        get_digest_mode(command_line1, OutputPathsMode::STRIP),
+        get_digest_mode(command_line2, OutputPathsMode::STRIP)
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4082 StarlarkRuleImplementationFunctionsTest.testPrintArgs
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testPrintArgs"]
-fn test_print_args() {}
+fn test_print_args() {
+    let mut t = set_up();
+    let printed = t.with_rule_context_eval("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "args.add_all(['--foo', '--bar'])",
+        ])
+        .unwrap();
+        let args = ev.eval(&["args"]).unwrap();
+        // new Printer().debugPrint(args, thread)
+        blaze_starlark::printer::debug_print(args, ev.evaluator())
+    });
+    assert_eq!(printed, "--foo --bar");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4097 StarlarkRuleImplementationFunctionsTest.testDirectoryInArgs
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDirectoryInArgs"]
-fn test_directory_in_args() {}
+fn test_directory_in_args() {
+    let mut t = set_up();
+    let ((directory, ()), frozen) = t.with_rule_context_eval_frozen("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "def _short_path(f): return f.short_path",
+            "args.add_all([directory], map_each=_short_path)",
+        ])
+        .unwrap();
+        let directory = blaze_actions::analysis::starlark::starlark_file::artifact_from_value(
+            ev.eval(&["directory"]).unwrap(),
+        )
+        .expect("ClassCastException: Artifact");
+        (directory, ())
+    });
+    let owner = frozen.get("args").expect("the Args value");
+    let command_line = starlark::values::ValueLike::downcast_ref::<
+        blaze_actions::analysis::starlark::args::FrozenMutableArgs,
+    >(owner.value())
+    .expect("ClassCastException: Args")
+    .build(&owner, &mut || {
+        blaze_cmdline::repository_mapping::EMPTY.clone()
+    });
+
+    // When asking for arguments without an artifact expander we just return the directory
+    assert_contains_exactly(command_line.arguments().unwrap(), &["foo/dir"]);
+
+    // Now ask for one with an expanded directory
+    let input_metadata_provider = create_input_metadata_provider(
+        &directory.get_root_relative_path_string(),
+        &["file1", "file2"],
+    );
+    assert_contains_exactly(
+        command_line
+            .arguments_with(Some(&input_metadata_provider), &NOOP)
+            .unwrap(),
+        &["foo/dir/file1", "foo/dir/file2"],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4120 StarlarkRuleImplementationFunctionsTest.testDirectoryInArgsExpandDirectories
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDirectoryInArgsExpandDirectories"]
-fn test_directory_in_args_expand_directories() {}
+fn test_directory_in_args_expand_directories() {
+    let mut t = set_up();
+    let ((directory, ()), frozen) = t.with_rule_context_eval_frozen("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "def _short_path(f): return f.short_path",
+            "args.add_all([directory], map_each=_short_path, expand_directories=True)",
+            "args.add_all([directory], map_each=_short_path, expand_directories=False)",
+        ])
+        .unwrap();
+        let directory = blaze_actions::analysis::starlark::starlark_file::artifact_from_value(
+            ev.eval(&["directory"]).unwrap(),
+        )
+        .expect("ClassCastException: Artifact");
+        (directory, ())
+    });
+    let owner = frozen.get("args").expect("the Args value");
+    let command_line = starlark::values::ValueLike::downcast_ref::<
+        blaze_actions::analysis::starlark::args::FrozenMutableArgs,
+    >(owner.value())
+    .expect("ClassCastException: Args")
+    .build(&owner, &mut || {
+        blaze_cmdline::repository_mapping::EMPTY.clone()
+    });
+    let input_metadata_provider = create_input_metadata_provider(
+        &directory.get_root_relative_path_string(),
+        &["file1", "file2"],
+    );
+    assert_contains_exactly(
+        command_line
+            .arguments_with(Some(&input_metadata_provider), &NOOP)
+            .unwrap(),
+        &["foo/dir/file1", "foo/dir/file2", "foo/dir"],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4141 StarlarkRuleImplementationFunctionsTest.testDirectoryInScalarArgsFails
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDirectoryInScalarArgsFails"]
-fn test_directory_in_scalar_args_fails() {}
+fn test_directory_in_scalar_args_fails() {
+    let mut t = set_up();
+    check_eval_error_contains(
+        &mut t,
+        "Cannot add directories to Args#add",
+        &[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "args.add(directory)",
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4169 StarlarkRuleImplementationFunctionsTest.testDirectoryExpansionInArgs
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDirectoryExpansionInArgs"]
-fn test_directory_expansion_in_args() {}
+fn test_directory_expansion_in_args() {
+    let mut t = set_up();
+    let ((directory, ()), frozen) = t.with_rule_context_eval_frozen("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "directory = ruleContext.actions.declare_directory('dir')",
+            "file3 = ruleContext.actions.declare_file('file3')",
+            "def _expand_dirs(artifact, dir_expander):",
+            "  return [f.short_path for f in dir_expander.expand(artifact)]",
+            "args.add_all([directory, file3], map_each=_expand_dirs)",
+        ])
+        .unwrap();
+        let directory = blaze_actions::analysis::starlark::starlark_file::artifact_from_value(
+            ev.eval(&["directory"]).unwrap(),
+        )
+        .expect("ClassCastException: Artifact");
+        (directory, ())
+    });
+    let owner = frozen.get("args").expect("the Args value");
+    let command_line = starlark::values::ValueLike::downcast_ref::<
+        blaze_actions::analysis::starlark::args::FrozenMutableArgs,
+    >(owner.value())
+    .expect("ClassCastException: Args")
+    .build(&owner, &mut || {
+        blaze_cmdline::repository_mapping::EMPTY.clone()
+    });
+    let input_metadata_provider = create_input_metadata_provider(
+        &directory.get_root_relative_path_string(),
+        &["file1", "file2"],
+    );
+    assert_contains_exactly(
+        command_line
+            .arguments_with(Some(&input_metadata_provider), &NOOP)
+            .unwrap(),
+        &["foo/dir/file1", "foo/dir/file2", "foo/file3"],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4189 StarlarkRuleImplementationFunctionsTest.testCallDirectoryExpanderWithWrongType
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testCallDirectoryExpanderWithWrongType"]
-fn test_call_directory_expander_with_wrong_type() {}
+#[ignore = "finding: Blaze's DirectoryExpander.expand (blaze_actions starlark_custom_command_line.rs, directory_expander_methods) takes any value, so expand('oh no a string') returns ['oh no a string'] through the NoopExpander and commandLine.arguments() succeeds; Java types the parameter as FileApi (starlarkbuildapi/DirectoryExpander.java:47), so the call fails its parameter type check and arguments() throws CommandLineExpansionException (test line 4197)"]
+fn test_call_directory_expander_with_wrong_type() {
+    let mut t = set_up();
+    let error = t.with_rule_context_eval("//foo:foo", |ev| {
+        ev.exec(&[
+            "args = ruleContext.actions.args()",
+            "f = ruleContext.actions.declare_file('file')",
+            "def _expand_dirs(artifact, dir_expander):",
+            "  return dir_expander.expand('oh no a string')",
+            "args.add_all([f], map_each=_expand_dirs)",
+        ])
+        .unwrap();
+        let args = ev.eval(&["args"]).unwrap();
+        // args.build(() -> RepositoryMapping.EMPTY): the Args value is not frozen here, so it is
+        // built by MutableArgs::build_unfrozen.
+        let command_line = starlark::values::ValueLike::downcast_ref::<
+            blaze_actions::analysis::starlark::args::MutableArgs,
+        >(args)
+        .expect("ClassCastException: Args")
+        .build_unfrozen(
+            ev.evaluator(),
+            Some(blaze_cmdline::repository_mapping::EMPTY.clone()),
+        );
+        blaze_actions::actions::command_line::CommandLine::arguments(&*command_line).map(|_| ())
+    });
+    // assertThrows(CommandLineExpansionException.class, commandLine::arguments)
+    assert!(error.is_err(), "{error:?}");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4203 StarlarkRuleImplementationFunctionsTest.testDeclareSharedArtifactIsPrivateAPI
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDeclareSharedArtifactIsPrivateAPI"]
-fn test_declare_shared_artifact_is_private_api() {}
+fn test_declare_shared_artifact_is_private_api() {
+    let mut t = set_up();
+    t.scratch.file(
+        "abc/rule.bzl",
+        &[
+            "def _impl(ctx):",
+            " ctx.actions.declare_shareable_artifact('foo')",
+            " return []",
+            "",
+            "r = rule(implementation = _impl)",
+        ],
+    );
+    t.scratch.file(
+        "abc/BUILD",
+        &["load(':rule.bzl', 'r')", "", "r(name = 'foo')"],
+    );
+    let error = assert_fail_fast(&mut t, "//abc:foo");
+    assert!(
+        error.contains("file '//abc:rule.bzl' cannot use private API"),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4228 StarlarkRuleImplementationFunctionsTest.testDisablingRunfilesSymlinkChecksIsPrivateAPI
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDisablingRunfilesSymlinkChecksIsPrivateAPI"]
-fn test_disabling_runfiles_symlink_checks_is_private_api() {}
+fn test_disabling_runfiles_symlink_checks_is_private_api() {
+    let mut t = set_up();
+    t.scratch.file(
+        "abc/rule.bzl",
+        &[
+            "def _impl(ctx):",
+            " ctx.runfiles(skip_conflict_checking = True)",
+            " return []",
+            "",
+            "r = rule(implementation = _impl)",
+        ],
+    );
+    t.scratch.file(
+        "abc/BUILD",
+        &["load(':rule.bzl', 'r')", "", "r(name = 'foo')"],
+    );
+    let error = assert_fail_fast(&mut t, "//abc:foo");
+    assert!(
+        error.contains("file '//abc:rule.bzl' cannot use private API"),
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4253 StarlarkRuleImplementationFunctionsTest.testDeclareSharedArtifact_differentFileRoot
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testDeclareSharedArtifact_differentFileRoot"]
-fn test_declare_shared_artifact_different_file_root() {}
+fn test_declare_shared_artifact_different_file_root() {
+    let mut t = set_up();
+    t.scratch.file(
+        "test/rule.bzl",
+        &[
+            "RootProvider = provider(fields = ['root'])",
+            "def _impl(ctx):",
+            "  if not ctx.attr.dep:",
+            "      return [RootProvider(root = ctx.configuration.bin_dir)]  # This is the child.",
+            "  exec_config_root = ctx.attr.dep[RootProvider].root",
+            "  a1 = ctx.actions.declare_shareable_artifact(ctx.label.name + '1.so')",
+            "  ctx.actions.write(a1, '')",
+            "  a2 = ctx.actions.declare_shareable_artifact(",
+            "           ctx.label.name + '2.so',",
+            "           exec_config_root",
+            "       )",
+            "  ctx.actions.write(a2, '')",
+            "  return [DefaultInfo(files = depset([a1, a2]))]",
+            "",
+            "r = rule(",
+            "    implementation = _impl,",
+            "    attrs = {'dep': attr.label(cfg = 'exec')},",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load(':rule.bzl', 'r')",
+            "r(name = 'foo', dep = ':exec_configured_child')",
+            "r(name = 'exec_configured_child')",
+        ],
+    );
+    let platform = crate::testing::analysis_mock::PLATFORM_LABEL;
+    t.use_configuration(&[
+        &format!("--platforms={platform}"),
+        "--experimental_platform_in_output_dir",
+        &format!("--experimental_override_name_platform_in_output_dir={platform}=k8"),
+    ]);
+    let target = t
+        .get_configured_target("//test:foo")
+        .expect("assertThat(target).isNotNull()");
+    let files = crate::testing::get_files_to_build(&target).to_list();
+    let named = |name: &str| {
+        files
+            .iter()
+            .find(|a| a.get_filename() == name)
+            .unwrap_or_else(|| panic!("{name}: assertThat(a).isNotNull()"))
+            .clone()
+    };
+    // getRelativeOutputPath(): BlazeDirectories.getRelativeOutputPath(productName), which is
+    // productName + "-out".
+    let relative_output_path = format!("{}-out", crate::testing::analysis_mock::PRODUCT_NAME);
+    let a1 = named("foo1.so");
+    assert_eq!(
+        a1.get_root().get_exec_path_string(),
+        format!("{relative_output_path}/k8-fastbuild/bin")
+    );
+    let a2 = named("foo2.so");
+    let pattern = format!("{relative_output_path}/[\\w\\-]+\\-exec/bin");
+    let root = a2.get_root().get_exec_path_string();
+    assert!(
+        matches_java(&pattern, root),
+        "{root} does not match {pattern}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4313 StarlarkRuleImplementationFunctionsTest.testHashableProviders
 #[test]
-#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.testHashableProviders"]
-fn test_hashable_providers() {}
+fn test_hashable_providers() {
+    let mut t = set_up();
+    let size = t.with_rule_context_eval("//foo:foo", |ev| {
+        ev.exec(&["p = provider()"]).unwrap();
+        // BzlLoadFunction.execAndExport with the test case's label (BazelEvaluationTestCase
+        // DEFAULT_LABEL "//test:label"): the rule-context evaluation has no post-assignment
+        // export hook, so `p` is exported here as the hook would.
+        let p = ev.eval(&["p"]).unwrap();
+        blaze_packages::starlark_defs::provider::StarlarkProvider::from_value(p)
+            .expect("a StarlarkProvider")
+            .export(
+                blaze_cmdline::Label::parse_canonical_unchecked("//test:label"),
+                "p",
+            );
+        let dict = ev
+            .eval(&["{k: None for k in [DefaultInfo, p, DefaultInfo, p]}"])
+            .unwrap();
+        starlark::values::dict::DictRef::from_value(dict)
+            .expect("ClassCastException: Dict")
+            .len()
+    });
+    assert_eq!(size, 2);
+}

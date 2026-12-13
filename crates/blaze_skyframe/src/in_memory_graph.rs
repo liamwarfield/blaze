@@ -40,6 +40,19 @@ pub(crate) enum DoneKind {
     /// with `Environment::lookup_deferring` until `Environment::complete_deferred` (the
     /// restart) replaces it; never a node's outcome.
     Pending,
+    /// PORT: blocking engine (review N-2 of 2026-12-12). The dep was being evaluated when the
+    /// node registered with it; its evaluation committed it, which signalled the node, and it was
+    /// dirtied again (`markDirty(REWIND)` by another node's `Reset`) before its outcome was
+    /// published, so nothing evaluates it now and there is no outcome to read. What Java's node
+    /// sees in that schedule:
+    /// - a function: the dep is not done (`NULL_MARKER`, `valuesMissing`), and its node runs
+    ///   again (Java finds the child undone when the signalled node runs and restarts it,
+    ///   `handleUndonePreviouslyRequestedDep`);
+    /// - a dirty node checking its old deps: it was signalled by the commit and goes on with its
+    ///   check; it does not read the dep again.
+    ///
+    /// The answer of a request ([`crate::evaluator`]'s `wait_for`), never a node's outcome.
+    Rewound,
 }
 
 /// What a requester sees of a node: Java's `NodeEntry.getValueMaybeWithMetadata` of a done node
@@ -117,7 +130,11 @@ impl DoneEntry {
     pub(crate) fn is_undone_view(&self) -> bool {
         matches!(
             self.kind,
-            DoneKind::Aborted | DoneKind::Interrupted | DoneKind::InCycle | DoneKind::Pending
+            DoneKind::Aborted
+                | DoneKind::Interrupted
+                | DoneKind::InCycle
+                | DoneKind::Pending
+                | DoneKind::Rewound
         )
     }
 
@@ -379,6 +396,23 @@ impl NodeState {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test hook run by [`Node::publish_outcome_of_claim`] on the publishing thread once it has
+    /// decided to publish, before the publication, with the node's lock held (review N-1 of
+    /// 2026-12-12). Taken (run once) when it runs. The thread installs it itself, from the
+    /// function whose outcome it publishes.
+    pub(crate) static PUBLICATION_DECIDED_FOR_TESTING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_publication_decided_hook_for_testing() {
+    if let Some(hook) = PUBLICATION_DECIDED_FOR_TESTING.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+}
+
 impl Node {
     fn new(entry: InMemoryNodeEntry) -> Arc<Node> {
         Arc::new(Node {
@@ -415,6 +449,14 @@ impl Node {
     /// Publishes how the node ended in this evaluation and wakes the threads waiting for it.
     pub(crate) fn publish_outcome(&self, outcome: Arc<DoneEntry>) {
         let mut state = self.state.lock();
+        Self::publish_locked(&mut state, outcome);
+        drop(state);
+        self.done.notify_all();
+    }
+
+    /// [`Node::publish_outcome`] on the node's state, under a hold of its lock that the caller
+    /// keeps; the caller wakes the waiters after it releases the lock.
+    fn publish_locked(state: &mut NodeState, outcome: Arc<DoneEntry>) {
         if outcome.is_done() && state.entry.is_done() {
             state.committed_outcome = true;
             if let Some(i) = state.inflight.as_deref_mut() {
@@ -428,8 +470,6 @@ impl Node {
             i.owner = None;
             i.other_outcome = Some(outcome);
         }
-        drop(state);
-        self.done.notify_all();
     }
 
     /// The outcome of `me`'s claim of the node ([`crate::evaluator`]'s `compute_claimed`): as
@@ -441,7 +481,8 @@ impl Node {
     /// - `me` still owns it, but the outcome is a commit and the entry is no longer done: it was
     ///   rewound and nobody has claimed it yet. `me`'s value is no longer in the graph, so it is
     ///   not published; the node is released without an outcome, and its waiters wake to find
-    ///   nothing evaluating it (`wait_for_outcome_noting` returns `None`): they request it anew.
+    ///   nothing evaluating it (`wait_for_outcome_noting` returns `None`, read as
+    ///   [`DoneKind::Rewound`]).
     ///
     /// PORT: blocking engine (review O-1 of 2026-12-12). Java has no publication: `setValue`
     /// returns the parents under the entry's lock, they are signalled with a version only, and a
@@ -451,6 +492,12 @@ impl Node {
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:139 IncrementalInMemoryNodeEntry.setValue
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:287 IncrementalInMemoryNodeEntry.markDirty
     // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:120 ParallelEvaluatorContext.signalParentsAndEnqueueIfReady
+    ///
+    /// The decision and the publication are one hold of the node's lock, which a rewind
+    /// (`markDirty`) also takes: a rewind is either before the decision (and seen by it) or after
+    /// the publication (and clears it, [`NodeState::refresh_snapshot`]), never between them
+    /// (review N-1 of 2026-12-12), as Java's `setValue` and `markDirty` are both `synchronized`
+    /// on the entry.
     pub(crate) fn publish_outcome_of_claim(&self, me: ThreadId, outcome: Arc<DoneEntry>) {
         let mut state = self.state.lock();
         if state.owner().is_some_and(|owner| owner != me) {
@@ -458,12 +505,13 @@ impl Node {
         }
         if outcome.is_done() && !state.entry.is_done() {
             state.set_owner(None);
-            drop(state);
-            self.done.notify_all();
-            return;
+        } else {
+            #[cfg(test)]
+            run_publication_decided_hook_for_testing();
+            Self::publish_locked(&mut state, outcome);
         }
         drop(state);
-        self.publish_outcome(outcome);
+        self.done.notify_all();
     }
 
     /// Blocks until the node has an outcome in this evaluation, and sets `seen` under the node's

@@ -49,6 +49,26 @@ fn d(name: &'static str) -> SkyKey {
     SkyKey::new(D(name))
 }
 
+/// A non-hermetic key (it may be invalidated as changed), with the same builders as `D`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct N(&'static str);
+
+impl fmt::Debug for N {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl Key for N {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("DEFER_TEST_NONHERMETIC");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Nonhermetic;
+}
+
+fn n(name: &'static str) -> SkyKey {
+    SkyKey::new(N(name))
+}
+
 fn val(s: &str) -> ComputeResult {
     Ok(Some(Arc::new(s.to_string()) as SkyValue))
 }
@@ -119,6 +139,15 @@ fn evaluator_with_edges(
             let builders = builders.clone();
             move |key: &SkyKey, env: &mut Environment<'_>| {
                 let name = key.downcast::<D>().expect("a D key").0;
+                *builders.runs.lock().entry(name).or_default() += 1;
+                let f = builders.fns.lock().get(name).cloned().expect("a builder");
+                f(env)
+            }
+        })
+        .function(N::FUNCTION, {
+            let builders = builders.clone();
+            move |key: &SkyKey, env: &mut Environment<'_>| {
+                let name = key.downcast::<N>().expect("an N key").0;
                 *builders.runs.lock().entry(name).or_default() += 1;
                 let f = builders.fns.lock().get(name).cloned().expect("a builder");
                 f(env)
@@ -1115,7 +1144,7 @@ fn reset_with_a_deferred_dep_of_the_last_build() {
             move |_| val(*leaf.lock())
         });
         builders.set("s", |env| {
-            let Some(l) = env.get_value(D("l"))? else {
+            let Some(l) = env.get_value(N("l"))? else {
                 return Ok(None);
             };
             val(&format!("s({l})"))
@@ -1133,13 +1162,13 @@ fn reset_with_a_deferred_dep_of_the_last_build() {
             }
         });
         builders.set("p", |env| {
-            let Some(x) = env.get_value(D("x"))? else {
+            let Some(x) = env.get_value(N("x"))? else {
                 return Ok(None);
             };
             env.lookup_deferring(&[d("s")])?;
             if x.as_str() == "stale" {
                 let mut rewind_graph = crate::reset::Reset::new_rewind_graph_for(d("p"));
-                rewind_graph.put_edge(d("p"), d("x"));
+                rewind_graph.put_edge(d("p"), n("x"));
                 return Ok(Some(
                     Arc::new(crate::reset::Reset::of(rewind_graph)) as SkyValue
                 ));
@@ -1162,7 +1191,7 @@ fn reset_with_a_deferred_dep_of_the_last_build() {
         );
         // The next build: x changes first (so p runs again with s unchecked), and s is dirty.
         *leaf.lock() = "l2";
-        ev.invalidate([d("x"), d("l")]);
+        ev.invalidate([n("x"), n("l")]);
         let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
         assert_eq!(
             r.get(&D("p")).as_deref().map(String::as_str),
@@ -1171,7 +1200,7 @@ fn reset_with_a_deferred_dep_of_the_last_build() {
         assert_eq!(builders.runs("s"), 2);
         assert_eq!(x_runs.load(Ordering::SeqCst), 3);
         assert_eq!(rdeps(&ev, &d("s")), vec!["p".to_string()]);
-        assert_eq!(rdeps(&ev, &d("x")), vec!["p".to_string()]);
+        assert_eq!(rdeps(&ev, &n("x")), vec!["p".to_string()]);
     });
 }
 
@@ -1248,6 +1277,179 @@ fn restart_requested_with_a_dep_deferred() {
             builders.runs("p") >= 2,
             "p ran {} times",
             builders.runs("p")
+        );
+    });
+}
+
+/// Review F-2 of 2026-12-04: without keep_going, a function throws with a dep deferred (an
+/// unstarted claim) and a dep it read done (pending) that was rewound since. The registration at
+/// the commit finds the rewound dep and the node runs again; the deferred dep's claim must still
+/// be there for that run, not released with an aborted outcome while the evaluation goes on.
+#[test]
+fn throw_with_a_dep_deferred_and_a_rewound_dep_runs_again() {
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let slot: EvSlot = Arc::default();
+        builders.constant("z", "Z");
+        let y_runs = Arc::new(AtomicUsize::new(0));
+        builders.set("y", {
+            let y_runs = y_runs.clone();
+            move |_| {
+                let n = y_runs.fetch_add(1, Ordering::SeqCst) + 1;
+                val(&format!("y{n}"))
+            }
+        });
+        builders.set("a", |env| {
+            let Some(y) = env.get_value(D("y"))? else {
+                return Ok(None);
+            };
+            val(&format!("a({y})"))
+        });
+        let first = Arc::new(AtomicBool::new(true));
+        builders.set("p", {
+            let slot = slot.clone();
+            let first = first.clone();
+            move |env| {
+                env.lookup_deferring(&[d("z")])?;
+                if first.swap(false, Ordering::SeqCst) {
+                    // `a` evaluates `y`; `y` is then done when p reads it (pending until the
+                    // commit registers it), and is rewound before p throws.
+                    env.get_value(D("a"))?;
+                    env.get_value(D("y"))?;
+                    let ev = ev_of(&slot);
+                    let node = ev.graph.get_if_present(&d("y")).expect("y");
+                    let mut state = node.lock();
+                    assert!(
+                        state
+                            .entry
+                            .mark_dirty(crate::node_entry::DirtyType::Rewind)
+                            .is_some()
+                    );
+                    state.refresh_snapshot();
+                    drop(state);
+                    return fail("p failed");
+                }
+                env.complete_deferred()?;
+                let a = env.get_value(D("a"))?;
+                let y = env.get_value(D("y"))?;
+                let z = env.get_value(D("z"))?;
+                let (Some(a), Some(y), Some(z)) = (a, y, z) else {
+                    return Ok(None);
+                };
+                val(&format!("p({a},{y},{z})"))
+            }
+        });
+        let ev = Arc::new(evaluator(builders.clone()));
+        slot.set(Arc::downgrade(&ev)).ok();
+        let r = ev.evaluate(&[d("p")], &context(false, 1)).unwrap();
+        assert!(!r.has_error(), "{:?}", r.get_error(&d("p")));
+        assert_eq!(
+            r.get(&D("p")).as_deref().map(String::as_str),
+            Some("p(a(y1),y2,Z)")
+        );
+        assert_eq!(builders.runs("z"), 1);
+        assert_eq!(builders.runs("p"), 2);
+    });
+}
+
+/// Review F-7 of 2026-12-04: without keep_going, a function defers a dep of its last build that
+/// another thread is evaluating, and throws. Java never registers that dep and fails at once; the
+/// take-back here removes the registration's `CHECK` from the in-flight dep instead of waiting for
+/// the dep's end. The dep waits (up to 5 s) for the node's error to be committed: a node that
+/// waits for the dep would only commit after that.
+#[test]
+fn throw_with_a_deferred_dep_of_the_last_build_another_thread_evaluates() {
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let slot: EvSlot = Arc::default();
+        let leaf = Arc::new(Mutex::new("l1"));
+        builders.set("l", {
+            let leaf = leaf.clone();
+            move |_| val(*leaf.lock())
+        });
+        builders.set("x", {
+            let leaf = leaf.clone();
+            move |_| val(if *leaf.lock() == "l1" { "x1" } else { "x2" })
+        });
+        let s_started = Arc::new(AtomicBool::new(false));
+        let p_committed_first = Arc::new(AtomicBool::new(false));
+        builders.set("s", {
+            let slot = slot.clone();
+            let s_started = s_started.clone();
+            let p_committed_first = p_committed_first.clone();
+            move |env| {
+                let Some(l) = env.get_value(N("l"))? else {
+                    return Ok(None);
+                };
+                if *l == "l2" {
+                    s_started.store(true, Ordering::SeqCst);
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < Duration::from_secs(5) {
+                        let ev = ev_of(&slot);
+                        if ev
+                            .graph
+                            .get_if_present(&d("p"))
+                            .is_some_and(|n| n.is_done())
+                        {
+                            p_committed_first.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                val(&format!("s({l})"))
+            }
+        });
+        builders.set("q", |env| {
+            let Some(s) = env.get_value(D("s"))? else {
+                return Ok(None);
+            };
+            val(&format!("q({s})"))
+        });
+        builders.set("p", {
+            let s_started = s_started.clone();
+            move |env| {
+                if env.in_error_bubbling() {
+                    return Ok(None);
+                }
+                let Some(x) = env.get_value(N("x"))? else {
+                    return Ok(None);
+                };
+                if x.as_str() == "x2" {
+                    await_condition("q evaluates s", || s_started.load(Ordering::SeqCst));
+                    env.lookup_deferring(&[d("s")])?;
+                    return fail("p failed");
+                }
+                env.lookup_deferring(&[d("s")])?;
+                env.complete_deferred()?;
+                let Some(s) = env.get_value(D("s"))? else {
+                    return Ok(None);
+                };
+                val(&format!("p({x},{s})"))
+            }
+        });
+        let ev = Arc::new(evaluator(builders.clone()));
+        slot.set(Arc::downgrade(&ev)).ok();
+        let r = ev.evaluate(&[d("p"), d("q")], &context(false, 2)).unwrap();
+        assert_eq!(
+            r.get(&D("p")).as_deref().map(String::as_str),
+            Some("p(x1,s(l1))")
+        );
+        assert_eq!(
+            groups(&ev, &d("p")),
+            vec![vec!["x".to_string()], vec!["s".to_string()]]
+        );
+        *leaf.lock() = "l2";
+        ev.invalidate([n("x"), n("l")]);
+        let r = ev.evaluate(&[d("p"), d("q")], &context(false, 2)).unwrap();
+        assert!(r.has_error());
+        assert_eq!(
+            exception_message(r.get_error(&d("p")).expect("p's error")),
+            "p failed"
+        );
+        assert!(
+            p_committed_first.load(Ordering::SeqCst),
+            "p's error was committed only after s ended"
         );
     });
 }

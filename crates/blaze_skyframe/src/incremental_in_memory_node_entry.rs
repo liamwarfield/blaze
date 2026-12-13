@@ -346,8 +346,9 @@ impl IncrementalInMemoryNodeEntry {
     /// returns a `Reset` (AbstractParallelEvaluator.java:569-579); a deferred request
     /// (`Environment::lookup_deferring`) registers at once, and its registration is taken back.
     /// The operations of an in-flight entry are not consolidated before its commit, so the
-    /// operation is still in the list.
-    pub(crate) fn take_back_check(&mut self, reverse_dep: &SkyKey) {
+    /// operation is still in the list. Returns false if there is none (the reverse dep found
+    /// this entry done when it registered, and it was rewound since).
+    pub(crate) fn take_back_check(&mut self, reverse_dep: &SkyKey) -> bool {
         check_state!(
             !self.is_done(),
             "Take back a CHECK on a done entry: {:?} {:?}",
@@ -363,18 +364,13 @@ impl IncrementalInMemoryNodeEntry {
                     .rposition(|op| op.key() == reverse_dep && op.op(op_to_store_bare) == Op::Check)
             });
         let Some(position) = position else {
-            check_state!(
-                false,
-                "No CHECK of {:?} to take back: {:?}",
-                reverse_dep,
-                self
-            );
-            return;
+            return false;
         };
         self.reverse_deps_data_to_consolidate
             .as_mut()
             .expect("found above")
             .remove(position);
+        true
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:224 IncrementalInMemoryNodeEntry.checkIfDoneForDirtyReverseDep

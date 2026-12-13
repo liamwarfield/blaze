@@ -46,12 +46,34 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 // -------------------------------------------------------------------------------------------
 // Encoder
 
-struct Encoder<'v> {
+struct Encoder<'v, 'a, 'e, 'x> {
     out: String,
-    heap: Heap<'v>,
+    /// The thread: `Starlark.getattr` of a struct field may fail and reads it.
+    eval: &'x mut Evaluator<'v, 'a, 'e>,
+    /// `Encoder.semantics`, for `Encodable.objectForEncoding(semantics)`.
+    semantics: std::sync::Arc<crate::semantics::StarlarkSemantics>,
     /// The stack at `encode`'s entry (see [`JSON_STACK_BUDGET_BYTES`]).
     stack: blaze_util::java_stack::JavaStack,
 }
+
+/// Java `Json.Encodable`: a value that `json.encode` encodes as another value (its
+/// `objectForEncoding`), such as a `File`. A Starlark value of another crate implements it and
+/// provides [`JsonEncodableRef`] from `StarlarkValue::provide`.
+// Java: net/starlark/java/lib/json/Json.java:69 Json.Encodable
+pub trait JsonEncodable<'v> {
+    /// `objectForEncoding(semantics)`: the value to encode in this one's place (one of the
+    /// values `json.encode` encodes: `None`, a bool, string, int or float, a dict, an iterable,
+    /// a struct), allocated on `heap`.
+    fn object_for_encoding(
+        &self,
+        heap: Heap<'v>,
+        semantics: &crate::semantics::StarlarkSemantics,
+    ) -> Value<'v>;
+}
+
+/// What a [`JsonEncodable`] value provides (`StarlarkValue::provide`).
+#[derive(Clone, Copy, ProvidesStaticType)]
+pub struct JsonEncodableRef<'v>(pub &'v dyn JsonEncodable<'v>);
 
 /// Java's StackOverflowError in the encoder or decoder; never wrapped with context.
 struct TooDeep;
@@ -67,7 +89,7 @@ impl From<TooDeep> for EncErr {
     }
 }
 
-impl<'v> Encoder<'v> {
+impl<'v> Encoder<'v, '_, '_, '_> {
     // Java: Json.java:142 Encoder.encode
     fn encode(&mut self, x: Value<'v>) -> Result<(), EncErr> {
         // catch (StackOverflowError unused) in Json.encode
@@ -78,6 +100,11 @@ impl<'v> Encoder<'v> {
     }
 
     fn encode_inner(&mut self, x: Value<'v>) -> Result<(), EncErr> {
+        // if (x instanceof Encodable) x = ((Encodable) x).objectForEncoding(semantics);
+        let x = match x.request_value::<JsonEncodableRef<'v>>() {
+            Some(e) => e.0.object_for_encoding(self.eval.heap(), &self.semantics),
+            None => x,
+        };
         if x.is_none() {
             self.out.push_str("null");
             return Ok(());
@@ -115,7 +142,7 @@ impl<'v> Encoder<'v> {
         // `existing_rule` views; starlark-rust patch 0069), whose `m.get(key)` are its entries.
         let map_entries: Option<Vec<(Value<'v>, Value<'v>)>> = match DictRef::from_value(x) {
             Some(d) => Some(d.iter().collect()),
-            None => match starlark::values::dict::java_map_entries(x, self.heap) {
+            None => match starlark::values::dict::java_map_entries(x, self.eval.heap()) {
                 Some(entries) => {
                     Some(entries.map_err(|e| EncErr::Msg(crate::error::bare_message(&e)))?)
                 }
@@ -162,6 +189,31 @@ impl<'v> Encoder<'v> {
             return Ok(());
         }
 
+        // e.g. tuple, list, set, range (Java tests StarlarkIterable before Structure)
+        if let Ok(it) = x.iterate(self.eval.heap()) {
+            let elems: Vec<Value<'v>> = it.collect();
+            self.out.push('[');
+            for (i, elem) in elems.into_iter().enumerate() {
+                if i > 0 {
+                    self.out.push(',');
+                }
+                match self.encode(elem) {
+                    Ok(()) => {}
+                    Err(EncErr::Msg(m)) => {
+                        return Err(EncErr::Msg(format!(
+                            "at {} index {}: {}",
+                            x.get_type(),
+                            i,
+                            m
+                        )));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            self.out.push(']');
+            return Ok(());
+        }
+
         // e.g. struct
         if let Some(m) = x.request_value::<StructureMarker>() {
             let mut fields = x.dir_attr();
@@ -169,9 +221,15 @@ impl<'v> Encoder<'v> {
             self.out.push('{');
             let mut first = true;
             for field in fields {
-                let v = match x.get_attr(&field, self.heap) {
-                    Ok(Some(v)) => v,
-                    Ok(None) => continue,
+                // Starlark.getattr(Mutability.IMMUTABLE, semantics, x, field, null): may fail
+                // (the field's own error, or no such field).
+                let read = match x.get_attr_fallible(&field, self.eval) {
+                    Ok(Some(v)) => Ok(v),
+                    Ok(None) => x.get_attr_error(&field, self.eval.heap()),
+                    Err(e) => Err(e),
+                };
+                let v = match read {
+                    Ok(v) => v,
                     Err(e) => {
                         return Err(EncErr::Msg(format!(
                             "in {} field .{}: {}",
@@ -205,31 +263,6 @@ impl<'v> Encoder<'v> {
                 }
             }
             self.out.push('}');
-            return Ok(());
-        }
-
-        // e.g. tuple, list, set, range
-        if let Ok(it) = x.iterate(self.heap) {
-            let elems: Vec<Value<'v>> = it.collect();
-            self.out.push('[');
-            for (i, elem) in elems.into_iter().enumerate() {
-                if i > 0 {
-                    self.out.push(',');
-                }
-                match self.encode(elem) {
-                    Ok(()) => {}
-                    Err(EncErr::Msg(m)) => {
-                        return Err(EncErr::Msg(format!(
-                            "at {} index {}: {}",
-                            x.get_type(),
-                            i,
-                            m
-                        )));
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            self.out.push(']');
             return Ok(());
         }
 
@@ -275,10 +308,15 @@ fn append_quoted(out: &mut String, s: &str) {
 }
 
 /// Java: Json.encode
-pub fn json_encode<'v>(x: Value<'v>, heap: Heap<'v>) -> starlark::Result<String> {
+pub fn json_encode<'v>(x: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+    let semantics = match crate::thread::ThreadContext::get(eval) {
+        Ok(ctx) => ctx.semantics.clone(),
+        Err(_) => std::sync::Arc::new(crate::semantics::StarlarkSemantics::default()),
+    };
     let mut enc = Encoder {
         out: String::new(),
-        heap,
+        eval,
+        semantics,
         stack: blaze_util::java_stack::JavaStack::enter(JSON_STACK_BUDGET_BYTES),
     };
     match enc.encode(x) {
@@ -768,9 +806,9 @@ fn json_methods(builder: &mut MethodsBuilder) {
     fn encode<'v>(
         #[starlark(this)] _this: Value<'v>,
         #[starlark(require = pos)] x: Value<'v>,
-        heap: Heap<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<String> {
-        json_encode(x, heap)
+        json_encode(x, eval)
     }
 
     /// Java: Json.decode
@@ -807,9 +845,9 @@ fn json_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] x: Value<'v>,
         #[starlark(require = named, default = "")] prefix: &str,
         #[starlark(require = named, default = "\t")] indent: &str,
-        heap: Heap<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<String> {
-        let s = json_encode(x, heap)?;
+        let s = json_encode(x, eval)?;
         json_indent(&s, prefix, indent).map_err(|e| err(e.to_string()))
     }
 }
@@ -817,4 +855,160 @@ fn json_methods(builder: &mut MethodsBuilder) {
 /// Registers the `json` module value.
 pub fn register_json(builder: &mut GlobalsBuilder) {
     builder.set("json", Json);
+}
+
+#[cfg(test)]
+mod encode_order_tests {
+    //! Review 2026-12-12 (the analysis thread's json findings): `Json.Encodable`, the fallible
+    //! read of struct fields, and the order of `Encoder.encode`'s arms. The behaviour each test
+    //! expects is the oracle's (`~/.cache/blaze/work/ea-8/probe-f1/out.txt`,
+    //! `out-structure.txt`): a `File` encodes as `{"path","root","short_path"}`, an
+    //! `OutputGroupInfo` (iterable and a structure) as the list of its group names, and an
+    //! undeclared fragment of `ctx.fragments` fails with its own error.
+
+    use std::fmt;
+
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::environment::Module;
+    use starlark::eval::Evaluator;
+    use starlark::values::dict::AllocDict;
+    use starlark::values::{Demand, Heap, NoSerialize, StarlarkValue, Value, starlark_value};
+
+    use super::{JsonEncodable, JsonEncodableRef, json_encode};
+    use crate::structs::StructureMarker;
+
+    /// Like a `File`: encodes as a dict of its paths.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    struct EncodableProbe;
+
+    impl fmt::Display for EncodableProbe {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("<probe>")
+        }
+    }
+
+    impl<'v> JsonEncodable<'v> for EncodableProbe {
+        fn object_for_encoding(
+            &self,
+            heap: Heap<'v>,
+            _semantics: &crate::semantics::StarlarkSemantics,
+        ) -> Value<'v> {
+            heap.alloc(AllocDict([
+                ("short_path", "a.txt"),
+                ("root", ""),
+                ("path", "a.txt"),
+            ]))
+        }
+    }
+
+    #[starlark_value(type = "File")]
+    impl<'v> StarlarkValue<'v> for EncodableProbe {
+        fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
+            demand.provide_value(JsonEncodableRef(self));
+        }
+    }
+
+    /// Like an `OutputGroupInfo`: a structure that is also iterable.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    struct IterableStructure;
+
+    impl fmt::Display for IterableStructure {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("<groups>")
+        }
+    }
+
+    #[starlark_value(type = "OutputGroupInfo")]
+    impl<'v> StarlarkValue<'v> for IterableStructure {
+        fn iterate_collect(&self, heap: Heap<'v>) -> starlark::Result<Vec<Value<'v>>> {
+            Ok(vec![
+                heap.alloc("_hidden_top_level_INTERNAL_"),
+                heap.alloc("g"),
+            ])
+        }
+
+        fn dir_attr(&self) -> Vec<String> {
+            vec!["g".to_owned()]
+        }
+
+        fn get_attr(&self, _attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+            Some(heap.alloc(1))
+        }
+
+        fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
+            demand.provide_value(StructureMarker { native_info: false });
+        }
+    }
+
+    /// Like `ctx.fragments`: a structure whose field read fails with the field's own error.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    struct FailingStructure;
+
+    impl fmt::Display for FailingStructure {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("<fragments>")
+        }
+    }
+
+    #[starlark_value(type = "fragments")]
+    impl<'v> StarlarkValue<'v> for FailingStructure {
+        fn dir_attr(&self) -> Vec<String> {
+            vec!["android".to_owned()]
+        }
+
+        fn get_attr_fallible(
+            &self,
+            attribute: starlark::collections::Hashed<&str>,
+            _eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Option<Value<'v>>> {
+            Err(starlark::Error::new_other(anyhow::anyhow!(
+                "probe has to declare '{}' as a required fragment in order to access it.",
+                attribute.key()
+            )))
+        }
+
+        fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
+            demand.provide_value(StructureMarker { native_info: false });
+        }
+    }
+
+    fn encode(make: impl for<'v> Fn(Heap<'v>) -> Value<'v>) -> Result<String, String> {
+        Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            let x = make(module.heap());
+            json_encode(x, &mut eval).map_err(|e| crate::error::bare_message(&e))
+        })
+    }
+
+    // Java: Json.java:143: `x = ((Encodable) x).objectForEncoding(semantics)` first.
+    #[test]
+    fn an_encodable_value_encodes_as_its_object() {
+        assert_eq!(
+            encode(|heap| heap.alloc_simple(EncodableProbe)),
+            Ok(r#"{"path":"a.txt","root":"","short_path":"a.txt"}"#.to_owned())
+        );
+    }
+
+    // Java: Json.java:200 (StarlarkIterable) before :220 (Structure).
+    #[test]
+    fn an_iterable_structure_encodes_as_a_list() {
+        assert_eq!(
+            encode(|heap| heap.alloc_simple(IterableStructure)),
+            Ok(r#"["_hidden_top_level_INTERNAL_","g"]"#.to_owned())
+        );
+    }
+
+    // Java: Json.java:229 `Starlark.getattr(...)` may fail; the error is the field's.
+    #[test]
+    fn a_failing_field_read_is_an_error() {
+        assert_eq!(
+            encode(|heap| heap.alloc_simple(FailingStructure)),
+            Err(
+                "in fragments field .android: probe has to declare 'android' as a required \
+                 fragment in order to access it."
+                    .to_owned()
+            )
+        );
+    }
 }

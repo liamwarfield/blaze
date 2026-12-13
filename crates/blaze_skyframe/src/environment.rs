@@ -708,11 +708,9 @@ impl<'a> Environment<'a> {
             self.run.eval_registered_deps(&deferred, &requester)
         };
         for (d, r) in deferred.iter().zip(entries) {
+            // A dep rewound since it was requested reads as `DoneKind::Rewound`, which
+            // `process_dep_value` counts as missing: see above.
             let entry = self.run.entry_seen_in_normal_evaluation(r);
-            if entry.kind == DoneKind::Pending {
-                // Rewound since it was requested: see above.
-                self.values_missing.store(true, Ordering::SeqCst);
-            }
             self.st
                 .requested
                 .lock()
@@ -944,7 +942,15 @@ impl<'a> Environment<'a> {
         };
         let results = self.run.eval_keys(&undone_keys, Some(&requester));
         for (&i, r) in undone.iter().zip(results) {
-            entries[i] = Some(self.run.entry_seen_in_normal_evaluation(r));
+            let entry = self.run.entry_seen_in_normal_evaluation(r);
+            if entry.kind == DoneKind::Rewound {
+                // Committed (signalling this node) and rewound before anybody read its outcome:
+                // missing (`process_dep_value`), and the node runs again, as Java's signalled
+                // node finds the dep undone and restarts (AbstractParallelEvaluator.java:448-449,
+                // :795-800; review N-2 of 2026-12-12).
+                self.node.lock().set_restart_requested(true);
+            }
+            entries[i] = Some(entry);
         }
         if let Some(post_fetch) = &mut self.post_fetch {
             post_fetch()?;
@@ -984,7 +990,8 @@ impl<'a> Environment<'a> {
                 DoneKind::Aborted => self.st.aborted_dep = true,
                 DoneKind::InCycle => self.st.in_cycle_dep = true,
                 DoneKind::Interrupted => self.st.interrupted_dep = true,
-                DoneKind::Committed | DoneKind::Bubbled | DoneKind::Pending => {}
+                DoneKind::Committed | DoneKind::Bubbled | DoneKind::Pending | DoneKind::Rewound => {
+                }
             }
             return;
         }

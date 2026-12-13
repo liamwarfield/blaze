@@ -63,15 +63,6 @@ fn native_set_memo() -> Arc<NativeSetMemo> {
     blaze_util::build_arena::slot::<NativeSetMemo>()
 }
 
-/// Drops all memoized `NestedSet -> Depset` entries for the current command (e.g. once analysis
-/// finishes and before conflict checking allocates its action graph).
-pub fn clear_native_set_memo() {
-    let memo = native_set_memo();
-    let mut map = memo.0.lock();
-    map.clear();
-    map.shrink_to_fit();
-}
-
 /// `Depset.getSet`: the `NestedSet` of depset `v` (which must be the value `d` was unpacked
 /// from), converting elements with `f`. See the module comment for the identity it keeps.
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet

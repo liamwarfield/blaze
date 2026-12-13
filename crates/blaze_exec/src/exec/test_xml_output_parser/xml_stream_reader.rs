@@ -27,12 +27,11 @@
 //! `jdk.xml.elementAttributeLimit`, `jdk.xml.maxXMLNameLimit`; measured on the oracle's JDK in
 //! the reviews exec-2 rounds 2 and 3, E2-10 and E2-14).
 //!
-//! Not ported (`unported!`): a document type declaration with an internal subset or an external
-//! identifier (Java reads the DTD and its entity declarations), XML 1.1 documents, UCS-4 and
-//! EBCDIC documents, and the encodings Xerces reads through a Java `Charset` other than UTF-8,
-//! UTF-16, ISO-8859-1 and US-ASCII.
-
-use blaze_util::unported;
+//! Not ported (root, 2026-12-12, jdk-internal; `docs/not-ported.md`): a document type
+//! declaration with an internal subset or an external identifier (Java reads the DTD and its
+//! entity declarations), XML 1.1 documents, UCS-4 and EBCDIC documents, and the encodings Xerces
+//! reads through a Java `Charset` other than UTF-8, UTF-16, ISO-8859-1 and US-ASCII. Each fails
+//! with [`not_supported`]: the per-test-case details are left out with a warning.
 
 /// A parse failure (`XMLStreamException`). The second field is set when the document uses a
 /// construct Java reads and this reader does not (see [`not_supported`]): what it is, as the
@@ -462,7 +461,7 @@ impl XmlStreamReader {
     }
 
     /// `&...;` in content: a character reference or a predefined entity. No DTD declares other
-    /// entities here (a DTD that could is `unported!`).
+    /// entities here (a DTD that could is [`not_supported`]).
     fn scan_reference(&mut self) -> Result<char, XmlStreamException> {
         self.pos += 1;
         if self.peek()? == Some('#') {
@@ -588,7 +587,7 @@ impl XmlStreamReader {
     }
 
     /// `<!DOCTYPE name>`. A DTD (internal subset or external identifier) can declare entities
-    /// and attribute defaults, which Java reads; not ported.
+    /// and attribute defaults, which Java reads; not supported ([`not_supported`]).
     fn scan_doctype(&mut self) -> Result<(), XmlStreamException> {
         self.pos += 9;
         if !self.skip_spaces()? {

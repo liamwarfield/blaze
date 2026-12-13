@@ -127,6 +127,10 @@ pub struct RuleClassProviders {
     pub loading: Arc<blaze_packages::native_rules::RuleClassProvider>,
     pub analysis: Arc<blaze_analysis::configured_rule_class_provider::ConfiguredRuleClassProvider>,
     pub configuration: Arc<BazelRuleClassProvider>,
+    /// The `addBzlToplevel` entries (Java `starlarkAccessibleTopLevels`), added to the .bzl
+    /// environment; empty for Bazel's own provider.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:164 ConfiguredRuleClassProvider.Builder.starlarkAccessibleTopLevels
+    pub bzl_toplevels: Vec<(String, blaze_packages::builtins::EnvEntry)>,
 }
 
 /// Why the executor could not be created.
@@ -567,10 +571,21 @@ impl SkyframeExecutor {
             Some(p) => p.loading.clone(),
             None => Arc::new(blaze_packages::native_rules::RuleClassProvider::create_bazel()),
         };
+        let bzl_toplevels = rule_class_providers
+            .map(|p| p.bzl_toplevels.clone())
+            .unwrap_or_default();
         let bazel_starlark_environment =
             blaze_rules::bazel_environment::bazel_starlark_environment_with(
                 &rule_class_provider,
-                &blaze_repo_rules::registration::add_repository_module_toplevels,
+                &|registrations| {
+                    blaze_repo_rules::registration::add_repository_module_toplevels(registrations);
+                    // Java: the provider's starlarkAccessibleTopLevels in its .bzl environment.
+                    for (name, entry) in &bzl_toplevels {
+                        registrations
+                            .registered_bzl_toplevels
+                            .insert(name.clone(), entry.clone());
+                    }
+                },
             );
         let mut loading_config = LoadingFunctionsConfig::for_bazel(
             directories.clone(),
@@ -1358,6 +1373,45 @@ impl SkyframeExecutor {
         Ok(TopLevelActionConflictReport {
             result,
             top_level_artifact_context: top_level_artifact_context.to_vec(),
+        })
+    }
+
+    /// Checks the action lookup values owning the given artifacts for action conflicts.
+    /// Artifacts satisfying the returned predicate are known to be transitively free from
+    /// action conflicts. [`Self::filter_action_conflicts_for_configured_targets_and_aspects`]
+    /// must be called before this is called in order to populate the known action conflicts.
+    ///
+    /// This method is only called in keep-going mode, since otherwise any known action
+    /// conflicts will immediately fail the build.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2662 SkyframeExecutor.filterActionConflictsForTopLevelArtifacts
+    pub fn filter_action_conflicts_for_top_level_artifacts(
+        &self,
+        event_handler: Arc<dyn ExtendedEventHandler>,
+        artifacts: &[blaze_actions::Artifact],
+    ) -> Result<impl Fn(&blaze_actions::Artifact) -> bool + use<>, Interrupted> {
+        use action_lookup_conflict_finding_function::ActionLookupConflictFindingKey;
+        // This work is CPU-bound, so use the number of available processors.
+        let keys: Vec<SkyKey> = artifacts
+            .iter()
+            .map(|a| SkyKey::new(ActionLookupConflictFindingKey::key_of_artifact(a)))
+            .collect();
+        let result = self.evaluate(
+            &keys,
+            /* keep_going= */ true,
+            /* num_threads= */
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+            event_handler,
+        )?;
+
+        // Remove remaining action-conflict detection values immediately for memory efficiency.
+        self.reset_action_conflicts_stored_in_skyframe();
+
+        Ok(move |a: &blaze_actions::Artifact| {
+            result
+                .get(&ActionLookupConflictFindingKey::key_of_artifact(a))
+                .is_some()
         })
     }
 

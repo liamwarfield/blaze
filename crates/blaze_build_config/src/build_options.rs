@@ -1087,15 +1087,27 @@ pub(crate) fn java_compare(a: &str, b: &str) -> std::cmp::Ordering {
 /// Wrapper for `BuildOptions` that only permits `BuildOptions.get` calls to `FragmentOptions`
 /// from a pre-declared set.
 pub struct BuildOptionsView<'a> {
-    options: &'a BuildOptions,
+    /// The options the view is bound to: the caller's, or a clone the view owns (`clone`).
+    options: std::borrow::Cow<'a, BuildOptions>,
     allowed_fragments: Vec<FragmentOptionsClass>,
 }
 
 impl<'a> BuildOptionsView<'a> {
     pub fn new(options: &'a BuildOptions, allowed_fragments: Vec<FragmentOptionsClass>) -> Self {
         BuildOptionsView {
-            options,
+            options: std::borrow::Cow::Borrowed(options),
             allowed_fragments,
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/config/BuildOptionsView.java:61 BuildOptionsView.clone
+    /// Returns a new `BuildOptionsView` instance bound to a clone of the original's
+    /// `BuildOptions`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn clone(&self) -> BuildOptionsView<'static> {
+        BuildOptionsView {
+            options: std::borrow::Cow::Owned(self.options.as_ref().clone()),
+            allowed_fragments: self.allowed_fragments.clone(),
         }
     }
 
@@ -1112,8 +1124,8 @@ impl<'a> BuildOptionsView<'a> {
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptionsView.java:73 BuildOptionsView.underlying
-    pub fn underlying(&self) -> &'a BuildOptions {
-        self.options
+    pub fn underlying(&self) -> &BuildOptions {
+        self.options.as_ref()
     }
 
     pub fn allowed_fragments(&self) -> &[FragmentOptionsClass] {

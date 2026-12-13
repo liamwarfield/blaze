@@ -6,7 +6,8 @@
 //! `--bool_option`, `--features` (allowMultiple) for `--accumulating_option`, and `CppOptions`
 //! (`--copt`) for `BuildOptionsTest.SecondDummyTestOptions`. The two tests that need options
 //! Bazel's fragments do not have (a comma-separated list option that does not accumulate, an
-//! option with `implicitRequirements`) are ignored.
+//! option with `implicitRequirements`) use the Java test's own `DummyTestOptions`, declared
+//! below.
 
 use std::collections::BTreeMap;
 
@@ -136,14 +137,6 @@ fn merge_with_illegal_starlark_label() {
     // that validates that a starlark flag is actually a Label.
     let _ = parsed_flags_value.merge_with(&original);
 }
-
-#[test]
-#[ignore = "needs a test-only fragment with a non-accumulating comma-separated list option (DummyTestOptions.list_option)"]
-fn merge_with_multi_value_option_non_accumulating() {}
-
-#[test]
-#[ignore = "needs a test-only fragment with an implicitRequirements option (DummyTestOptions.dummy_option)"]
-fn merge_with_implicit_option() {}
 
 #[test]
 fn merge_with_accumulating() {
@@ -340,4 +333,138 @@ fn merge_with_new_flag_not_in_source() {
             .get(&label("//custom:existing")),
         Some(&ScopeType::TARGET)
     );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/config/ParsedFlagsValueTest.java:42 (test) ParsedFlagsValueTest.DummyTestOptions
+blaze_options::options! {
+    /// `ParsedFlagsValueTest.DummyTestOptions`.
+    pub struct DummyTestOptions {
+        #[option(
+            name = "str_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "defVal",
+        )]
+        pub str_option: String,
+
+        #[option(
+            name = "another_str_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "defVal",
+        )]
+        pub another_str_option: String,
+
+        #[option(
+            name = "bool_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "false",
+        )]
+        pub bool_option: bool,
+
+        #[option(
+            name = "list_option",
+            converter = blaze_options::CommaSeparatedOptionListConverter,
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "null",
+        )]
+        pub list_option: Option<Vec<String>>,
+
+        #[option(
+            name = "null_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "null",
+        )]
+        pub null_option: Option<String>,
+
+        #[option(
+            name = "accumulating_option",
+            allow_multiple = true,
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "null",
+        )]
+        pub accumulating_option: Vec<String>,
+
+        #[option(
+            name = "dummy_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "internal_default",
+            implicit_requirements = ["--implicit_option=set_implicitly"],
+        )]
+        pub dummy_option: String,
+
+        #[option(
+            name = "implicit_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "implicit_default",
+        )]
+        pub implicit_option: String,
+    }
+}
+
+impl blaze_optdefs::fragment::FragmentOptions for DummyTestOptions {}
+
+static DUMMY_TEST_OPTIONS: blaze_build_config::fragment_options_class::FragmentOptionsClassInfo =
+    blaze_build_config::fragment_options_class::FragmentOptionsClassInfo::of::<DummyTestOptions>(
+        "com.google.devtools.build.lib.skyframe.config.ParsedFlagsValueTest$DummyTestOptions",
+    );
+
+/// `BUILD_CONFIG_OPTIONS` of the Java test (its own DummyTestOptions).
+fn dummy_options() -> Vec<FragmentOptionsClass> {
+    vec![&DUMMY_TEST_OPTIONS]
+}
+
+/// `modified.get(DummyTestOptions.class)` (a class handle: the test class is not in the product
+/// registry that `get::<T>` reads).
+fn dummy(options: &BuildOptions) -> &DummyTestOptions {
+    options
+        .get_dyn(&DUMMY_TEST_OPTIONS)
+        .and_then(|o| o.as_any().downcast_ref::<DummyTestOptions>())
+        .expect("DummyTestOptions")
+}
+
+fn dummy_flags(native_flags: &[&str]) -> NativeAndStarlarkFlags {
+    NativeAndStarlarkFlags {
+        native_flags: native_flags.iter().map(|s| s.to_string()).collect(),
+        options_classes: dummy_options(),
+        ..NativeAndStarlarkFlags::default()
+    }
+}
+
+// Java: ParsedFlagsValueTest.mergeWith_multiValueOption_nonAccumulating
+#[test]
+fn merge_with_multi_value_option_non_accumulating() {
+    let original = BuildOptions::of_args(&dummy_options(), &["--list_option=baz,quux"]).unwrap();
+
+    let parsed_flags =
+        ParsedFlagsValue::parse_and_create(dummy_flags(&["--list_option=foo,bar"])).unwrap();
+
+    let modified = parsed_flags.merge_with(&original).get_options().clone();
+
+    // Because this flag does not allow multiple values the list simply overwrites the previous
+    // value.
+    assert_eq!(
+        dummy(&modified).list_option,
+        Some(vec!["foo".to_owned(), "bar".to_owned()])
+    );
+}
+
+// Java: ParsedFlagsValueTest.mergeWith_implicitOption
+#[test]
+fn merge_with_implicit_option() {
+    let original = BuildOptions::of_args(&dummy_options(), &[]).unwrap();
+
+    let parsed_flags =
+        ParsedFlagsValue::parse_and_create(dummy_flags(&["--dummy_option=direct"])).unwrap();
+
+    let modified = parsed_flags.merge_with(&original).get_options().clone();
+
+    assert_eq!(dummy(&modified).dummy_option, "direct");
+    assert_eq!(dummy(&modified).implicit_option, "set_implicitly");
 }

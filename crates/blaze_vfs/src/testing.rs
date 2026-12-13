@@ -35,8 +35,10 @@ pub struct Hooks {
     pub get_input_stream: Option<PathHook<io::Result<Box<dyn Read + Send>>>>,
     /// `get_digest(path)`.
     pub get_digest: Option<PathHook<io::Result<Vec<u8>>>>,
-    /// `get_fast_digest(path)`: the role of `InMemoryFileSystem`, whose files have a fast digest
-    /// (`InMemoryFileInfo.getFastDigest`), in the Java tests that rely on it.
+    /// `get_fast_digest(path)`: the role of a Java test file system that overrides
+    /// `getFastDigest` (FileFunctionTest's `CustomInMemoryFs`: `fastDigest ? getDigest(path) :
+    /// null`). Without a hook the delegate answers; Java's own `InMemoryFileSystem` has no fast
+    /// digest (`InMemoryFileInfo.getFastDigest` returns null).
     pub get_fast_digest: Option<PathHook<io::Result<Option<Vec<u8>>>>>,
     /// `read_symbolic_link(path)`, also asked by `read_symbolic_link_unchecked` and
     /// `resolve_one_link`.

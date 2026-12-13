@@ -60,9 +60,12 @@ enum ArtifactKind {
     Derived(DerivedData),
 }
 
+// PORT: no Java counterpart (performance, baab60e9). Bits of `DerivedData.generating_action`.
 const GEN_ACTION_SET_BIT: u64 = 1u64 << 33;
 const GEN_ACTION_SHAREABLE_BIT: u64 = 1u64 << 32;
 
+// PORT: no Java counterpart (performance, baab60e9). Packs the `ActionLookupData` that Java
+// stores in `DerivedArtifact.owner` (its key is always `owner_key`).
 fn encode_generating_action(key: &ActionLookupData) -> u64 {
     GEN_ACTION_SET_BIT
         | if key.value_is_shareable() {
@@ -73,6 +76,7 @@ fn encode_generating_action(key: &ActionLookupData) -> u64 {
         | (key.get_action_index() as u32 as u64)
 }
 
+// PORT: no Java counterpart (performance, baab60e9). Inverse of `encode_generating_action`.
 fn decode_generating_action(owner_key: &ActionLookupKeyRef, raw: u64) -> Option<ActionLookupData> {
     if (raw & GEN_ACTION_SET_BIT) == 0 {
         return None;
@@ -97,6 +101,8 @@ struct DerivedData {
     class: DerivedClass,
 }
 
+// Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
+// PORT: the fields of `TreeFileArtifact`, boxed out of `DerivedClass` (performance, baab60e9).
 struct TreeFileData {
     parent: Artifact,
     parent_relative_path: PathFragment,
@@ -110,9 +116,7 @@ enum DerivedClass {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
     TreeFile(Box<TreeFileData>),
     // Java: com/google/devtools/build/lib/actions/Artifact.java:933 Artifact.ArchivedTreeArtifact
-    ArchivedTree {
-        tree_artifact: Artifact,
-    },
+    ArchivedTree { tree_artifact: Artifact },
 }
 
 /// Java class identity, used by `equals` (distinct classes of Artifact are never equal).
@@ -432,8 +436,9 @@ impl Artifact {
 
     // Java: com/google/devtools/build/lib/actions/Artifact.java:266 DerivedArtifact.hasGeneratingActionKey
     pub fn has_generating_action_key(&self) -> bool {
-        self.derived()
-            .is_some_and(|d| (d.generating_action.load(AtomicOrdering::Acquire) & GEN_ACTION_SET_BIT) != 0)
+        self.derived().is_some_and(|d| {
+            (d.generating_action.load(AtomicOrdering::Acquire) & GEN_ACTION_SET_BIT) != 0
+        })
     }
 
     /// The generating action key. Panics if it has not been set.

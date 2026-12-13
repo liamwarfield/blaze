@@ -817,7 +817,11 @@ impl PreparedExecution {
         {
             let _c =
                 blaze_util::profiler::Profiler::instance().profile_info("configureResourceManager");
-            configure_resource_manager(&self.env.resource_manager, &self.env.execution_options);
+            configure_resource_manager(
+                &self.env.resource_manager,
+                &self.env.execution_options,
+                reporter,
+            );
         }
         let _ = self.phase.set(PreparedPhase {
             action_cache,

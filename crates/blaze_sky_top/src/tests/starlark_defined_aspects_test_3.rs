@@ -179,6 +179,12 @@ impl StarlarkDefinedAspectsTest {
             skip_incompatible_explicit_targets: analysis_options.skip_incompatible_explicit_targets,
             report_incompatible_targets: true,
             include_execution_phase: false,
+            extra_action_top_level_only: false,
+            extra_action_filter: blaze_options::Options::<
+                blaze_optdefs::command::analysis_options::AnalysisOptions,
+            >::get_defaults()
+            .extra_action_filter,
+            coverage_artifacts: None,
         };
         let aspects_parameters: IndexMap<String, String> = aspects_parameters
             .iter()

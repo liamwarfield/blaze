@@ -1403,3 +1403,40 @@ fn test_spawn_environment_and_execution_info() {
     assert_eq!(seen.local_resources.get_memory_mb(), 20.0);
     assert_eq!(seen.output_count, 10);
 }
+
+/// A test.xml with a construct Blaze's reader does not support: the details are left out as when
+/// Java's `parseTestResult` returns null, with one warning (root, 2026-12-12, jdk-internal). With
+/// a summary format that does not read details, Java does not parse and nothing is reported.
+/// PORT: no Java counterpart (Blaze's reader limit).
+#[test]
+fn parse_test_result_not_supported_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fs: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let xml = fs.get_path(tmp.path().join("test.xml").to_str().unwrap());
+    std::fs::write(
+        xml.get_path_string(),
+        b"<?xml version=\"1.1\"?><testsuites><testsuite name=\"s\"/></testsuites>",
+    )
+    .unwrap();
+    let label = Label::parse_canonical("//pkg:t").unwrap();
+
+    let (execution_options, test_summary_options) = defaults();
+    let strategy = TestStrategy::new(execution_options, test_summary_options.clone());
+    let handler = StoredEventHandler::new();
+    assert_eq!(strategy.parse_test_result(&xml, &label, &handler), None);
+    assert!(handler.get_events().is_empty());
+
+    let mut detailed = Options::<ExecutionOptions>::get_defaults();
+    detailed.test_summary = blaze_optdefs::command::execution_options::TestSummaryFormat::DETAILED;
+    let strategy = TestStrategy::new(Arc::new(detailed), test_summary_options);
+    let handler = StoredEventHandler::new();
+    assert_eq!(strategy.parse_test_result(&xml, &label, &handler), None);
+    let events = handler.get_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].get_kind(), EventKind::Warning);
+    assert_eq!(
+        events[0].get_message(),
+        "test.xml of //pkg:t: XML 1.1 is not supported by Blaze's reader; per-test-case details \
+         are left out"
+    );
+}

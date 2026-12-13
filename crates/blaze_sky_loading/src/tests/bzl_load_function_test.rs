@@ -1646,3 +1646,27 @@ fn builtins_exports_evaluate() {
     );
     assert!(!result.has_error(), "{:?}", result);
 }
+
+// Not a Java test: `--experimental_starlark_type_checking` reaches BZL_LOAD. Java's
+// BzlCompileFunction compiles with `resolveTypeSyntax(true)` and Program.compileFile runs
+// TypeResolver.annotateFile; its error (TypeResolverTest's message, as blaze_starlark's
+// `the_type_pass_reports_invalid_types`) fails the load.
+#[test]
+fn type_checking_reports_an_invalid_type_and_fails_the_load() {
+    let mut s = setup();
+    s.semantics.experimental_starlark_type_syntax = true;
+    s.semantics.experimental_starlark_type_checking = true;
+    file(&s, "pkg/BUILD", "");
+    file(&s, "pkg/bad.bzl", "x : list[int, str] = []\n");
+
+    let k = key("//pkg:bad.bzl");
+    let (result, events) = eval_key(&s, &k);
+    assert!(result.get_error(&SkyKey::new(k)).is_some(), "{result:?}");
+    assert!(
+        event_strings(&events)
+            .iter()
+            .any(|e| e.contains("list[] accepts exactly 1 argument but got 2")),
+        "{:#?}",
+        event_strings(&events)
+    );
+}

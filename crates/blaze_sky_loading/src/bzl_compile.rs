@@ -18,7 +18,6 @@ use blaze_skyframe::{
 use blaze_starlark::eval::{CompiledFile, compile_with_options};
 use blaze_starlark::file_kind::FileOptions;
 use blaze_starlark::{FileKind, StarlarkSemantics, SyntaxError};
-use blaze_util::unported;
 use blaze_vfs::{DigestHashFunction, Root, RootedPath};
 
 use crate::file::FileKey;
@@ -311,6 +310,7 @@ pub fn clone_compiled_file(program: &CompiledFile) -> CompiledFile {
         // The copy is for execution; Java's syntax tree stays with (and is taken by the resolve
         // of) the original.
         java_tree: std::sync::Mutex::new(None),
+        type_checking: program.type_checking,
     }
 }
 
@@ -502,11 +502,6 @@ impl BzlCompileFunction {
         // Type checking requires the syntax flag to be enabled, though technically it shouldn't
         // matter to semantics if unannotated code is considered untyped.
         let do_type_checking = use_type_syntax && semantics.experimental_starlark_type_checking;
-        if do_type_checking {
-            // Java: `.resolveTypeSyntax(true).tolerateInvalidTypeExpressions(false)` and the
-            // static type checker (Program.java:108).
-            unported!("BzlCompileFunction.compute: --experimental_starlark_type_checking");
-        }
 
         // PORT: Java's FileOptions (loadBindsGlobally for the prelude, ASCII-only string literals
         // for .scl) are blaze_starlark's FileKind options; allowTypeSyntax depends on the flags
@@ -520,8 +515,13 @@ impl BzlCompileFunction {
         } else {
             FileKind::Bzl
         };
+        // `.allowTypeSyntax(useTypeSyntax).resolveTypeSyntax(doTypeChecking)
+        // .tolerateInvalidTypeExpressions(!doTypeChecking)`: blaze_starlark's strict parse runs at
+        // compile, and TypeResolver.annotateFile (Program.java:108) when BZL_LOAD resolves the
+        // file against its predeclared names (`starlark_util::resolve_errors`).
         let options = FileOptions {
             allow_type_syntax: use_type_syntax,
+            type_checking: do_type_checking,
             ..file_kind.file_options()
         };
 

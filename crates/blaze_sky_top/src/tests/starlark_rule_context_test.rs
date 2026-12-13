@@ -6010,7 +6010,7 @@ fn ctx_files_equals_hash_repr_dir_type_json_as_struct() {
 // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:223 StarlarkInfoNoSchema.binaryOp
 // Java: net/starlark/java/lib/json/Json.java:220 Json.Encoder.encode (a Structure)
 #[test]
-#[ignore = "blaze_starlark json.rs has no Json.Encodable: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143); reported to root 2026-12-12"]
+#[ignore = "File (blaze_actions StarlarkFile) does not yet provide blaze_starlark::json::JsonEncodableRef: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143)"]
 fn ctx_files_json_encode() {
     ctx_files_case("json").assert_no_events();
 }
@@ -6154,7 +6154,7 @@ fn structure_ctx_outputs_proto_encode_text() {
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
 #[test]
-#[ignore = "blaze_starlark json.rs has no Json.Encodable: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143); reported to root 2026-12-12"]
+#[ignore = "File (blaze_actions StarlarkFile) does not yet provide blaze_starlark::json::JsonEncodableRef: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143)"]
 fn structure_ctx_outputs_json_encode() {
     structure_case("joutputs").assert_no_events();
 }
@@ -6168,11 +6168,10 @@ fn structure_empty_ctx_outputs_encode() {
 
 // Java: com/google/devtools/build/lib/analysis/FragmentCollection.java:25 FragmentCollection
 #[test]
-#[ignore = "proto.rs and json.rs read fields with the infallible get_attr, which loses getValue's EvalException (Java Starlark.getattr, Json.java:229, Proto.java); reported to root 2026-12-12"]
 fn structure_ctx_fragments_proto_encode_text() {
     let t = structure_case("pfragments");
     t.assert_contains_event(
-        "Error in encode_text: in fragments field .android: pfragments has to declare 'android' \
+        "Error in encode_text: in fragments field .android: probe has to declare 'android' \
          as a required fragment in order to access it. Please update the 'fragments' argument of \
          the rule definition (for example: fragments = [\"android\"])",
     );
@@ -6180,11 +6179,10 @@ fn structure_ctx_fragments_proto_encode_text() {
 
 // Java: com/google/devtools/build/lib/analysis/FragmentCollection.java:25 FragmentCollection
 #[test]
-#[ignore = "proto.rs and json.rs read fields with the infallible get_attr, which loses getValue's EvalException (Java Starlark.getattr, Json.java:229, Proto.java); reported to root 2026-12-12"]
 fn structure_ctx_fragments_json_encode() {
     let t = structure_case("jfragments");
     t.assert_contains_event(
-        "Error in encode: in fragments field .android: jfragments has to declare 'android' as a \
+        "Error in encode: in fragments field .android: probe has to declare 'android' as a \
          required fragment in order to access it. Please update the 'fragments' argument of the \
          rule definition (for example: fragments = [\"android\"])",
     );
@@ -6237,7 +6235,6 @@ fn structure_alias_target_json_encode() {
 
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:75 OutputGroupInfo
 #[test]
-#[ignore = "OutputGroupInfo has no StructureMarker until json.rs tests StarlarkIterable before Structure (Java Json.java:200, :220); reported to root 2026-12-12"]
 fn structure_output_group_info_proto_encode_text() {
     let t = structure_case("pogi");
     t.assert_contains_event(

@@ -46,6 +46,7 @@ pub mod fail_action;
 pub mod file_artifact_value;
 pub mod input_metadata_provider;
 pub mod path_mapper;
+pub mod machine_load_provider;
 pub mod resource_manager;
 pub mod resource_set;
 pub mod simple_spawn;

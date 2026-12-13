@@ -128,46 +128,88 @@ pub fn artifact_key(artifact: &Artifact) -> SkyKey {
 pub struct ArtifactNestedSetKey(pub NestedSet<Artifact>);
 
 impl ArtifactNestedSetKey {
-    /// Creates a key for a non-leaf, non-empty nested set.
+    /// Creates the key of a set whose children are an array (`children instanceof Object[]`):
+    /// a non-leaf set, or the empty set, whose children are the shared `EMPTY_CHILDREN` array
+    /// (the check's message says "empty", but Java accepts it). Its callers guard: the input
+    /// walk of `ActionExecutionFunction` passes only a non-empty, non-singleton set (:435-438)
+    /// or `getNonLeaves()`; `ActionTemplateExpansionFunction` and `ActionRewindStrategy` pass
+    /// `getNonLeaves()`.
     // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:49 ArtifactNestedSetKey.create
     pub fn create(set: NestedSet<Artifact>) -> ArtifactNestedSetKey {
+        blaze_util::check_argument!(
+            !set.is_singleton(),
+            "ArtifactNestedSetKey cannot represent empty or singleton set: {}",
+            set
+        );
         ArtifactNestedSetKey(set)
+    }
+
+    /// The identity of the key's `children` array: the array's address (kept alive by the
+    /// key's set), or 0 for `EMPTY_CHILDREN`, the one array every empty set shares.
+    fn children_identity(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            self.0.node_id()
+        }
     }
 
     /// Returns the set of artifacts that this key represents: its direct leaves, then the keys of
     /// its non-leaf children (`getDirectDepKeys`).
     // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:72 ArtifactNestedSetKey.getDirectDepKeys
     pub fn get_direct_dep_keys(&self) -> Vec<SkyKey> {
-        let mut keys = Vec::new();
-        for leaf in self.0.get_leaves() {
-            keys.push(artifact_key(&leaf));
+        use blaze_collect::nestedset::{NestedSetChild, NestedSetChildren};
+        // In the order of `children`: an Artifact's key for a leaf, the key of the child array
+        // for a non-leaf.
+        match self.0.children() {
+            NestedSetChildren::Array(children) => children
+                .into_iter()
+                .map(|child| match child {
+                    NestedSetChild::Leaf(artifact) => artifact_key(&artifact),
+                    NestedSetChild::Set(set) => SkyKey::new(ArtifactNestedSetKey::create(set)),
+                })
+                .collect(),
+            // EMPTY_CHILDREN; a singleton is refused by `create`.
+            _ => Vec::new(),
         }
-        for non_leaf in self.0.get_non_leaves() {
-            keys.push(SkyKey::new(ArtifactNestedSetKey::create(non_leaf)));
-        }
-        keys
     }
 }
 
+/// Equal only for the same `children` array (`children == other.children`): a set built again
+/// with equal elements is a new key, as in Java.
 // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:200 ArtifactNestedSetKey.equals
 impl PartialEq for ArtifactNestedSetKey {
     fn eq(&self, other: &Self) -> bool {
-        self.0.shallow_equals(Some(&other.0))
+        self.children_identity() == other.children_identity()
     }
 }
 
 impl Eq for ArtifactNestedSetKey {}
 
+// Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:195 ArtifactNestedSetKey.hashCode
 impl Hash for ArtifactNestedSetKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.shallow_hash_code().hash(state);
+        self.children_identity().hash(state);
     }
 }
 
 impl fmt::Debug for ArtifactNestedSetKey {
+    /// `ArtifactNestedSetKey[<children.length>]@<hashCode()>`.
+    ///
+    /// PORT: `hashCode()` is `System.identityHashCode(children)`, which differs between runs in
+    /// Java; the identity-hash stand-in of `debug_print` is printed.
     // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:209 ArtifactNestedSetKey.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ArtifactNestedSetKey[{}]", self.0)
+        let length = match self.0.children() {
+            blaze_collect::nestedset::NestedSetChildren::Array(children) => children.len(),
+            // EMPTY_CHILDREN; a singleton is refused by `create`.
+            _ => 0,
+        };
+        write!(
+            f,
+            "ArtifactNestedSetKey[{length}]@{}",
+            crate::debug_print::identity_hash_code(self.children_identity() as *const ())
+        )
     }
 }
 
@@ -536,4 +578,96 @@ impl Key for BuildDriverKey {
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Nonhermetic;
     // Default `values_equal` (never equal): Java's `BuildDriverValue` has no `equals`.
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverValue.java:19 BuildDriverValue
+}
+
+#[cfg(test)]
+mod artifact_nested_set_key_tests {
+    //! Blaze-only tests of `ArtifactNestedSetKey`'s identity (ArtifactNestedSetKey.java:49,
+    //! :195-205); the finding is from the analysis thread's graph-node count (Java 614).
+
+    use std::collections::HashSet;
+
+    use blaze_actions::{Artifact, ArtifactOwner, ArtifactRoot};
+    use blaze_collect::{NestedSet, NestedSetBuilder, Order};
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, PathFragment, Root, UnixFileSystem};
+
+    use super::ArtifactNestedSetKey;
+
+    fn source(name: &str) -> Artifact {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        Artifact::new_source_artifact(
+            ArtifactRoot::as_source_root(Root::from_path(fs.get_path("/ws"))),
+            PathFragment::create(name),
+            ArtifactOwner::NullOwner,
+        )
+    }
+
+    /// A non-leaf set of two artifacts, built anew on each call.
+    fn pair() -> NestedSet<Artifact> {
+        NestedSetBuilder::create(Order::STABLE_ORDER, [source("a"), source("b")])
+    }
+
+    #[test]
+    fn equal_only_for_the_same_children_array() {
+        let set = pair();
+        let key = ArtifactNestedSetKey::create(set.clone());
+        // The same array (a clone of the set shares it): the same key.
+        assert!(key == ArtifactNestedSetKey::create(set.clone()));
+        // A set built again with equal elements: a new key.
+        assert!(key != ArtifactNestedSetKey::create(pair()));
+        let keys: HashSet<ArtifactNestedSetKey> = [
+            key.clone(),
+            ArtifactNestedSetKey::create(set),
+            ArtifactNestedSetKey::create(pair()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys.len(), 2);
+    }
+
+    /// `getDirectDepKeys` follows the children's order, leaves and non-leaves interleaved.
+    // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:72 ArtifactNestedSetKey.getDirectDepKeys
+    #[test]
+    fn direct_dep_keys_follow_the_children_order() {
+        let inner = pair();
+        // STABLE_ORDER puts the transitive member before the direct ones: children
+        // [inner, x, y].
+        let mut builder = NestedSetBuilder::<Artifact>::stable_order();
+        builder.add(source("x"));
+        builder.add_transitive(&inner);
+        builder.add(source("y"));
+        let set = builder.build();
+        let keys = ArtifactNestedSetKey::create(set.clone()).get_direct_dep_keys();
+        let expected: Vec<blaze_skyframe::SkyKey> = match set.children() {
+            blaze_collect::nestedset::NestedSetChildren::Array(children) => children
+                .into_iter()
+                .map(|child| match child {
+                    blaze_collect::nestedset::NestedSetChild::Leaf(a) => super::artifact_key(&a),
+                    blaze_collect::nestedset::NestedSetChild::Set(s) => {
+                        blaze_skyframe::SkyKey::new(ArtifactNestedSetKey::create(s))
+                    }
+                })
+                .collect(),
+            _ => panic!("a non-leaf set"),
+        };
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys, expected);
+        // Leaves then non-leaves would put the transitive member last.
+        assert!(keys[0].downcast::<ArtifactNestedSetKey>().is_some());
+        assert!(keys[1].downcast::<ArtifactNestedSetKey>().is_none());
+        assert!(keys[2].downcast::<ArtifactNestedSetKey>().is_none());
+    }
+
+    #[test]
+    fn empty_sets_share_one_key() {
+        // EMPTY_CHILDREN is one array.
+        let empty = || NestedSetBuilder::<Artifact>::empty_set(Order::STABLE_ORDER);
+        assert!(ArtifactNestedSetKey::create(empty()) == ArtifactNestedSetKey::create(empty()));
+    }
+
+    #[test]
+    #[should_panic(expected = "ArtifactNestedSetKey cannot represent empty or singleton set")]
+    fn a_singleton_is_refused() {
+        ArtifactNestedSetKey::create(NestedSetBuilder::create(Order::STABLE_ORDER, [source("a")]));
+    }
 }

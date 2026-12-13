@@ -135,6 +135,9 @@ pub fn merge_maps(
 /// Compact storage for an action's outputs (mirrors Java `AbstractAction.singletonOrArray`):
 /// single-output actions (the vast majority) store the `Artifact` inline with zero heap
 /// allocation; multi-output actions store an exact-sized `Box<[Artifact]>`.
+// Java: com/google/devtools/build/lib/actions/AbstractAction.java:106 AbstractAction.singletonOrArray
+// PORT: an enum in place of Java's `Object outputs` holding an `Artifact` or an `Artifact[]`
+// (performance, baab60e9).
 #[derive(Debug)]
 enum ActionOutputs {
     Single(Artifact),

@@ -74,6 +74,18 @@ fn get_proto_output(
     options: &CqueryOptions,
     query_expression: &str,
 ) -> CqueryResult {
+    let bytes = query_and_get_input_stream(t, options, query_expression, OutputType::BINARY);
+    CqueryResult::decode(bytes.as_slice()).expect("a CqueryResult")
+}
+
+/// `queryAndGetInputStream(queryExpression, outputType)`: the formatter's output bytes.
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:854 ProtoOutputFormatterCallbackTest.queryAndGetInputStream
+fn query_and_get_input_stream(
+    t: &mut AbstractQueryTest,
+    options: &CqueryOptions,
+    query_expression: &str,
+    output_type: OutputType,
+) -> Vec<u8> {
     let target_pattern_set =
         collect_target_patterns_with_default_functions(EnvironmentKind::Cquery, query_expression);
     let env = t
@@ -109,7 +121,7 @@ fn get_proto_output(
                 /* uniquify_results= */ false,
             ),
             resolver,
-            OutputType::BINARY,
+            output_type,
             LabelPrinter::legacy(),
             executor.get_digest_function(),
         );
@@ -117,7 +129,7 @@ fn get_proto_output(
             .unwrap_or_else(|e| panic!("evaluateQuery threw: {e:?}"));
     }
     let bytes = out.borrow().clone();
-    CqueryResult::decode(bytes.as_slice()).expect("a CqueryResult")
+    bytes
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:628 ProtoOutputFormatterCallbackTest.getConfigurationForId
@@ -901,4 +913,180 @@ simple_rule(name = "target2")
     for expected in ["//test:my_alias_rule", "//test:config1", "//test:target1"] {
         assert!(dep_names.contains(&expected.to_owned()), "{dep_names:?}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The other output formats, compared with Truth's `ignoringRepeatedFieldOrder()`.
+// ---------------------------------------------------------------------------------------------
+
+use blaze_protos::JavaMessage;
+use blaze_protos::dynamic_message::{DynamicMessage, Value};
+
+/// `getProtoFromTextprotoOutput(queryExpression, prototype)`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:834 ProtoOutputFormatterCallbackTest.getProtoFromTextprotoOutput
+fn get_proto_from_textproto_output<M: JavaMessage>(
+    t: &mut AbstractQueryTest,
+    options: &CqueryOptions,
+    query_expression: &str,
+) -> M {
+    let bytes = query_and_get_input_stream(t, options, query_expression, OutputType::TEXT);
+    let mut builder = M::default();
+    blaze_protos::text_format::get_parser()
+        .merge(&String::from_utf8(bytes).expect("UTF-8"), &mut builder)
+        .unwrap_or_else(|e| panic!("ParseException: {e:?}"));
+    builder
+}
+
+/// `getProtoFromJsonprotoOutput(queryExpression, prototype)`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:844 ProtoOutputFormatterCallbackTest.getProtoFromJsonprotoOutput
+fn get_proto_from_jsonproto_output<M: JavaMessage>(
+    t: &mut AbstractQueryTest,
+    options: &CqueryOptions,
+    query_expression: &str,
+) -> M {
+    let bytes = query_and_get_input_stream(t, options, query_expression, OutputType::JSON);
+    let mut builder = M::default();
+    blaze_protos::json::JsonFormat::parser()
+        .merge(&String::from_utf8(bytes).expect("UTF-8"), &mut builder)
+        .unwrap_or_else(|e| panic!("InvalidProtocolBufferException: {e:?}"));
+    builder
+}
+
+/// `getStreamedProtoOutput(queryExpression, parser)`: `parseDelimitedFrom` until the end.
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:823 ProtoOutputFormatterCallbackTest.getStreamedProtoOutput
+fn get_streamed_proto_output<M: JavaMessage>(
+    t: &mut AbstractQueryTest,
+    options: &CqueryOptions,
+    query_expression: &str,
+) -> Vec<M> {
+    let bytes =
+        query_and_get_input_stream(t, options, query_expression, OutputType::DELIMITED_BINARY);
+    let mut buf: &[u8] = bytes.as_slice();
+    let mut result = Vec::new();
+    while !buf.is_empty() {
+        result.push(M::decode_length_delimited(&mut buf).expect("a delimited message"));
+    }
+    result
+}
+
+/// A copy of `m` whose repeated fields, at every depth, are in one canonical order (each
+/// element compared by its own canonical form), so that two messages are equal ignoring the
+/// order of repeated fields iff their canonical copies are equal.
+fn canonical(m: &DynamicMessage) -> DynamicMessage {
+    fn canonical_value(v: &Value) -> Value {
+        match v {
+            Value::Message(m) => Value::Message(canonical(m)),
+            other => other.clone(),
+        }
+    }
+    fn sort_key(v: &Value) -> Vec<u8> {
+        match v {
+            Value::Message(m) => m.to_byte_array(),
+            other => format!("{other:?}").into_bytes(),
+        }
+    }
+    let mut out = DynamicMessage::new(m.get_descriptor_for_type());
+    for (field, values) in m.get_all_fields() {
+        let mut values: Vec<Value> = values.iter().map(canonical_value).collect();
+        if field.is_repeated() {
+            values.sort_by_key(sort_key);
+            for v in values {
+                out.add_repeated_field(field, v);
+            }
+        } else {
+            out.set_field(field, values.remove(0));
+        }
+    }
+    out
+}
+
+/// `assertThat(actual).ignoringRepeatedFieldOrder().isEqualTo(expected)`.
+fn assert_equal_ignoring_repeated_field_order<M: JavaMessage + std::fmt::Debug>(
+    actual: &M,
+    expected: &M,
+) {
+    let a = canonical(&DynamicMessage::from_message(actual));
+    let e = canonical(&DynamicMessage::from_message(expected));
+    assert!(
+        a.java_equals(&e),
+        "not equal ignoring repeated field order:\nactual: {actual:?}\nexpected: {expected:?}"
+    );
+}
+
+/// The `my_rule` of the two tests: `deps` as a label list of any file.
+const LASAGNA_BUILD: &str = r#"my_rule(
+    name = "my_rule",
+    deps = [
+        "lasagna.java",
+        "naps.java",
+    ],
+)
+"#;
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:713 ProtoOutputFormatterCallbackTest.testAllOutputFormatsEquivalentToProtoOutput
+#[test]
+fn test_all_output_formats_equivalent_to_proto_output() {
+    let (mut t, options) = set_up();
+    let builder = t.set_rule_class_providers(vec![deps_rule()]);
+    t.helper.use_rule_class_provider(builder.build());
+    t.write_file("test/BUILD", &[LASAGNA_BUILD]);
+
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    let proto_output: CqueryResult = get_proto_output(&mut t, &options, "//test:*");
+    let textproto_output: CqueryResult =
+        get_proto_from_textproto_output(&mut t, &options, "//test:*");
+    let jsonproto_output: CqueryResult =
+        get_proto_from_jsonproto_output(&mut t, &options, "//test:*");
+    let streamed_proto_output: Vec<CqueryResult> =
+        get_streamed_proto_output(&mut t, &options, "//test:*");
+    let mut combined_streamed_proto = CqueryResult::default();
+    for result in streamed_proto_output {
+        if !result.results.is_empty() {
+            combined_streamed_proto.results.extend(result.results);
+        }
+        if !result.configurations.is_empty() {
+            combined_streamed_proto
+                .configurations
+                .extend(result.configurations);
+        }
+    }
+
+    // Java: :760-764, assertThat(...).ignoringRepeatedFieldOrder().isEqualTo(protoOutput)
+    assert_equal_ignoring_repeated_field_order(&textproto_output, &proto_output);
+    assert_equal_ignoring_repeated_field_order(&jsonproto_output, &proto_output);
+    assert_equal_ignoring_repeated_field_order(&combined_streamed_proto, &proto_output);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:766 ProtoOutputFormatterCallbackTest.testAllOutputFormatsEquivalentToProtoOutput_noIncludeConfigurations
+#[test]
+fn test_all_output_formats_equivalent_to_proto_output_no_include_configurations() {
+    use blaze_protos::blaze_query::QueryResult;
+    let (mut t, mut options) = set_up();
+    options.proto_include_configurations = false;
+    let builder = t.set_rule_class_providers(vec![deps_rule()]);
+    t.helper.use_rule_class_provider(builder.build());
+    t.write_file("test/BUILD", &[LASAGNA_BUILD]);
+
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    let proto_output = QueryResult::decode(
+        query_and_get_input_stream(&mut t, &options, "//test:*", OutputType::BINARY).as_slice(),
+    )
+    .expect("a QueryResult");
+    let textproto_output: QueryResult =
+        get_proto_from_textproto_output(&mut t, &options, "//test:*");
+    let jsonproto_output: QueryResult =
+        get_proto_from_jsonproto_output(&mut t, &options, "//test:*");
+    let streamed_proto_output: Vec<QueryResult> =
+        get_streamed_proto_output(&mut t, &options, "//test:*");
+    let mut combined_streamed_proto = QueryResult::default();
+    for result in streamed_proto_output {
+        if !result.target.is_empty() {
+            combined_streamed_proto.target.extend(result.target);
+        }
+    }
+
+    // Java: :806-810, assertThat(...).ignoringRepeatedFieldOrder().isEqualTo(protoOutput)
+    assert_equal_ignoring_repeated_field_order(&textproto_output, &proto_output);
+    assert_equal_ignoring_repeated_field_order(&jsonproto_output, &proto_output);
+    assert_equal_ignoring_repeated_field_order(&combined_streamed_proto, &proto_output);
 }

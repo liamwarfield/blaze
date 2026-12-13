@@ -557,7 +557,6 @@ r1(name = 't1')
 
 // Java: StarlarkDefinedAspectsTest.topLevelAspectsAndExtraActions
 #[test]
-#[ignore = "BLAZE GAP: unported AnalysisResult.getArtifactsToBuild (blaze_sky_top build_view.rs create_result: BuildView.createResult's artifactsToBuild, with addExtraActionsIfRequested, the coverage artifacts and filterActionConflictsForTopLevelArtifacts)"]
 fn top_level_aspects_and_extra_actions() {
     let mut t = new_test();
     t.scratch.file(
@@ -586,12 +585,17 @@ java_library(name = 'xxx')
 "#],
     );
     t.use_configuration(&["--experimental_action_listener=//test:al"]);
-    let _analysis_result =
-        update_with_aspects(&mut t, &["test/aspect.bzl%my_aspect"], &["//test:xxx"]);
-    // Java: assertThat(Iterables.transform(analysisResult.getArtifactsToBuild(),
-    // Artifact::getFilename)).contains("file.xa");
-    // PORT: AnalysisResult.getArtifactsToBuild is not ported.
-    blaze_util::unported!("AnalysisResult.getArtifactsToBuild");
+    let analysis_result = t
+        .update_with_aspects(&["test/aspect.bzl%my_aspect"], &["//test:xxx"])
+        .unwrap_or_else(|e| panic!("update failed: {e:?}"));
+    // assertThat(Iterables.transform(analysisResult.getArtifactsToBuild(),
+    // Artifact::getFilename)).contains("file.xa")
+    let filenames: Vec<&str> = analysis_result
+        .get_artifacts_to_build()
+        .iter()
+        .map(|a| a.get_filename())
+        .collect();
+    assert!(filenames.contains(&"file.xa"), "{filenames:?}");
 }
 
 // Java: StarlarkDefinedAspectsTest.topLevelAspectsAndExtraActionsWithConflict

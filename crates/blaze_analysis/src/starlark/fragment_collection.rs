@@ -294,7 +294,16 @@ impl<'v> StarlarkValue<'v> for FragmentCollection {
     }
 
     // Java: com/google/devtools/build/lib/starlarkbuildapi/FragmentCollectionApi.java:40 FragmentCollectionApi.getErrorMessageForUnknownField
+    // The heap-only callers (`Value::get_attr_error`: proto.encode_text's field reads) reach
+    // here for a fragment that exists but is not declared, where Java's `getValue` throws its
+    // EvalException before any unknown-field message (Starlark.getattr).
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:512 RuleContext.getStarlarkFragment
     fn get_attr_error_message(&self, attribute: &str) -> Option<String> {
+        if let Some((_, FragmentLookup::Illegal(message))) =
+            self.fragments.iter().find(|(n, _)| n == attribute)
+        {
+            return Some(message.clone());
+        }
         Some(self.get_error_message_for_unknown_field(attribute))
     }
 
