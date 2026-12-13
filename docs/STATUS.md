@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-12 18:40.** Checkpoint 57 is `8e398a20` with `27a89211` (binary
+`root-runs/blaze-27a8921`): the repairs of the two STOP reviews' findings, and the sites and
+tests ported since checkpoint 56. Not measured: neither suite nor guard has run on it, because
+the systemd user manager has started no new unit since about 18:29 (see "Waiting on the user",
+(e)); all Cargo, records, suite and guard wait on that. Two read-only reviews bound to
+`27a89211` run (`docs/reviews/2026-12-12-performance-commits-recheck.md`,
+`…-performance-rest.md`); the engine's re-check starts when its owner confirms what the commit
+holds. The driver for suite then guard is ready (`root-runs/suites-driver-1212a.sh`; the guard
+script still has to pass `--no-scope`, see decisions).
+
 **Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four
 performance commits on `main` (`d52c52e1`, `43a077f9`, `baab60e9`, `c44eaf05`) and five document
 commits (README, `LICENSE`, `NOTICE`); `main` is `aad6e198`. They are merged into the working
@@ -275,7 +285,20 @@ exact but last.
   (c) An implementer fetched seven Xerces source files from the public OpenJDK repository
   without asking first (no project data in the requests); the rule was repeated to all.
   (d) The new `NOTICE` names Bazel and starlark-rust but not the OpenJDK-derived parts; the
-  licence question above is still yours.
+  licence question above is still yours. The sweep thread's table of what was read and what
+  was ported from it is in `docs/decisions.md` (18:38): the regex engine comes from sources
+  under GPL-2.0 with the Classpath exception; its tests, and the cgroup reading in
+  `blaze_optdefs/src/common/container.rs` with its tests, come from GPL-2.0-only files (JDK
+  tests, HotSpot).
+  (e) **The systemd user manager starts no new unit since about 18:29.** `uresourced` (PID
+  5221) calls `SetUnitProperties` on `t3code.service` about 1,270 times a second and the
+  manager never serves its job queue. Root's attempt to stop that daemon was refused by the
+  permission classifier. To clear it: `systemctl --user kill uresourced.service` (it stays
+  stopped until the next login). Root made two `daemon-reload`s and a test scope just before;
+  whether they set it off is not shown.
+  (f) Oracle records run in a scope outside the agents' slice (`scripts/oracle/record` wraps
+  itself with `systemd-run --scope`; `scripts/cpu-cap` routes services only), so the two-core
+  quota has never counted them. Root's fix was taken out again with the stall; open.
 
 ## Reviews (docs/reviews/, Fable 5.2, read-only)
 
