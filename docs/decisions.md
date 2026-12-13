@@ -3591,3 +3591,18 @@ Each entry: date, decision, why, who decided.
   least). Routed: sites 1, 2, 5, 6, 7 to the server thread; 3 and 4 to the analysis thread
   (4 is in the tree since 23:45); N-3 to the patch owner and the query thread; the tests and
   the oracle recording of the `clean` sequence to the patch owner. Root.
+
+- **2026-12-12 23:53, depset re-check 3: STOP at `b8fa4226`.** Report
+  `docs/reviews/2026-12-12-performance-commits-recheck3.md`. N-1b is found repaired by
+  reading (the memo is a process-wide table keyed by the set's node, holding each depset
+  weakly through patch 0097; nothing kept alive, no reuse of a freed address; 43 call sites
+  read); N-3 repaired; N-2 open as ruled. Blocking: N-4 (S1, by reading, not probed): a set
+  that came out of a Starlark-made depset gets a second, unequal depset when a native holder
+  hands it back (`d = depset(ctx.files.srcs); og = OutputGroupInfo(g = d); og.g == d`: Java
+  True by reading, Blaze False). The reviewer names the decider: one oracle run and one
+  Blaze run of that input. Not blocking, for routing: N-5 (S1 by reading): Blaze takes depset
+  identity from the children array, Java from the NestedSet object (`d = depset(["a","b"]);
+  e = depset(transitive=[d], order="postorder"); d == e`: Java False, Blaze True). Both go
+  to the analysis thread: probe both inputs on the oracle and on `blaze-b8fa422` when the
+  comparison on 57c is over, then repair what the oracle confirms, each with a test whose
+  expectation is the oracle's line. Root.
