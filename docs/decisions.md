@@ -3248,3 +3248,23 @@ Each entry: date, decision, why, who decided.
   (`--experimental_action_listener`): Blaze matches in three of four modes; in the
   non-merged mode with `top_level_only` off the second extra action is missing, which part
   B (staged) repairs. Root.
+- 2026-12-12, 21:30. **Review, re-check of the rest: STOP at `084c8c44`**
+  (`docs/reviews/2026-12-12-performance-rest-recheck.md`). Repaired: R-1 (the probe's keys
+  equal the oracle's), R-2, R-4; R-5 where the owners said, and also open in `blaze_packages`
+  (`intern_call_stack_str`, `intern_node`, `CompactLocation`) and `blaze_sky_analysis`
+  (`CpuBoundPermit`); R-3 not repaired (S2, does not block alone); the `MapVariables`
+  withdrawal confirmed. **New N-1 (S1), blocking:** in one server, after an edit that only
+  reorders an action's `env`, Bazel keeps the old order and action key, because the dirtied
+  node still holds its old value while the function runs again and the weak interner so
+  still has the first instance; Blaze interns the new order, and with two targets in the
+  package the result depends on thread timing. The interner port matches the Java; what
+  releases the old value's actions too early is not located. On the
+  `use_default_shell_env = False` path this is new with 57b (the capped strong interner
+  kept the order). N-2 (S3): after the analysis cache is discarded Java's answer depends on
+  its collector; Blaze's test fixes Blaze's choice and must say so. Assigned: the engine
+  owner locates the early release by reading (the engine stays frozen); the patch owner
+  writes the two-command test from the oracle's keys; the repair goes to the owner of the
+  place found. The server thread's four not-applicable entries are in
+  `docs/not-ported.md`; `dump --memory` fails by Java's own failure path (exit 7), not as
+  a command-line error; ruling on the three in-process client sites: no panic reachable
+  from a command line, behaviour of the nearest C++ state, a test each. Root.

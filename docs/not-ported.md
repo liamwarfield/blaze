@@ -174,3 +174,27 @@ Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisio
   `ResourceManagerTest` cases (`test_cpu_load_scheduling_*`, with a mocked provider as in Java)
   and `configure_resource_manager_warns_about_cpu_load_scheduling`
   (`blaze_exec/tests/resource_manager_test.rs`).
+
+## Ruled not ported on 2026-12-12: the Skyframe memory dump and three `java.util.logging` paths
+
+Category `jdk-internal`. Ruled by root on the server thread's table of its sites (decisions,
+2026-12-12); the user may reverse it.
+
+- **`dump --memory=…`** (`blaze_runtime` `dump.rs`). Java: `SkyframeMemoryDumper` measures the
+  Java objects of the Skyframe graph (`RamUsageEstimator`, a traversal of the object graph) and
+  prints their sizes. Blaze has no JVM heap to measure. The option fails as Java's own failures
+  of this dump do: an ERROR `Cannot dump Skyframe memory: Blaze has no JVM heap to measure`,
+  `DumpCommand` code `SKYFRAME_MEMORY_DUMP_FAILED`, exit 7; the other dumps asked for in the same
+  command still run. Test: `dump_command_test.rs` `memory_dump_fails_without_a_jvm_heap`.
+- **`SimpleLogHandler`'s formatter property** (`server_log.rs`). Java instantiates the
+  `java.util.logging.Formatter` class named in the logging configuration by reflection. Blaze
+  has no Java classes to load and keeps `SingleLineFormatter`.
+- **`LogManager.readConfiguration` for other handler classes** (`server_log.rs`). Java
+  instantiates every handler class named in the configuration by reflection. Blaze installs only
+  `SimpleLogHandler` and skips other names.
+- **`AbstractLogRecord.safeAppend`** (`server_log.rs`). When a publish fails after the log is
+  open, Java logs an error record `LOGGING ERROR: <message>` with Flogger's description of the
+  log site and its arguments (Java `toString`). Blaze writes no such record and prints the same
+  two lines on stderr.
+
+In the tree from the checkpoint after 57b (staged by the server thread on 2026-12-12).
