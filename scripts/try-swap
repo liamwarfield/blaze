@@ -37,11 +37,17 @@ take_tree_lock() {
   done
   local mode=-s name=shared
   if [[ $wide -eq 1 ]]; then mode=-x; name=exclusive; fi
-  exec 5>"$lockdir/tree-step"
-  if ! flock -n "$mode" 5; then
+  # The gate keeps the order fair: every step passes it one at a time and holds it while it
+  # waits for the tree lock, so a wide step that waits is not overtaken by later one-crate
+  # steps (flock alone lets new shared holders in past a waiting exclusive one; on
+  # 2026-12-13 seven wide steps waited 40 minutes that way).
+  exec 4>"$lockdir/tree-gate" 5>"$lockdir/tree-step"
+  if ! flock -n -x 4 || ! flock -n "$mode" 5; then
     echo "$(basename -- "$0"): waiting for the tree lock ($name)" >&2
+    flock -x 4
     flock "$mode" 5
   fi
+  exec 4>&-
   export BLAZE_TREE_LOCK_HELD=1
 }
 [[ "${BLAZE_TREE_LOCK_HELD:-}" == 1 ]] || take_tree_lock
