@@ -4565,3 +4565,82 @@ Each entry: date, decision, why, who decided.
   is Blaze's own, from the documented contract and the oracle's order; the JDK 25.0.1
   source was read for two fixes, lines cited, nothing copied. Disk: clean at 11:30 (80 to
   126 GB free); 96 GB at 11:52. Root.
+
+- **2026-12-13, 12:42.** **Checkpoint 57j is `e9959782` with `f16ce89e`** (tree copied under the
+  tree lock at 12:33:07, build clean at the first attempt, reuse-check ok; binary
+  `root-runs/blaze-f16ce89`, sha256 `4bec3105731c472d…`; at the commit by `git grep -c`:
+  51 lines with `unported!(`, 111 with `unimplemented!(`, 721 with `#[ignore`; 59, 112, 771
+  at 57i). Cut after the engine owner's measurements (its runs): re2 clean build at
+  `--jobs=8`, three rounds per binary, peak of running actions 8/8/8 with the meter
+  (13/13/12 before it), 8/8/8 on the two older binaries, 8 on the oracle; the fork-order
+  probe equal to the oracle on every line; the barrier test 11 of 11. Step F (batch order)
+  landed 12:12:15 on its second run. The first run hung in a Blaze-written test
+  (`keep_going_catastrophe_wrapped_below_a_batch_reports_the_root`: its scenario rested on
+  the batch's first key running first; with last-to-first at one thread the other key
+  spins for ever, as Java would with that request order); the request order in the test was
+  swapped, expectations unchanged; named to the reviewer as a changed test.
+  Incident, 12:02:14: the server thread's `scripts/hang-watch --match "-p blaze_"` took the
+  engine thread's Cargo run for its own while its step waited for the lock, dumped it and
+  sent SIGTERM; the server thread stopped and reported at once. The run was in fact stuck
+  (the test above), and the dump showed it. Tool fixed (`2552f693`): hang-watch sets
+  `BLAZE_HANG_WATCH_ID`, `scripts/cargo-capped` passes it into Cargo's unit, and a test
+  binary is its own only when its environment holds the id; `--match` is ignored. Checked
+  both ways (own 20 s test killed under `--idle 5`; the same test beside a silent watched
+  command untouched).
+  In 57j besides the engine (owners' focused runs, not verified by root): the execution
+  thread's harness repair (12:03:28), the fixture's event list kept across updates
+  (12:10:42; FoundationTestCase.java:103-105), `rewinding_test` on the shared worker with
+  two bodies ported that had been ignored and empty (12:14:39; whole target offline 30
+  passed, 0 failed, 7 ignored), the skyfocus generated-repository test (12:33:07; oracle 4
+  of 5 runs, the first run's exit 0 not reproduced and said so in the test); its offline
+  tables: whole `blaze_buildtool_testing` 294/0/4, the 14 `blaze_runtime` harness targets
+  green after the events fix. The server thread's crash row (12:13:38; grant for one
+  forwarding impl in `crates/blaze/src/main.rs`) and computed defaults on the live
+  evaluator (12:24:23; 50 repeat rounds running after it). The patch owner's profiler
+  re-key (12:11:06) and P1-d (12:17:15). The remote thread's DiskCacheIntegrationTest
+  (12:12:03; 18/0/0; four declared deviations) and the worker's JVM bound (12:29:17; 64 MiB
+  each for heap, metaspace, direct memory; about twice the measured peaks; no Java
+  counterpart, marked). The config thread's offline end-to-end test with an oracle-made
+  lockfile (root read the data: 184 registry hashes, no path of this machine), the query
+  exception passed up as itself (12:09:56; one wide step that also changed both cquery
+  sites), `options_to_semantics` with `java.util.Random` from JDK 25.0.1 (12:15:14; test
+  code; one more item for the licence question). The query thread's `testing/cpp/` and
+  `testing/java/` wrappers and JavaStarlarkApiTest at 50/0/2 (12:29:37). The sweep thread's
+  `java_file.rs` on JDK 25 (11:40:02; also the missing trailing-separator trim, a fault on
+  valid input since JDK 21) and stale ignores (12:03:33).
+  **Red at 57j, known:** `blaze_sky_top` `whole_dict_readers_test` (a reader added by the
+  transition-printer step, `blaze_config transitions.rs:481`, is not in the test's list;
+  the analysis thread's baseline sitting: 2,096 passed, 1 failed, 91 ignored); with the
+  config thread.
+  Landed after the copy, not in 57j: the change-pruned forward (12:36:30; finding of the
+  sweep thread: `SkyframeProgressReceiver` had no `change_pruned`, so
+  ActionChangePrunedEvent was never posted in a real build; SkyframeExecutor.java:3640).
+  Not landed: the server thread's StarlarkNativeAspect step failed its judge (12:35:59,
+  tree restored: the extractor was called statically where Java dispatches on the object,
+  AspectsList.java:371; fix staged with a grant for three impls in the analysis thread's
+  `test_aspects.rs`); its identity-hash step and the provider/stub sites; the execution
+  thread's forwarding of the change-pruned and rewound events to the critical-path
+  computer (grants in `blaze_runtime`: `get_action` in `print_action.rs`, `build.rs`,
+  `cquery.rs`, `aquery.rs`); the patch owner's amendment to patch 0085 (the module's
+  top-level frame never passed the call-stack hook, so the CPU profiler's entry was never
+  removed: an old leak, only in a process that ran a profile; `PATCHES.md` named for it).
+  Refused swap: the sweep thread's session permission check refused its step twice; root
+  did not run it in its place; three staged files wait for the user (STATUS). The thread
+  works read-only: the receiver table, and a classification of the ignores of nine crates
+  (`~/.cache/blaze/work/sweep-2/reports/`). From those tables root started two more Opus
+  implementers on test code only: repo-tests-1 (`blaze_repo_rules`, about 34 stale ignores,
+  and eight in `blaze_packages rule_class/tests.rs`) and exec-tests-1 (`blaze_exec`, 43
+  stale; ten tests that move up from `blaze_actions`; 14 ignore texts).
+  Rulings: `can_get_builder_from_instance` not applicable (`3a59d2f2`); the BES
+  non-OK connectivity branches with their test, and `BlazeService` as an options supplier
+  with its test, not applicable (rows of this commit; root re-ran the greps);
+  `quiescing_executors_impl.rs:219` is class A, since the dispatcher rejects
+  `--experimental_async_execution`; fix4 stays unlanded (the remaining difference is which
+  pool's thread computes a claimed dep; the reviewer is asked to rank it); the kept-graph
+  harness may land after its second dry count, on the condition that a test can still read
+  the analysis result after an update as Java's can; `TEST_TMPDIR` is passed through by
+  `scripts/cargo-capped` when the caller sets it, no default.
+  Started on `f16ce89e`: the guard (unit `root-guard-f16ce89`), the engine re-check and the
+  JDK-skew re-check 2 (Fable; reports to `docs/reviews/2026-12-13-engine-diff-57i-recheck1.md`
+  and `2026-12-13-jdk-version-skew-recheck2.md`). The suite in both modes follows the guard.
+  Disk: cleaned 12:18:57 (79 to 130 GB free); 102 GB at 12:40. Root.

@@ -58,6 +58,17 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 12:42.** **Checkpoint 57j is `e9959782` with `f16ce89e`** (binary
+`root-runs/blaze-f16ce89`; 51 `unported!(`, 111 `unimplemented!(`, 721 `#[ignore` at the
+commit). It answers the engine review's F1 and F2 (action meter; batch order) and the skew
+review's N1 to N3 in code; the owner measured 8 running actions at `--jobs=8`. **Known red
+at 57j: `blaze_sky_top` `whole_dict_readers_test`** (with the config thread). Running on the
+commit: the guard (`root-guard-f16ce89`, output `root-runs/guard-f16ce89.out`), the engine
+re-check and the JDK-skew re-check 2. Next: the suite in both modes (not yet started), a
+plan reviewer for the engine owner's plan revision 5. Waiting on the user: the sweep
+thread's refused swap (below) besides the older items. Details: `docs/decisions.md`, entry
+of 12:42.
+
 **2026-12-13 11:53.** **No checkpoint since 57i (`b6d5c8b2`); HEAD is `31ab49aa` (records
 only).** In the tree, not committed: the action meter (engine finding F1, landed 11:39:19),
 the URI port (skew N1 to N3), the execution thread's S1, and every owner's landing since
@@ -551,7 +562,9 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   It belongs to the OpenJDK list below. Added 11:06, same list: the downloader's Digest and proxy
   authentication (`blaze_repo_fetch`, `jdk_http_auth.rs`, following the JDK's HTTP
   authentication classes), the URI and URLDecoder ports as brought to JDK 25, and
-  `blaze_util::java_class`. Nothing of JDK source text is copied; behaviour and message
+  `blaze_util::java_class`. Added 12:4x: `java.util.Random` in
+  `blaze_build_config/tests/consistency_test.rs` (test code) and the `java.io.File` path
+  rules in `blaze_shell/src/java_file.rs`, both read from the JDK 25.0.1 source. Nothing of JDK source text is copied; behaviour and message
   texts are followed and lines are cited. Also `blaze_repo_fetch`'s `socket_transport.rs`
   (where the JDK puts its own proxy header) and the whole `java.net.URI` parser in
   `blaze_bzlmod_model java_uri.rs`, each read from the JDK 25.0.1 source and cited by line.

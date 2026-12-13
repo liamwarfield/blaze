@@ -14,6 +14,9 @@
 #   server in another unit (the remote worker): that server is not on this loopback.
 # BLAZE_HANG_WATCH_ID (set by scripts/hang-watch) is passed on to Cargo and so to the test
 #   binaries, which is how hang-watch knows the binaries of its own command.
+# TEST_TMPDIR, when the caller sets it, is passed on (nothing is set by default): Java's
+#   TestType reads only whether the variable is set, and Bazel's test runner sets it for
+#   every test, so a ported test that depends on "in a test" behaviour sets it for its run.
 # Each call re-applies scripts/cpu-cap (two cores stay free for the rest of the machine).
 # While root's measurement run is active (user unit root-suite-5f68157) no Cargo starts: the
 # call waits here, before and after it takes its slot, and goes on when the unit ends.
@@ -49,4 +52,5 @@ exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
   --setenv=RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-}" \
   ${BLAZE_TEST_DEPS:+--setenv=BLAZE_TEST_DEPS="$BLAZE_TEST_DEPS"} \
   ${BLAZE_HANG_WATCH_ID:+--setenv=BLAZE_HANG_WATCH_ID="$BLAZE_HANG_WATCH_ID"} \
+  ${TEST_TMPDIR:+--setenv=TEST_TMPDIR="$TEST_TMPDIR"} \
   cargo "$@"
