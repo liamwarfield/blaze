@@ -3459,3 +3459,32 @@ Each entry: date, decision, why, who decided.
   lines); the sweep thread keeps the rest of blaze_util. The restart model's cost (85 to
   123 owner thread-days, 10 to 16 reviewer days; the NEW-1 repair is outside it) stays
   listed for the user in STATUS; work starts without waiting, by the standing goal. Root.
+- 2026-12-12, 22:21. **Rulings on `PORT: skipped` rows** (the config thread's table of
+  176 rows in blaze_build_config and blaze_sky_loading,
+  `~/.cache/blaze/work/config-cluster/skipped-table.md`; the same rules bind the other
+  crates' tables). A row is one of: (i) ported; (ii) waiting on another crate, routed by
+  root; (iii) not ported, with its comment in the form `// PORT: skipped (<category>):
+  <evidence>`. Categories of (iii): rust-idiom (the Java item became a language construct
+  with the same behaviour), serialization (ruling of 2026-11-19 (1)), platform (needs a
+  Windows host, or Google-internal with the line showing the Bazel binary never constructs
+  it), and **dead-at-pin**: code the `bazel` binary at 9.3.2 cannot run, with evidence per
+  block. Accepted blocks: the standalone PackageLoader (no main or tools target depends on
+  `skyframe/packages:PackageLoader`, `:AbstractPackageLoader`, `:BazelPackageLoader`); the
+  hybrid glob strategy (SkyframeExecutor.java:1263-1265 chooses from `globUnderSingleDep`,
+  true by default at SequencedSkyframeExecutor.java:841, its setter has no caller); **.bzl
+  inlining** (SkyframeExecutor.java:1009-1011 returns null, nothing overrides it,
+  `createForInlining` has no caller). Java's analysis tests turn inlining on
+  (BuildViewTestCase.java:395, :399, :608); Blaze's run without it. That is recorded, not
+  hidden: the table lists the Java tests whose assertions depend on inlining and what
+  became of each; a ported test with an expectation changed for that reason is an S2 ruled
+  singly; the ruling is reopened if more than a handful cannot be ported faithfully.
+  "Test-only" is not dead-at-pin: an item a ported Java test calls is ported behind the
+  `testing` feature. Flag-gated code is reachable and is ported. No (iii) row goes into
+  `docs/not-ported.md` (that file is for `unported!` sites). The user may reverse the
+  dead-at-pin category or any block of it. Also today: the float text of 5e-324 and 1e-323
+  (`4.9e-324`, `9.9e-324` in the oracle; Java's Double.toString takes two digits) is an
+  interpreter S1, repaired as an amendment of patch 0008 with one exported implementation
+  that the lockfile facts and proto text call; and a second S1 from the server thread's
+  probe (Bazel serializes `range` and sets as lists for a module extension's tag, so they
+  pass an `int_list` check; SingleExtensionEvalFunction.java:360 for the crash branch) is
+  being ported with the oracle's output as expectation. Root.
