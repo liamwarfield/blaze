@@ -85,6 +85,13 @@ ignored tests leaves these rows out and gives their number beside it.
 
 Where the working tree already runs a test that was proposed here, the port stands.
 
+State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
+plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
+accepted, 5 have since been ported and run (`shares_common_tail`; the two
+`schemaful_provider_with_depset_*` tests; `remove_package_node_not_present_in_graph` and
+`remove_package_node_no_value_weak_intern_labels_no_crash`), so 60 are not applicable today.
+The 65 in the table is the count at the ruling and is kept as such.
+
 ## Ruled not ported on 2026-12-12: the JDK XML scanner's buffer arithmetic
 
 Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisions.md, 2026-12-12).
