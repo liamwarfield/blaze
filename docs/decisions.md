@@ -3553,3 +3553,25 @@ Each entry: date, decision, why, who decided.
   `java_header_compile_action.rs:842`, JavaHeaderCompileAction.java:511 with
   CustomCommandLine.java:1313 and StrippingPathMapper.java:206; to the query thread);
   `repr(range(3))` (patch 0099, staged); `range` and sets as tag values (p5, staged). Root.
+
+- **2026-12-12 23:47, checkpoint 57c; the guard on 57b.** Checkpoint 57c is `b69fadde` with
+  `b8fa4226` (binary `root-runs/blaze-b8fa422`, sha256 b0204157…; the workspace check passed
+  from a clean snapshot at the first attempt, reuse-check ok, pushed; 98 `unported!(` and 124
+  `unimplemented!(`). It has no `system_gc()` call site outside tests: the two of
+  `skyfocus.rs` landed after the snapshot, the one of `incremental.rs` and the server
+  thread's four are not written yet; the re-check of the environment order is told so. A
+  temp file of `try-swap-test` (`crates/blaze_vfs/src/unix_file_system.rs.swaptest.SU5DAI`)
+  is in the commit; removed by the next commit, and `*.swaptest.*` is ignored from now on.
+  **Guard on 57b**: brotli 998 of 1,001 and re2 12,854 of 12,857 in one process (base
+  `referee4`: 997 of 1,002, 12,853 of 12,858). On workerd Blaze gave the oracle's nine exit
+  codes and built it (exit 0, 2,995.6 s, 6,380 spawns); then the recorder (Python) was
+  killed at the unit's 14 GB cap at 23:42 while normalising the 7.7 GB execution log, so
+  there is no workerd score and no server-mode half at 57b. Cause: root's guard script
+  recorded workerd with all five steps, the oracle recording has four (no build). **Ruling**:
+  the guard records workerd with the oracle's steps (mod, query, cquery, aquery); a build of
+  workerd by Blaze is a separate check, run without the recorder's execution log. The guard
+  on 57c started at 23:47 in that form. **Grant**: the analysis thread may add two lines in
+  `crates/blaze_runtime` (`command_environment.rs`, `commands/query.rs`: the
+  `keep_state_after_build` argument and field) in one swap with its `incremental.rs` change
+  (SequencedSkyframeExecutor.java:454, :279/:284); if its session refuses, the server thread
+  writes them. Root.

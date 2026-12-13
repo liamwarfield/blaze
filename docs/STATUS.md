@@ -58,39 +58,41 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
-**2026-12-12 22:10.** **Checkpoint 57b is `dfd40d61` with `084c8c44`** (binary
-`root-runs/blaze-084c8c4`, sha256 7223a17c…; builds from a clean snapshot, reuse-check ok,
-pushed; 129 `unported!(` and 124 `unimplemented!(` at the commit). It holds the repairs of
-the three STOP reviews of `27a89211`; R-3 (query) is not in it.
-- **Suite, server mode, on 57b** (label `blaze-084c8c4-daemon`, 21:20 to 22:06, 237 of 237
-  targets ran): **2,867 of 2,871 counted functions and 210 of 212 counted targets** retained
-  against the baseline `corpus/upstream-tests/oracle-9.3.2-v2.json` (20 functions and 1
-  target not applicable; 25 and 2 flaky in the base). The 4 lost are ruling D16's
-  (`remote_execution_tls_test` and `remote_execution_mtls_test`, `test_remote_grpc_cache`
-  and `test_remote_grpcs_cache` in each). The same as checkpoint 56 in this mode
-  (`blaze-2e043e0-daemon`): nothing lost, nothing new against it. The one-process run
-  (`blaze-084c8c4`, 22:06 to 22:43): 2,748 of 2,871 and 175 of 212, nothing lost against the
-  last one-process run (`blaze-2a0c6b0`, checkpoint 54), one function gained. The guard on
-  brotli, re2 and workerd in both modes runs since 22:43 (unit `root-guard-084c8c4`, started
-  by `root-suites-driver-1212b`; output `root-runs/guard-084c8c4.out`). Cargo is free for the
-  implementers since 22:44.
-- **Reviews bound to `084c8c44`**: depset re-check STOP (N-1b, S1: the native-set memo is a
-  per-command slot; `docs/reviews/2026-12-12-performance-commits-recheck2.md`); rest
-  re-check STOP (N-1, S1: environment order across commands in one server; R-3 and part of
-  R-5 open; `…-performance-rest-recheck.md`); engine re-check 2 PASS (OPEN-1, N-5, O-2 owed
-  at the next unfreeze; `…-performance-engine-recheck2.md`). Restart plan revision 2: STOP at
-  `60ff9325` (P1-1, registration at request time; `…-restart-plan-r2.md`); the engine owner
-  writes revision 3. Still running: the engine-diff review at `084c8c44` (report
-  `docs/reviews/2026-12-12-engine-diff-57b.md`); the engine's 24 files stay frozen until it
-  returns.
-- **Nothing staged since 57b has compiled**: Cargo waits while the suite runs. Every thread
-  holds its work outside the tree; the order when Cargo is free is in `docs/decisions.md`
-  (22:10): the sweep thread's `os_path_policy::of`, the patch owner's 0097, the
-  environment-order repair (`blaze_util::system_gc`), the analysis thread's depset tests and
-  N-1b repair, then the rest. Checkpoint 57c follows, then the two cross-crate swaps (exit
-  codes, rule-set objects), one after the other, then new re-checks bound to 57c.
-- No scoreboard exists for checkpoint 57 (`27a89211`): its guard was cut by the 20:33 reboot
-  and then stopped for 57b.
+**2026-12-12 23:47.** **Checkpoint 57c is `b69fadde` with `b8fa4226`** (binary
+`root-runs/blaze-b8fa422`, sha256 b0204157…; workspace check clean from a clean snapshot at the
+first attempt, reuse-check ok, pushed; 98 `unported!(` and 124 `unimplemented!(` at the commit,
+129 and 124 at 57b). It holds the repairs of the findings of the reviews of 57b: depset
+identity in a kept graph (N-1b), environment order across commands (N-1; `blaze_util::system_gc`),
+the engine's take-back (NEW-1) with OPEN-1, N-5, O-2 and the five S4, R-3, R-5; Java's
+`Double.toString` digits (patch 0008 amended), patch 0097; the sites and tests ported since 57b.
+- **Not in 57c**: no `system_gc()` call site outside tests (the two in `skyfocus.rs` landed
+  after the snapshot; `incremental.rs` and the server thread's four are being written); the
+  javacopts path-mapping repair (S1, open); the sweep thread's file-system suites; a stray
+  `unix_file_system.rs.swaptest.SU5DAI` of the swap tool is in the commit and is removed by
+  the next commit (`*.swaptest.*` is now ignored).
+- **Suite on 57c: not run yet.** The last suite is on 57b (`084c8c44`): server mode 2,867 of
+  2,871 counted functions and 210 of 212 counted targets (the 4 lost are ruling D16's);
+  one process 2,748 of 2,871 and 175 of 212 (nothing lost against checkpoint 54). Baseline
+  `corpus/upstream-tests/oracle-9.3.2-v2.json`.
+- **Guard on 57b, one process** (label `guard-084c8c4`): brotli 998 of 1,001 compared (3
+  allowed, 3 failed), re2 12,854 of 12,857 (55 allowed, 3 failed, 1 extra); the accepted base
+  `blaze-ef66f55e904e.referee4` has 997 of 1,002 and 12,853 of 12,858. workerd: all nine
+  commands gave the oracle's exit codes and the build passed (exit 0, 2,995.6 s, 6,380
+  spawns), but the recorder was killed at its 14 GB cap while normalising Blaze's 7.7 GB
+  execution log, so workerd has no score at 57b, and the server-mode half did not run. The
+  oracle recording of workerd has no build step; the guard on 57c records workerd with the
+  oracle's steps only (mod, query, cquery, aquery).
+- **Guard on 57c**: running since 23:47 (unit `root-guard-b8fa422`, labels `guard-b8fa422`
+  and `guardd-b8fa422`, output `root-runs/guard-b8fa422.out`).
+- **Reviews**: every review of 57b that said STOP needs a new re-check bound to `b8fa4226`:
+  depset role (N-1b), rest role (N-1, R-3, R-5), engine-diff role (NEW-1, OPEN-1, N-5, O-2,
+  NEW-2's answer). Restart plan: revision 3 PASS at `43ffe9b6`; revision 4 is `e68dacd5`.
+- **Next**: the three re-checks; the two cross-crate swaps (exit codes, rule-set objects),
+  one after the other; the suite on 57c (Cargo held for its length); stage 0a of the restart
+  plan (the engine owner).
+- Two tracked scripts under the protected `scripts/w4/` (`compare-config`,
+  `oracle-platforms`) are deleted in the working tree since 2026-12-06; every checkpoint
+  leaves them at HEAD. Not decided.
 
 **Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four
 performance commits on `main` (`d52c52e1`, `43a077f9`, `baab60e9`, `c44eaf05`) and five document
