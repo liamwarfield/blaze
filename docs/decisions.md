@@ -4421,3 +4421,60 @@ Each entry: date, decision, why, who decided.
   `whole_dict_readers_test`). The suite in both modes waits for fix4. A slip of root's
   own: two messages (to the sweep and configuration threads) carried "11:05" and "11:06"
   when the clock read 11:03. Root.
+- 2026-12-13, 11:21. **57i: the guard equals 57h in both modes; three reviews, one PASS and two
+  STOPs; the action meter was never ported; the harness no longer fetches; the no-network
+  guard also hides the resolver's sockets.**
+  Guard on `b6d5c8b2` (binary `root-runs/blaze-b6d5c8b`, unit `root-guard-b6d5c8b`, 11:03:43
+  to 11:20:55), compared with `corpus/scores/blaze-ef66f55e904e.referee4.json`: one process
+  145,498 matching, 58 allowed, of 145,505 (brotli 998 of 1,001, re2 12,854 of 12,857,
+  workerd 131,646 of 131,647 on mod, query, cquery, aquery only); server mode 145,504, 56
+  allowed, of 145,507; "no surface lost ground" in both. The same numbers as 57h. The suite
+  (2,871 functions) has not run on 57i and waits for the engine repairs.
+  Reviews at `b6d5c8b2` (Fable, read-only; reports under `docs/reviews/2026-12-13-`):
+  `ignored-tests-audit-recheck1.md` PASS (F-1 and F-3 repaired, F-2 closed by Java evidence;
+  one new S2, six stale ignores in `target_utils_test.rs`, already repaired in the tree at
+  10:54:42; the scanner rule in `whole_dict_readers_test` judged not a weakened check).
+  `jdk-version-skew-recheck1.md` STOP (F1, F2, F3, F6, F7 repaired; new N1, S1: `new URI(s)`
+  decides two authorities differently from Java; N2, IPv6 literals not validated; N3, a
+  second parser without escape checks). Answered in the tree by the server thread: jdk25b
+  (11:03:30, the whole `java.net.URI` parser from the JDK 25.0.1 source) and jdk25c
+  (11:20:23, one parser for both crates in `blaze_bzlmod_model java_uri.rs`; 618 passed, 0
+  failed, 16 ignored over 40 targets, its run); re-check at the next checkpoint.
+  `engine-diff-57i.md` STOP: F1, the bound on running actions in Java is
+  `ActionConcurrencyMeter` (SkyframeActionExecutor.java:372-378, a semaphore of `--jobs`;
+  acquired ActionExecutionFunction.java:340), which the port skips with lines saying the
+  evaluator bounds the actions; true up to 57h, false since stage 0a gave the merged
+  executor three pools while the blocking engine evaluates a key on the thread that asks.
+  F2 (from reading): a batch at one thread runs c1, cn, ..., c2 where Java runs cn, ..., c1.
+  Root's slip: at about 11:15 root gave its word for the engine thread's own repair (fix4:
+  keys routed to their own pool, the requester waiting), which rested on the reading that
+  the pool gives the bound; the review arrived a minute later and root withdrew the word at
+  11:17 before step B ran. Ordered instead: the meter ported at Java's place (grant in
+  `blaze_sky_exec` for exactly that), F2 with its probe rerun on the 57i binary, F3; fix4
+  stays staged as a question for the 0b plan.
+  Harness: the execution thread's port of `BazelRepositoryModule(builtinModules)` landed
+  11:01:43 and its harness step 11:06:52 (mock client, mock tools repository, built-in
+  modules as local-path overrides). The whole `output_artifact_conflict_test` runs offline:
+  120 passed, 0 failed, 42 s (2,358 s on 12-04). Red since then, from test code written for
+  the old harness (own dispatch arguments without the tools override; own `MODULE.bazel`
+  with the `platforms` dependency; a helper that mirrors the real tools): 6, 14 and 44
+  tests by the owner's table; one test with a real mock difference is ignored with a
+  reason. Repair in one step after the execution thread's S1, with a grant for two test
+  files of `blaze_runtime`.
+  Tools: `scripts/try-swap-test`'s orphan recovery matched a live step's half-written
+  journal and moved its backup back under it (no content changed; the other step stopped as
+  stale); fixed `d5ca8c6f`. `BLAZE_NO_NETWORK=1` now also hides `/run/systemd/resolve`,
+  `/run/avahi-daemon` and `/run/nscd` (`1a5df729`): a private network does not cut those
+  unix sockets, so a host name looked up in a test could have left as a DNS query (found
+  by the remote thread). Ruling: one short JVM of `scripts/jdk-probe` may run beside a
+  guard; nothing runs beside the suite.
+  Rulings and routing since 11:06: the transition printer gives no text for a value whose
+  `hashCode` is not ported and fails at print time, with the small exact hash codes ported
+  first; ConvenienceSymlinkTest (31 tests) waits for four seams (one product row of the
+  server thread, three harness rows of the execution thread); the JavaInfo test wrappers
+  and `setupPlatform` go into `blaze_sky_top/src/testing/` by the query thread under a
+  grant; `Artifact::identity_hash_code` (patch owner, 11:15:43) for the action-conflict
+  message; two rows added to `docs/not-ported.md` (`6e814447`). Owners' runs, not verified
+  by root: the analysis thread's no-network sitting of `blaze_sky_top` by module, 2,152
+  tests, 2,038 passed, 0 failed, 114 ignored (09:13: 2,128, 1,952, 1, 175). Disk: clean at
+  11:11 (86 to 129 GB free); 106 GB at 11:21. Root.

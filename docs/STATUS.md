@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 11:21.** **Checkpoint 57i (`b6d5c8b2`): guard equal to 57h in both modes
+(145,498 of 145,505 and 145,504 of 145,507); engine review STOP, skew re-check STOP,
+ignored-tests re-check PASS.** Open before the next checkpoint: the engine thread ports
+`ActionConcurrencyMeter` (the missing bound on running actions; 12 to 13 at once under
+`--jobs=8`) and answers the batch-order finding F2 with its probe; the execution thread
+lands its S1 for seven targets and then repairs the tests the harness change turned red
+(they are red in the tree until then). The skew findings N1 to N3 are answered in the tree
+(one `java.net.URI` port). Then: checkpoint 57j, guard, the suite in both modes, re-checks
+by the same reviewer roles (engine, skew). Details: `docs/decisions.md`, entry of 11:21.
+
 **2026-12-13 11:06.** **Checkpoint 57i is `38dcd5e6` with `b6d5c8b2`** (binary
 `root-runs/blaze-b6d5c8b`, sha256 `f4d3845a…`; tree copied under the tree lock at 10:54:21;
 59 lines with `unported!(`, 112 with `unimplemented!(`, 771 with `#[ignore` at the commit by
@@ -521,7 +531,9 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   authentication (`blaze_repo_fetch`, `jdk_http_auth.rs`, following the JDK's HTTP
   authentication classes), the URI and URLDecoder ports as brought to JDK 25, and
   `blaze_util::java_class`. Nothing of JDK source text is copied; behaviour and message
-  texts are followed and lines are cited.
+  texts are followed and lines are cited. Also `blaze_repo_fetch`'s `socket_transport.rs`
+  (where the JDK puts its own proxy header) and the whole `java.net.URI` parser in
+  `blaze_bzlmod_model java_uri.rs`, each read from the JDK 25.0.1 source and cited by line.
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration
