@@ -84,3 +84,17 @@ compare which requests share a cnonce (`normalize_digest` in the test).
 Added the same day: `https-407basic-dup`, `-dup-rev`, `https-407digest-dup` and `-dup-rev` (two
 challenges of one scheme in one 407; the JDK answers the later one). `https-407digest-dup-rev`
 keeps its first 45 of 160 requests.
+
+Added the same day with two proxy variables and a mirror list (`scripts/proxy/run` takes several
+`<VAR>=<url>` and `a|b` mirrors since then): `mirror-407basic-cached`,
+`mirror-407basic-authenticator` and `mirror-407basic-cached-refused`. Each downloads
+`https://origin.example/f|http://origin.example/g` with `HTTPS_PROXY=http://user:pass@...` and
+`HTTP_PROXY=http://...` on the same fake proxy: 8 attempts at the https URL fail at TLS, then
+the http mirror is fetched. The http request carries no caller `Proxy-Authorization`, so the
+JDK's own `Proxy-authorization` is added to the request head:
+
+| scenario | http requests | where the JDK's `Proxy-authorization` goes | result |
+|---|---|---|---|
+| mirror-407basic-cached (407 to the first CONNECT) | 1 | cached from the tunnel: right after the caller's headers, before `Host` | 200 |
+| mirror-407basic-authenticator (no 407 to a CONNECT) | 2 | 1st none; after the 407, the `Authenticator`'s Basic last, after `Proxy-Connection` | 200 |
+| mirror-407basic-cached-refused (and a 407 to the first GET) | 2 | the cached one after the caller's headers; after the 407 the new one in the same place | 200 |

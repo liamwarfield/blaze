@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run one proxy scenario: a repository rule downloads one URL through scripts/proxy/fake-proxy.
+# Run one proxy scenario: a repository rule downloads one URL through scripts/proxy/fake-proxy
+# (or scripts/proxy/fake-socks).
 #
 # usage: scripts/proxy/run <oracle|BLAZE-BINARY> <out-dir> <url> <proxy-var>=<proxy-url>
 #                          [<proxy-var>=<proxy-url>...] <responses> [<extra startup option>...]
@@ -7,12 +8,16 @@
 #        scripts/proxy/run help
 #
 #   <url>         what `repository_ctx.download` fetches, for example https://origin.example/f;
-#                 a comma-separated list downloads each URL in turn (outputs f0, f1, ...)
+#                 a comma-separated list downloads each URL in turn (outputs f0, f1, ...); within
+#                 one entry, '|' separates mirrors of a single download (its `url` list, tried in
+#                 order until one succeeds; for example https://origin.example/f|http://origin.example/g)
 #   <proxy-var>   HTTPS_PROXY, HTTP_PROXY, https_proxy or http_proxy; in <proxy-url> the word PORT
 #                 is replaced by the fake proxy's port (http://user:pw@127.0.0.1:PORT); several
 #                 variables may be given (for example HTTPS_PROXY with credentials and HTTP_PROXY
 #                 without), all pointing at the one fake proxy
-#   <responses>   the fake proxy's answer list (scripts/proxy/fake-proxy help)
+#   <responses>   the fake proxy's answer list (scripts/proxy/fake-proxy help); `socks:<specs>`
+#                 starts scripts/proxy/fake-socks with <specs> instead (scripts/proxy/fake-socks
+#                 help), for a socks://, socks4:// or socks5:// <proxy-url>
 #
 # Workspace: ~/.cache/blaze/work/proxy/ws (MODULE.bazel, defs.bzl, BUILD.bazel written each run;
 # the download carries the sha256 of "hello\n", the fake proxy's body, since Bazel refuses http
@@ -102,13 +107,13 @@ finally:
 sys.exit(st.finish())
 PYEOF
 fi
-if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
 bin=$1; out=$2; url=$3; shift 3
 pvars=()
 while [[ $# -gt 0 && $1 =~ ^(HTTPS_PROXY|HTTP_PROXY|https_proxy|http_proxy)= ]]; do
   pvars+=("$1"); shift
 done
-if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
+if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
 responses=$1; shift; extra=("$@")
 if [[ $bin == oracle ]]; then
   bin=~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
@@ -128,7 +133,7 @@ dl(name = "r", urls = ["'"${url//,/\",\"}"'"])' > "$ws/MODULE.bazel"
 cat > "$ws/defs.bzl" <<'EOF'
 def _impl(rctx):
     for i, url in enumerate(rctx.attr.urls):
-        rctx.download(url = url, output = "f%d" % i, canonical_id = url, sha256 = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")
+        rctx.download(url = url.split("|"), output = "f%d" % i, canonical_id = url, sha256 = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")
     rctx.file("BUILD.bazel", "")
 
 dl = repository_rule(implementation = _impl, attrs = {"urls": attr.string_list()})
@@ -143,7 +148,11 @@ fi
 rm -rf "$rc"/content_addressable/sha256/5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
 rm -rf "$ur"/*/external/+dl+r "$ur"/*/external/@+dl+r.marker
 log=$out/proxy
-"$here/fake-proxy" 0 "$log" "$responses" > "$out/proxy.port" &
+if [[ $responses == socks:* ]]; then
+  "$here/fake-socks" 0 "$log" "${responses#socks:}" > "$out/proxy.port" &
+else
+  "$here/fake-proxy" 0 "$log" "$responses" > "$out/proxy.port" &
+fi
 ppid_=$!
 trap 'kill $ppid_ 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [[ -s $out/proxy.port ]] && break; read -rt 0.1 <> <(:) || true; done

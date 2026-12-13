@@ -1,0 +1,1 @@
+https://origin.example/f|http://origin.example/g HTTPS_PROXY=http://user:pass@127.0.0.1:PORT HTTP_PROXY=http://127.0.0.1:PORT 407:basic,ok,ok,ok,ok,ok,ok,ok,ok,407:basic,ok

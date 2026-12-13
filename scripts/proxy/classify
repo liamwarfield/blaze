@@ -14,7 +14,9 @@ usage: scripts/proxy/classify [--json FILE] [DATA_DIR [TEST_FILE]]
 Reads the oracle recordings (DATA_DIR, default crates/blaze_repo_fetch/tests/data/proxy, one
 directory per scenario, written by scripts/proxy/run) and the Rust test that consumes them
 (TEST_FILE, default crates/blaze_repo_fetch/tests/proxy_authentication_test.rs; each #[test]
-calls run("<scenario>", opens, direct_first, N) and then asserts on the outcomes), and prints
+calls run("<scenario>", opens, direct_first, N), or run_opens("<scenario>", &[opens per URL],
+direct_first, N), and then asserts on the outcomes, one by one (&o[i]) or in a loop over o or
+o[..n]), and prints
 what each scenario's test compares, in one of these classes:
 
   full match       the test compares Blaze's requests with every request the oracle's run sent
@@ -42,7 +44,11 @@ TEST = os.path.join(ROOT, "crates", "blaze_repo_fetch", "tests", "proxy_authenti
 
 TEST_RE = re.compile(r"#\[test\]\s*fn\s+(\w+)\s*\(\)\s*\{(.*?)\n\}", re.S)
 RUN_RE = re.compile(r'run\("([^"]+)",\s*(\d+),\s*(true|false),\s*(\d+)\)')
+RUN_OPENS_RE = re.compile(
+    r'run_opens\(\s*"([^"]+)",\s*&\[([\d,\s]+)\],\s*(true|false),\s*(\d+),?\s*\)')
 ASSERT_RE = re.compile(r"(assert_\w+)\(&o\[(\d+)\]")
+# for x in &o { assert_f(x); } and for x in &o[..n] { assert_f(x); }
+LOOP_RE = re.compile(r"for\s+(\w+)\s+in\s+&o(?:\[\.\.(\d+)\])?\s*\{\s*(assert_\w+)\(\1\)")
 
 FULL, PREFIX, LOUD, UNUSED = "full match", "prefix match", "loud not-ported", "not consumed"
 
@@ -52,14 +58,22 @@ def parse_tests(text):
     out, dup = {}, []
     for name, body in TEST_RE.findall(text):
         m = RUN_RE.search(body)
-        if not m:
-            continue
+        if m:
+            opens = int(m.group(2))
+        else:
+            m = RUN_OPENS_RE.search(body)
+            if not m:
+                continue
+            opens = sum(int(x) for x in m.group(2).split(",") if x.strip())
         scen = m.group(1)
         if scen in out:
             dup.append(scen)
-        out[scen] = {"test": name, "opens": int(m.group(2)), "direct_first": m.group(3) == "true",
-                     "compared": int(m.group(4)),
-                     "asserts": [(a, int(i)) for a, i in ASSERT_RE.findall(body)]}
+        asserts = [(a, int(i)) for a, i in ASSERT_RE.findall(body)]
+        for _, n, a in LOOP_RE.findall(body):
+            # A loop over all outcomes (no bound) counts as one assertion per open.
+            asserts += [(a, i) for i in range(int(n) if n else opens)]
+        out[scen] = {"test": name, "opens": opens, "direct_first": m.group(3) == "true",
+                     "compared": int(m.group(4)), "asserts": asserts}
     return out, dup
 
 
@@ -167,7 +181,7 @@ def selftest():
 
     try:
         data = os.path.join(d, "data")
-        for scen, n in (("full", 2), ("prefix", 20), ("loud", 3), ("unused", 1)):
+        for scen, n in (("full", 2), ("prefix", 20), ("loud", 3), ("unused", 1), ("mirror", 4)):
             os.makedirs(os.path.join(data, scen))
             with open(os.path.join(data, scen, "events.txt"), "w") as f:
                 f.write("".join("request %02d-c1 GET x\n" % i for i in range(n)))
@@ -180,13 +194,22 @@ def selftest():
                     '#[test]\nfn prefix() {\n    let o = run("prefix", 1, false, 3);\n'
                     '    assert_response(&o[0], 407);\n}\n'
                     '#[test]\nfn loud() {\n    let o = run("loud", 1, false, 1);\n'
-                    '    assert_unported(&o[0], "X");\n}\n')
+                    '    assert_unported(&o[0], "X");\n}\n'
+                    '#[test]\nfn mirror() {\n    let o = run_opens("mirror", &[2, 1], false, 4);\n'
+                    '    for x in &o[..2] {\n        assert_tls_after_tunnel(x);\n    }\n'
+                    '    assert_response(&o[2], 200);\n}\n')
         rows, _ = classify(data, test)
         cls = {r["scenario"]: r["cls"] for r in rows}
         check("all requests compared is a full match", cls.get("full") == FULL)
         check("3 of 20 requests is a prefix match", cls.get("prefix") == PREFIX)
         check("an unported! assertion is loud not-ported", cls.get("loud") == LOUD)
         check("a recording without a test is not consumed", cls.get("unused") == UNUSED)
+        check("a run_opens test is read (full match)", cls.get("mirror") == FULL)
+        tests, _ = parse_tests(open(test).read())
+        check("a loop over o[..2] counts two assertions",
+              tests["mirror"]["asserts"] == [("assert_response", 2),
+                                             ("assert_tls_after_tunnel", 0),
+                                             ("assert_tls_after_tunnel", 1)])
         with open(os.devnull, "w") as null:
             old = sys.stdout
             sys.stdout = null

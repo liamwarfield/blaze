@@ -1,0 +1,1 @@
+WARNING: Download from https://origin.example/f failed: class javax.net.ssl.SSLHandshakeException Remote host terminated the handshake

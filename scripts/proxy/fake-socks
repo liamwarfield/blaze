@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""A scripted SOCKS (V4/V5) server that records every byte it receives.
+
+See `fake-socks help`.
+"""
+
+import os
+import socket
+import sys
+import threading
+
+USAGE = """\
+usage: scripts/proxy/fake-socks <port> <log-dir> <spec>[,<spec>...]
+       scripts/proxy/fake-socks help
+
+Listens on 127.0.0.1:<port> (0 picks a free port; the chosen port is printed on the first line
+of stdout, then the server runs until killed). Connection C (1, 2, ...) is answered by the C-th
+<spec> of the list; the last one repeats. It never connects anywhere: a CONNECT is answered from
+the spec alone. A <spec> is one of:
+
+  v5noauth         SOCKS5: chooses method 00 (no authentication), then grants the CONNECT
+  v5userpass       SOCKS5: chooses method 02 (RFC 1929 username/password), accepts any
+                   username and password (status 00), then grants the CONNECT
+  v5userpass-fail  SOCKS5: chooses method 02, refuses the username/password (status 01) and
+                   closes the connection
+  v5none           SOCKS5: answers FF (no acceptable methods) and waits for the client to close
+  v5refused        SOCKS5: chooses method 00, answers the CONNECT with REP 05 (connection
+                   refused) and closes
+  v4ok             SOCKS4: grants a SOCKS4 (or 4a) CONNECT with CD 90; a SOCKS5 greeting is
+                   logged and the connection closed
+
+A granted CONNECT is answered (SOCKS5) with BND.ADDR 0.0.0.0:0 (ATYP 01), or (SOCKS4) with the
+request's own port and address. Then, through the tunnel: a TLS record (first byte 0x16) is
+collected until the client stops sending (2 s) and written to <log-dir>/cC.tunnel, and the
+connection is closed; anything else is read as HTTP request heads, each written byte for byte to
+<log-dir>/NN-cC.req (NN the request number over all connections) and answered with
+"HTTP/1.1 200 OK" and the 6-byte body "hello\\n" (keep-alive) until the client closes.
+
+Every byte the client sends before the tunnel (greeting, authentication, CONNECT request) is
+written to <log-dir>/cC.socks. <log-dir>/events.txt gets one line per event in order: accept,
+greeting (the offered methods), method, auth (username and password as ISO-8859-1), connect
+(the request: version, address type, address and port), reply, request, response, close.
+"""
+
+SPECS = ("v5noauth", "v5userpass", "v5userpass-fail", "v5none", "v5refused", "v4ok")
+
+lock = threading.Lock()
+counter = {"request": 0, "conn": 0}
+
+
+def event(log_dir, text):
+    with lock:
+        with open(os.path.join(log_dir, "events.txt"), "a", encoding="latin-1") as f:
+            f.write(text + "\n")
+
+
+class Conn:
+    """The client socket; every byte read before the tunnel is kept for cC.socks."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = b""
+        self.socks = b""
+        self.recording = True
+
+    def read(self, n):
+        while len(self.buf) < n:
+            data = self.sock.recv(65536)
+            if not data:
+                return None
+            self.buf += data
+        out, self.buf = self.buf[:n], self.buf[n:]
+        if self.recording:
+            self.socks += out
+        return out
+
+    def read_until_nul(self):
+        out = b""
+        while True:
+            b = self.read(1)
+            if b is None:
+                return None
+            if b == b"\0":
+                return out
+            out += b
+
+
+def save(log_dir, name, data):
+    with open(os.path.join(log_dir, name), "wb") as f:
+        f.write(data)
+
+
+def tunnel(c, log_dir, conn):
+    """After a granted CONNECT: TLS is collected, HTTP heads are answered."""
+    c.recording = False
+    first = c.read(1)
+    if first is None:
+        event(log_dir, f"close c{conn} by client")
+        return
+    if first == b"\x16":
+        c.sock.settimeout(2.0)
+        data = first + c.buf
+        c.buf = b""
+        try:
+            while True:
+                more = c.sock.recv(65536)
+                if not more:
+                    break
+                data += more
+        except socket.timeout:
+            pass
+        save(log_dir, f"c{conn}.tunnel", data)
+        event(log_dir, f"close c{conn} by proxy after {len(data)} tunnel bytes")
+        return
+    c.buf = first + c.buf
+    while True:
+        while b"\r\n\r\n" not in c.buf:
+            data = c.sock.recv(65536)
+            if not data:
+                event(log_dir, f"close c{conn} by client"
+                      + (f" ({len(c.buf)} stray bytes)" if c.buf else ""))
+                return
+            c.buf += data
+        i = c.buf.index(b"\r\n\r\n") + 4
+        head, c.buf = c.buf[:i], c.buf[i:]
+        with lock:
+            counter["request"] += 1
+            n = counter["request"]
+        name = f"{n:02d}-c{conn}"
+        save(log_dir, name + ".req", head)
+        event(log_dir, f"request {name} {head.splitlines()[0].decode('latin-1')}")
+        c.sock.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nContent-Type: text/plain\r\n\r\nhello\n")
+        event(log_dir, f"response {name} HTTP/1.1 200 OK")
+
+
+def connect_v5(c):
+    """Reads a SOCKS5 request; returns its description or None at the end of input."""
+    head = c.read(4)
+    if head is None:
+        return None
+    ver, cmd, _, atyp = head
+    if atyp == 1:
+        addr = c.read(4)
+        host = None if addr is None else ".".join(str(b) for b in addr)
+    elif atyp == 3:
+        n = c.read(1)
+        name = None if n is None else c.read(n[0])
+        host = None if name is None else name.decode("latin-1")
+    elif atyp == 4:
+        addr = c.read(16)
+        host = None if addr is None else addr.hex()
+    else:
+        host = f"(unknown ATYP {atyp})"
+    port = c.read(2)
+    if host is None or port is None:
+        return None
+    return f"v{ver} cmd {cmd} atyp {atyp} {host}:{int.from_bytes(port, 'big')}"
+
+
+def serve(sock, log_dir, specs):
+    with lock:
+        counter["conn"] += 1
+        conn = counter["conn"]
+    spec = specs[min(conn, len(specs)) - 1]
+    event(log_dir, f"accept c{conn}")
+    c = Conn(sock)
+    try:
+        first = c.read(1)
+        if first is None:
+            event(log_dir, f"close c{conn} by client")
+            return
+        if first == b"\x04":
+            rest = c.read(7)
+            if rest is None:
+                event(log_dir, f"close c{conn} by client")
+                return
+            cmd, port, ip = rest[0], rest[1:3], rest[3:7]
+            user = c.read_until_nul()
+            host = ".".join(str(b) for b in ip)
+            if user is not None and ip[:3] == b"\0\0\0" and ip[3] != 0:
+                domain = c.read_until_nul()
+                host = f"{host} 4a {domain.decode('latin-1') if domain is not None else '?'}"
+            if user is None:
+                event(log_dir, f"close c{conn} by client")
+                return
+            event(log_dir, f"connect c{conn} v4 cmd {cmd} {host}:{int.from_bytes(port, 'big')} "
+                  f"userid {user.decode('latin-1')!r}")
+            if spec != "v4ok":
+                event(log_dir, f"close c{conn} by proxy (SOCKS4 request under {spec})")
+                return
+            sock.sendall(b"\x00\x5a" + port + ip)
+            event(log_dir, f"reply c{conn} v4 90")
+            save(log_dir, f"c{conn}.socks", c.socks)
+            tunnel(c, log_dir, conn)
+            return
+        if first != b"\x05":
+            event(log_dir, f"close c{conn} by proxy (first byte {first.hex()})")
+            return
+        n = c.read(1)
+        methods = None if n is None else c.read(n[0])
+        if methods is None:
+            event(log_dir, f"close c{conn} by client")
+            return
+        event(log_dir, f"greeting c{conn} v5 methods {methods.hex()}")
+        if spec == "v4ok":
+            save(log_dir, f"c{conn}.socks", c.socks)
+            event(log_dir, f"close c{conn} by proxy (SOCKS5 greeting under v4ok)")
+            return
+        if spec == "v5none":
+            sock.sendall(b"\x05\xff")
+            event(log_dir, f"method c{conn} ff")
+            c.sock.settimeout(5.0)
+            try:
+                while c.read(1) is not None:
+                    pass
+                closed = f"close c{conn} by client"
+            except socket.timeout:
+                closed = f"close c{conn} by proxy after 5 s"
+            save(log_dir, f"c{conn}.socks", c.socks)
+            event(log_dir, closed)
+            return
+        method = 2 if spec.startswith("v5userpass") else 0
+        sock.sendall(bytes([5, method]))
+        event(log_dir, f"method c{conn} {method:02x}")
+        if method == 2:
+            ver = c.read(1)
+            ulen = None if ver is None else c.read(1)
+            user = None if ulen is None else c.read(ulen[0])
+            plen = None if user is None else c.read(1)
+            pw = None if plen is None else c.read(plen[0])
+            if pw is None:
+                save(log_dir, f"c{conn}.socks", c.socks)
+                event(log_dir, f"close c{conn} by client")
+                return
+            event(log_dir, f"auth c{conn} v{ver[0]} user {user.decode('latin-1')!r} "
+                  f"pass {pw.decode('latin-1')!r}")
+            if spec == "v5userpass-fail":
+                sock.sendall(b"\x01\x01")
+                event(log_dir, f"auth-reply c{conn} 01")
+                save(log_dir, f"c{conn}.socks", c.socks)
+                event(log_dir, f"close c{conn} by proxy")
+                return
+            sock.sendall(b"\x01\x00")
+            event(log_dir, f"auth-reply c{conn} 00")
+        req = connect_v5(c)
+        save(log_dir, f"c{conn}.socks", c.socks)
+        if req is None:
+            event(log_dir, f"close c{conn} by client")
+            return
+        event(log_dir, f"connect c{conn} {req}")
+        rep = 5 if spec == "v5refused" else 0
+        sock.sendall(bytes([5, rep, 0, 1, 0, 0, 0, 0, 0, 0]))
+        event(log_dir, f"reply c{conn} v5 {rep:02x}")
+        if rep != 0:
+            event(log_dir, f"close c{conn} by proxy")
+            return
+        tunnel(c, log_dir, conn)
+    except OSError as e:
+        event(log_dir, f"close c{conn} ({e.__class__.__name__})")
+    finally:
+        sock.close()
+
+
+def main():
+    if len(sys.argv) != 4 or sys.argv[1] == "help":
+        sys.stdout.write(USAGE)
+        return 0
+    port, log_dir, specs = int(sys.argv[1]), sys.argv[2], sys.argv[3].split(",")
+    for s in specs:
+        if s not in SPECS:
+            raise SystemExit("unknown spec: " + s)
+    os.makedirs(log_dir, exist_ok=True)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", port))
+    srv.listen(16)
+    print(srv.getsockname()[1], flush=True)
+    while True:
+        sock, _ = srv.accept()
+        threading.Thread(target=serve, args=(sock, log_dir, specs), daemon=True).start()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
