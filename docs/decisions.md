@@ -4313,3 +4313,111 @@ Each entry: date, decision, why, who decided.
   passed, 1 failed (the same one), 175 ignored. Counts at 09:04: 68 `unported!(`, 112
   `unimplemented!(`. Disk at 09:20: 83 GB free. No checkpoint since 57h; the next one needs
   fix2, step 4 with its measurements and both suite modes. Root.
+
+- 2026-12-13, 11:06. **Checkpoint 57i (`38dcd5e6` with `b6d5c8b2`): engine stage 0a is whole,
+  and runs more actions at once than `--jobs`; a review of JDK source versions returned
+  STOP; tests through the build-test harness fetched from the public registry and now run
+  with the network cut; the swap tool gained a journal, a prepare step and a third exit
+  code.**
+  Times below are from `date` calls at the moment or from owners' reports that say so.
+  The killed step: the patch owner's A-small was ended by its harness's background limit at
+  about 09:15:40, after the swap and a clean check, so six files stayed swapped in. Root
+  saved the six new files to `~/.cache/blaze/work/root-runs/asmall-orphan-0915/` and moved
+  the backups back at 09:21:08; A-small landed properly at 09:37:53. `scripts/try-swap-test`
+  now keeps a journal per step under `~/.cache/blaze/locks/steps/<pid>` and a later step
+  under the tree lock restores the targets of a step whose process is gone (tried on a
+  made-up journal only; no real killed step since). It also has `--prepare <command>` (run
+  under the lock before anything is swapped; exit 2 if it fails) and passes exit 3 through
+  for a stale staged copy (`ada67a4f`, `28dff96b`, `1f5b837b`). The stale check stays on
+  modification times; a thread's prepare script verifies base hashes and may touch its
+  staged copies.
+  Engine: fix2 landed 09:33:38 (890 passed, 0 failed, 120 ignored over 15 runs); 200
+  repeat rounds of `blaze_skyframe`'s library tests and of `blaze_sky_exec`'s library and
+  seven integration targets showed no failure. fix3 landed 10:36:39 (review findings F6,
+  F7, F9.1 in `blaze_util concurrent/fork_join_pool.rs`; 891/0/120 over 14 runs without a
+  network); step 4 landed 10:39:11 (124/0/1; workspace check clean) and the marker file
+  `IN-TREE` was removed at 10:39:21. An evaluation at parallelism 200 holds no descriptors
+  of its own (peak 3); ruling: test harnesses do not raise `RLIMIT_NOFILE`, 1,024 stays as
+  a guard. The engine thread's own launch of step 4 during the repeats, against root's
+  order, was refused by its session's permission check; it was not retried or worked
+  around, and one launch in the prescribed form after the repeats was accepted. Owed by the
+  engine thread: re2 measurements at `--jobs=8` on three binaries, the barrier control,
+  the plan for the next stage (partial reevaluation).
+  "Completion event before rewinding" is closed as a fault of the test's port, not of the
+  engine: `get_exec_path` ran `info bazel-bin` after the build where the Java reads the
+  target configuration of the last build result (BuildIntegrationTestCase.java:814).
+  Repaired by the execution thread at 10:26:05; the BLAZE GAP ignore is gone.
+  JDK versions: the query thread ported an XML writer's close path from Zulu 8 sources and
+  an `ERROR:` line that JDK 25 does not print landed under root's word at 09:41; it was
+  removed at 09:57:06 after a reading of JDK 25.0.1. Rule from now on: every JDK citation
+  is read from the JDK 25.0.1 source on disk or probed on the oracle's own 25.0.2 and says
+  so; nothing of JDK source is copied into the repository. A Fable auditor then read the
+  tree for the same mistake: `docs/reviews/2026-12-13-jdk-version-skew.md`, STOP bound to
+  `1f5b837b` plus the working tree of 09:57-10:09 (`54d41e94`). F1 (order of the build-info
+  dictionary) fixed by the execution thread 10:31:55; F6, F7, F9.1 in fix3; F2
+  (`URISyntaxException` text) and F3 (`URLDecoder`) in the server thread's jdk25 step,
+  landed 10:46:40 (one simplification left under a PORT note, named to the reviewer); F4 the patch owner, F5 the execution thread (grant in `blaze_shell
+  java_file.rs`), F8 and F9.2 the remote thread, the other F9 rows the sweep, execution and
+  query threads. The same reviewer role re-checks in a new task at 57i (started 11:04).
+  Network: a case of `output_artifact_conflict_test` that gave no result for 17 minutes was
+  first taken by root for an engine hang and sent to the engine thread; the engine thread
+  showed it was the test reading `https://bcr.bazel.build/` for `platforms@1.0.0`. Cause:
+  the port's harness of 2026-11-26 uses the oracle's install base as `@bazel_tools` and
+  declares `platforms` as a registry dependency, where the Java harness gives thirteen
+  built-in modules as local-path overrides (BazelAnalysisMock.java:847). Rule set 10:26:
+  no Cargo test fetches from outside the machine; every test run goes with
+  `BLAZE_NO_NETWORK=1`, which makes `scripts/cargo-capped` start the unit with only a
+  loopback network (`3c88eefa`); a test that passes only with a network is reported to root
+  with its URL. Repair, the execution thread's, with a grant in `blaze_runtime`: port
+  `BazelRepositoryModule(builtinModules)` (BazelRepositoryModule.java:177, :228-236), then
+  the harness's mock client and mock tools repository. Held until then: 17 targets of
+  `blaze_buildtool_testing`, 13 of `blaze_runtime`, `rewinding_test`, one dispatcher test,
+  the worker tests, the patch owner's A7 group 5, the engine thread's barrier control.
+  Ruling the user may reverse: oracle and product probes keep resolving modules through the
+  default registry as real Bazel does (184 to 211 module files per server start); no thread
+  builds a mirror or adds `--registry` on its own. Both points are under "Waiting on the
+  user" in `docs/STATUS.md` (`c6f98a26`, `821bb597`).
+  Not applicable, rows in `docs/not-ported.md` (`f96b6115`, `f13d9312`, `6c95c050`):
+  `StarlarkProviderTest.schemafulProvider_optimizeField`; Kerberos/SPNEGO proxy
+  authentication (the Negotiate challenge is skipped); protobuf-java text-format features
+  without a caller in Bazel (nine tests). Other rulings: the late-bound resolver gets a
+  named test seam; the fifth `Dict.cast` wrapper stays; the XML close crash is ported as a
+  path only a unit test reaches; the error index for dotted-number hosts is fixed, not
+  noted; Punycode limits follow the oracle probe (crash, exit 37, past 1,000 UTF-16 units).
+  Grants across crates: the remote thread in `blaze_repo_fetch` (downloader files,
+  recordings) and `blaze_buildtool_testing` (`worker_instance.rs`, five harness items); the
+  execution thread in `blaze_runtime` and `blaze_shell java_file.rs`; the configuration
+  thread in `blaze_config` (transition printer).
+  Accepted from owners' focused runs, not verified by root: the downloader's Negotiate
+  skip, Digest and duplicate challenges (proxy test 41/0/0); protobuf text format batches
+  (89/0/9) and the descriptor set as test data in the tree; `type_of`, T-1, wdr, tum, the
+  `Dict.cast` wrappers, the identity-hash stand-in for native aspects, A-small, A1, A3,
+  A9, A10, cc-loc, A7 groups 1 to 4, `blaze_util::java_class` (10:40:58), F-2, rso, imm,
+  stc, fsf, cff, `config_setting_test` (113/0/0, 19 ignores gone), the minrank and maxrank
+  print stream, the WorkerInstance in the harness. Counts in the working tree at 10:38: 54
+  `unported!(`, 112 `unimplemented!(` (all in test files), 766 `#[ignore` lines (922 at
+  07:55). Disk: `scripts/clean-target-quiet` ran at 09:25:48 (83 to 139 GB free) and
+  10:41:07 (73 to 136 GB). Checkpoints are now cut by
+  `~/.cache/blaze/work/root-runs/checkpoint3.sh`, which copies the tree under the tree lock.
+  Checkpoint 57i: the tree was copied under the tree lock at 10:54:21 (the job had waited
+  at the lock since 10:41 behind seven steps); `38dcd5e6` holds the code, `b6d5c8b2` the
+  review responses, patch list, probe tools and proxy recordings; built from a clean
+  worktree, pushed, binary `~/.cache/blaze/work/root-runs/blaze-b6d5c8b` (sha256
+  `f4d3845a…`), reuse-check ok. At the commit, by `git grep -c` over `crates/`: 59 lines
+  with `unported!(`, 112 with `unimplemented!(`, 771 with `#[ignore`. Landed after the copy
+  and not in it: NullAction (10:56:10), the prerequisite rule context (11:02:55), the
+  query thread's `target_utils_test` (14/0/0) and :560 test, identity-hash cleanups of the
+  configuration and sweep threads.
+  Found at 11:00 by the engine thread's measurements (re2, clean build, `--jobs=8`, three
+  runs per binary, load 4.5 to 9.7): the stage-0a binary peaks at 12 to 13 actions at once,
+  the binaries of 57h and before at exactly 8. S1, open at 57i, the engine thread's fix4;
+  root asked for the Java that gives the bound, one oracle control with the same tool and a
+  test that fails before the fix. Threads 80 to 118 against 85 to 128 (57h) and peak RSS
+  about 10 MiB lower: no regression shown, no gain proven. Wall times are not compared
+  until fix4 is in.
+  Started at 11:04 on `b6d5c8b2`: the referee guard (unit `root-guard-b6d5c8b`, both
+  modes) and three Fable reviews: engine stage 0a (told of the open S1), the skew re-check,
+  the re-check of the ignored-tests audit (F-1, F-2, F-3, and the scanner rule added to
+  `whole_dict_readers_test`). The suite in both modes waits for fix4. A slip of root's
+  own: two messages (to the sweep and configuration threads) carried "11:05" and "11:06"
+  when the clock read 11:03. Root.

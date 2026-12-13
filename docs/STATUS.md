@@ -58,6 +58,21 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 11:06.** **Checkpoint 57i is `38dcd5e6` with `b6d5c8b2`** (binary
+`root-runs/blaze-b6d5c8b`, sha256 `f4d3845a…`; tree copied under the tree lock at 10:54:21;
+59 lines with `unported!(`, 112 with `unimplemented!(`, 771 with `#[ignore` at the commit by
+`git grep -c`). It holds engine stage 0a whole (the parallel evaluator on a fork-join pool).
+**Open S1 at this commit, found 11:00: it runs 12 to 13 actions at once under `--jobs=8`**
+(57h: exactly 8); the engine thread's fix4. Running on the commit: the referee guard (unit
+`root-guard-b6d5c8b`, output `root-runs/guard-b6d5c8b.out`) and three Fable reviews (engine
+stage 0a; JDK-skew re-check 1; ignored-tests audit re-check 1), reports to
+`docs/reviews/2026-12-13-{engine-diff-57i,jdk-version-skew-recheck1,ignored-tests-audit-recheck1}.md`.
+The suite in both modes waits for fix4. Every test run of every thread goes with
+`BLAZE_NO_NETWORK=1`; tests through the build-test harness are held until the execution
+thread's repair (built-in modules as local-path overrides) is in. Checkpoints are cut with
+`~/.cache/blaze/work/root-runs/checkpoint3.sh`; steps go through `scripts/try-swap-test`
+under the tree lock. Details: `docs/decisions.md`, entry of 11:06.
+
 **2026-12-13 06:30.** **No checkpoint since 57h; the engine wiring is half in.** Steps 1 to 3
 of the engine series are in the tree (05:58, 06:17, 06:22); step 4 is out again after two
 tries and goes after two S1 repairs (the BUILD-thread `analysis_test` fault, the completion
@@ -477,6 +492,8 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   `descriptor.proto`, to replace the older copy bundled with the `protox` crate (finding
   F14, masked: no Blaze output uses the fields that differ).
   Corrected 09:22: the generated file now has eleven inputs and 95 KB (sha256 `3eed19e0…`).
+  Since 09:40 it is in the tree, and in checkpoint 57i, under
+  `crates/blaze_protos/tests/data/test_protos/` with its provenance file and README.
 - For your information, found 2026-12-13 10:23: every test that builds through the
   `blaze_buildtool_testing` harness has fetched module files from https://bcr.bazel.build/
   since the harness was written on 2026-11-26 (it used the oracle's real `@bazel_tools` and
@@ -498,9 +515,13 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   the run and did not run it in the thread's place. It is reopened only if you approve it
   in that thread or add a permission rule.
 - Licences, added 2026-12-13 09:22: the engine's worker pool
-  (`blaze_util::concurrent::fork_join_pool`, in the tree, not yet in a checkpoint) follows
+  (`blaze_util::concurrent::fork_join_pool`, in checkpoint 57i) follows
   `java.util.concurrent.ForkJoinPool` of the JDK and cites its lines; it belongs to the
-  OpenJDK list below.
+  OpenJDK list below. Added 11:06, same list: the downloader's Digest and proxy
+  authentication (`blaze_repo_fetch`, `jdk_http_auth.rs`, following the JDK's HTTP
+  authentication classes), the URI and URLDecoder ports as brought to JDK 25, and
+  `blaze_util::java_class`. Nothing of JDK source text is copied; behaviour and message
+  texts are followed and lines are cited.
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration
