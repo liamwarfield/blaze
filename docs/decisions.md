@@ -2561,3 +2561,31 @@ Each entry: date, decision, why, who decided.
   harness builds a new executor per configuration where Java keeps one; the
   configuration thread ports Java's harness there (one file,
   `blaze_sky_top/src/testing/configuration_test_case.rs`). Root.
+- 2026-12-12, 17:08. **Review of the performance commits outside the engine: STOP** at
+  `aad6e198` (`docs/reviews/2026-12-12-performance-commits.md`; read-only, medium effort).
+  Blocking: F-1 (S1) the lazy `ctx.files` is not a struct for `==` and `+` (the analysis
+  thread's finding, already assigned to it); F-2 (S2) the prefix-conflict lookup in
+  `artifact_conflict_finder.rs` scans for the first action listing the artifact instead of
+  the action that registered it (execution thread); F-3 (S2) `HighWaterMarkLimiter` is not
+  the Java class, ignores the command's flags, carries `// Java:` markers, and clears the
+  `NestedSet`-to-depset memo in the middle of analysis (analysis thread; ruling below);
+  F-4 (S2) `Location::bazel_position_arc` caches by code-map address and span, so an edited
+  `.bzl` in a server can get old lines back (sweep thread). Not blocking: F-5 (S2,
+  provisional) three interners compare `IndexMap`s without order (query thread); F-6 (S3)
+  `clearMappingCache` has no caller and no marker (configuration thread); F-7 to F-9 (S4)
+  to the owners. Not decided by reading: whether a `Drop` skipped by the fast exit flushed
+  something (sweep thread lists every such type). Not reached by the reviewer: among
+  others the body of `CppCompileAction`, the rest of `blaze_rules`, `blaze_cc_features`,
+  `blaze_sky_exec`, parts of `blaze_actions` and `blaze_packages`; the re-check by the same
+  role reads them, and the owners were told to read them first. Read and found faithful:
+  depsets and nested sets, the transition and platform-mapping caches, the skipped freeze
+  of BUILD files; no test weakened, no site removed, no protected path touched. Root.
+- 2026-12-12, 17:08. **Ruling on F-3.** Java's `HighWaterMarkLimiter` reacts to GC events and
+  stays ruled JVM-only. The facility the commit added (RSS against `MemTotal` or the
+  cgroup limit) stays as a facility of its own and is marked as having no Java counterpart
+  in its trigger; it takes the command's options (`--skyframe_high_water_mark_threshold`
+  as the percentage, 100 switching it off as in Java; the minor-GC number as the budget of
+  drops per invocation; the full-GC budget has no effect); a drop while analysis runs
+  clears nothing that carries identity (not the `NestedSet`-to-depset memo); its log line
+  stays its own; `populateStats` reports what Java reports in a run without a GC event.
+  The user may reverse any part of this. Root.
