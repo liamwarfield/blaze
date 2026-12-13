@@ -3701,3 +3701,19 @@ Each entry: date, decision, why, who decided.
   event is at index 6 on all sides with equal children and payload; `scripts/bep-compare`
   gives the same result for 57c and for the tree with el-n (MATCH 22, ALLOWED 1, DIFF 19, the
   diffs being the probe's own output-root paths). Root.
+
+- **2026-12-13 00:14, the environment-order repairs are complete in the tree; two refused deletions.**
+  Oracle recording by the patch owner (`~/.cache/blaze/work/debugger-fix/gc-probe/out/oracle.keys`):
+  after `clean`, after a reset and after the idle wait the oracle has the new order's keys
+  (668a13…/98404e…), as the reviewer expected; the oracle refuses
+  `aquery --notrack_incremental_state` (exit 2), so the reset series uses
+  `build --nobuild --notrack_incremental_state`. Series C and R are in
+  `action_environment_order_across_commands_test.rs` with the oracle's keys (1 passed); the
+  idle series stays as oracle evidence (the in-process fixture has no IdleTaskManager,
+  CommandManager.java:181). The site list in `system_gc.rs` names all seven sites and each
+  calls. N-3: `to_actions_env_arc` is emptied at a collection (in); the query thread's
+  `intern_java_action_environment` is still to land. **Refused deletions**: the permission
+  checks of the config thread's and the patch owner's sessions refused the deletion of their
+  own old probe outputs; both asked root to delete in their place; root does not (an action
+  a session's permissions refused is not done by another session for it) and has put both
+  lists to the user. Root.

@@ -298,7 +298,8 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   `bin-config` (18 GB, earlier waves); and about 13.5 GB of the config thread's own old probe
   outputs under `~/.cache/blaze/work/config-cluster`, whose deletion that session's permission
   check refused (root does not delete them in its place; the list is in that thread's report of
-  00:14).
+  00:14). The same for about 7.3 GB of the patch owner's own old binaries and output roots
+  under `~/.cache/blaze/work/debugger-fix` (its report of 00:2x).
 - Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
 - Whether the vendored starlark-rust crates' own unit tests may be run (the command was
   refused by the permission check; AGENTS.md forbids bare Cargo and a separate target
