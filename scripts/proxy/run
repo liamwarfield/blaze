@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Run one proxy scenario: a repository rule downloads one URL through scripts/proxy/fake-proxy.
 #
-# usage: scripts/proxy/run <oracle|BLAZE-BINARY> <out-dir> <url> <proxy-var>=<proxy-url> <responses>
-#                          [<extra startup option>...]
+# usage: scripts/proxy/run <oracle|BLAZE-BINARY> <out-dir> <url> <proxy-var>=<proxy-url>
+#                          [<proxy-var>=<proxy-url>...] <responses> [<extra startup option>...]
 #        scripts/proxy/run selftest
 #        scripts/proxy/run help
 #
 #   <url>         what `repository_ctx.download` fetches, for example https://origin.example/f;
 #                 a comma-separated list downloads each URL in turn (outputs f0, f1, ...)
 #   <proxy-var>   HTTPS_PROXY, HTTP_PROXY, https_proxy or http_proxy; in <proxy-url> the word PORT
-#                 is replaced by the fake proxy's port (http://user:pw@127.0.0.1:PORT)
+#                 is replaced by the fake proxy's port (http://user:pw@127.0.0.1:PORT); several
+#                 variables may be given (for example HTTPS_PROXY with credentials and HTTP_PROXY
+#                 without), all pointing at the one fake proxy
 #   <responses>   the fake proxy's answer list (scripts/proxy/fake-proxy help)
 #
 # Workspace: ~/.cache/blaze/work/proxy/ws (MODULE.bazel, defs.bzl, BUILD.bazel written each run;
@@ -26,7 +28,7 @@
 # the unit: every run is a fresh JVM, so ProxyHelper's one-time Authenticator setup happens anew),
 # through scripts/lib/compare_common.py, whose supervisor records how the binary really ended
 # (systemd-run itself returns 0 after a death by SIGPIPE or SIGTERM).
-# Environment: HOME, PATH=/usr/bin:/bin, the proxy variable.
+# Environment: HOME, PATH=/usr/bin:/bin, the proxy variable(s).
 # `oracle` must be the pinned oracle (sha256 in UPSTREAM.json), or the run is refused (exit 2).
 # Results in <out-dir>: the proxy log (NN-cC.req, NN-cC.tunnel, events.txt), stderr, exit-code
 # (the number after a normal exit; otherwise `signal SIGPIPE`, `oom-kill (...)`, `timeout`),
@@ -75,6 +77,13 @@ try:
         os.path.join(out, "exit-code")) else None
     st.check("oracle run records exit 0", rc == 0 and code == "0", "exit %s, exit-code %s" % (
         rc, code))
+    args2 = ["https://origin.example/f,http://origin.example/g",
+             "HTTPS_PROXY=http://u:p@127.0.0.1:PORT", "HTTP_PROXY=http://127.0.0.1:PORT", "ok"]
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args2)
+    code = open(os.path.join(out, "exit-code")).read().strip() if os.path.exists(
+        os.path.join(out, "exit-code")) else None
+    st.check("a run with two proxy variables records exit 0", rc == 0 and code == "0",
+             "exit %s, exit-code %s" % (rc, code))
     st.check("binary.txt names the oracle's sha256",
              cc.sha256_file(o) in open(os.path.join(out, "binary.txt")).read())
     rc, _, log = fh.run_tool(me, [b, out] + args)
@@ -93,9 +102,14 @@ finally:
 sys.exit(st.finish())
 PYEOF
 fi
-if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
-bin=$1; out=$2; url=$3; pvar=${4%%=*}; purl=${4#*=}; responses=$5
-shift 5; extra=("$@")
+if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+bin=$1; out=$2; url=$3; shift 3
+pvars=()
+while [[ $# -gt 0 && $1 =~ ^(HTTPS_PROXY|HTTP_PROXY|https_proxy|http_proxy)= ]]; do
+  pvars+=("$1"); shift
+done
+if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
+responses=$1; shift; extra=("$@")
 if [[ $bin == oracle ]]; then
   bin=~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
   /usr/bin/python3 -I "$cc" check-oracle "$bin" >/dev/null || exit 2
@@ -134,9 +148,10 @@ ppid_=$!
 trap 'kill $ppid_ 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [[ -s $out/proxy.port ]] && break; read -rt 0.1 <> <(:) || true; done
 port=$(head -1 "$out/proxy.port")
-purl=${purl//PORT/$port}
+penvs=()
+for p in "${pvars[@]}"; do penvs+=(--env "${p//PORT/$port}"); done
 echo "$bin $(sha256sum "$bin" | cut -d' ' -f1)" > "$out/binary.txt"
-code=$(launch "$out" "$ws" --env "$pvar=$purl" \
+code=$(launch "$out" "$ws" "${penvs[@]}" \
   "$bin" "${common[@]}" "${extra[@]}" query @r//:all --repository_cache="$rc" --color=no --curses=no)
 echo "$code" > "$out/exit-code"
 echo "$out exit=$code"

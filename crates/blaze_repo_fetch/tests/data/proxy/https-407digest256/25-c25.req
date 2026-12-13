@@ -1,0 +1,7 @@
+CONNECT origin.example:443 HTTP/1.1
+User-Agent: Java/25.0.2
+Host: origin.example
+Accept: */*
+Proxy-Connection: keep-alive
+Proxy-authorization: Digest username="user", realm="blaze-proxy", nonce="0123456789abcdef", nc=00000001, uri="origin.example:443", response="58cbce9ac2bf78c4e0ab93206911ff9c87ea0719507d6acd1de015377c73291e", algorithm=SHA-256, cnonce="EAHAKDHIJEEEGLGBOHJFJDHIFGPHNFNJKIDCHBPH", qop=auth
+

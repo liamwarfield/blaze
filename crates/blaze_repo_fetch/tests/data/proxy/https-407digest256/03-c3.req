@@ -3,5 +3,5 @@ User-Agent: Java/25.0.2
 Host: origin.example
 Accept: */*
 Proxy-Connection: keep-alive
-Proxy-authorization: Digest username="user", realm="blaze-proxy", nonce="0123456789abcdef", nc=00000001, uri="origin.example:443", response="c556efef407a68894cfcce10b843a6a1d566a1027eebbc4ace9d31a835ceeab2", algorithm=SHA-256, cnonce="HNBAPODGDPEOACDHKHICGCIKDCMCAMAAHBCLLDIB", qop=auth
+Proxy-authorization: Digest username="user", realm="blaze-proxy", nonce="0123456789abcdef", nc=00000001, uri="origin.example:443", response="a4bb2409b2c86a490a6cfe83f38c693159bb8c3f1d334ff2840fd1e80e0abcdf", algorithm=SHA-256, cnonce="LHBMLAAFNFOIAINCPIDCMDELAJFBGFMCEICMACKK", qop=auth
 

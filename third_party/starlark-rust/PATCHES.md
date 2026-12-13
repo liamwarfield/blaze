@@ -2106,3 +2106,14 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
 - Test: `patch_0101_java_receiver` (a global, a function in a `java_receiver("native")` scope
   reached directly and through a struct, a namespace's function, a function after the scope, a
   namespace inside the scope).
+
+## 0102 — whether a value is a `def`
+
+- Gap: Java tells a `StarlarkFunction` (a `def` or `lambda`) from other callables by its class
+  (`getClass().getName()`). starlark-rust's `def` type `DefGen` is `pub(crate)`, and an embedder's
+  own callables may share its Starlark type `function` (blaze_packages `MissingAutoload`, another
+  Java class), so an embedder could not tell a `def` value from those.
+- Fix: `values/types/function.rs` `pub fn is_def(v)`: true for a live or frozen `def`/`lambda`
+  value, false for any other value. Nothing else changes.
+- Test: `patch_0102_is_def` (a `def`, a `lambda`, live and after freezing; a builtin function, a
+  bound method and an int are not).

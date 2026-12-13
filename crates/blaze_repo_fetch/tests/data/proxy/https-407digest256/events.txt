@@ -209,11 +209,11 @@ close c52 by client
 accept c53
 request 53-c53 CONNECT origin.example:443 HTTP/1.1
 response 53-c53 HTTP/1.1 407 Proxy Authentication Required
+close c53 by client
 accept c54
 request 54-c54 CONNECT origin.example:443 HTTP/1.1
 response 54-c54 HTTP/1.1 407 Proxy Authentication Required
 close c54 by client
-close c53 by client
 accept c55
 request 55-c55 CONNECT origin.example:443 HTTP/1.1
 response 55-c55 HTTP/1.1 407 Proxy Authentication Required
@@ -245,8 +245,8 @@ close c61 by client
 accept c62
 request 62-c62 CONNECT origin.example:443 HTTP/1.1
 response 62-c62 HTTP/1.1 407 Proxy Authentication Required
-accept c63
 close c62 by client
+accept c63
 request 63-c63 CONNECT origin.example:443 HTTP/1.1
 response 63-c63 HTTP/1.1 407 Proxy Authentication Required
 close c63 by client
@@ -333,8 +333,8 @@ close c83 by client
 accept c84
 request 84-c84 CONNECT origin.example:443 HTTP/1.1
 response 84-c84 HTTP/1.1 407 Proxy Authentication Required
-accept c85
 close c84 by client
+accept c85
 request 85-c85 CONNECT origin.example:443 HTTP/1.1
 response 85-c85 HTTP/1.1 407 Proxy Authentication Required
 close c85 by client
@@ -509,8 +509,8 @@ close c127 by client
 accept c128
 request 128-c128 CONNECT origin.example:443 HTTP/1.1
 response 128-c128 HTTP/1.1 407 Proxy Authentication Required
-accept c129
 close c128 by client
+accept c129
 request 129-c129 CONNECT origin.example:443 HTTP/1.1
 response 129-c129 HTTP/1.1 407 Proxy Authentication Required
 close c129 by client
