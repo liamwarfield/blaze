@@ -5059,3 +5059,65 @@ Each entry: date, decision, why, who decided.
   `unported!(` 38 at HEAD, 39 in the tree. Disk: clean at 15:03, 126 GB free.
   Correction: root's messages to threads stamped "clock read 14:54:30" and "14:55:00"
   carried estimated times; the readings were 14:53:03 and 14:54:56. Root.
+- 2026-12-13, 15:52. **Suite in server mode on 57k: valid, 2,866 of 2,871 retained; guard both modes PASS; the one-process suite moves to 57l; erratum 10 PASS.**
+  **Guard on 57k** (binary `root-runs/blaze-af02230`, unit `root-guard-af02230`, 14:52:25 to
+  15:08:40): PASS in both modes and equal to 57j: one process 145,498 matching, 58 allowed,
+  of 145,505; server mode 145,504 matching, 56 allowed, of 145,507; "rows 39 gained 7
+  regressed 0" in each.
+  **Suite, server mode** (label `blaze-af02230-daemon`, wrapper `ut-bin/220b6055.../blaze-daemon`,
+  15:09:00 to 15:49:44, alone on the machine; `compare check`: C2 ok, C3 ok, NA ok): 237 of 237
+  targets ran, 219 pass, 18 fail; against `corpus/upstream-tests/oracle-9.3.2-v2.json`
+  (2,871 of 2,891 baseline functions counted, 20 not applicable; 212 of 213 targets): functions
+  retained 2,866, lost 5, absent 0, new 1 (`ui_test#test_version_nobuild_announce_rc`), 25
+  flaky in the base; targets retained 209, lost 3, new 1. The five lost: `test_remote_grpc_cache`
+  and `test_remote_grpcs_cache` of `remote_execution_tls_test` and of `remote_execution_mtls_test`
+  (the recorded X.509 v1 certificate row), and
+  `starlark_repository_test#test_unrelated_env_var_does_not_invalidate_repo`, which failed on
+  "Read timed out" fetching `rules_jvm_external-6.7.tar.gz` from GitHub (it passed in the last
+  server-mode run; not judged a regression until a rerun; root reruns it with the suites of
+  57l). Against the last server-mode run on file (`blaze-2a0b980-daemon`): that one function
+  lost, six new (`remote_downloader_test#test_remote_downloader_http_archive` and five of
+  `bazel_proto_library_test`).
+  **Decision (root): the one-process suite is not run on 57k.** Ten threads had staged steps
+  waiting through the 45 minutes of the first suite; another 80 minutes without Cargo for a
+  second mode of the same commit costs more than it tells (the guard passed in both modes
+  and equals 57j). Both suites run on 57l, cut not before 18:00 today. The end-of-suite word
+  went to all threads at 15:50:52; probes are allowed again (one at a time per thread, two
+  servers at most in total).
+  **Plan erratum 10** (`docs/reviews/2026-12-13-restart-plan-r10.md`, commit `1b63a20b`): PASS,
+  bound to sha256 `08e5f958...`. Owed: N-34 (the two-pass signal loop only for a commit of a
+  node computed inline; code and note with the return's step, text before 0b's gate), N-35
+  (the profile counts stated so a gate can fail on them: a tool under `scripts/`, five oracle
+  runs, names). Erratum 11 is drafted (`~/.cache/blaze/work/i3/review/skyframe-restart-r11.md`,
+  sha256 `c17616e1...`, its F6 corrected at root's word: the 512-thread ruling covers workerd
+  too); its review starts when the return's step is staged, at the latest before 0b's gate.
+  **Landed after 57k's copy (14:37:31), uncommitted:** analysis kept-graph harness step 1
+  (14:38:55), config hash fix with `fragment.rs` (14:39:36), remote SOCKS step (14:41:40;
+  `socket_transport.rs` has no `unported!`), config `s2ga` (14:47:30), execution `/tmp`
+  teardown (14:46:30), query `build_view_test` (14:32:31) and dump printers (14:47:36),
+  execution text rows (15:03:22), repo-tests-1 `b5`. Not landed (failed or cut, restored
+  cleanly): the engine's invalidation step (an unused import; rerun started 15:51), repo-tests-1
+  `b7`, and three held steps cut by the agents' 30-minute shell limit during the suite
+  (remote X, config `frz` before-run, query `step-ec`).
+  **Findings routed since 15:07** (each with its owner, staged or planned):
+  config `toString` differences in transition output (nested `None` as "null", a dict as
+  `{a=1}` against `{"a": 1}`, functions): **S1**, config thread, after the oracle checksums of
+  `hash-probe/run2.sh`; frozen stored transition inputs: S2, config `frz`; identity hash lost
+  its low four bits: S3, staged by the sweep thread (cannot land, see "Waiting on the user");
+  the one-key path's `HandedOff::Dropped` made the requester compute a key Java never
+  evaluates after a rejection (in since `2c8eca08`): fixed in the engine's N3 step; profile
+  event counts (560 against 536, 9 against 3, 7 against 5) are per-restart profile scopes: S2
+  that closes with restart stages 2 and 4 (N-35 makes it a gate); sandbox tests that skipped
+  where Java fails: execution thread, staged; `FetchEvent` has no recorded judge: remote
+  thread records oracle BEP; the crash record's thread name: server `bthr`;
+  `initializeRuleClasses` (server `irc` after analysis `rcp`) and the prerequisite validator
+  (analysis `pv`) are to be ported; `starlark_transition.rs:179` (`RangeList.toString`) is
+  REAL (config). The BwoB `delete_outputs` row is closed by reading
+  (`~/.cache/blaze/work/debugger-fix/bwob-delete.md`). More files with JDK comment wording,
+  found by their owners after re-check 3 and to be reworded before the sweep's second table:
+  `checksum.rs:196`, `proxy_helper.rs:144-149`, `unix_glob.rs:106`, the watch-service file
+  (`:111`, `:116`), several in `blaze_remote`, six close phrasings in the query crates; all
+  join the licence list for the user.
+  **Counts** (sweep thread, 15:4x): `unported!(` 39 in the tree, 38 at HEAD: REAL 19,
+  unported-not-A 4, A 2, A-candidate 1, B 8, not a site 5, to classify 0.
+  `/tmp`: 6% of inodes at 15:50. Disk: 124 GB free at 15:50, a clean started 15:51. Root.

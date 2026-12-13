@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 15:52.** **Server-mode suite on 57k: valid, 2,866 of 2,871 baseline functions
+retained** (lost: the four X.509-v1 TLS functions and one GitHub read timeout in
+`starlark_repository_test`, to be rerun). Guard on 57k PASS in both modes, equal to 57j.
+Plan erratum 10 PASS (`1b63a20b`; N-34, N-35 owed); erratum 11 drafted. **The one-process
+suite is not run on 57k; both suites run on 57l (cut not before 18:00, 20 minutes' notice to
+the threads).** All ten threads got the end-of-suite word at 15:50:52 and are landing their
+staged steps; the sweep thread runs the whole-tree JDK comparison (its second run after the
+rewordings is what skew re-check 4 reads). Reviews to start later: erratum 11, skew
+re-check 4, engine re-check 3. Details: `docs/decisions.md`, entry of 15:52.
+
 **2026-12-13 15:07.** **Plan revision 9 PASSED** (0b's mixed-mode part released). On 57k:
 engine re-check 2 STOP (only N2's order at one thread, which ends at stage 5a; N1 repaired),
 JDK-skew re-check 3 STOP (N4b: about 46 more copied comment lines; owners rewording, a
