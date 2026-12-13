@@ -299,7 +299,9 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   outputs under `~/.cache/blaze/work/config-cluster`, whose deletion that session's permission
   check refused (root does not delete them in its place; the list is in that thread's report of
   00:14). The same for about 7.3 GB of the patch owner's own old binaries and output roots
-  under `~/.cache/blaze/work/debugger-fix` (its report of 00:2x).
+  under `~/.cache/blaze/work/debugger-fix` (its report of 00:2x), and about 5.2 GB of the
+  execution thread's under `~/.cache/blaze/work/exec-6` (bin, o1, f11, dv, r41, i3, ur-bazel,
+  sg, ur-blaze, r5, r21 and five small workspaces).
   Also refused, to root itself (00:25): removing the 27 stored suite binaries of runs up to
   12-04 under `~/.cache/blaze/work/server/tools/ut-bin` (about 11 GB of its 12 GB) with
   `scripts/server/ut-wrapper remove`; root deletes nothing further until the user says.
