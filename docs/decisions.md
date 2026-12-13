@@ -3095,3 +3095,19 @@ Each entry: date, decision, why, who decided.
   watcher's BROKEN line of 20:38 was this file caught in the middle of a checked swap
   that failed and was put back. Next for it: the 113 tests that need `BuildViewTestCase`,
   a file per Java class. Root.
+- 2026-12-12, 20:45. Patch owner: **R-1 repaired in the tree** (`intern_exec_properties`
+  shares a map only with the same entries in the same order; its test fails on the old
+  comparison; a debug binary of the tree gives the oracle's `aquery` on the reviewer's
+  workspace). It read every other interner the four commits added in its crates: exact
+  keys everywhere but one, `intern_fixed_action_environment`, which ignores order as
+  Java's own interners do. Its finding from that read: Blaze does not port Java's two
+  environment interners (`ActionEnvironment.java:52-72`, `SpawnAction.java:891-900`;
+  order-insensitive equality, the first instance's order wins); only one path shares,
+  and it stops at 256 entries. **Ruled: both are ported as Java has them** (weak, no
+  cap, on every path that reaches the two Java calls), with expectations from an oracle
+  probe of two environments in opposite order. Remote thread: for its 113 tests on
+  `BuildViewTestCase` it adds its `mod` lines inside its own checked swaps and names new
+  files after the Java class; of 15 placeholder names in `needs_pipeline!` only one is a
+  Java test method at the pin: **ruled**, a name is matched to a Java test by content and
+  ported under Java's name, or it is listed and removed; no test is written without a
+  Java test behind it. Root.
