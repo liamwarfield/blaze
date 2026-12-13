@@ -4999,3 +4999,63 @@ Each entry: date, decision, why, who decided.
   Repeat rounds: unit a 50 of 50 clean; unit b (rewinding) rounds 1 to 15 clean, stopped
   at 14:45:38 for the suite, 16 to 50 after it. Disk: 88 GB free at 14:47; a clean is
   queued. Root.
+- 2026-12-13, 15:07. **Plan revision 9: PASS. Engine re-check 2 and JDK-skew re-check 3 on 57k: STOP. A hang found.**
+  **Plan** (`docs/reviews/2026-12-13-restart-plan-r8.md` STOP on N-28, commit `20762310`;
+  `-r9.md` PASS, commit `2b484860`, bound to sha256 `a2f248da...`): the mixed-mode part of
+  stage 0b may be built and cut as revision 9 states it; stages 2 and 5a may be planned on
+  it. Owed in the text: O-1 (thread peak and inline depth measured at 0b's gate), O-2 (the
+  lent slot goes back at the task's end; before the return's step), O-3 (a waiter's resume
+  in N-29's rule; before the return's step), P3 lines; revision 10 is an erratum and is
+  read by a plan-review task before 0b's gate. **Ruling (the reviewer's recommendation,
+  taken):** the number of threads is measured, not bounded, during the restart work (Java's
+  bound is the pool sizes); it is transitional, fails loudly and is no oracle output; a
+  peak above 512 threads on any corpus project at any gate comes to root before the gate
+  is called passed. Estimate with the reviewer's figure: 0b 25-38 days, total 99-145.
+  **Engine re-check 2** (`docs/reviews/2026-12-13-engine-diff-57k-recheck2.md`, commit
+  `e22a3560`): STOP at `af022309` on N2's order part only (clean build at one execution
+  thread: oracle g1..g4, Blaze g4..g1; ten of ten); N1 repaired; fix5 right for what it
+  claims. Gate for stage 5a as the reviewer writes it: `scripts/skyframe/action-order-probe`
+  on the commit's binary, both sides, ten runs, both cases EQUAL, the one-pool fork-order
+  probe still equal. New S2, N3: a batch slot whose task the executor drops unrun leaves
+  its requester in `BatchGuard::join` (engine owner, own step). The "4 lanes, 90 events"
+  figures of the lanes row are the patch owner's and are on file:
+  `~/.cache/blaze/work/debugger-fix/probe-pa/lanes-*.txt` (root's brief named the wrong
+  thread). The five not-applicable stubs the engine owner turned into comments go back to
+  the form of `docs/not-ported.md:73-75`.
+  **JDK-skew re-check 3** (`docs/reviews/2026-12-13-jdk-version-skew-recheck3.md`, commit
+  `f42175b7`): STOP at `af022309` on N4b: about 40 more comment lines of JDK wording in
+  nine files (the sweep compared each file only with the JDK files it cites; the reviewer
+  compared 217 files with the whole 25.0.1 extract). N4's three files, N5, F8, F9.2
+  repaired; `ui.rs:49` and `thread_interrupt.rs:251-252` are not copied. The owners reword
+  (remote, config incl. `blaze_optdefs` `container.rs:632` by a one-line grant, query,
+  server, analysis); the server thread found six more copied comments the reviewer missed
+  (`get_credentials_response.rs:298-317`, from `LocalDate.java`) and one more line in
+  `downloader/checksum.rs` (:196). After the first suite the sweep thread compares every
+  `.rs` file under `crates/` (2,724) with every file of the extract (5,640) and again after
+  the rewordings land. All of this wording is in pushed history; that question is the
+  user's (licence list grows by these files).
+  **Hang (S1, found by the server thread's probe, 14:42 to 14:52):** with
+  `http_proxy=http://%<U+1F600>0:pw@127.0.0.1:9` the oracle fails in under a second (rc 32,
+  "Failed to fetch registry file ... URLDecoder: ..."); Blaze hung ten minutes. Three
+  parts: (1) the decoder panics where Java's `IllegalArgumentException` is caught at
+  `HttpConnector.java:245` (server thread: a fallible decoder, staged; remote thread:
+  `proxy_helper.rs:164`, `http_connector.rs:399`); (2) the download semaphore is not
+  released on unwind and its wait ignores interrupts (`http_downloader.rs:112-118`, `:230`,
+  `:252`; Java `HttpDownloader.java:185`, `:204`), the remote thread's, and the reason the
+  build never ended; (3) the engine: by the engine owner's reading it interrupts the
+  siblings as Java does; held as "not shown" until its two staged tests run after the
+  suite.
+  **Other.** Guard on 57k, one process: 145,498 matching, 58 allowed, of 145,505, PASS,
+  equal to 57j; the server-mode part and the suite are running (the suite unit started
+  15:05:00 and waits for the guard). Possible S1 with repo-tests-1: three clients on one
+  output base did not all start within 900 s under load (passed alone in 20 s); thirteen
+  reruns with stacks on a hang after the suite. The dump at an error node (oracle writes
+  1,045 lines then crashes; Blaze writes none): S1 against `dump.rs`, staged by the query
+  thread, the engine owner's yes given. Exit-code name `TESTS_FAILED` for
+  `PARTIAL_ANALYSIS_FAILURE` in the server log (S2, query thread, staged). The harness
+  teardown that leaked under `/tmp` landed 14:46:30 (execution thread; control 0/1/0);
+  root reaped 79 more directories at 14:51. Kept-graph harness step 1 landed 14:38:55
+  (sky_top 2,145/0/60, other crates 776/0/2). Counts by the sweep thread at 14:56:
+  `unported!(` 38 at HEAD, 39 in the tree. Disk: clean at 15:03, 126 GB free.
+  Correction: root's messages to threads stamped "clock read 14:54:30" and "14:55:00"
+  carried estimated times; the readings were 14:53:03 and 14:54:56. Root.

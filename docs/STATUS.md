@@ -58,6 +58,14 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 15:07.** **Plan revision 9 PASSED** (0b's mixed-mode part released). On 57k:
+engine re-check 2 STOP (only N2's order at one thread, which ends at stage 5a; N1 repaired),
+JDK-skew re-check 3 STOP (N4b: about 46 more copied comment lines; owners rewording, a
+whole-tree comparison follows the first suite). A hang with a malformed proxy URL is S1 with
+the remote and server threads. Guard on 57k in one process equals 57j; the server-mode part
+and the suite in server mode (unit started 15:05:00) are running: no Cargo, no probe until
+root says so. Details: `docs/decisions.md`, entry of 15:07.
+
 **2026-12-13 14:49.** **Checkpoint 57k is cut and pushed: `2c8eca08` with `af022309`,
 binary `root-runs/blaze-af02230`, 38 `unported!(` lines.** Its guard is queued (unit
 `root-guard-af02230`, started by `root-runs/guard-af02230-start.sh` once no probe server is
