@@ -3661,3 +3661,10 @@ Each entry: date, decision, why, who decided.
   `scripts/workerd/aquery-compare` on a built output base, not by the guard; that and the
   workerd build were last done at 57b (build: exit 0, 6,380 spawns) and are owed for the
   next checkpoint. Probes are allowed again from 00:04. Root.
+
+- **2026-12-13 00:05, no suite on 57c.** The upstream suite takes both Cargo slots for
+  about 85 minutes (both modes) and stops all nine implementers for that time. Checkpoint 57c
+  is about to be replaced by 57d, which carries the repairs for its two STOPs (the collector's
+  call sites, N-3, N-4 if the oracle confirms it) and everything landed since 23:40. The
+  suite runs on 57d. Until then the last suite numbers are those of 57b (`084c8c44`), and
+  57c has the guard only. Root.
