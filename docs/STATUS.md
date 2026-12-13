@@ -58,6 +58,12 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 13:57.** **Plan revision 6: STOP on N-21** (the requester's help loop
+runs tasks not below its own node; a false cycle). Four STOPs stand: engine re-check, skew
+re-check, plan r5 (answered), plan r6. Parts of stage 0b that do not touch the mixed mode
+are released on a commit holding the routing fix; revision 7 is with the engine owner.
+`unported!(` lines: 42. Details: `docs/decisions.md`, entry of 13:57.
+
 **2026-12-13 13:50.** **The routing fix is in the tree and probed: the race at one
 execution thread is gone, the order is still not Bazel's** (oracle g1..g4 failing at g2;
 Blaze g4..g1 failing at g4, 10 of 10), so N2 stays open until plan stage 5a. Plan revision 6

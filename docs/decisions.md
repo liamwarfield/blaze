@@ -4831,3 +4831,28 @@ Each entry: date, decision, why, who decided.
     to 49 GB (13:47:18 to 13:47:36), 128 GB free after. The rest is under
     `~/.cache/blaze/work` (201 GB), most of it listed for the user under "Waiting on the
     user". Root.
+
+- 2026-12-13, 13:57. **Plan revision 6: STOP** (`docs/reviews/2026-12-13-restart-plan-r6.md`,
+  committed `d5dbcd8d`; bound to the plan's sha256 `e31b8812…` and `f16ce89e`). One blocking
+  finding, **N-21 (P1)**: state 1's new order rule makes a blocked frame's thread run tasks
+  that are not below its own node, and a blocking task run there that asks for a key the
+  same thread is computing gets a false cycle (`wait_for`, `evaluator.rs:4929-4956`).
+  Reachable in the product from stage 2 on, not in 0b's product. N-11's order and N-13 are
+  answered; the early execution stage (5a) is confirmed against the oracle's dep dump and
+  its placement after 0b is right. Owed, not blocking: N-22 (the precondition on N2 is
+  circular; 0b may be cut with N2's order open, but only on a re-checked commit holding the
+  routing fix and N1's repair, with the engine reviewer's report itself carrying N2's order
+  as open until 5a) and N-24 (ActionExecutionState, shared action futures, input discovery
+  and rewinding move into 5a). **Released of 0b, on a commit that holds the routing fix:**
+  the invalidation visitors, `getParallelEvaluationExecutor`, the keep_going predicate, the
+  compute state with cache and mailbox, the restartable path on all-restartable graphs,
+  state 4's account, state 9's tests. **Not before revision 7 passes:** the blocking request
+  of a restartable key (state 1), state 8, the root case of N-19, the mixed matrix.
+  Also since the entry of 13:50: the engine thread found in its own crate that a crashing
+  SkyFunction's "Crashes detected: …" error is not printed (Blaze keeps and throws only the
+  first crash): S1, open, with the engine thread. The config thread's probe of
+  CppCompileAction.getInputFilesForExtraAction with include scanning equals the oracle (scan:
+  `p/a.h`; noscan: `p/a.h`, `p/b.h`); from the same probe an extra empty `FAILED: ` line
+  after "Build did NOT complete successfully" on a lockfile error (S1 as it stands) and a
+  differing extension name in that error (one run each) are with the server thread.
+  `unported!(` lines: 42 (sweep thread, 13:53). Root.
