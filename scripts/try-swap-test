@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Usage: scripts/try-swap-test -p <crate> [-p <crate>...] <staged>=<target>... -- <cargo test args>
+# Usage: scripts/try-swap-test -p <crate> [-p <crate>...] <staged>=<target>... -- <cargo test args> [--then <cargo test args>]...
 #   scripts/try-swap with the focused tests inside the same step: the staged copies go in by
 #   scripts/try-swap (check, restored on an error or warning), then `scripts/cargo-capped test
 #   <cargo test args>` runs; if a test fails, every target is put back as it was before the swap
 #   (new targets are removed) and the staged copies are written back from the tree, so the
 #   tree differs from its last checked and tested state only while that one step runs.
+#   `--then` starts a further `cargo test` run in the same step (each with its own packages and
+#   filters); the runs go in order and the first that fails ends the step.
 #   Exits 1 when the check or the tests fail.
 set -euo pipefail
-if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,8p' "$0"; exit 0; fi
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,10p' "$0"; exit 0; fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 swap_args=(); pairs=(); test_args=()
 while [[ $# -gt 0 ]]; do
@@ -18,7 +20,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "try-swap-test: bad argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,8p' "$0"; exit 2; }
+[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,10p' "$0"; exit 2; }
 cd "$root"
 # One tree-wide lock around every step, taken before the Cargo slot (always in that order, so
 # no step holds a slot while it waits for the tree). A step is wide when its targets lie in
@@ -90,7 +92,26 @@ restore() {
   for pair in "${pairs[@]}"; do s="${pair%%=*}"; [[ -s "$s" ]] && touch -- "$s"; done
 }
 trap 'restore; echo "try-swap-test: interrupted; targets restored, staged copies kept" >&2; exit 130' TERM INT HUP
-out="$("$root/scripts/cargo-capped" test "${test_args[@]}" 2>&1)" && rc=0 || rc=$?
+# The test runs of the step: the arguments are cut at each `--then`; every run must end with
+# a `test result` line and without a failure, and a run after a failed one does not start.
+out=""; rc=0; group=(); runs=0
+run_group() {
+  [[ ${#group[@]} -gt 0 ]] || { echo "try-swap-test: empty test run (a stray --then)" >&2; rc=2; return; }
+  local o r
+  o="$("$root/scripts/cargo-capped" test "${group[@]}" 2>&1)" && r=0 || r=$?
+  out+="$o"$'\n'; runs=$((runs + 1))
+  if [[ $r -ne 0 ]] || grep -qE 'FAILED|^error' <<<"$o" || ! grep -q '^test result' <<<"$o"; then
+    [[ $r -ne 0 ]] && rc=$r || rc=1
+  fi
+}
+for a in "${test_args[@]}" --then; do
+  if [[ "$a" == "--then" ]]; then
+    [[ $rc -eq 0 ]] && run_group
+    group=()
+  else
+    group+=("$a")
+  fi
+done
 trap - TERM INT HUP
 # `|| true`: with no matching line (the tests did not compile) grep exits 1, and under
 # `set -e -o pipefail` the script would end here, before the restore below.
