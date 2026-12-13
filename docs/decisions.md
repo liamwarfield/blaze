@@ -3357,3 +3357,15 @@ Each entry: date, decision, why, who decided.
   The finding stays a STOP until the same reviewer role has re-checked it with this
   evidence at the next checkpoint. The server thread's cross-crate change for the rule-set
   objects is staged (22 files) and confirmed within its terms. Root.
+- 2026-12-12, 21:57. **Root's ruling of 21:47 on the two other-platform sites of the analysis
+  thread (category `platform`, a reported error) is withdrawn; it was wrong.** It
+  contradicted the standing rule of 2026-12-03/04, written in the preamble of
+  `docs/not-ported.md`: "Windows only" means code that needs a Windows host; code about a
+  Windows execution platform is reachable from a Linux host and is ported. The analysis
+  thread pointed it out. `test_runner_action.rs:615` and
+  `test_runner_action_execution.rs:121` are ported with
+  `PathFragment::get_callable_path_string_for_os` (already in blaze_vfs) and Java's handling
+  of a Windows execution platform in TestActionBuilder and the test strategies; no rule
+  error, no row in `docs/not-ported.md`. No category `platform` exists. The eleven
+  `unreachable!` sites with their Java lines and the removal of the thread-less
+  toolchain-context forms are accepted as staged. Root.
