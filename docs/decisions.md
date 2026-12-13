@@ -3668,3 +3668,25 @@ Each entry: date, decision, why, who decided.
   call sites, N-3, N-4 if the oracle confirms it) and everything landed since 23:40. The
   suite runs on 57d. Until then the last suite numbers are those of 57b (`084c8c44`), and
   57c has the guard only. Root.
+
+- **2026-12-13 00:10, depset identity: the oracle confirms N-4 and N-5, and a third fault.**
+  Probe by the analysis thread (oracle against `blaze-b8fa422`, one server per side, three
+  commands; outputs `~/.cache/blaze/work/ea-8/n45-oracle.txt`, `n45-blaze.txt`). N-4:
+  `OutputGroupInfo(g = d).g == d` and as a dict key: oracle True and 1 in the rule, after
+  analysis and in a later command; Blaze False and 0. N-5: `depset(transitive=[d],
+  order="postorder") == d`: oracle False, Blaze True (Starlark-made and native). New, S1: a
+  native holder hands the postorder set back as the first set's depset, so its `str` loses
+  `order = "postorder"`. New, to trace: the rule's `print` lines come again in commands 2
+  and 3 on Blaze; the oracle prints them in command 1 only. Java: Depset.equals (:559) is
+  the NestedSet's identity. Repair, one writer (the analysis thread): identity is the wrapped
+  set's own node, not the children array; a Starlark-made depset registers its set when it
+  is converted; the table key carries the order. **Grant**: for this repair the analysis
+  thread may edit `crates/blaze_starlark/src/depset.rs` and the node identity in
+  `crates/blaze_collect/src/nested_set.rs` (the sweep thread's crates); if its session
+  refuses, the sweep thread applies the staged text. Tests keyed to the oracle's lines.
+  **Collector sites**: all seven of Java's are in the tree (site 6 in
+  `bazel_modules.rs`, 7 tests). **Disk**: 92 GB free at 00:09 with the shared target at
+  84 GB (it regrew from the clean in 15 minutes); root deleted its own old runs (63 recorder
+  output roots of labels up to 12-04, 15 output roots of guards on old checkpoints, 18
+  checkpoint binaries up to `aad6e19`, the 7.7 GB execution log; the recordings themselves
+  are kept). Root.
