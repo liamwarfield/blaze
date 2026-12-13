@@ -3405,3 +3405,34 @@ Each entry: date, decision, why, who decided.
   targets** (20 functions and 1 target not applicable). The 4 lost are ruling D16's (the
   test log shows the two cache builds failing in both TLS targets, as at checkpoints 51 to
   56). The same numbers as checkpoint 56 in this mode. Root.
+- 2026-12-12, 22:25. **Engine-diff review at `084c8c44`: STOP**
+  (`docs/reviews/2026-12-12-engine-diff-57b.md`), one blocking finding by reading (about
+  700 probe rounds did not reproduce it). NEW-1 (S1): the take-back of a deferred dep
+  (`evaluator.rs:3834-3843`, `:3856-3858`) counts one signal for every dep it finds done,
+  but a dep marked clean with a cached error without keep_going is done and has signalled
+  no parent (as Java, AbstractParallelEvaluator.java:365-370); an incremental build without
+  `-k` can then stop with "no signal to take back" where Java reports the build's error.
+  D-1 is repaired for the schedules it named, D-2, D-3, F-1 to F-5, F-7 repaired, D-4 and
+  F-6 closed. Not blocking: NEW-2 (S2, error-value equality compares more than Java), five
+  S4, and OPEN-1, N-5, O-2 (S2, need rewinding). Not covered by the reviewer: `dump.rs`,
+  `grouped_deps.rs`, `in_memory_graph.rs` 560-840, most changed test files, five of the
+  seven loops calling `complete_deferred`. **The freeze of the engine's 24 files is lifted
+  for these repairs only**: NEW-1 first, with the report's unit test failing before the
+  repair, then OPEN-1, N-5, O-2 and the S4 notes; they go into checkpoint 57c and the same
+  reviewer role re-checks there (a new task). **Restart plan, revision 3**
+  (`docs/skyframe-restart.md`, sha256 62f999b2…, and the repaired `scripts/restart-inventory`,
+  sha256 d4364ab8…; `check` gives 94 registrations, 90 files with lookup sites, 0 failures,
+  run by root) is committed with this entry and goes to the same reviewer role. Its
+  estimate: 85 to 123 owner thread-days and 10 to 16 reviewer days. Root's answers to the
+  owner's three questions, all in force only after the plan's PASS: (1)
+  `--experimental_async_execution` (default false; Java runs actions on virtual threads)
+  is not ported: a flag that changes what the command does and cannot be honoured, so an
+  ERROR naming the flag and exit code 2, as `docs/not-ported.md` says for that class; the
+  row is written when the site lands, and the user may reverse it; (2) the executor classes
+  (AbstractQueueVisitor, ForkJoinQuiescingExecutor, NamedForkJoinPool,
+  MultiExecutorQueueVisitor, ErrorClassifier) are the engine owner's as new files under
+  `crates/blaze_util/src/concurrent/`; what `crates/blaze_util/src/concurrent.rs` holds
+  today stays the sweep thread's, and the two agree on the module layout before the first
+  file; (3) QuiescingExecutorsImpl in blaze_runtime is the server thread's, the wiring in
+  blaze_sky_top (`skyframe_build_view.rs`, `skyframe_executor.rs`) the analysis thread's.
+  Root.

@@ -1,53 +1,167 @@
 #!/usr/bin/env python3
-"""Lists the SkyFunction registrations outside the engine, for the restart-model plan.
+"""Lists the SkyFunction registrations and the lookup sites outside the engine, for the
+restart-model plan (docs/skyframe-restart.md).
 
 Usage:
   scripts/restart-inventory list            every registration: file:line, then the key type or name
-  scripts/restart-inventory check [PLAN]    every registered name must appear in PLAN
-                                            (default docs/skyframe-restart.md) between backticks;
-                                            prints the missing ones and exits 1 if any
+  scripts/restart-inventory sites [CRATE]   every lookup site (a request or a values_missing check):
+                                            file:line, kind, method; with CRATE only that crate
+  scripts/restart-inventory summary         lookup sites counted per crate and per file; marks the
+                                            crates that register no function
+  scripts/restart-inventory check [PLAN]    fails (exit 1) if any of these holds, printing each case:
+                                            - a registered name does not appear in PLAN between backticks
+                                            - a registration could not be parsed
+                                            - a file with lookup sites does not appear in PLAN
+                                              between backticks (as crates/<crate>/src/...)
+                                            PLAN defaults to docs/skyframe-restart.md
   scripts/restart-inventory help            this text
 
-A registration is a call of `EvaluatorBuilder::function` or `typed_function` in crates/, outside
-blaze_skyframe and outside test files (tests/, *_test.rs, tests.rs, testing). The name printed is
-the key type of `typed_function::<K, _>`, or the first argument of `function(` (`<K as Key>::FUNCTION`
-gives K). The engine's own registrations (blaze_skyframe) are not listed.
+Files read: every *.rs under crates/, except blaze_skyframe and test files (a path with /tests/,
+a name ending in _test.rs, tests.rs, or a path containing "testing").
+
+A registration is a call `.function(` or `.typed_function(`, with an optional turbofish that may
+span lines (`.typed_function::<\\n    K,\\n    _,\\n>(`). The name is the first type of the
+turbofish, or else the first argument of the call (`<K as Key>::FUNCTION` gives K, a path gives its
+last segment). A call whose name cannot be derived is printed as `?` by `list` and is an error for
+`check`; nothing is skipped silently.
+
+A lookup site is, roughly (by name; anywhere in a file that takes blaze_skyframe's `Environment`
+as `&mut Environment` or `Environment<'_>`, elsewhere only on a receiver named `env` or
+`environment`, as in the closures of `get_skyframe_env` and
+`with_environment_for_discovering_inputs`): a call of one of the
+request methods of blaze_skyframe's Environment (get_value, get_value_dyn, get_value_or_throw*,
+get_values, get_values_typed, get_values_and_exceptions, lookup_deferring, complete_deferred) or
+of values_missing(). Methods of the same name on other types are counted too: the counts are an
+upper bound, the files are the inventory.
 """
 
 import os
 import re
-import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CALL = re.compile(r"\.(typed_function|function)(::<[^>]*>)?\s*\(")
+CRATES = os.path.join(ROOT, "crates")
 SKIP = re.compile(r"/tests/|_test\.rs$|/tests\.rs$|testing")
+CALL_HEAD = re.compile(r"\.(typed_function|function)\b")
+REQUEST = re.compile(
+    r"\.(get_value_or_throw_dyn_with|get_value_or_throw_with|get_value_or_throw_dyn|"
+    r"get_value_or_throw|get_value_dyn|get_value|get_values_and_exceptions|get_values_typed|"
+    r"get_values|lookup_deferring|complete_deferred)\s*(::\s*<|\()"
+)
+MISSING = re.compile(r"\.values_missing\s*\(\s*\)")
+SKY_ENV = re.compile(r"&\s*mut\s+(blaze_skyframe::)?Environment\b|\bEnvironment\s*<\s*'")
+ENV_RECEIVER = re.compile(r"\b(env|environment)\s*$")
+
+
+def source_files():
+    for dirpath, dirnames, filenames in os.walk(CRATES):
+        dirnames.sort()
+        for name in sorted(filenames):
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.relpath(os.path.join(dirpath, name), CRATES)
+            if path.startswith("blaze_skyframe/") or SKIP.search("/" + path):
+                continue
+            yield path
+
+
+def read(path):
+    with open(os.path.join(CRATES, path), encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def line_of(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def skip_ws(text, i):
+    while i < len(text) and text[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def balanced_angle(text, i):
+    """text[i] == '<'; returns the index after the matching '>', or None."""
+    depth = 0
+    j = i
+    while j < len(text):
+        c = text[j]
+        if c == "<":
+            depth += 1
+        elif c == ">" and text[j - 1] != "-":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        elif c in ";{}":
+            return None
+        j += 1
+    return None
+
+
+def first_type(turbofish):
+    inner = turbofish[1:-1].strip()
+    m = re.match(r"([\w:]+)", inner)
+    return m.group(1) if m else None
+
+
+def first_argument(text, i):
+    """text[i] == '('; the name of the first argument, or None."""
+    rest = text[i + 1 : i + 400]
+    m = re.match(r"\s*<\s*([\w:]+)\s+as\s+[\w:]+\s*>::FUNCTION", rest)
+    if m:
+        return m.group(1)
+    m = re.match(r"\s*([\w:\.]+)\s*[,)]", rest)
+    if m:
+        return m.group(1)
+    return None
 
 
 def registrations():
-    out = subprocess.run(
-        ["grep", "-rnE", r"\.(typed_function|function)(::<[^>]*>)?\s*\(", "--include=*.rs", "."],
-        cwd=os.path.join(ROOT, "crates"),
-        capture_output=True,
-        text=True,
-    ).stdout
     rows = []
-    for line in out.splitlines():
-        path, num, text = line.split(":", 2)
-        path = path[2:]
-        if SKIP.search(path) or path.startswith("blaze_skyframe/"):
-            continue
-        m = re.search(r"typed_function::<\s*([\w:]+)", text)
-        if m:
-            name = m.group(1)
-        else:
-            with open(os.path.join(ROOT, "crates", path)) as f:
-                lines = f.read().splitlines()
-            nxt = " ".join(lines[int(num) - 1 : int(num) + 2])
-            m = re.search(r"function\(\s*(<\s*([\w:]+)\s+as[^>]*>::FUNCTION|[\w:\.]+)", nxt)
-            name = (m.group(2) or m.group(1)) if m else "?"
-        rows.append((f"crates/{path}:{num}", name.split("::")[-1]))
+    for path in source_files():
+        text = read(path)
+        for m in CALL_HEAD.finditer(text):
+            i = skip_ws(text, m.end())
+            name = None
+            if text.startswith("::", i):
+                j = skip_ws(text, i + 2)
+                if j >= len(text) or text[j] != "<":
+                    continue
+                end = balanced_angle(text, j)
+                if end is None:
+                    rows.append((f"crates/{path}:{line_of(text, m.start())}", "?"))
+                    continue
+                name = first_type(text[j:end])
+                i = skip_ws(text, end)
+            if i >= len(text) or text[i] != "(":
+                continue  # not a call (a field, a method reference)
+            if name is None:
+                name = first_argument(text, i)
+            short = name.split("::")[-1].split(".")[-1] if name else "?"
+            rows.append((f"crates/{path}:{line_of(text, m.start())}", short))
     return rows
+
+
+def lookup_sites(only_crate=None):
+    rows = []
+    for path in source_files():
+        crate = path.split("/", 1)[0]
+        if only_crate and crate != only_crate:
+            continue
+        text = read(path)
+        whole_file = bool(SKY_ENV.search(text))
+        for pattern, kind in ((REQUEST, "request"), (MISSING, "check")):
+            for m in pattern.finditer(text):
+                if not whole_file and not ENV_RECEIVER.search(text[max(0, m.start() - 40) : m.start()]):
+                    continue
+                method = m.group(1) if kind == "request" else "values_missing"
+                rows.append((f"crates/{path}", line_of(text, m.start()), kind, method))
+    rows.sort(key=lambda r: (r[0], r[1]))
+    return rows
+
+
+def registering_crates(rows):
+    return {where.split("/")[1] for where, _ in rows}
 
 
 def main(argv):
@@ -56,17 +170,61 @@ def main(argv):
         rows = registrations()
         for where, name in rows:
             print(f"{where}\t{name}")
-        print(f"# {len(rows)} registrations, {len({n for _, n in rows})} distinct names")
+        unparsed = sum(1 for _, n in rows if n == "?")
+        print(
+            f"# {len(rows)} registrations, {len({n for _, n in rows if n != '?'})} distinct names, "
+            f"{unparsed} not parsed"
+        )
+        return 0
+    if cmd == "sites":
+        rows = lookup_sites(argv[2] if len(argv) > 2 else None)
+        for path, line, kind, method in rows:
+            print(f"{path}:{line}\t{kind}\t{method}")
+        print(f"# {len(rows)} lookup sites in {len({r[0] for r in rows})} files")
+        return 0
+    if cmd == "summary":
+        regs = registering_crates(registrations())
+        by_crate = {}
+        for path, _line, kind, _method in lookup_sites():
+            crate = path.split("/")[1]
+            c = by_crate.setdefault(crate, {"request": 0, "check": 0, "files": {}})
+            c[kind] += 1
+            f = c["files"].setdefault(path, {"request": 0, "check": 0})
+            f[kind] += 1
+        for crate in sorted(by_crate):
+            c = by_crate[crate]
+            mark = "" if crate in regs else "\tregisters no function"
+            print(
+                f"{crate}\t{c['request']} requests\t{c['check']} checks\t{len(c['files'])} files{mark}"
+            )
+            if crate not in regs:
+                for path, f in sorted(c["files"].items()):
+                    print(f"  {path}\t{f['request']} requests\t{f['check']} checks")
         return 0
     if cmd == "check":
         plan = argv[2] if len(argv) > 2 else os.path.join(ROOT, "docs/skyframe-restart.md")
         with open(plan) as f:
             text = f.read()
-        missing = sorted({n for _, n in registrations() if f"`{n}`" not in text})
+        rows = registrations()
+        failures = 0
+        for where, name in rows:
+            if name == "?":
+                print(f"not parsed: {where}")
+                failures += 1
+        missing = sorted({n for _, n in rows if n != "?" and f"`{n}`" not in text})
         for n in missing:
             print(f"missing: {n}")
-        print(f"# {len(missing)} registered names not in {plan}")
-        return 1 if missing else 0
+            failures += 1
+        site_files = sorted({p for p, _l, _k, _m in lookup_sites()})
+        for p in site_files:
+            if f"`{p}`" not in text:
+                print(f"lookup sites without a stage: {p}")
+                failures += 1
+        print(
+            f"# {len(rows)} registrations, {len(missing)} names not in {plan}, "
+            f"{len(site_files)} files with lookup sites, {failures} failures"
+        )
+        return 1 if failures else 0
     print(__doc__.strip())
     return 0 if cmd == "help" else 2
 

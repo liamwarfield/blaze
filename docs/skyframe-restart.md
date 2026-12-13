@@ -1,18 +1,26 @@
-# The restart model in blaze_skyframe: plan (option A), revision 2
+# The restart model in blaze_skyframe: plan (option A), revision 3
 
-I3, owner of blaze_skyframe. Revision 2, 2026-12-12, on HEAD `27a89211` plus I3's uncommitted
-engine changes (the freeze list of 2026-12-12). Revision 1 (2026-12-04, sha256 `ce5dbe99…`, kept at
-`~/.cache/blaze/work/i3/skyframe-restart-2026-12-04.md`) was reviewed in part:
-docs/reviews/2026-12-04-restart-plan.md (no verdict). This revision answers every finding held
-there (section 12 maps each one to its answer) and describes the engine as it is now.
+I3, owner of blaze_skyframe. Revision 3, 2026-12-12. Code cited at `084c8c44` (the engine as
+committed and reviewed; PASS of the second engine re-check,
+docs/reviews/2026-12-12-performance-engine-recheck2.md). Earlier revisions:
 
-This is a plan for review. No engine code for A is written before the plan has a PASS (root's
-ruling, 2026-12-04, docs/decisions.md).
+- revision 1, 2026-12-04, sha256 `ce5dbe99…`, `~/.cache/blaze/work/i3/skyframe-restart-2026-12-04.md`,
+  reviewed in part (docs/reviews/2026-12-04-restart-plan.md, no verdict);
+- revision 2, sha256 `a42b253b…` (at `60ff9325`), `~/.cache/blaze/work/i3/skyframe-restart-r2.md`,
+  STOP (docs/reviews/2026-12-12-restart-plan-r2.md: P1-1; P2-1 to P2-6; 14 P3; 4 P4).
 
-Background: `~/.cache/blaze/work/i3/restart-model.md` (sections a to c: Java's model, what Blaze
-does, the two options). Option B, the deferring lookup, has been in since checkpoint 56.
+This revision answers every P1 and P2 of the STOP in the text where the plan changes, with the
+Java lines. Section 15 maps each finding to its answer and gives, in a table, the P3s taken and the
+reasons for any not taken. The estimate (section 4) is revised against the reviewer's.
 
-Java paths are relative to `src/main/java/com/google/devtools/build/` at the pin.
+This is a plan for review. No code of the restart model is written before a revision passes, the
+type-only stage 1 included (root, 2026-12-12).
+
+Background: `~/.cache/blaze/work/i3/restart-model.md` (sections a to c). Option B, the deferring
+lookup, has been in since checkpoint 56.
+
+Java paths are relative to `src/main/java/com/google/devtools/build/` at the pin. Rust lines are
+of `084c8c44`.
 
 ## 1. The engine today
 
@@ -21,159 +29,293 @@ requesting thread, or waits for the thread that computes it. The pieces that mat
 
 - **Roots and batches.**
   - Root workers take the roots from `root_queue`.
-  - A batch request (`eval_batch`) is cut into chunks and run on `BatchPool` helper threads.
+  - A batch request (`eval_batch`, evaluator.rs:4888) is cut into chunks and run on `BatchPool`
+    helper threads.
   - `Permits` bounds the computing threads. A thread that blocks gives its permit back, and
     another thread starts.
-  - The requester joins the batch through `BatchCompletion` (count, mutex and condvar in an
-    `Arc`, so a late helper never touches a freed frame).
+  - The requester joins the batch through `BatchCompletion`.
 - **Node state.** A `NodeState` has `committed_outcome`, plus a boxed `InFlightState` (owner,
-  other outcome) while a thread computes it.
-  - A computation commits through the node entry (`setValue`'s port).
-  - It then publishes the outcome only while the thread still owns the node
-    (`publish_outcome_of_claim`).
-  - The graph is `InMemoryGraphImpl` with 128 shards.
-- **Waits and cycles.**
-  - `WaitGraph` (`stacks`, `key_owners`, `waiting`) records which thread computes which key and
-    which thread waits for which.
-  - A request that closes a cycle of threads is answered at once with `DoneKind::InCycle`.
-  - The frames unwind. At the end of the evaluation, `SimpleCycleDetector` (or
-    `ShortCircuitingCycleDetector` when `detect_cycles` is false) runs over the undone roots.
-- **Parking.** A thread waits in one of the three waits of `Parked`: for a node's outcome, a
-  joined thread, or the stall gate. `Activity` (running count, parked threads by token) exists
-  only when a stall gate is set (evaluator.rs: `activity`, "kept only with a gate").
-  `release_gate_if_quiescent` opens the gate when no thread runs.
-- **Option B.**
-  - `lookup_deferring` registers undone deps in the node's group without computing them.
-  - `complete_deferred` computes them (`eval_registered_deps`).
-  - `restart_requested` and `take_unstarted_claim` / `claimed_not_started` handle the take-back
-    when the function ends with deps deferred.
-  - The deferring callers are listed in section 3.
-- **Dirty nodes.** A dirty node checks its old dep groups by blocking: evaluator.rs, the
-  `direct_deps_to_check` loop, calls `eval_keys` for each group.
+  other outcome) while a thread computes it. A computation commits through the node entry
+  (`setValue`'s port), then publishes the outcome under the same hold of the node's lock
+  (`publish_outcome_of_claim`, `publish_locked`). The graph is `InMemoryGraphImpl` with 128 shards.
+- **Waits and cycles.** `WaitGraph` records which thread computes which key and which thread
+  waits for which. A request that closes a cycle of threads is answered at once with
+  `DoneKind::InCycle`. At the end of the evaluation `SimpleCycleDetector` (or
+  `ShortCircuitingCycleDetector`) runs over the undone roots. A dep committed and rewound before
+  its outcome was published answers `DoneKind::Rewound`.
+- **Parking.** A thread waits in one of the waits of `Parked`: for a node's outcome, a joined
+  thread, or the stall gate. The wait for a node ends when it "has an outcome or no owner"
+  (`some_parked_condition_met`, evaluator.rs:2224-2240). `Activity` exists only with a stall
+  gate; `release_gate_if_quiescent` releases the gate without the go-ahead when no thread runs.
+- **Option B.** `lookup_deferring` (environment.rs:632-676) registers undone deps with the graph
+  during the run (`register_deferred_deps`, evaluator.rs:4699-4783: reverse dep, claim, a signal
+  for a done dep); `complete_deferred` computes them. `restart_requested`, `take_unstarted_claim`
+  and the take-back in `remove_undone_newly_requested_deps` (evaluator.rs:3747-3862) undo that
+  registration when the function ends with deps deferred. Signals only count
+  (`signal_parents_and_enqueue_if_ready`, evaluator.rs:4475-4499, enqueues nothing).
+- **Dirty nodes.** A dirty node checks its old dep groups by blocking (`eval_keys` per group).
 
 Section 11 lists what each of these becomes.
 
 ## 2. Target state
 
-The engine becomes Java's:
+The engine becomes Java's.
 
-- **Three pools** (NodeEntryVisitor.java:239-258, lib/runtime/QuiescingExecutorsImpl.java:132-165):
-  - `skyframe-evaluator`: the regular pool, a fork-join pool of `--loading_phase_threads`.
-  - `skyframe-evaluator-cpu-heavy`: keys that are `CPUHeavySkyKey`, which `ActionLookupKey` is
-    (ActionLookupKey.java:33). Its size is
-    `--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size`.
-  - `skyframe-evaluator-execution`: `ExecutionPhaseSkyKey`s when analysis and execution are
-    merged, of `--jobs`.
+### 2.1 Executors: four shapes, fork-join order (P2-2)
 
-  The thread names are Java's, because they reach the profile. "Pool size" in sections 7 and 9
-  means the size of the pool the key runs on, by this rule.
-- **A missing value ends the run.**
-  - A function that lacks a value returns `None`.
-  - Its new deps are registered in their groups, and the undone ones are enqueued
-    (AbstractParallelEvaluator.java:693-780).
-  - The last signal re-enqueues the node (`signalDep` → `enqueueEvaluation`).
-- **Restart from the top.**
-  - The next run reads earlier runs' deps as previously requested deps (batch prefetch,
-    SkyFunctionEnvironment.java:226-240).
-  - Work that must survive lives in the compute state (`stateCache`,
-    AbstractParallelEvaluator.java:104-108; section 5).
+Java has four executor shapes, chosen per evaluation:
+
+| Shape | Java | Used by | Pools and names |
+| --- | --- | --- | --- |
+| (1) default | no executor in the context: `AbstractQueueVisitor.create("skyframe-evaluator-memoizing", parallelism, …)` (AbstractInMemoryMemoizingEvaluator.java:170-176) | target patterns (SkyframeExecutor.java:2078-2088), execution without merging (:1950-1962, `--jobs`), bzlmod commands, query, the package loader | one pool `skyframe-evaluator-memoizing` |
+| (2) analysis | `QuiescingExecutorsImpl.getAnalysisExecutor` (lib/runtime/QuiescingExecutorsImpl.java:132-145) | analysis (SkyframeBuildView.java:694) | with a CPU-heavy size > 0: `skyframe-evaluator` (`--loading_phase_threads`… `analysisParallelism`) and `skyframe-evaluator-cpu-heavy` (`--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size`); with 0: one `skyframe-evaluator` visitor |
+| (3) merged | `getMergedAnalysisAndExecutionExecutor` (:147-166) | Skymeld (SkyframeExecutor.java:2330-2332) | the two above plus `skyframe-evaluator-execution` of `--jobs` |
+| (4) merged, async | the same with `--experimental_async_execution` (:158-160) | Skymeld with the flag | the execution pool is a `WorkStealingThreadPoolExecutor` of virtual threads capped at `--experimental_async_execution_max_concurrent_actions` |
+
+- Which pool a key runs on (NodeEntryVisitor.java:243-258): a `CPUHeavySkyKey` on the CPU-heavy
+  pool; an `ExecutionPhaseSkyKey` on the execution pool when it exists; every other key on the
+  regular pool. Appendix A gives the pool of every registered function (P3-12).
+- Every pool is a `NamedForkJoinPool` with `asyncMode` false (lib/concurrent/NamedForkJoinPool.java:34-40).
+  A task submitted from a worker of the same pool is forked onto that worker's own queue
+  (ForkJoinQuiescingExecutor.java:80-87), so with one thread the last child forked runs first. The
+  Rust pool reproduces that order: a per-worker LIFO deque for tasks submitted by a worker of the
+  pool, a FIFO queue for submissions from outside, stealing from the other end. The order is
+  observable (which error is found first without `-k`, the order of events at
+  `--loading_phase_threads=1` and `--jobs=1`). The JDK's `ForkJoinPool` source is not in the pin's
+  tree, so stage 0 confirms the order against the oracle by a probe at one thread (events and the
+  first error of a two-error graph), with the probe's output recorded, before the pool lands.
+- `MultiExecutorQueueVisitor.createWithExecutorServices` submits through `execute` on the same
+  pools (lib/concurrent/MultiExecutorQueueVisitor.java:60-164); the same probe covers shape (2).
+- Thread names are Java's (`<name>-<n>` for fork-join workers), because they reach the profile.
+  "Pool size" in sections 9 and 12 means the size of the pool a key runs on in the shape of its
+  evaluation, by this table.
+- Shape (4): virtual threads have no Rust counterpart. Proposed: not ported; with
+  `--experimental_async_execution` set (default false) the merged executor calls
+  `unported!("QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor async")`. **Root's
+  ruling is asked for, with a row in docs/not-ported.md**, before stage 0's executor work lands.
+
+### 2.2 A request reads; registration happens after the run (P1-1)
+
+- In a restartable function, a request only reads the graph and records the key among the run's
+  newly requested deps, with its value or a null marker: `lookupRequestedDep` and
+  `getValueOrNullMarker` (SkyFunctionEnvironment.java:493-512, :519-530), the graph read with
+  `graph.get(skyKey, Reason.DEP_REQUESTED, depKey)` and `getBatch` (:549, :583-591). It creates no
+  node, adds no reverse dep, takes no claim and causes no signal. A missing value sets values
+  missing; the dep is never evaluated.
+- After `compute` returns `None`, the engine does, once and in Java's order
+  (AbstractParallelEvaluator.java:693-780):
+  1. `env.addTemporaryDirectDepsTo(nodeEntry)` (:696);
+  2. the empty-new-deps check and the commit of a child error (:702-716);
+  3. `addExternalDep` before any child is enqueued (:721-723);
+  4. `createIfAbsentBatchAsync` for the new deps not in the last evaluation (:741-743);
+  5. `handleKnownChildrenForDirtyNode` for the deps of the last evaluation (:752-757) and
+     `enqueueChild` for the others (:759-770): reverse dep, `ALREADY_EVALUATING`, signal for a
+     dep found done, enqueue of an unstarted dep;
+  6. `registerExternalDeps` (:771-777);
+  7. nothing after it (:779-780).
+- Hence nothing can signal a node while its function runs, and one run of a node exists at a
+  time; section 5 rests on that. The only exception in Java is a key that supports partial
+  reevaluation, which has its own state for it (NodeEntryVisitor.java:207-225; section 5.4).
+- A throw without keep_going, a child error and a `Reset` then need no take-back: Java's
+  `removeUndoneNewlyRequestedDeps` (SkyFunctionEnvironment.java:854-870, called at
+  AbstractParallelEvaluator.java:975) edits the environment's sets only, and the restartable path
+  ports that form. On the child-error path only the edge to the child in error is added (:625-684);
+  on `Reset` the rewinding code of :569-580. No node or reverse dep that Java does not create is
+  created, so graph listeners see Java's `ADD_REVERSE_DEP` and `SIGNAL` order, which the
+  listener-ordered tests released in stage 0 (`cachedErrorCausesRestart`,
+  `dirtyChildEnqueuesParentDuringCheckDependencies_*`) check.
+- B's registration at the request stays for blocking functions only, with its take-back, until
+  both are deleted in stage 7.
+- Signals: stage 0 makes `signal_parents_and_enqueue_if_ready` enqueue a parent that became ready
+  when the parent is restartable (`signalDep` → `enqueueEvaluation`), and only count for a
+  blocking parent, as today.
+
+### 2.3 The rest of the target
+
+- **Restart from the top.** The next run reads earlier runs' deps as previously requested deps
+  (`batchPrefetch`, SkyFunctionEnvironment.java:230, :234). Work that must survive lives in the
+  compute state (`stateCache`, AbstractParallelEvaluator.java:104-108; section 5).
 - **Dirty nodes.** `maybeHandleDirtyNode` and `handleKnownChildrenForDirtyNode`
   (AbstractParallelEvaluator.java:233-412) enqueue the next old dep group and return. The last
   signal continues the check.
-- **Errors thrown with values missing.**
-  - keep_going: the error is ignored and the function restarted (:482-487).
-  - Without keep_going: the undone newly requested deps are removed (:975).
+- **Errors thrown with values missing.** With keep_going for the key: ignored, and the function
+  restarted (:482-487). Without: the undone newly requested deps are removed (:975).
 - **External deps.** `dependOnFuture` / `addExternalDep` re-enqueue the node when the futures
   complete. The quiescing executor counts the combined future as outstanding work until then
-  (NodeEntryVisitor.java:152-171, `quiescingExecutor.dependOnFuture`).
-- **Cycles.** They are found after the evaluation quiesces with nodes undone
+  (NodeEntryVisitor.java:170, `quiescingExecutor.dependOnFuture`).
+- **Cycles.** Found after the evaluation quiesces with nodes undone
   (`ParallelEvaluator.waitForCompletionAndConstructResult`). `SimpleCycleDetector` commits errors
-  to the nodes on and above the cycle (SimpleCycleDetector.java:182-183, :269-270); it does not
-  run their functions.
+  to the nodes on and above the cycle (SimpleCycleDetector.java:182-183, :269-270); it does not run
+  their functions.
 - **Stallable keys** are queued and run on the go-ahead (`MultiExecutorQueueVisitor`,
-  `shouldStallAwaitingSignal`). They are never parked.
-- **keep_going** stays one flag per evaluation. `ParallelEvaluatorContext.keepGoing(SkyKey)` is a
-  constant at the pin (`EvaluationContext.Builder.setKeepGoing(boolean)`).
+  `shouldStallAwaitingSignal`). Tasks that never get the go-ahead are not run
+  (MultiExecutorQueueVisitor.java:99-110, :150-158). They are never parked.
+- **keep_going per key (P2-5).** Java reads keep_going per key: `ParallelEvaluatorContext.keepGoing`
+  is a `Predicate<SkyKey>` (ParallelEvaluatorContext.java:47, :144-146;
+  AbstractParallelEvaluator.java:123), supplied by the overridable
+  `AbstractInMemoryMemoizingEvaluator.getKeepGoingPredicate` (:196-203) and read at
+  AbstractParallelEvaluator.java:264, :364, :487, :496, :512, :609, :628 and ParallelEvaluator.java
+  :219, :516, :539, :670. Revision 2's "a constant at the pin" was wrong. Stage 0 ports it: the
+  evaluator takes a keep_going predicate (default: the evaluation's flag for every key, as
+  `getKeepGoingPredicate` returns), every site above reads it per key, and
+  `custom_keep_going_predicate_different_per_key` (not_ported.rs:146, Java test :4283) is released
+  in stage 0. No product class overrides the predicate at the pin, so product behaviour does not
+  change.
 
 ## 3. The mode flag, by SkyFunction
 
-- **Per function.** The flag belongs to a `SkyFunctionName`. The crate that registers the
-  function sets it next to the registration, with `EvaluatorBuilder::restartable(name)` (the
-  plan review's open question 5). Each owner flips its own functions in its own registration
-  file. No shared file is edited per stage.
-- **What the environment does.** `Environment` knows the mode of its node. In a restartable
-  function, a request of an undone dep:
-  - registers the dep in its group, as `lookup_deferring` does today;
-  - sets values missing;
-  - never evaluates the dep.
+- **Per function.** The flag belongs to a `SkyFunctionName`, set with
+  `EvaluatorBuilder::restartable(name)`. Where the marks go: section 3.3 (P3-10).
+- **What a request does.** In a restartable function: section 2.2 (read and record). In a
+  blocking function: as today.
+- **`None` from a function.** Restartable: section 2.2's steps, and the node is re-enqueued by its
+  last signal. Blocking: unchanged.
+- **Converting a function** means: request deps; check `values_missing()` and return `Ok(None)`;
+  keep expensive work in the compute state. Code written that way is right in both modes, because
+  in blocking mode a request never reads missing for a dep that can still be computed.
 
-  In a blocking function, requests behave as today.
-- **The engine's handling of a `None` return.**
-  - Restartable: enqueue the undone deps and end the run. The node is re-enqueued by its last
-    signal.
-  - Blocking: unchanged.
-- **The deferring callers decide the stages (F1).** A caller that returns `Ok(None)` makes its
-  whole SkyFunction return null. So the unit that flips is the SkyFunction, with every lookup in
-  it. The SkyFunctions that contain a deferring caller today:
+### 3.1 The deferring callers in a restartable function (P2-6)
 
-  | SkyFunction (key) | Deferring site | Stage |
+Revision 2 said the `Driver` calls `complete_deferred`. It does not: `state.rs` defers at :349 and
+:367, and the seven callers loop on `complete_deferred` themselves. Revision 3 changes neither the
+`Driver` (it keeps mirroring Java's: `drive` returns whether the machines are done) nor the
+callers' loops:
+
+- In a restartable function, `lookup_deferring` is the plain request of section 2.2: it reads,
+  records, sets values missing, and defers nothing. So `env.has_deferred()` is false.
+- Each of the seven loops has the form `loop { drive; if env.has_deferred() && … { …
+  complete_deferred …; continue } … }`. With nothing deferred its condition is false at once, the
+  loop body runs once, and control falls through to the code after the drive, which is Java's
+  code after `drive` (return null when not done, or throw):
+
+  | Loop (`084c8c44`) | Condition that is false in restartable mode | Falls through to |
   | --- | --- | --- |
-  | `PACKAGE` | blaze_sky_loading/src/package_function.rs: `complete_deferred` :887, `lookup_deferring` :1205 | 2 |
-  | `GlobsKey` (GLOBS) | blaze_sky_loading/src/globs.rs:915 | 2 |
-  | `GlobDescriptor` (GLOB) | blaze_sky_loading/src/globs.rs:1112 | 2 |
-  | `BuildConfigurationKeyValueKey` | blaze_build_config/src/skyframe.rs:620 (`compute_build_configuration_key`) | 2 |
-  | `CONFIGURED_TARGET` | the producers: dependency_map_producer.rs:337, transition_applier.rs:333, configured_target_and_data_producer.rs:345 (all in blaze_sky_analysis/src/producers/), through `dependency_resolver` | 3 |
-  | `ASPECT` | the same producers, through `dependency_resolver` | 3 |
-  | `CqueryTransitionResolverKey` | the same producers, through `dependency_resolver` | 3 |
-  | `TOP_LEVEL_ASPECTS` | `transition_applier`, through `target_and_configuration_producer` | 3 |
+  | `transition_applier.rs:322-340` | `env.has_deferred() && (!has_error \|\| env.keep_going())` | :341-350 (error, `!complete` → `None`, result) |
+  | `dependency_map_producer.rs:326-345` | the same | :347-351 (the outcome; the caller checks `values_missing`) |
+  | `configured_target_and_data_producer.rs:330-353` | the same | :355 (the outcomes; the caller checks) |
+  | `globs.rs:907-922` (GLOBS) | `env.has_deferred() && (error.is_none() \|\| keep_going)` | :923-924 (`handle_exceptions`, `None`) |
+  | `globs.rs:1106-1117` (GLOB) | the same | :1118-1119 |
+  | `blaze_build_config/src/skyframe.rs:610-626` | `(… keep_going \|\| … !complete) && env.has_deferred()` | :627-631 |
+  | `package_function.rs:879-893` | `env.has_deferred() && (…)` | :895-904 (`pfe` throw, `values_missing` → `None`) |
 
-  Each stage flips whole SkyFunctions only. A deferring caller is converted in the stage of its
-  SkyFunction, never on its own.
-- **One driver for both modes.** The `Driver` (blaze_skyframe/src/state.rs) asks the
-  environment for its mode when a run's state machines are blocked on deps:
-  - restartable: it returns "values missing", and the function returns `Ok(None)`;
-  - blocking: it calls `complete_deferred` and drives again, as today.
+- `PACKAGE`'s direct `lookup_deferring` (`package_function.rs:1205`) is the plain request in
+  restartable mode, and its loop is the last row. No caller is converted at its flip.
+- In blocking mode the same code is B's, as today. So flipping a function back is legal for every
+  deferring caller, `PACKAGE` included (section 7).
+- The loops and `lookup_deferring` go in stage 7 (section 11).
+- The check of `evaluator.rs:2919-2926` ("`None` while the deps it deferred were not completed")
+  cannot fire in restartable mode, where nothing is deferred; it stays for blocking mode.
 
-  A shared producer (`transition_applier` is used by three producers and
-  `incompatible_target_checker`) is therefore right whichever mode its caller runs in. The
-  illegal state "`None` with deferred deps pending in blocking mode" (the note's condition 2)
-  cannot arise from a driver.
-- **Converting a function** means:
-  1. request deps;
-  2. check `values_missing()` and return `Ok(None)`;
-  3. keep expensive work in the compute state.
+What stage 2 or 3 does to a deferring caller at its flip is therefore nothing but reading it
+against Java's code after `drive` (section 10.3). The shared producer files
+(`transition_applier.rs`, `build_configuration_key_producer.rs`, `platform_lookup_util.rs`) are
+not converted for a mode by any stage; stage 1 changes their types only.
 
-  Code written that way is right in both modes, because in blocking mode a request never reads
-  missing for a dep that can still be computed.
-- `complete_deferred` called directly (not through the `Driver`) in a restartable function is a
-  `check_state!`.
+### 3.2 The SkyFunctions with a deferring caller
 
-## 4. Order of the stages, with their owners
+| SkyFunction (key) | Deferring site | Stage |
+| --- | --- | --- |
+| `PACKAGE` | `package_function.rs`: loop :879-893, `lookup_deferring` :1205 | 2 |
+| `GlobsKey` (GLOBS) | `globs.rs:907-922` | 2 |
+| `GlobDescriptor` (GLOB) | `globs.rs:1106-1117` | 2 |
+| `BuildConfigurationKeyValueKey` | `blaze_build_config/src/skyframe.rs:610-626` | 2 |
+| `CONFIGURED_TARGET` | the producers (dependency_map_producer, transition_applier, configured_target_and_data_producer), through `dependency_resolver` | 3 |
+| `ASPECT` | the same producers | 3 |
+| `CqueryTransitionResolverKey` | the same producers | 3 |
+| `TOP_LEVEL_ASPECTS` | `transition_applier`, through `target_and_configuration_producer` | 3 |
 
-Days are thread-days. Every stage includes I3 days for the engine fixes that the stage's
-families find (S3 of the review).
+### 3.3 Where the marks go (P3-10)
 
-| Stage | Contents | Owner thread | Days (owner + I3) |
+`blaze_sky_loading/src/skyframe_executor.rs:399-500` registers functions of stages 2, 4 and 6 for
+four owners. The `restartable(name)` marks do not go at the registration lines. Each stage adds one
+function in its owner's crate, `mark_restartable_stage_<n>(builder: &mut EvaluatorBuilder)`, called
+once from the place that builds the evaluator (one line per stage, added by root at the stage's
+checkpoint). Server 2's three names in blaze_sky_loading (`RepositoryDirectoryKey`,
+`RepositoryMappingKey`, `LocalRepositoryLookupKey`) are marked from blaze_repo_rules. No owner
+edits another owner's registration file for a mark.
+
+## 4. Stages, owners and the estimate
+
+Days are thread-days of the owners named. Reviewers' days are counted separately at the end.
+
+| Stage | Contents | Owner thread | Days |
 | --- | --- | --- | --- |
-| 0 | **Engine.** <br>• The three pools with the slot rule of section 6, state 1. <br>• The mode flag. <br>• The restartable `None` path: registration from B, enqueue, re-enqueue on the last signal. <br>• Restart bookkeeping: previously requested deps, batch prefetch, `doneBuilding`, `getDepErrorKey`, `ensurePreviouslyRequestedDepsFetched`. <br>• The dirty-node life cycle for restartable nodes (section 2, F4). <br>• The compute state and its cache (section 5). <br>• The :482-487 and :975 rules, Reset and rewinding on the restartable path (AbstractParallelEvaluator.java:569-580, :795-800, :966-1068). <br>• The activity account and quiescence release (section 6, state 4). <br>• `dependOnFuture` / `addExternalDep`. <br>• Event, progress-receiver and profile behaviour per run (section 9). <br>• The two test modes (section 8). <br>• Partial reevaluation (section 10). <br>No product function changes mode. | I3 | 14-20 |
-| 1 | **Driver ownership** (section 5.3). `StateMachine` and `Driver` become `Send + 'static`. The producers, `globs.rs` and `blaze_build_config/src/skyframe.rs` are converted (`Rc`/`RefCell` → `Arc`/`Mutex`, borrowed inputs → owned). No function changes mode. Behaviour-free: every test of the touched crates passes unchanged. | I3 (state.rs), configuration thread (globs.rs, blaze_build_config), Analysis 2 (producers) | 4-6 + 1 |
-| 2 | **Loading and configuration.** The functions marked 2 in appendix A, among them `PACKAGE`, GLOBS, GLOB, package lookup, `BZL_LOAD` (plain: `BzlLoadFunction` has no `getState`, and its inlining is never enabled at the pin), and the configuration functions. The deferring callers of this stage move to "return `None`" with the driver in the compute state. | configuration thread | 4-6 + 2 |
-| 3 | **Configured targets and aspects.** The functions marked 3 in appendix A: `CONFIGURED_TARGET`, `ASPECT`, `TOP_LEVEL_ASPECTS`, the cquery transition resolver, toolchain resolution and the flag functions. The CPU semaphore becomes Java's (released in `compute`'s finally, ConfiguredTargetFunction.java:409). Its informee hook stays for blocking mode until stage 7 (section 7). | Analysis 2 | 5-7 + 2 |
-| 4 | **bzlmod and repositories.** The functions marked 4. `REPOSITORY_DIRECTORY` (repository fetch) and `SINGLE_EXTENSION_EVAL` move to the worker environment (`WorkerSkyFunctionEnvironment`, `WorkerSkyKeyComputeState`), so that Starlark that requests deps mid-run is restartable. `ModuleFileFunction` (:191, :293) and `BazelModuleResolutionFunction` (:105) keep compute state. The other bzlmod functions are plain. | Server 2 | 5-7 + 2 |
-| 5 | **Execution.** The functions marked 5: `ACTION_EXECUTION` with `ActionExecutionState`, the shared action futures (`dependOnFuture`), input-discovery restarts and rewinding; artifact, completion and test functions; `BuildDriverFunction` (compute state, :161). The stall gate's stallable keys are queued as Java does. The include-scanning pools (section 9). | Execution 3 | 6-8 + 3 |
-| 6 | **The rest.** Every remaining function in appendix A. | Query (target patterns, query, `GenQueryScopeKey`); Sweep (file functions, conflict finding, workspace status, coverage report) | 3-4 + 1 |
-| 7 | **Deletion.** The blocking mode and everything in section 11, checked as written there. | I3, with Execution 3 for the stall gate | 3 |
+| 0 | **Engine and executors.** See 4.1. No product function changes mode, but every product evaluation runs on the new pools from this stage on (P4-3). | I3; the files outside blaze_skyframe in 4.1 by their owners | 25-35 (I3) + 2-3 (others) |
+| 1 | **Driver ownership** (section 5.5). `StateMachine` and `Driver` become `Send + 'static` in the eight files of 5.5, `build_configuration_key_producer.rs` included (P3-1). Types only: every test of the touched crates passes unchanged. | I3 (state.rs), configuration thread (globs.rs, blaze_build_config), Analysis 2 (producers) | 6-9 |
+| 2 | **Loading and configuration.** The functions marked 2 in appendix A. GLOBS with `ConcurrentSkyFunctionEnvironment` and `SkipsBatchPrefetch` (P3-5). The files of 10.3 for stage 2. | configuration thread (+ I3) | 6-9 |
+| 3 | **Configured targets and aspects.** The functions marked 3. The CPU semaphore becomes Java's (released in `compute`'s finally, ConfiguredTargetFunction.java:403-412); its informee hook stays for blocking mode until stage 7. | Analysis 2 (+ I3; blaze_rules' owner for `gen_query.rs` and `starlark_doc_extract.rs`) | 7-10 |
+| 4 | **bzlmod and repositories.** The functions marked 4. `REPOSITORY_DIRECTORY` and `SINGLE_EXTENSION_EVAL` on the worker environment (section 5.6). `ModuleFileFunction` and `BazelModuleResolutionFunction` keep compute state. | Server 2 (+ I3; blaze_remote's owner for `remote_repo_contents_cache_impl.rs`) | 8-12 |
+| 5 | **Execution.** The functions marked 5, `ActionTemplateExpansionKey` included (P2-3): `ACTION_EXECUTION` with `ActionExecutionState` and the shared action futures, input-discovery restarts and rewinding; artifact, completion and test functions; `BuildDriverFunction`. Stallable keys queued as Java does. The include-scanning pools. | Execution 3 (+ I3; blaze_rules' owner for `cpp_include_scanning_context_impl.rs`) | 9-13 |
+| 6 | **The rest.** Every remaining function in appendix A. | Query; Sweep | 5-7 |
+| 7 | **Deletion**, checked as in section 11. | I3, with Execution 3 for the stall gate | 4-5 |
 
-Total: 44-61 owner days plus 11 I3 days in family stages. Revision 1's 28-42 did not cover the
-review's F2 to F5 and F8.
+### 4.1 Stage 0 in detail (P2-2)
 
-**Order and parallelism.**
-- Stage 1 comes before stages 2 and 3.
-- Stages 2 and 3 have different owners and can run in parallel (in revision 1, stages 1 and 3
-  had one owner).
-- Stage 4 can run in parallel with 2 and 3.
+**Java classes ported, the crate each lands in, the owner:**
+
+| Java | Lands in | Owner |
+| --- | --- | --- |
+| lib/concurrent: `AbstractQueueVisitor` (664 lines), `ForkJoinQuiescingExecutor`, `NamedForkJoinPool` (as a Rust fork-join pool, 2.1), `MultiExecutorQueueVisitor` (164), `QuiescingExecutor`, `MultiThreadPoolsQuiescingExecutor`, `ErrorClassifier` (with `AbstractQueueVisitor.ExecutorOwnership`, AbstractQueueVisitor.java:222) | `blaze_util/src/concurrent/` (replaces the "skipped" lines of `blaze_util/src/concurrent.rs:12-31`) | not I3's crate: **root names the owner, or grants these files to I3 for stage 0** |
+| skyframe: `NodeEntryVisitor` (263), `ParallelEvaluatorErrorClassifier`, `PartialReevaluationMailbox` (201), `ClassToInstanceMapSkyKeyComputeState`, the restart bookkeeping of `SkyFunctionEnvironment` (1,312) and `AbstractParallelEvaluator` (1,143) for the restartable path, `UnnecessaryTemporaryStateDropperReceiver` | blaze_skyframe | I3 |
+| lib/runtime: `QuiescingExecutorsImpl` (the four shapes from options) | blaze_runtime (where `command_environment.rs` and `workspace.rs` refer to `QuiescingExecutors` today) | blaze_runtime's owner, named by root |
+| lib/skyframe: the executor handed to analysis (SkyframeBuildView.java:694), to the merged phase (SkyframeExecutor.java:2330-2332), none to the default evaluations | `blaze_sky_top/src/skyframe_build_view.rs`, `blaze_sky_top/src/skyframe_executor.rs` | their owners, named by root |
+
+**Engine work (I3):**
+- the pools of 2.1 with the slot rule of section 6, state 1, and the activity account (state 4);
+- the mode flag; the read-and-record request and the post-`compute` registration (2.2);
+- restart bookkeeping: previously requested deps, `batchPrefetch`, `doneBuilding`,
+  `getDepErrorKey`, `ensurePreviouslyRequestedDepsFetched`;
+- the dirty-node life cycle for restartable nodes; the :482-487 and :975 rules; `Reset` and
+  rewinding on the restartable path (AbstractParallelEvaluator.java:569-580, :795-800, :966-1068);
+- the compute state and its cache, with the mailbox (section 5);
+- `dependOnFuture` / `addExternalDep`; partial reevaluation; the keep_going predicate (2.3);
+- event, progress-receiver and profile behaviour per run (section 9);
+- the two test modes (section 8);
+- 101 RESTART test bodies written from Java (section 10.2), plus
+  `custom_keep_going_predicate_different_per_key`, plus `register_dependencies_is_not_ported`
+  (engine_test.rs:523) replaced by Java's `registerDependencies` behaviour;
+- the visitor tests (section 9);
+- the mixed-mode quiescence and its test matrix (section 6, state 4);
+- the oracle probe for the fork-join order (2.1);
+- `scripts/restart/compare-dep-groups` (section 9), 2 days of the 25-35.
+
+### 4.2 Order and parallelism
+
+- Stage 0 first. Stage 1 before stages 2 and 3.
+- Stages 2 and 3 have different owners and can run in parallel. They share no file for a mode
+  change (3.1); `build_configuration_key_producer.rs` and `platform_lookup_util.rs` are read in
+  stage 2, their first function's stage (10.3), and stage 3 reads them again against its own
+  callers without editing them for a mode.
+- Stage 4 can run in parallel with 2 and 3 (marks per 3.3).
 - Stage 5 waits for 3, because its completion keys request configured targets.
 - Stage 6 can run in parallel with 5.
+- The order is by owner, not by depth: blocking functions stay above restartable ones the longest
+  (target patterns over `PACKAGE`; completion keys over `CONFIGURED_TARGET`). Section 6, state 1
+  is what makes that direction safe.
+
+### 4.3 The estimate
+
+| Item | Days |
+| --- | --- |
+| Stage 0, I3 | 25-35 |
+| Stage 0, executor wiring in other owners' crates | 2-3 |
+| Stage 1 (eight files, about 200 `Rc`/`RefCell` uses, types of blaze_analysis and blaze_packages the producers borrow) | 6-9 |
+| Stage 2 | 6-9 |
+| Stage 3 | 7-10 |
+| Stage 4 (the worker environment is a design, section 5.6) | 8-12 |
+| Stage 5 | 9-13 |
+| Stage 6 (24 functions, the file functions, the only partial-reevaluation user) | 5-7 |
+| Stage 7 (PORTING.md text by root; lib.rs; 22 skip comments; about 75 lines of blocking-model wording) | 4-5 |
+| Owners' answers to findings and re-checks, eight stages | 8-12 |
+| Defects found by test modes (a) and (b) and in the 17 files of 10.3 | 5-8 |
+| **Owners, in all** | **85-123** |
+| Reviewers (one pass and, by this project's record, one re-check per stage) | 10-16 |
+
+The reviewer's reading was 80 to 110 thread-days in all. Mine is higher at the top, for the
+reasons in the rows above; revision 2's 44-61 left out the stage 0 classes, the reviews, the
+defects and the tool. Neither figure is a measurement. Calendar time also depends on the machine:
+section 9's measurements per stage take about two machine-days with two Cargo runs at a time
+(risk 8 in section 13).
 
 ## 5. The compute state (F2)
 
@@ -195,507 +337,698 @@ impl Environment<'_> {
 - **The handle.** `ComputeState<T>` owns the `Box<T>` and derefs to `T` mutably. It does not
   borrow the `Environment`, so the function can request deps while it holds its state, as every
   Java user does (e.g. ConfiguredTargetFunction.java:287).
-- **Returning it.** When the handle drops (the function returns or unwinds), it gives the box
-  back to a slot of the run. After `compute` returns, the engine handles the slot:
-  - **`None` from a restartable function:** the state goes into the evaluator's state cache
-    under the node's key.
-  - **The node completes, throws, or is reset:** the state is dropped, and `close` runs first.
-    These are Java's invalidations at AbstractParallelEvaluator.java:480, :576, :605 and :797.
-  - **Blocking mode:** the state lives for the one run, then `close` and drop.
-- **Why one owner is enough.** One run of a node exists at a time, so ownership moving between
-  the cache and the handle replaces Java's shared reference.
-- **Checks.**
-  - A second `compute_state` call in the same run while a handle is out is a `check_state!`.
-    Java returns the same object; each stage checks its sites call `getState` once per run.
-  - A type mismatch on the downcast is a `check_state!` (Java's cast fails the same way).
-- **The cache.** A sharded map like the graph, keyed by `SkyKey`.
-  - `invalidate_all` runs when the evaluation ends or aborts, as Java's state dropper does
-    (ParallelEvaluator.java:691; SkyframeExecutor.java:4383-4408).
-  - It also runs before error bubbling, so a function re-run in bubbling gets a fresh state
-    (ParallelEvaluator.java:295, `stateCache.invalidateAll()`).
+- **Returning it.** When the handle drops, it gives the box back to a slot of the run. After
+  `compute` returns, the engine handles the slot:
+  - `None` from a restartable function: the state goes back into the cache entry of the node;
+  - the node completes, throws, or is reset: the entry is removed and `close` runs (Java's
+    invalidations at AbstractParallelEvaluator.java:480, :576, :605, :797);
+  - blocking mode: the state lives for the one run, then `close` and drop.
+- **Why one owner is enough.** One run of a node exists at a time (2.2), for partial
+  reevaluation too (5.4).
+- **Checks.** A second `compute_state` call in one run while a handle is out is a `check_state!`
+  (stricter than Java, where `stateCache.get` returns the same object,
+  SkyFunctionEnvironment.java:1111). At the pin no `getState` site is reached twice in one run:
+  each file with a site has one call, except `ModuleFileFunction.java`, whose calls at :191 and
+  :293 are on exclusive branches (`computeForRootModule` returns at :172 for the root module), and
+  `SkyValueRetriever.java` (remote analysis caching, out of scope). Each stage confirms that its
+  ported site is not inside a loop (P3-4). A type mismatch on the downcast is a `check_state!`.
 
-### 5.2 Eviction under memory pressure
+### 5.2 The cache
+
+- A sharded map like the graph, keyed by `SkyKey`; an entry holds the state slot and the mailbox
+  (5.4).
+- Invalidation before error bubbling, so a function re-run in bubbling gets a fresh state
+  (ParallelEvaluator.java:295, `stateCache.invalidateAll()`).
+- At the end of an evaluation the cache is handed to the context's
+  `UnnecessaryTemporaryStateDropperReceiver` (EvaluationContext.java:112-120): ParallelEvaluator
+  registers the dropper (:690-691) and calls `onEvaluationFinished` (:696); with the default
+  receiver nothing is dropped. Blaze ports that receiver and its test
+  (`skyKeyComputeState_unnecessaryTemporaryStateDropperReceiver`), not an unconditional drop
+  (P4-2). The product receiver of SkyframeExecutor.java:4383-4408 drops at the end.
+
+### 5.3 Eviction under memory pressure
 
 Java may drop every compute state at any time (HighWaterMarkLimiter.java:97 →
-SkyframeExecutor.java:4408 → `invalidateAll`). Blaze has no GC signal, and this plan does not
-port the limiter.
+SkyframeExecutor.java:4408 → `invalidateAll`). Blaze has no GC signal, and this plan does not port
+the limiter's drop of compute states.
+- Root adds a row for it to docs/not-ported.md at stage 0's checkpoint.
+- Test mode (b) of section 8 runs the schedule it produces.
 
-- Root adds a row for it to docs/not-ported.md at stage 0's checkpoint. Revision 1 called it
-  "ruled not applicable", but no row existed.
-- Test mode (b) of section 8 runs the schedule it produces: a fresh state at every restart. So
-  every converted function is checked against it.
+### 5.4 Partial reevaluation and the mailbox (P2-1)
 
-### 5.3 The driver and the producers (stage 1)
+In Java the mailbox lives in the node's compute state
+(`PartialReevaluationMailbox.from(ClassToInstanceMapSkyKeyComputeState)`), and the thread that
+signals the node writes to it through the cache while the node's function may be running
+(NodeEntryVisitor.java:207-225, `getMailbox` :227-231 with `stateCache.get(key, …)`; the race at
+PartialReevaluationMailbox.java:84-91).
 
-Today `StateMachine<'a>` and `Driver<'_>` borrow from the function's stack (state.rs:23,
-:39-47), sinks are `impl FnOnce(..) + 'a`, and the producers share state through `Rc` /
-`RefCell`. Counted on 2026-12-12:
+- **The mailbox is kept outside the handle.** The cache entry of a key is
+  `{ state: Option<Box<dyn SkyKeyComputeState>>, mailbox: Option<Arc<PartialReevaluationMailbox>> }`.
+  `getMailbox`'s port creates the entry and the mailbox if absent; a signaller reaches the mailbox
+  through the entry whether or not the state slot is out with a handle. The function reads it with
+  `env.partial_reevaluation_mailbox()`, an `Arc` clone.
+- **Removal is of the whole entry**, state and mailbox together, at every invalidation of 5.1 and
+  5.2 and in test mode (b), so the next run sees `FRESHLY_INITIALIZED`, as Java does when the
+  `ClassToInstanceMapSkyKeyComputeState` is dropped.
+- **One run at a time holds here too.** `PartialReevaluationRunnableMaker` loops while the state
+  is `EVALUATING_SIGNALED` and enqueues no second run while one is in progress
+  (NodeEntryVisitor.java:69-94, :207-225), so the state slot still has one owner. Only the mailbox
+  is shared, and it is an `Arc` with its own lock (Java: `synchronized`).
+- `ClassToInstanceMapSkyKeyComputeState`'s other instances (GenQueryPackageProviderFactory.java:189
+  stores its own state there) are the ordinary state of the handle.
+- The five `ParallelEvaluatorTest.partialReevaluation*` tests and the 77 node-entry variants run
+  against this form in stage 0.
 
-| File | `Rc`/`RefCell` uses |
+### 5.5 The driver and the producers (stage 1; P3-1)
+
+Today `StateMachine<'a>` and `Driver<'_>` borrow from the function's stack (state.rs:23, :39-47),
+sinks are `impl FnOnce(..) + 'a`, and the producers share state through `Rc` / `RefCell`. Counted
+at `084c8c44` (occurrences of the words `Rc` and `RefCell`), in every file that uses the state
+machines:
+
+| File | Uses |
 | --- | --- |
-| producers/configured_aspect_producer.rs | 10 |
-| producers/configured_target_and_data_producer.rs | 19 |
-| producers/dependency_map_producer.rs | 64 |
-| producers/transition_applier.rs | 13 |
-| blaze_sky_loading/src/globs.rs | 27 |
-| blaze_build_config/src/skyframe.rs | 7 |
-| blaze_skyframe/src/state.rs | 7 |
+| blaze_sky_analysis/src/producers/configured_aspect_producer.rs | 11 |
+| blaze_sky_analysis/src/producers/configured_target_and_data_producer.rs | 21 |
+| blaze_sky_analysis/src/producers/dependency_map_producer.rs | 67 |
+| blaze_sky_analysis/src/producers/transition_applier.rs | 14 |
+| blaze_build_config/src/build_configuration_key_producer.rs | 37 |
+| blaze_build_config/src/skyframe.rs | 8 |
+| blaze_sky_loading/src/globs.rs | 32 |
+| blaze_skyframe/src/state.rs | 13 |
+| **Total** | **203** |
 
-Stage 1 makes them `Send + 'static`:
-- `StateMachine: Send + 'static`;
-- `Driver` without a lifetime, owning `Box<dyn StateMachine>`;
-- sinks as owned `Box<dyn FnOnce(..) + Send>`;
-- `Rc<RefCell<T>>` → `Arc<Mutex<T>>`;
-- inputs that were borrowed for `'a` held as owned values (`Arc` clones, as Java holds
-  references).
+Revision 2's "147" missed `build_configuration_key_producer.rs`; the reviewer's "about 180" is the
+same order. Stage 1 makes them `Send + 'static`: `StateMachine: Send + 'static`; `Driver` without a
+lifetime, owning `Box<dyn StateMachine>`; sinks as `Box<dyn FnOnce(..) + Send>`; `Rc<RefCell<T>>`
+→ `Arc<Mutex<T>>`; borrowed inputs held as owned values (`Arc` clones). Where a producer borrows a
+type of blaze_analysis or blaze_packages that is not `Send` or not owned, the stage report names it
+and its owner before changing it. Rejected: an `unsafe impl Send` wrapper.
 
-This is a type change only. Each converted file keeps its Java markers, and the crate's tests
-must pass unchanged.
+### 5.6 The worker environment (stage 4; P3-13)
 
-Rejected: an `unsafe impl Send` wrapper around the `Rc` graph. Its soundness rests on "no `Rc`
-escapes the state", which nothing checks.
+Java runs the Starlark of a repository fetch or an extension on a worker thread and swaps the
+environment delegate at each restart (`WorkerSkyFunctionEnvironment`, `signalForFreshEnv`). A Rust
+`Environment<'a>` borrows the run and cannot be handed to another thread. The form:
+
+- The worker thread never holds an `Environment`. It sends each request (keys and the request
+  kind) over a channel to the run's thread and blocks for the answer.
+- The run's thread serves requests on its own `Environment`. When an answer reads missing, the run
+  returns `None`; the compute state (the worker, its channels) goes to the cache with the worker
+  blocked on that request. The next run takes the state and answers the pending request first,
+  from its fresh environment.
+- So the state is idle in the cache only while the worker waits on a request. `close` (an
+  invalidation) answers that request with a cancellation, which the Starlark side turns into an
+  interrupt of the evaluation (the same path as a user interrupt), and joins the thread. At node
+  completion the worker has finished.
+- Not sized in revision 2; stage 4's 8-12 days include it. Stage 4 writes this design down in
+  detail with the Java lines before code.
 
 ## 6. The states the mixed mode adds, and how each is bounded
 
-While both modes exist, an evaluation can be in states that neither pure mode has.
-
-**State 1. A blocking function waits for a restartable node that is between runs** (enqueued, or
-waiting for signals, with no thread on it).
-- The blocking thread waits for the node's outcome, as it waits today for a node another thread
-  computes (`Parked::Node`, holding no permit).
-- The node makes progress through the pools.
-- **Bound:** pool workers never block in a restartable function. This holds only with the
-  restartable dirty-node life cycle of stage 0 (F4). Without it, a dirty restartable node would
-  block in `eval_keys` on an incremental build.
-- A pool worker that runs a blocking function and blocks gives its slot back, and a replacement
-  worker starts (today's `Permits` rule, applied per pool). So blocked frames never exhaust a
-  pool's capacity for restartable work. The thread count stays bounded by blocked frames plus
-  pool sizes, and only blocking functions add frames.
+**State 1. A blocking function waits for a restartable node** (P3-2).
+- **Who enqueues it.** A blocking request (`eval_dep`) that finds a restartable node not started
+  enqueues it on its pool (2.1) instead of computing it inline, and parks.
+- **The wait condition.** For a restartable node the wait ends only when the node has an outcome
+  (committed, bubbled, aborted), or at the quiescence release of state 4. "No owner" does not end
+  it: a restartable node between runs has no owning thread by design, so the present condition
+  (`some_parked_condition_met`, evaluator.rs:2224-2240) is kept for blocking nodes only.
+- **A blocking batch over restartable keys** (`eval_batch`) enqueues every restartable key of the
+  batch, runs the blocking ones on helpers as today, and parks once: one `BatchCompletion` is
+  registered as a waiter on each restartable key and counted down by its outcome. No helper thread
+  per restartable key.
+- **Bound:** pool workers never block in a restartable function (with the restartable dirty-node
+  life cycle of stage 0). A pool worker that runs a blocking function and blocks gives its slot
+  back and a replacement worker starts (the `Permits` rule per pool), so the thread count stays
+  bounded by blocked frames plus pool sizes.
 
 **State 2. A restartable function requests a dep that a blocking thread owns.**
-- Registration answers that the dep is being evaluated. The function returns `None`, the owner's
-  commit signals the node, and the node is re-enqueued.
-- **Bound:** this is Java's ordinary path.
+- The request reads missing (2.2). After `compute`, registration answers `ALREADY_EVALUATING`; the
+  owner's commit signals the node, which is then enqueued. Java's ordinary path.
 
-**State 3. A restartable function requests a dep of a blocking function that needs
-scheduling.**
-- The dep is enqueued, and a pool worker runs the blocking function, which may block.
-- **Bound:** this is state 1.
+**State 3. A restartable function requests a dep of a blocking function that needs scheduling.**
+- Registration enqueues the dep; a pool worker runs the blocking function, which may block. This
+  is state 1 from the worker's side.
 
 **State 4. Quiescence and cycles through both kinds of node (F3).**
-
-- **The activity account is always kept** (new code: today it exists only with a stall gate).
-  Under one lock it holds:
-  - the running threads;
-  - the queued tasks of each pool;
-  - the outstanding external futures (Java counts them as outstanding work,
-    NodeEntryVisitor.java:170);
-  - the roots not yet started;
-  - the parked threads, by token, with what each waits for.
-- **The evaluation is quiescent** when:
-  - no thread runs;
-  - every queue is empty;
-  - no future is outstanding;
-  - no root is left;
-  - no parked thread's condition is met.
-
-  This is decided by data under the lock, as `Activity` does today, never by time.
+- **The activity account is always kept.** Under one lock: running threads; queued tasks per
+  pool; outstanding external futures (NodeEntryVisitor.java:170); roots not yet started;
+  parked threads by token with what each waits for.
+- **Counting order (P3-3).** An enqueue is counted in the same critical section as the push,
+  before the enqueuing task's own end is counted; a future is counted when it is registered,
+  before the registering task ends (Java increments `remainingTasks` in `execute` before the task
+  is submitted, and decrements in the task's own finally). So "no thread, empty queues" cannot be
+  seen between a signal and its enqueue.
+- **Quiescent:** no thread runs, every queue is empty, no future is outstanding, no root is left,
+  no parked thread's condition is met. Decided by data under the lock, never by time.
 - **At quiescence, in this order:**
-  1. **The stall gate.** If stalled work exists, the gate opens (today's
-     `release_gate_if_quiescent`, now with queues and futures counted; F9).
-  2. **The cycle release.** If nothing was released in step 1, the engine sets `cycle_release`
-     and wakes every parked thread.
-     - A woken wait returns a new undone outcome, `DoneKind::Released`, and the request reads
-       as missing.
-     - While `cycle_release` is set, a request of an undone dep registers the dep and computes
-       nothing (the abort path's rule, without stopping the evaluation).
-     - Every frame then returns `None` or throws and unwinds. Its node stays undone, with its
-       requested deps registered as temporary direct deps (`register_pending_deps`, as today).
-  3. **The detector.** When every thread of the evaluation has exited (no running thread and
-     no parked one), the cycle detector runs over the undone roots, exactly as at the end of
-     today's evaluations. The detector commits errors only after every frame of the nodes it
-     touches has unwound (F3 b).
-- **Why a quiescent evaluation with undone roots holds a cycle.**
-  - Every parked thread waits for an undone node N.
-  - N is neither queued nor running. Either a parked thread owns it, and that thread waits for
-    another undone node, or N is between runs and waits for signals from undone deps in the same
-    position.
-  - The graph is finite, so the chain closes on a cycle of dep edges. Every edge on it is
-    registered in a temporary direct-dep group, which is what the detector walks.
-- **The review's example B1 → R → B2 → B1** (B blocking, R restartable):
-  - T1 runs B1 and parks on R. R returns `None` and waits for B2's signal. T2 runs B2 and parks
-    on B1.
-  - No thread runs and the queues are empty, so the evaluation is quiescent.
-  - The release wakes T2. B2's request of B1 reads missing, and B2 returns `None` with B1
-    registered. Then it wakes T1: B1's request of R reads missing, and B1 returns `None` with R
-    registered.
-  - All threads exit, and the detector finds B1 → R → B2 → B1 from the temporary direct deps.
-  - The rule does not ask whether a node "has a runner", so this case does not hang.
-- **The wait graph** keeps answering a cycle made only of blocking frames at once, as today. A
-  cycle it answers never parks, and every other cycle is found at quiescence, so the two never
-  act on the same cycle. The wait graph is deleted in stage 7, and then only Java's path remains.
-- **Tests (stage 0):**
-  - cycles of length 1 to 3 in every mix of modes, with and without keep_going;
-  - the example above;
-  - a cycle reached while the stall gate is closed;
-  - a cycle reached while a future is outstanding (no release before the future completes).
+  1. **The stall gate** (P4-1). Until stage 5, if stalled work exists, the gate is released
+     without the go-ahead (`StallGate::release_without_go_ahead`, stall_gate.rs:75-82), now with
+     queues and futures counted (F9). From stage 5 on the stallable keys are queued as in Java:
+     queued tasks that never get the go-ahead are dropped, and no release remains.
+  2. **The cycle release.** If nothing was released in step 1, the engine sets `cycle_release` and
+     wakes every parked thread. A woken wait returns `DoneKind::Released`, read as missing. While
+     the flag is set, a blocking request of an undone dep registers it and computes nothing. Every
+     frame returns `None` or throws and unwinds, its node undone with its requested deps
+     registered as temporary direct deps.
+  3. **The detector.** When no thread runs and none is parked, the cycle detector runs over the
+     undone roots, as at the end of today's evaluations. It commits errors only after every frame
+     of the nodes it touches has unwound.
+- **Why a quiescent evaluation with undone roots holds a cycle**, and **the example B1 → R → B2 →
+  B1**: as in revision 2 (the reviewer found no hang in it); unchanged.
+- **The wait graph** keeps answering a cycle of blocking frames at once; it is deleted in stage 7.
+- **Tests (stage 0):** cycles of length 1 to 3 in every mix of modes, with and without keep_going;
+  the example above; a cycle reached while the stall gate is closed; a cycle reached while a
+  future is outstanding. **Their expected `CycleInfo`s and errors are those of Java for the same
+  graph with every function restartable, written into the test before the code runs, and equal in
+  every mix** (P3-11).
 
 **State 5. An abort or interrupt with work queued and threads parked.**
-- The queues are dropped. Java: `AbstractQueueVisitor` stops taking queued tasks after the
-  first error or an interrupt. Stage 0 confirms it in AbstractQueueVisitor.java before porting,
-  and the abort tests check it.
-- Parked threads are woken as today, by the abort flag and the interrupt.
-- **Bound:** today's abort path plus dropping the queues.
+- Queued tasks are dropped. Java: `AbstractQueueVisitor` stops taking queued tasks after the first
+  critical error or an interrupt; stage 0 ports that class (4.1) and its tests check it.
+- Pool workers are interrupted as in Java (`awaitQuiescence(interruptWorkers = true)`,
+  NodeEntryVisitor.java:130): through Blaze's cooperative thread interrupt
+  (`blaze_shell/src/thread_interrupt.rs`), which functions poll today (risk 2, section 13).
+- Parked threads are woken by the abort flag and the interrupt, as today.
 - Tests: an abort in each mode with work in the other.
 
-**State 6. Compute states that live across restarts.**
-- **Bound:** a state is dropped when its node completes, throws or is reset, before bubbling,
-  and when the evaluation ends (section 5.1).
+**State 6. Compute states that live across restarts.** Removed as in 5.1 and 5.2.
 
-**State 7. Deferring callers inside a restartable function.**
-- Through the `Driver`, both modes are legal (section 3).
-- A direct `complete_deferred` in a restartable function is a `check_state!`.
+**State 7. Deferring callers inside a restartable function.** Section 3.1: `lookup_deferring` is
+the plain request there, and the loops run once.
 
-## 7. Backing out a stage (F7)
-
-Revision 1 said every stage backs out by flipping its flag. That holds only where both paths
-stay in the tree and are both tested. The rule, per stage:
+## 7. Backing out a stage (F7, P2-6)
 
 | Stage | Back-out | What keeps both paths tested |
 | --- | --- | --- |
-| 0 | Revert of stage 0's commits. No product function is restartable yet, so nothing depends on it. | the engine tests in both modes |
-| 1 | Revert. Type change only, no behaviour. | the touched crates' tests |
-| 2, 3, 6 | Flip the stage's functions back with `restartable(name)` removed. The converted code stays legal in blocking mode: drivers by section 3, plain functions by the conversion rule. Blocking-only mechanisms that a stage replaces (the CPU semaphore's informee hook in stage 3) are **not** deleted in the stage. They go in stage 7. | each stage's crate tests run in both modes (a test switch on `EvaluatorBuilder` that forces every function blocking or every function restartable) until stage 7 |
-| 4 | Revert of stage 4's commits. The worker environment has no blocking meaning. Stage 4 lands as one commit series that can be reverted alone. | the repository and bzlmod tests before and after |
-| 5 | Revert of stage 5's commits. `dependOnFuture` and the queued stallable keys have no blocking meaning. Lands as one revertible series. | the execution tests before and after |
+| 0 | Revert of stage 0's commits. | the engine tests in both modes |
+| 1 | Revert. Types only. | the touched crates' tests |
+| 2, 3, 6 | Remove the stage's `mark_restartable_stage_<n>` call. Converted code is legal in blocking mode: deferring callers by 3.1 (`PACKAGE` included: its `lookup_deferring` and loop are unchanged, so blocking mode runs them as B does today), plain functions by the conversion rule. Blocking-only mechanisms a stage replaces (the CPU semaphore's informee hook in stage 3) are deleted only in stage 7. | each stage's crate tests in both forced modes (`EvaluatorBuilder::force_mode`, a test switch, until stage 7) |
+| 4 | Revert of stage 4's commit series (the worker environment has no blocking meaning). | the repository and bzlmod tests before and after |
+| 5 | Revert of stage 5's commit series. | the execution tests before and after |
 | 7 | Revert. | the full suites |
 
 ## 8. Test modes that find a function that is not restart-safe (F5)
 
-Two engine options, set on `EvaluatorBuilder` (and by an environment variable for the suite runs,
-which root starts). Each produces a schedule Java can produce, so any failure under it is a real
-defect.
+Two engine options on `EvaluatorBuilder` (and an environment variable for root's suite runs).
+Each produces a schedule Java can produce.
 
-- **(a) `first_request_missing`.** In a restartable function, the first request by node P of a dep
-  D that was not done when the evaluation started reads as missing, even if D is done by then.
-  - This is the schedule in which D finishes just after P asked.
-  - P registers D and returns `None`. If D is done at registration, P is re-enqueued at once.
-- **(b) `drop_state_at_restart`.** The compute state is dropped (with `close`) at every `None`
-  return. This is the schedule in which Java's limiter drops the states between two runs
-  (section 5.2).
+- **(a) `first_request_missing`.** In a restartable function, the first request by node P of a
+  dep D that was not done when the evaluation started reads as missing, even if D is done by then
+  (the schedule in which D finishes just after P read the graph). After P returns `None`, the
+  registration of 2.2 finds D done, signals P at once, and P is enqueued again: Java's order
+  (AbstractParallelEvaluator.java:759-770), now also the plan's (P1-1).
+- **(b) `drop_state_at_restart`.** The cache entry (state and mailbox) is removed, with `close`,
+  at every `None` return: the schedule of Java's limiter between two runs.
 
-Where they run:
-- the engine tests (stage 0);
-- each stage's crate tests;
-- `scripts/incremental/reuse-check`, all scenarios, with both modes on.
-
-A stage is not done while a test passes only with the modes off.
+They run in the engine tests (stage 0), each stage's crate tests, and
+`scripts/incremental/reuse-check` (all scenarios). A stage is not done while a test passes only
+with the modes off.
 
 ## 9. What is measured at each stage (F11)
 
-A stage is done when all of these hold on the tree with its functions flipped. Results are
-written with the commit and the binary used.
+A stage is done when all of these hold on the tree with its functions flipped. Results are written
+with the commit and the binary used. They apply to stage 0 too, which changes the threads of
+every product evaluation.
 
 **Run by the stage's owner (I3 for stages 0, 1 and 7):**
-- **The engine's test binary**, 200 times, 100 of them under `taskset -c 0,1`, all clean. From
-  stage 0 on, it includes the released restart tests (section 10).
+- **The engine's test binary**, 200 times, 100 of them under `taskset -c 0,1`, all clean.
 - **The family's crate tests**, in both forced modes, and with test modes (a) and (b).
-- **The visitor tests** of the classes stage 0 ports (F8), as stage 0's own:
-  - `NodeEntryVisitorTest` (2 methods);
-  - `MultiExecutorQueueVisitorTest` (6);
-  - `AbstractQueueVisitorTest` (15; one is matched today and ignored).
+- **The visitor tests** (stage 0's own): `NodeEntryVisitorTest` (2), `MultiExecutorQueueVisitorTest`
+  (6), `AbstractQueueVisitorTest` (15), `ForkJoinQuiescingExecutorTest` (3, P3-7).
+- **The Java test classes of the stage** (table in 10.4).
 - **`scripts/incremental/reuse-check`**, all scenarios, with test modes (a) and (b) on.
 - **`scripts/incremental/fuzz`**, 200 rounds with a disk cache.
-- **Time.** `scripts/incremental/analysis-time` on re2 and on brotli against the previous
-  checkpoint's binary. The median of 5 runs must be at most 5% slower.
-- **Memory.** Peak RSS of the server for a clean build of re2 and of brotli (`/proc/<pid>/status`
-  `VmHWM` after the build, 3 runs). It must be at most 10% above the previous checkpoint's. The
-  compute-state cache is the new consumer.
-- **Threads.** The peak number of evaluator threads of a 1,500-target build (R5-3). It must not
-  grow. From stage 5 on, it must fall to the sum of the pool sizes.
-- **Dep groups.** For each function the stage flips, the graph dump of a clean re2 build is
-  compared with the oracle's, by node: the dep groups and their order (Blaze's and the oracle's
-  `dump --skyframe=deps`, DumpCommand.java:419). Dep groups are the first thing the plan says becomes
-  Java's. A difference is reported, not adjusted.
-- **Events, progress receiver and profile**, against Java:
-  - one `SKYFUNCTION` profile task and one `stateStarting(COMPUTE)` per run
-    (AbstractParallelEvaluator.java:466-473);
-  - `enqueueing` at every enqueue and re-enqueue (NodeEntryVisitor.java:240);
-  - `enqueueAfterError` after an error (:237);
-  - events of a run that ends with values missing are dropped, and only the completing run
-    reports them. A test checks that a restarted function's warning is reported once.
+- **Time.** `scripts/incremental/analysis-time` on re2, brotli and workerd: the median of 5 runs at
+  most 5% slower than the previous checkpoint's binary, **and at most 10% slower than the binary
+  of the tree before stage 0** (cumulative bound, P3-8).
+- **Memory.** Peak RSS of the server for a clean build of re2, brotli and workerd (`VmHWM`, 3 runs):
+  at most 10% above the previous checkpoint's, **and at most 20% above the tree before stage 0**.
+- **Threads.** The peak number of evaluator threads of a 1,500-target build. The workspace is
+  generated once in stage 0 by a script under `scripts/restart/` and named in stage 0's report;
+  every stage uses the same one. It must not grow; from stage 5 on it must fall to the sum of the
+  pool sizes.
+- **Dep groups.** For each function the stage flips, `scripts/restart/compare-dep-groups` (written
+  in stage 0, 2 days) compares the graph of a clean re2 build with the oracle's, by node: the dep
+  groups and their order, from `dump --skyframe=deps` on both sides (DumpCommand.java:419). It
+  reads only key and dep-group lines, never values, so the value printers that `dump.rs:93, :398`
+  lack do not stop it; a key it cannot print is reported and counted. A difference is reported,
+  not adjusted.
+- **Events, progress receiver and profile**, against Java: one `SKYFUNCTION` profile task and one
+  `stateStarting(COMPUTE)` per run (AbstractParallelEvaluator.java:466-473); `enqueueing` at every
+  enqueue (NodeEntryVisitor.java:239-240); `enqueueAfterError` after an error (:233-237); events
+  of a run that ends with values missing are dropped, and only the completing run reports them (a
+  test checks that a restarted function's warning is reported once).
 
-**Run by root:**
-- the referee guard on brotli, re2 and workerd;
-- both suite modes, against the previous checkpoint's results: no function lost.
+**Run by root:** the referee guard on brotli, re2 and workerd; both suite modes against the
+previous checkpoint's results: no function lost.
 
-**Under load:** the family's own focused upstream targets, run with a build on the other cores.
-Checkpoint 55 showed that a race can pass 41 of 41 alone and fail under load.
+**Under load:** the family's focused upstream targets with a build on the other cores.
 
 ## 10. Sites, tests and Java classes each stage releases
 
 ### 10.1 Sites that wait for A
 
-These stay `unported!` until stage 0:
-
-| Site | Java |
-| --- | --- |
-| `environment.rs` `get_state` (replaced by `compute_state`, section 5) | `SkyFunctionEnvironment.getState` |
-| `environment.rs` `depend_on_future` | `dependOnFuture` |
-| `environment.rs` `register_dependencies` | `registerDependencies` |
-| `abstract_in_memory_node_entry.rs` `add_external_dep` | `addExternalDep` |
-
-The skipped Java of `environment.rs:93-109`:
-- batch prefetch, null markers and `doneBuilding`: stage 0;
-- `getParallelEvaluationExecutor`: stage 0, on the regular pool;
-- `ConcurrentSkyFunctionEnvironment`: stage 2, with GLOBS;
-- `WorkerSkyFunctionEnvironment`: stage 4;
-- partial reevaluation and `PartialReevaluationMailbox`: stage 0. Its only product user at the
-  pin is `GenQueryPackageProviderFactory` (stage 6). The engine's 84 tests of it run on test
-  functions.
+`unported!` until stage 0: `environment.rs` `get_state` (:457, replaced by `compute_state`),
+`depend_on_future` (:465), `register_dependencies` (:448); `abstract_in_memory_node_entry.rs:212`
+`add_external_dep`. The skipped Java of `environment.rs:93-109`: batch prefetch, null markers and
+`doneBuilding` (stage 0); `getParallelEvaluationExecutor` (stage 0, on the regular pool);
+`ConcurrentSkyFunctionEnvironment` and `SkipsBatchPrefetch` (stage 2, GLOBS: `GlobsValue.java:202`
+overrides `skipsBatchPrefetch`, P3-5); `WorkerSkyFunctionEnvironment` (stage 4); partial
+reevaluation (stage 0; product user `GenQueryPackageProviderFactory`, stage 6).
 
 ### 10.2 The ignored tests each stage releases
 
-The audit of ignored tests at checkpoint 56 (docs/reviews/2026-12-04-audit-ignored-tests.md)
-tags 106 tests `RESTART`: 102 in blaze_skyframe, 3 in blaze_sky_exec, 1 in blaze_bzlmod. Each one
-becomes a running test in the stage named. A stage is not done while one of its tests is still
-ignored. A test that then fails is a finding: the product is fixed, or the ignore stays with its
-true reason, and root is told.
+The audit at checkpoint 56 tags 106 tests `RESTART`: 102 in blaze_skyframe, 3 in blaze_sky_exec,
+1 in blaze_bzlmod. The reviewer counted the same at `084c8c44`. Each becomes a running test in the
+stage named; a test that then fails is a finding (the product is fixed, or the ignore stays with
+its true reason, and root is told).
 
 | Stage | Tests | What releases them |
 | --- | --- | --- |
-| 0 | 77 partial-reevaluation variants of `InMemoryNodeEntryTest` (53 in `incremental_in_memory_node_entry_test.rs`, 24 in `non_incremental_in_memory_node_entry_test.rs`) | partial reevaluation in the node entry (`isPartialReevaluation`, `PartialReevaluationMailbox`) |
-| 0 | 2 `skipsBatchPrefetch_testTemporaryDepsContainsHashSet` (one per node-entry file) | `SkyKey.skipsBatchPrefetch`, `GroupedDeps.WithHashSet` |
-| 0 | 5 `ParallelEvaluatorTest.partialReevaluation*` (`not_ported.rs`) | partial reevaluation in the evaluator |
-| 0 | 4 `ParallelEvaluatorTest.skyKeyComputeState*` and `classToInstanceMapSkyKeyComputeState` (`not_ported.rs`) | the compute state and its cache |
-| 0 | 6 external-dep tests: `enqueueDoneFuture`, `enqueueBadFuture`, `dependsOnKeyAndFuture`, `MemoizingEvaluatorTest.externalDep` (`not_ported.rs`), `InMemoryNodeEntryTest.signalExternalDep` (two node-entry files) | `dependOnFuture`, `addExternalDep` |
-| 0 | 2 `testParallelSkyFunctionComputation_*` (`not_ported.rs`) | `getParallelEvaluationExecutor` on the regular pool |
-| 0 | 5 restart-model tests: `dirtyChildEnqueuesParentDuringCheckDependencies_ThrowDoesntEnqueue` and `_NoThrow`, `cachedErrorCausesRestart`, `duplicateUnfinishedDeps_NoKeepGoing` (`memoizing_evaluator_test.rs`), `declaresDifferentDepsAfterRestart` (`parallel_evaluator_test.rs`) | the restartable `None` path and the restartable dirty-node life cycle, on test functions marked restartable |
-| 2 | 1 `StateMachineTest.test_multipleStateMachinesInParallelDriver` (`state_machine_test.rs`) | `ConcurrentSkyFunctionEnvironment` |
-| 4 | 1 `test_root_module_include_nested_include_survives_restart` (blaze_bzlmod `module_file_function_test.rs`) | `ModuleFileFunction` restartable with its compute state |
-| 5 | 3 in blaze_sky_exec `rewinding_test.rs`: `building_parent_found_undone_child_not_tolerated_without_rewinding`, `parallel_track_shared_actions_rewound`, `flaky_action_fails_after_rewind_race_with_indirect_consumer_undone_during_input_checking` | restartable action execution, external deps, the batch prefetch |
+| 0 | 77 partial-reevaluation variants of `InMemoryNodeEntryTest` (53 + 24) | partial reevaluation in the node entry |
+| 0 | 2 `skipsBatchPrefetch_testTemporaryDepsContainsHashSet` | `SkyKey.skipsBatchPrefetch`, `GroupedDeps.WithHashSet` |
+| 0 | 5 `ParallelEvaluatorTest.partialReevaluation*` | partial reevaluation in the evaluator, the mailbox of 5.4 |
+| 0 | 4 `skyKeyComputeState*`, `classToInstanceMapSkyKeyComputeState` | the compute state and its cache |
+| 0 | 6 external-dep tests (`enqueueDoneFuture`, `enqueueBadFuture`, `dependsOnKeyAndFuture`, `MemoizingEvaluatorTest.externalDep`, `signalExternalDep` ×2) | `dependOnFuture`, `addExternalDep` |
+| 0 | 2 `testParallelSkyFunctionComputation_*` | `getParallelEvaluationExecutor` |
+| 0 | 5 restart-model tests (`dirtyChildEnqueuesParentDuringCheckDependencies_ThrowDoesntEnqueue` and `_NoThrow`, `cachedErrorCausesRestart`, `duplicateUnfinishedDeps_NoKeepGoing`, `declaresDifferentDepsAfterRestart`) | the restartable path of 2.2 on test functions marked restartable |
+| 2 | `StateMachineTest.test_multipleStateMachinesInParallelDriver` | `ConcurrentSkyFunctionEnvironment` |
+| 4 | `test_root_module_include_nested_include_survives_restart` (blaze_bzlmod) | `ModuleFileFunction` with its compute state |
+| 5 | 3 in blaze_sky_exec `rewinding_test.rs` | restartable action execution, external deps, batch prefetch |
 
-- Stage 0 releases 101 tests, stage 2 one, stage 4 one, stage 5 three: 106 in all.
-- The first three rows are the 84 partial-reevaluation tests (77 + 2 + 5). Revision 1's "87" in
-  section 5 was wrong.
-- The engine tests use test functions, which can be marked restartable at stage 0, so no engine
-  test waits for a product stage.
+Stage 0 also releases `custom_keep_going_predicate_different_per_key` (P2-5; not tagged
+`RESTART`) and replaces `register_dependencies_is_not_ported`. Stage 0: 101 + 1 tests released.
 
-Also corrected by each stage:
-- the 22 skip comments outside the engine that cite the blocking evaluator (decision D5);
-- the Java files whose Rust port keeps fewer `values_missing()` checks than Java, or none
-  (restart-model.md, "Keeps fewer" and "Keeps none": 17 files, about 30 sites). Each is read in
-  the stage of its function, before the flip:
-  - stage 0: `SkyFunction` and the evaluator itself;
-  - stage 2: PackageFunction;
-  - stage 3: AspectFunction, ConfiguredTargetFunction, ConfiguredTargetFactory,
-    PlatformLookupUtil;
-  - stage 4: ModuleFileFunction, BazelModuleResolutionFunction;
-  - stage 5: RecursiveFilesystemTraversalFunction, Discovery, IncludeParser,
-    LegacyIncludeScanner, CppIncludeScanningContextImpl;
-  - stage 6: EnvironmentBackedRecursivePackageProvider, TargetPatternUtil, StarlarkDocExtract;
-- the two `// PORT: request order` sites:
-  - blaze_sky_loading/src/package_pieces.rs:746 (stage 2);
-  - blaze_sky_exec/src/action_execution_function.rs:250 (stage 5).
+The other ignored engine tests stay out of this plan (P3-9): the ones ruled not applicable
+(root, 2026-12-04), and the parallel-invalidation tests (`memoizing_evaluator_test.rs:4462`
+`dirtyAndChangedValueIsChanged`, the `ignored!` list of `eager_invalidator_test.rs:480-492`).
+Their blocker is that `InvalidatingNodeVisitor` is a queue visitor in Java; stage 0 brings
+`AbstractQueueVisitor`, after which porting the invalidator onto it is a separate task, not
+restart work. I3 will propose it to root after stage 0.
 
-## 11. Deletion (stage 7), checkable (F10)
+### 10.3 Files whose Rust keeps fewer `values_missing()` checks than Java (P2-4)
+
+restart-model.md, "Keeps fewer" and "Keeps none": 17 files, about 30 sites. Each is read in the
+stage of the first function it runs under, before that function flips:
+
+- stage 0: `SkyFunction` and the evaluator itself;
+- stage 2: `PackageFunction`; `PlatformLookupUtil` (used by `PlatformFunction` and
+  `BaselineOptionsFunction`, `PlatformValueKey` and `BaselineOptionsKey`, stage 2; and by stage 3's
+  toolchain functions);
+- stage 3: `AspectFunction`, `ConfiguredTargetFunction`, `ConfiguredTargetFactory`;
+  `TargetPatternUtil` (used by `RegisteredToolchainsFunction` and
+  `RegisteredExecutionPlatformsFunction`); `StarlarkDocExtract` (a rule's configured-target factory,
+  under `CONFIGURED_TARGET`: StarlarkDocExtract.java:84-92, :139-140;
+  `starlark_doc_extract.rs:128, :282`);
+- stage 4: `ModuleFileFunction`, `BazelModuleResolutionFunction`; `Discovery`
+  (lib/bazel/bzlmod/Discovery.java:120, :143, called by `BazelModuleResolutionFunction`);
+- stage 5: `RecursiveFilesystemTraversalFunction`, `IncludeParser`, `LegacyIncludeScanner`,
+  `CppIncludeScanningContextImpl`;
+- stage 6: `EnvironmentBackedRecursivePackageProvider`.
+
+Also read in their stages: the seven deferring loops against Java's code after `drive` (3.1); the
+two `// PORT: request order` sites (`package_pieces.rs:746`, stage 2;
+`action_execution_function.rs:250`, stage 5); the 22 skip comments that cite the blocking
+evaluator.
+
+### 10.4 The Java tests that gate each stage
+
+| Stage | Java tests |
+| --- | --- |
+| 0 | `ParallelEvaluatorTest`, `MemoizingEvaluatorTest`, `InMemoryNodeEntryTest` (both subclasses), `StateMachineTest`, `EagerInvalidatorTest`, `GraphTest`, `NodeEntryVisitorTest`, `MultiExecutorQueueVisitorTest`, `AbstractQueueVisitorTest`, `ForkJoinQuiescingExecutorTest` |
+| 1 | `StateMachineTest`, `BuildConfigurationKeyProducerTest`, the producers' tests, unchanged |
+| 2 | `PackageFunctionTest`, `GlobsFunctionTest`, `GlobFunctionTest`, `BzlLoadFunctionTest`, `PackageLookupFunctionTest`, `ContainingPackageLookupFunctionTest`, `PlatformMappingFunctionTest`, `StateMachineTest.test_multipleStateMachinesInParallelDriver` |
+| 3 | the `BuildViewTestCase` families in blaze_sky_top, `ToolchainResolutionFunctionTest`, `RegisteredToolchainsFunctionTest` |
+| 4 | `ModuleFileFunctionTest`, `BazelModuleResolutionFunctionTest`, `DiscoveryTest`, `ModuleExtensionResolutionTest`, `RepositoryDelegatorTest` (no JUnit test of `WorkerSkyKeyComputeState` exists at the pin) |
+| 5 | `RewindingTest`, `TimestampBuilderTest`, `RecursiveFilesystemTraversalFunctionTest`, `SkymeldBuildIntegrationTest`, the include-scanning targets of the upstream suite |
+| 6 | `FileFunctionTest`, `PrepareDepsOfPatternsFunctionTest`, `TargetPatternPhaseKeyTest`, `GenQueryIntegrationTest` |
+
+The ported tests of each class run in both forced modes and with test modes (a) and (b).
+
+## 11. Deletion (stage 7), checkable (F10, P3-6)
 
 **Precondition.** Every registered function has been restartable for one checkpoint with the
-measurements of section 9 met, both suite modes included. The checkpoint commit is named in the
-stage-7 report.
-- Mechanical check: `scripts/restart-inventory list` and a grep for `restartable(` show every
-  registered name marked.
-- Then the flag itself goes, and restartable becomes the only mode.
+measurements of section 9 met. `scripts/restart-inventory check` passes and every registered name
+is marked (the stage-7 report shows both). Then the flag goes, and restartable is the only mode.
 
 **Deleted:**
-- **The blocking requests:** `eval_keys`, `eval_dep`'s inline compute, `eval_batch`,
-  `BatchPool`, `BatchCompletion` and `BatchJoinGuard`, `Permits` rebalancing,
-  `compute_on_fresh_thread`, `max_inline_depth`, `thread_stack_size`.
-- **Option B:** `lookup_deferring`, `complete_deferred`, `eval_registered_deps`,
-  `restart_requested`, `claimed_not_started`, `take_unstarted_claim`, and the take-back with
-  `keep_unstarted_claims` in `remove_undone_newly_requested_deps`. Java's form of that function
-  stays.
-- **The wait graph:** `WaitGraph` (`stacks`, `key_owners`, `waiting`), `DoneKind::InCycle` as an
-  immediate answer, and the owner-checked publication. `publish_outcome_of_claim` becomes Java's
-  signal with a version.
-- **The stall gate's parked waiters and `Parked`.** The activity account stays, as the pools'
+- **Blocking requests:** `eval_keys`, `eval_dep`'s inline compute, `eval_batch`, `BatchPool`,
+  `BatchCompletion`, `BatchJoinGuard`, `Permits`, `compute_on_fresh_thread`, `max_inline_depth`,
+  `thread_stack_size`.
+- **Option B:** `lookup_deferring`, `complete_deferred`, `has_deferred`, `eval_registered_deps`,
+  `register_deferred_deps`, `restart_requested`, `claimed_not_started`, `take_unstarted_claim`, the
+  take-back (`keep_unstarted_claims`, `forget_signal_of_taken_back_dep`, `take_back_check` on the
+  node entry); the seven loops of 3.1 become Java's `if (!driver.drive(env)) return null` form.
+  Java's form of `removeUndoneNewlyRequestedDeps` stays.
+- **The wait graph:** `WaitGraph`, `DoneKind::InCycle` as an immediate answer, the owner-checked
+  publication (`publish_outcome_of_claim` becomes Java's signal with a version).
+- **The mixed mode:** `cycle_release`, `DoneKind::Released`, `force_mode`, the mode flag and
+  `restartable(`, the `mark_restartable_stage_<n>` functions.
+- **The stall gate's parked waiters and `Parked`.** The activity account stays as the pools'
   quiescence.
 - **The CPU semaphore's informee hook** (`set_fetch_informees`).
-- **Text that states the blocking model:**
-  - the "Model" and "Threads" sections of blaze_skyframe/src/lib.rs;
-  - the skip comments of evaluator.rs that cite the blocking evaluator (`NodeEntryVisitor.*`,
-    `ParallelEvaluatorContext.*`, `SchedulerException.*`), which are replaced by ports;
-  - environment.rs:93-109;
-  - the Skyframe rules in PORTING.md that state the blocking model (root edits PORTING.md, a
-    protected path).
+- **Text that states the blocking model:** the "Model" and "Threads" sections of
+  blaze_skyframe/src/lib.rs; the skip comments of evaluator.rs that cite it; environment.rs:93-109;
+  the two `PORT: request order` sites and the rule of PORTING.md :156-158 (root edits PORTING.md).
 
-**The check.** Every pattern below must have no match in `crates/` (tests included, comments
-included) at the stage-7 commit. The report gives the commit and the empty output.
+**The check.** No match in `crates/` (tests and comments included) at the stage-7 commit, for:
 
 ```
-lookup_deferring|complete_deferred|eval_registered_deps|restart_requested|claimed_not_started|
-take_unstarted_claim|keep_unstarted_claims|WaitGraph|key_owners|BatchPool|BatchCompletion|
-BatchJoinGuard|compute_on_fresh_thread|max_inline_depth|thread_stack_size|Parked::|
-set_fetch_informees|publish_outcome_of_claim|blocking evaluator|restartable\(
+eval_keys|eval_batch|eval_registered_deps|register_deferred_deps|lookup_deferring|
+complete_deferred|has_deferred|restart_requested|claimed_not_started|take_unstarted_claim|
+keep_unstarted_claims|forget_signal_of_taken_back_dep|take_back_check|WaitGraph|key_owners|
+BatchPool|BatchCompletion|BatchJoinGuard|Permits|compute_on_fresh_thread|max_inline_depth|
+thread_stack_size|Parked::|cycle_release|DoneKind::Released|force_mode|restartable\(|
+mark_restartable_stage|set_fetch_informees|publish_outcome_of_claim|PORT: request order|
+blocking evaluator|blocking engine|blocking model|evaluator blocks|blocks in get_value|
+the evaluator blocks|a request returns once
 ```
+
+The wording patterns are the ones found today (about 14 + 75 lines); stage 7 also reads the hits
+of `block` in blaze_skyframe and in the 22 skip-comment files by hand, because wording varies.
 
 ## 12. Acceptance cases (named by root)
 
-Each is measured against the oracle before and after the stage named. A stage is accepted only
-if its cases reach the oracle's behaviour, or are unchanged where they do not belong to it.
+Each is measured against the oracle before and after the stage named.
 
 | Case | Today | Oracle | Expected after |
 | --- | --- | --- | --- |
-| `failing-build` skew (configuration thread, `~/.cache/blaze/work/config-cluster/doneness.md`, "Result"; `scripts/incremental/reuse-check --scenario failing-build`, fixture `depres`), 20 runs per side in fresh output bases | command 3's error is `no such target '//pkg:nonexistent'` 10 of 10; command 4 configures 15 targets 10 of 10 | `//pkg:nonexistent` 4, `in failing rule //de2:bad` 6; 14 targets 9, 15 once | stages 2 and 3. Each of the two errors appears in at least 4 of 20 runs, and 14 targets in at least 4 of 20. Each pass ends at the first missing value, and the first error of a pass wins, as in Java. The ratio is not fixed, so the bound is the minimum, not the oracle's split. |
-| R6-1 (round 6 review, `docs/reviews/2026-12-04-skyframe-i3-round6.md`): `build --jobs=8 --experimental_skymeld_analysis_overlap_percentage=0` of 56 or more top-level targets reading one shared dependency | 24.6 s; actions under the shared dep run one at a time | 3.3 s | stage 5: within the oracle's band on the same workspace, and peak threads at the sum of the pool sizes |
-| R6-2 (same review): `sleep 12` genrule `x` read by `a0..a7`, plus `b0..b39` of `sleep 1`, `--jobs=8` | 17.4 to 17.6 s; workers parked on `x` hold the queued roots back | 12.1 to 14.2 s | stage 5 for completion keys, stage 3 for configured targets: the `b` roots start while `x` runs, within the oracle's band |
-| Include-scanning pools (execution thread, `~/.cache/blaze/work/exec-6/STATE.md`): `IncludeScannerLifecycleManager` pools and `executionPhaseEnding` | not ported; the include scanner runs on the action's thread | a slack pool of `--experimental_include_scanning_parallelism` threads, created at `executorCreated`, shut down at `executionPhaseEnding`; include scanning continues through futures | stage 5: ported with Java's pool and futures; the include-scanning tests of the upstream suite at their checkpoint-54 counts or better |
-| R5-3 (thread count, round 5) | 48 to 67 threads for 120 targets at the default overlap; 137 to 143 below 100 | the pool sizes | stage 5 for completion keys; stage 7 for the rest |
-| P1-1 / P1-2 (depres review) | equal to the oracle since option B | | unchanged through every stage (the review's `//de:two` and `//de2` cases, 5 runs each, with and without `-k`) |
+| `failing-build` skew (`scripts/incremental/reuse-check --scenario failing-build`, fixture `depres`) | command 3's error is `no such target '//pkg:nonexistent'` 10 of 10; command 4 configures 15 targets 10 of 10 | `//pkg:nonexistent` 4, `in failing rule //de2:bad` 6; 14 targets 9, 15 once | stages 2 and 3. **40 runs per side** in fresh output bases (P3-14). Each of the two errors, and each of the two target counts, in at least 4 of 40 runs. If Blaze's true rate for an outcome is 0.3 or more, the bound fails by chance with probability at most 0.0006; at a rate of 0.1 it fails with probability 0.42, at 0.05 with 0.86. The oracle's own rate (about 0.4 for the rarer error) is measured again on the same 40 runs and reported next to Blaze's, with Fisher's exact test, for information: the split is timing, not a fixed value. |
+| R6-1 (round 6): `build --jobs=8 --experimental_skymeld_analysis_overlap_percentage=0`, 56+ targets on one shared dep | 24.6 s | 3.3 s | stage 5: within the oracle's band; peak threads at the sum of the pool sizes |
+| R6-2: `sleep 12` genrule read by 8, plus 40 `sleep 1`, `--jobs=8` | 17.4-17.6 s | 12.1-14.2 s | stage 5 for completion keys, stage 3 for configured targets |
+| Include-scanning pools | not ported | a slack pool of `--experimental_include_scanning_parallelism`, futures | stage 5: ported; the include-scanning tests at their checkpoint-54 counts as a floor, the oracle's count as the target |
+| R5-3 (thread count) | 48-67 for 120 targets; 137-143 below 100 | the pool sizes | stage 5 for completion keys; stage 7 for the rest |
+| P1-1 / P1-2 (depres review) | equal to the oracle since option B | | unchanged through every stage (`//de:two`, `//de2`, 5 runs each, with and without `-k`) |
 
 ## 13. Risks
 
-- **Stage 0 touches the core of every evaluation.** It lands with no product function flipped,
-  so its only effect is the new code paths under the engine's own tests. Each later flip is
-  measured as in section 9.
-- **The mixed mode's states 1 and 4 are new.** They are the main source of risk until stage 7,
-  and each has its own tests in stage 0.
-- **Order-dependent output.** Dep groups and error choice become Java's: one run per pass, and
-  the first error of a pass. Expected outputs from the oracle may then match where Blaze's
-  differed. Any that newly differ are reported, not adjusted.
-- **Stage 1 touches 147 sites** of shared state in another owner's crates. It is behaviour-free,
-  but it moves the analysis producers to `Arc`/`Mutex`. The time and memory rows of section 9
-  apply to it too.
+1. **Effects before a request that the blocking model ran once.** Counters, posts to a bus or
+   reporter that bypass `env.listener()`, client-side caches, log lines and profile tasks now
+   happen once per run. Each stage's report lists, per function it flips, the effects before its
+   first request that can read missing (by reading, with a grep for `post(`, `handle(`,
+   `Profiler`, `counter`, `insert(` on fields outside the compute state), and says for each
+   whether Java repeats it too (then it stays) or not (then it moves after the requests or into
+   the compute state). Test modes (a) and (b) find only the effects a test observes.
+2. **Interrupts of pool workers.** Java interrupts workers (`awaitQuiescence(true)`). Blaze has a
+   cooperative interrupt (`blaze_shell/src/thread_interrupt.rs`); the pools set it on every worker
+   at an abort or interrupt, and long work ends where it polls, as in today's blocking engine.
+   Stage 0 lists the polls of file reads, repository fetches and spawns and tests one of each.
+3. **Thread-bound state.** A restarted function resumes on another thread. Stage 0 lists every
+   `thread_local!` read by a function or a client during a run (the inline depth counter, the
+   Starlark thread payload, profiler thread ids) and decides each: per run (kept), per evaluation
+   (moved to the context), or forbidden in a compute state (a `check_state!` where possible).
+4. **Variance in gates.** Restarts make the choice of error and the order of events depend on
+   timing, as in Java. Rule: an output that differs from the recorded oracle output is variance
+   only if the oracle itself shows it in 10 runs of the same case; otherwise it is a defect.
+5. **Compounding tolerances.** Section 9's cumulative bounds against the tree before stage 0.
+6. **Six owners in one mixed-mode engine.** A failure is held by I3 first: I3 decides within a
+   working day whether its cause is in the engine (I3 fixes it) or in the family's function
+   (handed to the family's owner with the evidence). Root settles a disagreement.
+7. **The frozen engine.** Stage 0 builds the restartable path beside B's code and keeps B right
+   until stage 7. Tests for B's paths under the new pools: the whole engine suite in forced-blocking
+   mode, the rewinding tests, the take-back tests of the option-B reviews (F-1 to F-9, N-1, N-1b,
+   OPEN-1, N-5, O-2), and the depres cases of section 12.
+8. **Machine capacity.** Per stage: 200 engine runs, crate tests in two forced modes times two test
+   modes, reuse-check, 200 fuzz rounds, timed builds on three projects, root's suites and guard,
+   with two Cargo runs at a time. About two machine-days per stage, sixteen in all; stages that run
+   in parallel (2, 3, 4) share them, so their calendar is longer than their thread-days.
+9. **Stage 0 touches every evaluation.** It changes threads and task order for every product
+   evaluation (P4-3). Section 9 applies to it in full.
+10. **Order-dependent output.** Dep groups and error choice become Java's. Expected outputs from the
+    oracle may then match where Blaze's differed; any that newly differ are reported, not adjusted.
 
-## 14. The review's findings and where they are answered
+## 14. The first review's findings (2026-12-04) and where they are answered
 
-| Finding (docs/reviews/2026-12-04-restart-plan.md) | Answer |
+| Finding | Answer |
 | --- | --- |
-| F1 stages by caller | section 3 (the table of SkyFunctions with a deferring caller), section 4 (stages by SkyFunction), appendix A |
-| F2 compute-state type, handout, `close`, driver | section 5 |
-| F3 (a) mixed-cycle hang, (b) release and detector order, (c) `Activity` only with a gate | section 6, state 4 |
-| F4 dirty-node life cycle | sections 2, 4 (stage 0), 6 (state 1) |
+| F1 stages by caller | 3.2, section 4, appendix A |
+| F2 compute state | section 5 |
+| F3 mixed-cycle hang, release order, `Activity` | section 6, state 4 |
+| F4 dirty-node life cycle | 2.3, 4.1, state 1 |
 | F5 test modes | section 8 |
-| F6 inventory, `getState` sites, BZL_LOAD, bzlmod state, unstaged functions, the 17 files, the request-order sites | appendix A (checked by `scripts/restart-inventory check`), sections 4 and 10.2 |
+| F6 inventory | appendices A and B, `scripts/restart-inventory check`, 10.3 |
 | F7 back-out | section 7 |
-| F8 three pools, thread names, visitor tests | sections 2 and 9 |
-| F9 stall gate's quiescence release | section 6, state 4, step 1 |
-| F10 deletion list and check | section 11 |
-| F11 4 more RESTART tests, dep groups, events and profile, memory, time tolerance, failing-build minimum, `invalidateAll` before bubbling | sections 10.2, 9, 12, 5.1 |
-| S3 eviction row | section 5.2 |
-| S3 keep_going one flag | section 2 |
-| S3 Reset and rewinding in both modes | section 4 (stage 0); `rewinding_evaluator_test` runs in both forced modes |
-| S3 I3 days in family stages | section 4 |
-| S4 invalidation lines | section 5.1 (:480, :576, :605, :797) |
-| S4 environment.rs lines | section 10.1 (:93-109) |
-| S4 87 vs 84 | section 10.2 |
-| S4 stages 1 and 3 one owner | section 4, "Order and parallelism" |
+| F8 pools, names, visitor tests | 2.1, 4.1, section 9 |
+| F9 stall gate release | state 4, step 1 |
+| F10 deletion | section 11 |
+| F11 acceptance gaps | sections 9, 10.2, 12 |
+| S3 eviction row | 5.3 |
+| S3 keep_going | 2.3 (now ported per key) |
+| S3 Reset and rewinding, I3 days | 4.1, section 4 |
+| S4 items | 5.1, 10.1, 10.2, 4.2 |
 
-## Appendix A. Every registered SkyFunction, with its stage
+## 15. The second review's findings (2026-12-12, STOP at `60ff9325`)
 
-From `scripts/restart-inventory list` on 2026-12-12: 93 registrations, 91 distinct names. Two
-names are registered twice: the placeholders in blaze_bzlmod/src/skyframe/extension_placeholder.rs
-and the real functions in blaze_repo_rules/src/registration.rs. `scripts/restart-inventory check`
-must report no missing name before each stage starts. A function added later is put in a stage
-in the same change.
+### 15.1 P1, P2 and P4
 
-Legend for the notes:
-- **gS:** Java keeps compute state, with the `getState` site.
-- **def:** it contains a deferring caller today.
+| Finding | Answer |
+| --- | --- |
+| P1-1 registration at the request | 2.2: a restartable request reads and records (SkyFunctionEnvironment.java:493-530, :549, :583-591); registration, signals and enqueueing after `compute` in Java's order (AbstractParallelEvaluator.java:693-780); no take-back on the restartable path (:975, SkyFunctionEnvironment.java:854-870); B's registration for blocking functions only; test mode (a) restated (section 8); state 2 restated |
+| P2-1 the mailbox | 5.4: the mailbox in the cache entry beside the state slot, reachable during a run; removal of the whole entry; one run at a time (NodeEntryVisitor.java:69-94) |
+| P2-2 executors, order, classes, crates | 2.1 (four shapes, pool per key, fork-join order with an oracle probe, shape (4) to root for a ruling); 4.1 (classes, crates, owners) |
+| P2-3 the tool and `ActionTemplateExpansionKey` | `scripts/restart-inventory` parses whole files (a turbofish over lines), prints what it cannot parse and fails `check` on it, lists lookup sites (`sites`, `summary`), and fails `check` for a file with lookup sites not in this plan; appendix A has the row (stage 5, CPU-heavy pool); appendix B gives every file with lookup sites a stage and an owner |
+| P2-4 four files in the wrong stage | 10.3 |
+| P2-5 keep_going per key | 2.3: ported in stage 0 with its test |
+| P2-6 one driver; `PACKAGE`'s back-out | 3.1 (the `Driver` is unchanged; `lookup_deferring` is the plain request in restartable mode; the seven loops run once; nothing converted at a flip); section 7 |
+| P4-1 the gate's release | state 4, step 1 |
+| P4-2 the dropper receiver | 5.2 |
+| P4-3 stage 0's effect | section 4, 4.1, section 9, risk 9 |
+| P4-4 the commit cited | header |
 
-| Name | Crate | Stage | Owner | Notes |
-| --- | --- | --- | --- | --- |
-| `PACKAGE` | blaze_sky_loading | 2 | configuration | gS PackageFunction.java:520; def |
-| `GlobsKey` | blaze_sky_loading | 2 | configuration | gS GlobsFunction.java:111; def; `ConcurrentSkyFunctionEnvironment` |
-| `GlobDescriptor` | blaze_sky_loading | 2 | configuration | gS GlobFunctionWithRecursionInSingleFunction.java:82; def |
-| `PackageLookupKey` | blaze_sky_loading | 2 | configuration | gS PackageLookupFunction.java:161 |
-| `ContainingPackageLookupKey` | blaze_sky_loading | 2 | configuration | |
-| `IgnoredSubdirectoriesKey` | blaze_sky_loading | 2 | configuration | |
-| `BzlLoadKey` | blaze_sky_loading | 2 | configuration | no `getState`; inlining off at the pin |
-| `BzlCompileKey` | blaze_sky_loading | 2 | configuration | |
-| `StarlarkBuiltinsKey` | blaze_sky_loading | 2 | configuration | |
-| `RepoFileKey` | blaze_sky_loading | 2 | configuration | |
-| `RepoPackageArgsKey` | blaze_sky_loading | 2 | configuration | |
-| `PackageDeclarationsKey` | blaze_sky_loading | 2 | configuration | request-order site package_pieces.rs:746 |
-| `MacroInstanceKey` | blaze_sky_loading | 2 | configuration | |
-| `NonFinalizerPackagePiecesKey` | blaze_sky_loading | 2 | configuration | |
-| `EvalMacroKey` | blaze_sky_loading | 2 | configuration | |
-| `PackageErrorKey` | blaze_sky_loading | 2 | configuration | |
-| `PackageErrorMessageKey` | blaze_sky_loading | 2 | configuration | |
-| `ProjectFilesLookupKey` | blaze_sky_loading | 2 | configuration | gS ProjectFilesLookupFunction.java:49 |
-| `ProjectKey` | blaze_sky_loading | 2 | configuration | |
-| `BuildConfigurationKey` | blaze_build_config | 2 | configuration | |
-| `BuildConfigurationKeyValueKey` | blaze_build_config | 2 | configuration | def (the driver) |
-| `BaselineOptionsKey` | blaze_build_config | 2 | configuration | |
-| `PlatformMappingSkyKey` | blaze_build_config | 2 | configuration | |
-| `PlatformValueKey` | blaze_build_config | 2 | configuration | |
-| `CONFIGURED_TARGET` | blaze_sky_analysis | 3 | Analysis 2 | gS ConfiguredTargetFunction.java:287; def; CPU semaphore |
-| `ASPECT` | blaze_sky_analysis | 3 | Analysis 2 | gS AspectFunction.java:283; def |
-| `TOP_LEVEL_ASPECTS` | blaze_sky_analysis | 3 | Analysis 2 | gS ToplevelStarlarkAspectFunction.java:134; def |
-| `CqueryTransitionResolverKey` | blaze_sky_analysis | 3 | Analysis 2 | def |
-| `LOAD_ASPECTS` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `RegisteredExecutionPlatformsKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `RegisteredToolchainsKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `SingleToolchainResolutionKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `ToolchainContextKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `StarlarkBuildSettingsDetailsKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `BuildOptionsScopeKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `ParsedFlagsKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `FlagSetKey` | blaze_sky_analysis | 3 | Analysis 2 | |
-| `RepositoryDirectoryKey` | blaze_sky_loading | 4 | Server 2 | gS RepositoryFetchFunction.java:180; worker environment |
-| `LocalRepositoryLookupKey` | blaze_sky_loading | 4 | Server 2 | |
-| `RepositoryMappingKey` | blaze_sky_loading | 4 | Server 2 | |
-| `SingleExtensionEvalKey` | blaze_repo_rules (placeholder in blaze_bzlmod) | 4 | Server 2 | gS RegularRunnableExtension.java:232; worker environment |
-| `SingleExtensionKey` | blaze_repo_rules (placeholder in blaze_bzlmod) | 4 | Server 2 | |
-| `SingleExtensionUsagesKey` | blaze_repo_rules | 4 | Server 2 | |
-| `ModuleExtensionRepoMappingEntriesKey` | blaze_repo_rules | 4 | Server 2 | |
-| `RepoDefinitionKey` | blaze_repo_rules | 4 | Server 2 | |
-| `RepoEnvironmentKey` | blaze_repo_rules | 4 | Server 2 | |
-| `DirectoryTreeDigestKey` | blaze_repo_rules | 4 | Server 2 | |
-| `BazelModTidyKey` | blaze_repo_rules | 4 | Server 2 | |
-| `BazelFetchAllKey` | blaze_repo_rules | 4 | Server 2 | |
-| `VendorFileKey` | blaze_repo_rules | 4 | Server 2 | |
-| `ModuleFileKey` | blaze_bzlmod | 4 | Server 2 | gS ModuleFileFunction.java:191, :293 |
-| `BazelModuleResolutionKey` | blaze_bzlmod | 4 | Server 2 | gS BazelModuleResolutionFunction.java:105 |
-| `BazelDepGraphKey` | blaze_bzlmod | 4 | Server 2 | |
-| `BazelModuleInspectorKey` | blaze_bzlmod | 4 | Server 2 | |
-| `BazelLockFileKey` | blaze_bzlmod | 4 | Server 2 | |
-| `RegistryKey` | blaze_bzlmod | 4 | Server 2 | |
-| `RepoSpecKey` | blaze_bzlmod | 4 | Server 2 | |
-| `YankedVersionsKey` | blaze_bzlmod | 4 | Server 2 | |
-| `ClientEnvironmentKey` | blaze_bzlmod | 4 | Server 2 | |
-| `ActionExecutionKey` | blaze_sky_exec | 5 | Execution 3 | gS ActionExecutionFunction.java:265; futures; request-order site action_execution_function.rs:250 |
-| `ArtifactKey` | blaze_sky_exec | 5 | Execution 3 | |
-| `ArtifactNestedSetKey` | blaze_sky_exec | 5 | Execution 3 | |
-| `DirectoryArtifactTraversalRequest` | blaze_sky_exec | 5 | Execution 3 | |
-| `TargetCompletionKey` | blaze_sky_exec | 5 | Execution 3 | stallable |
-| `AspectCompletionKey` | blaze_sky_exec | 5 | Execution 3 | stallable |
-| `TestCompletionKey` | blaze_sky_exec | 5 | Execution 3 | |
-| `BuildDriverKey` | blaze_sky_exec | 5 | Execution 3 | gS BuildDriverFunction.java:161 |
-| `TargetPatternKey` | blaze_sky_loading | 6 | Query | |
-| `TargetPatternSequence` | blaze_sky_loading | 6 | Query | |
-| `PrepareDepsOfPatternKey` | blaze_sky_loading | 6 | Query | |
-| `PrepareDepsOfTargetsUnderDirectoryKey` | blaze_sky_loading | 6 | Query | |
-| `CollectTargetsInPackageKey` | blaze_sky_loading | 6 | Query | |
-| `CollectPackagesUnderDirectoryKey` | blaze_sky_loading | 6 | Query | |
-| `RecursivePkgKey` | blaze_sky_loading | 6 | Query | |
-| `TransitiveTargetKey` | blaze_sky_loading | 6 | Query | |
-| `TransitiveTraversalKey` | blaze_sky_loading | 6 | Query | |
-| `TargetPatternPhaseKey` | blaze_sky_top | 6 | Query | |
-| `TestsForTargetPatternKey` | blaze_sky_top | 6 | Query | |
-| `TestExpansionKey` | blaze_sky_top | 6 | Query | |
-| `TargetPatternErrorKey` | blaze_sky_top | 6 | Query | |
-| `GenQueryScopeKey` | blaze_rules | 6 | Query | gS GenQueryPackageProviderFactory.java:189; partial reevaluation |
-| `FileStateKey` | blaze_sky_loading | 6 | Sweep | |
-| `DirectoryListingStateKey` | blaze_sky_loading | 6 | Sweep | |
-| `FileSymlinkCycleUniquenessKey` | blaze_sky_loading | 6 | Sweep | |
-| `FileSymlinkInfiniteExpansionUniquenessKey` | blaze_sky_loading | 6 | Sweep | |
-| `FileKey` | blaze_sky_loading | 6 | Sweep | |
-| `DirectoryListingKey` | blaze_sky_loading | 6 | Sweep | |
-| `ACTION_LOOKUP_CONFLICT_FINDING` | blaze_sky_top | 6 | Sweep | |
-| `TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING` | blaze_sky_top | 6 | Sweep | |
-| `WorkspaceStatusKey` | blaze_sky_top | 6 | Sweep | |
-| `CoverageReportKey` | blaze_sky_top | 6 | Sweep | |
+### 15.2 P3
+
+| Finding | Taken? | Where, or why not |
+| --- | --- | --- |
+| P3-1 `build_configuration_key_producer.rs`, the count | yes | 5.5 (203 uses in eight files) |
+| P3-2 state 1's wait, enqueue, batch | yes | section 6, state 1 |
+| P3-3 counting order | yes | state 4, "Counting order" |
+| P3-4 `getState` twice in one run | yes | 5.1 (none at the pin; `ModuleFileFunction` :191 and :293 exclusive) |
+| P3-5 `GlobsKey` `skipsBatchPrefetch` | yes | 10.1, stage 2, appendix A |
+| P3-6 deletion list and grep | yes | section 11 |
+| P3-7 `ForkJoinQuiescingExecutorTest` | yes | section 9, 10.4 |
+| P3-8 cumulative bound, comparison script, `dump` printers, workerd, thread workspace | yes | section 9 |
+| P3-9 parallel-invalidation tests | yes, as "out of this plan" | 10.2 |
+| P3-10 the shared registration file | yes | 3.3 |
+| P3-11 expected results of mixed-mode tests | yes | state 4, tests |
+| P3-12 pool column | yes, with one correction | appendix A. The review says derived artifacts run on the regular pool; at the pin `Artifact` implements `ExecutionPhaseSkyKey` (lib/actions/Artifact.java:119-126), so `ArtifactKey` runs on the execution pool in shape (3). `BuildDriverKey` is not an `ExecutionPhaseSkyKey` and runs on the regular pool, as the review says. |
+| P3-13 the worker environment in Rust | yes | 5.6 |
+| P3-14 the `failing-build` bound | yes | section 12 (40 runs, the probabilities) |
+
+### 15.3 The review's section 9 (risks)
+
+Answered in section 13: risk 1 (effects before a request), 2 (interrupts), 3 (thread-bound
+state), 4 (variance), 5 (compounding), 6 (six owners), 7 (the frozen engine), 8 (machine capacity).
+
+## Appendix A. Every registered SkyFunction, with its stage and pool
+
+From `scripts/restart-inventory list` on 2026-12-12 (the working tree on `084c8c44`): 94
+registrations, 92 distinct names, 0 not parsed. Two names are registered twice (the placeholders in
+blaze_bzlmod/src/skyframe/extension_placeholder.rs and the real functions in
+blaze_repo_rules/src/registration.rs). `scripts/restart-inventory check` must pass before each stage
+starts. A function added later is put in a stage in the same change.
+
+Pool (2.1, NodeEntryVisitor.java:243-258): **R** regular; **C** CPU-heavy (`CPUHeavySkyKey`, which
+`ActionLookupKey` is: ActionLookupKey.java:33); **E** execution in shape (3) (`ExecutionPhaseSkyKey`:
+`ActionLookupData`, `Artifact`, `ArtifactNestedSetKey`, `TraversalRequest`,
+`TopLevelActionLookupKeyWrapper`), regular otherwise. Notes: **gS** Java keeps compute state, with the
+`getState` site; **def** a deferring caller today.
+
+| Name | Crate | Stage | Owner | Pool | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `PACKAGE` | blaze_sky_loading | 2 | configuration | R | gS PackageFunction.java:520; def |
+| `GlobsKey` | blaze_sky_loading | 2 | configuration | R | gS GlobsFunction.java:111; def; `ConcurrentSkyFunctionEnvironment`; `skipsBatchPrefetch` (GlobsValue.java:202) |
+| `GlobDescriptor` | blaze_sky_loading | 2 | configuration | R | gS GlobFunctionWithRecursionInSingleFunction.java:82; def |
+| `PackageLookupKey` | blaze_sky_loading | 2 | configuration | R | gS PackageLookupFunction.java:161 |
+| `ContainingPackageLookupKey` | blaze_sky_loading | 2 | configuration | R | |
+| `IgnoredSubdirectoriesKey` | blaze_sky_loading | 2 | configuration | R | |
+| `BzlLoadKey` | blaze_sky_loading | 2 | configuration | R | no `getState`; inlining off at the pin |
+| `BzlCompileKey` | blaze_sky_loading | 2 | configuration | R | |
+| `StarlarkBuiltinsKey` | blaze_sky_loading | 2 | configuration | R | |
+| `RepoFileKey` | blaze_sky_loading | 2 | configuration | R | |
+| `RepoPackageArgsKey` | blaze_sky_loading | 2 | configuration | R | |
+| `PackageDeclarationsKey` | blaze_sky_loading | 2 | configuration | R | request-order site package_pieces.rs:746 |
+| `MacroInstanceKey` | blaze_sky_loading | 2 | configuration | R | |
+| `NonFinalizerPackagePiecesKey` | blaze_sky_loading | 2 | configuration | R | |
+| `EvalMacroKey` | blaze_sky_loading | 2 | configuration | R | |
+| `PackageErrorKey` | blaze_sky_loading | 2 | configuration | R | |
+| `PackageErrorMessageKey` | blaze_sky_loading | 2 | configuration | R | |
+| `ProjectFilesLookupKey` | blaze_sky_loading | 2 | configuration | R | gS ProjectFilesLookupFunction.java:49 |
+| `ProjectKey` | blaze_sky_loading | 2 | configuration | R | |
+| `BuildConfigurationKey` | blaze_build_config | 2 | configuration | R | |
+| `BuildConfigurationKeyValueKey` | blaze_build_config | 2 | configuration | R | def |
+| `BaselineOptionsKey` | blaze_build_config | 2 | configuration | R | uses `PlatformLookupUtil` |
+| `PlatformMappingSkyKey` | blaze_build_config | 2 | configuration | R | |
+| `PlatformValueKey` | blaze_build_config | 2 | configuration | R | uses `PlatformLookupUtil` |
+| `CONFIGURED_TARGET` | blaze_sky_analysis | 3 | Analysis 2 | C | gS ConfiguredTargetFunction.java:287; def; CPU semaphore |
+| `ASPECT` | blaze_sky_analysis | 3 | Analysis 2 | C | gS AspectFunction.java:283; def |
+| `TOP_LEVEL_ASPECTS` | blaze_sky_analysis | 3 | Analysis 2 | C | gS ToplevelStarlarkAspectFunction.java:134; def |
+| `CqueryTransitionResolverKey` | blaze_sky_analysis | 3 | Analysis 2 | R | def |
+| `LOAD_ASPECTS` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `RegisteredExecutionPlatformsKey` | blaze_sky_analysis | 3 | Analysis 2 | R | uses `TargetPatternUtil` |
+| `RegisteredToolchainsKey` | blaze_sky_analysis | 3 | Analysis 2 | R | uses `TargetPatternUtil` |
+| `SingleToolchainResolutionKey` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `ToolchainContextKey` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `StarlarkBuildSettingsDetailsKey` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `BuildOptionsScopeKey` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `ParsedFlagsKey` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `FlagSetKey` | blaze_sky_analysis | 3 | Analysis 2 | R | |
+| `RepositoryDirectoryKey` | blaze_sky_loading | 4 | Server 2 | R | gS RepositoryFetchFunction.java:180; worker environment |
+| `LocalRepositoryLookupKey` | blaze_sky_loading | 4 | Server 2 | R | |
+| `RepositoryMappingKey` | blaze_sky_loading | 4 | Server 2 | R | |
+| `SingleExtensionEvalKey` | blaze_repo_rules (placeholder in blaze_bzlmod) | 4 | Server 2 | R | gS RegularRunnableExtension.java:232; worker environment |
+| `SingleExtensionKey` | blaze_repo_rules (placeholder in blaze_bzlmod) | 4 | Server 2 | R | |
+| `SingleExtensionUsagesKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `ModuleExtensionRepoMappingEntriesKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `RepoDefinitionKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `RepoEnvironmentKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `DirectoryTreeDigestKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `BazelModTidyKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `BazelFetchAllKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `VendorFileKey` | blaze_repo_rules | 4 | Server 2 | R | |
+| `ModuleFileKey` | blaze_bzlmod | 4 | Server 2 | R | gS ModuleFileFunction.java:191, :293 (exclusive branches) |
+| `BazelModuleResolutionKey` | blaze_bzlmod | 4 | Server 2 | R | gS BazelModuleResolutionFunction.java:105; calls `Discovery` |
+| `BazelDepGraphKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `BazelModuleInspectorKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `BazelLockFileKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `RegistryKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `RepoSpecKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `YankedVersionsKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `ClientEnvironmentKey` | blaze_bzlmod | 4 | Server 2 | R | |
+| `ActionExecutionKey` | blaze_sky_exec | 5 | Execution 3 | E | gS ActionExecutionFunction.java:265; futures; request-order site action_execution_function.rs:250 |
+| `ActionTemplateExpansionKey` | blaze_sky_top (execution_phase.rs:322) | 5 | Execution 3 | C | SkyframeExecutor.java:940; ActionTemplateExpansionFunction.java:71, :98; an `ActionLookupKey` |
+| `ArtifactKey` | blaze_sky_exec | 5 | Execution 3 | E | `Artifact` is an `ExecutionPhaseSkyKey` (Artifact.java:119-126) |
+| `ArtifactNestedSetKey` | blaze_sky_exec | 5 | Execution 3 | E | |
+| `DirectoryArtifactTraversalRequest` | blaze_sky_exec | 5 | Execution 3 | E | a `TraversalRequest` (ArtifactFunction.java:570) |
+| `TargetCompletionKey` | blaze_sky_exec | 5 | Execution 3 | E | stallable; `TopLevelActionLookupKeyWrapper` |
+| `AspectCompletionKey` | blaze_sky_exec | 5 | Execution 3 | E | stallable; `TopLevelActionLookupKeyWrapper` |
+| `TestCompletionKey` | blaze_sky_exec | 5 | Execution 3 | R | |
+| `BuildDriverKey` | blaze_sky_exec | 5 | Execution 3 | R | gS BuildDriverFunction.java:161 |
+| `TargetPatternKey` | blaze_sky_loading | 6 | Query | R | |
+| `TargetPatternSequence` | blaze_sky_loading | 6 | Query | R | |
+| `PrepareDepsOfPatternKey` | blaze_sky_loading | 6 | Query | R | |
+| `PrepareDepsOfTargetsUnderDirectoryKey` | blaze_sky_loading | 6 | Query | R | |
+| `CollectTargetsInPackageKey` | blaze_sky_loading | 6 | Query | R | |
+| `CollectPackagesUnderDirectoryKey` | blaze_sky_loading | 6 | Query | R | |
+| `RecursivePkgKey` | blaze_sky_loading | 6 | Query | R | |
+| `TransitiveTargetKey` | blaze_sky_loading | 6 | Query | R | |
+| `TransitiveTraversalKey` | blaze_sky_loading | 6 | Query | R | |
+| `TargetPatternPhaseKey` | blaze_sky_top | 6 | Query | R | |
+| `TestsForTargetPatternKey` | blaze_sky_top | 6 | Query | R | |
+| `TestExpansionKey` | blaze_sky_top | 6 | Query | R | |
+| `TargetPatternErrorKey` | blaze_sky_top | 6 | Query | R | |
+| `GenQueryScopeKey` | blaze_rules | 6 | Query | R | gS GenQueryPackageProviderFactory.java:189; partial reevaluation |
+| `FileStateKey` | blaze_sky_loading | 6 | Sweep | R | |
+| `DirectoryListingStateKey` | blaze_sky_loading | 6 | Sweep | R | |
+| `FileSymlinkCycleUniquenessKey` | blaze_sky_loading | 6 | Sweep | R | |
+| `FileSymlinkInfiniteExpansionUniquenessKey` | blaze_sky_loading | 6 | Sweep | R | |
+| `FileKey` | blaze_sky_loading | 6 | Sweep | R | |
+| `DirectoryListingKey` | blaze_sky_loading | 6 | Sweep | R | |
+| `ACTION_LOOKUP_CONFLICT_FINDING` | blaze_sky_top | 6 | Sweep | R | |
+| `TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING` | blaze_sky_top | 6 | Sweep | E | its key is a `TopLevelActionLookupKeyWrapper` (TopLevelActionLookupConflictFindingFunction.java:72) |
+| `WorkspaceStatusKey` | blaze_sky_top | 6 | Sweep | C | an `ActionLookupKey` (WorkspaceStatusValue) |
+| `CoverageReportKey` | blaze_sky_top | 6 | Sweep | C | an `ActionLookupKey` (CoverageReportValue) |
 
 Java's 17th `getState` site, SkyValueRetrieverUtils.java:72, belongs to remote analysis caching,
 which is out of scope.
+
+## Appendix B. Every file with lookup sites, with the function it runs under
+
+From `scripts/restart-inventory summary` on 2026-12-12: 475 sites (requests and `values_missing()`
+checks, a rough count by name) in 90 files. `scripts/restart-inventory check` fails for a file with
+lookup sites that is not in this table. A file is read, and its sites converted where needed, in
+the stage of the first function it runs under (10.3); the owner of the file's crate does the edit
+when that is not the stage's owner.
+
+| File | Requests / checks | Runs under | Stage | Owner |
+| --- | --- | --- | --- | --- |
+| `crates/blaze_build_config/src/skyframe.rs` | 6 / 1 | the five blaze_build_config functions | 2 | configuration |
+| `crates/blaze_bzlmod/src/skyframe/config.rs` | 1 / 0 | `RepoDefinitionKey` (repo root lookup) | 4 | Server 2 |
+| `crates/blaze_bzlmod/src/skyframe/dep_graph_function.rs` | 5 / 1 | `BazelDepGraphKey` | 4 | Server 2 |
+| `crates/blaze_bzlmod/src/skyframe/extension_placeholder.rs` | 4 / 0 | the placeholders of `SingleExtensionEvalKey`, `SingleExtensionKey` | 4 | Server 2 |
+| `crates/blaze_bzlmod/src/skyframe/module_file_function.rs` | 3 / 1 | `ModuleFileKey` | 4 | Server 2 |
+| `crates/blaze_bzlmod/src/skyframe/registry_functions.rs` | 4 / 0 | `RegistryKey`, `RepoSpecKey`, `YankedVersionsKey` | 4 | Server 2 |
+| `crates/blaze_bzlmod/src/skyframe/resolution_function.rs` | 5 / 0 | `BazelModuleResolutionKey` | 4 | Server 2 |
+| `crates/blaze_remote/src/remote_repo_contents_cache_impl.rs` | 1 / 6 | `RepositoryDirectoryKey` (:198-568) | 4 | blaze_remote's owner, with Server 2 |
+| `crates/blaze_repo_rules/src/bzl_load.rs` | 1 / 0 | bzlmod `.bzl` loads under `SingleExtensionEvalKey`, `RepositoryDirectoryKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/bazel_fetch_all_function.rs` | 4 / 0 | `BazelFetchAllKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/bazel_mod_tidy_function.rs` | 4 / 1 | `BazelModTidyKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/repo_mapping_entries.rs` | 2 / 0 | `ModuleExtensionRepoMappingEntriesKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/single_extension.rs` | 2 / 0 | `SingleExtensionKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/single_extension_eval_function.rs` | 3 / 1 | `SingleExtensionEvalKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/single_extension_usages.rs` | 1 / 0 | `SingleExtensionUsagesKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/bzlmod/vendor_file_function.rs` | 1 / 0 | `VendorFileKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/external_repos.rs` | 2 / 0 | `RepositoryMappingKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/digest_writer.rs` | 0 / 1 | `RepositoryDirectoryKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/directory_tree_digest.rs` | 3 / 3 | `DirectoryTreeDigestKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/remote_helpers.rs` | 0 / 1 | `RepositoryDirectoryKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/repo_definition_function.rs` | 4 / 5 | `RepoDefinitionKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/repo_environment_function.rs` | 1 / 1 | `RepoEnvironmentKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/repo_recorded_input.rs` | 7 / 4 | `RepositoryDirectoryKey`, `SingleExtensionEvalKey` (recorded inputs) | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/repository_fetch_function.rs` | 6 / 11 | `RepositoryDirectoryKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/repository/repository_utils.rs` | 1 / 0 | `RepositoryDirectoryKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/setup.rs` | 3 / 0 | `ModuleFileKey`, `BazelLockFileKey` | 4 | Server 2 |
+| `crates/blaze_rules/src/genquery/gen_query.rs` | 2 / 0 | `CONFIGURED_TARGET` (the genquery rule, :680, :722) | 3 | blaze_rules' owner, with Analysis 2 |
+| `crates/blaze_rules/src/genquery/gen_query_package_provider.rs` | 1 / 1 | `GenQueryScopeKey` | 6 | Query |
+| `crates/blaze_rules/src/includescanning/cpp_include_scanning_context_impl.rs` | 0 / 1 | `ActionExecutionKey` (:330) | 5 | blaze_rules' owner, with Execution 3 |
+| `crates/blaze_rules/src/starlarkdocextract/starlark_doc_extract.rs` | 2 / 0 | `CONFIGURED_TARGET` (:128, :282) | 3 | blaze_rules' owner, with Analysis 2 |
+| `crates/blaze_sky_analysis/src/aspect_function.rs` | 5 / 6 | `ASPECT` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/build_options_scope_function.rs` | 3 / 1 | `BuildOptionsScopeKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/configured_target_function.rs` | 3 / 2 | `CONFIGURED_TARGET` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/cquery_transition_resolver.rs` | 2 / 0 | `CqueryTransitionResolverKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/dependency_resolver.rs` | 1 / 0 | `CONFIGURED_TARGET`, `ASPECT`, `CqueryTransitionResolverKey` (the exec transition loader) | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/flag_set_function.rs` | 3 / 1 | `FlagSetKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/incompatible_target_checker.rs` | 1 / 0 | `CONFIGURED_TARGET` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/load_aspects_function.rs` | 1 / 0 | `LOAD_ASPECTS` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/parsed_flags_function.rs` | 1 / 0 | `ParsedFlagsKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/platform/platform_function.rs` | 4 / 0 | `PlatformValueKey` | 2 | configuration, with Analysis 2 (file in blaze_sky_analysis) |
+| `crates/blaze_sky_analysis/src/platform/platform_producer.rs` | 1 / 0 | `BuildConfigurationKeyValueKey` (through `build_configuration_key_producer.rs`), then stage 3's producers | 2 | configuration, with Analysis 2 |
+| `crates/blaze_sky_analysis/src/producers/configured_target_and_data_producer.rs` | 1 / 1 | `CONFIGURED_TARGET`, `ASPECT` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/producers/dependency_map_producer.rs` | 2 / 1 | `CONFIGURED_TARGET`, `ASPECT` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/producers/starlark_build_settings_details_function.rs` | 1 / 1 | `StarlarkBuildSettingsDetailsKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/producers/target_and_configuration_producer.rs` | 3 / 0 | `TOP_LEVEL_ASPECTS`, `CqueryTransitionResolverKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/producers/transition_applier.rs` | 1 / 1 | `CONFIGURED_TARGET`, `ASPECT`, `TOP_LEVEL_ASPECTS`, `CqueryTransitionResolverKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/constraint_value_lookup_util.rs` | 1 / 1 | toolchain resolution (through `PlatformKeys`) | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/platform_keys.rs` | 1 / 1 | `ToolchainContextKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/platform_lookup_util.rs` | 2 / 5 | `PlatformValueKey`, `BaselineOptionsKey`, then stage 3's toolchain functions | 2 | configuration, with Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/registered_execution_platforms.rs` | 4 / 3 | `RegisteredExecutionPlatformsKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/registered_toolchains.rs` | 4 / 3 | `RegisteredToolchainsKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/single_toolchain_resolution.rs` | 2 / 1 | `SingleToolchainResolutionKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/target_pattern_util.rs` | 1 / 3 | `RegisteredToolchainsKey`, `RegisteredExecutionPlatformsKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/toolchain_resolution_function.rs` | 2 / 2 | `ToolchainContextKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/toolchain_type_lookup_util.rs` | 1 / 1 | `ToolchainContextKey` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toolchains/unloaded_toolchain_contexts_producer.rs` | 1 / 1 | `CONFIGURED_TARGET`, `ASPECT` | 3 | Analysis 2 |
+| `crates/blaze_sky_analysis/src/toplevel_starlark_aspect_function.rs` | 4 / 3 | `TOP_LEVEL_ASPECTS` | 3 | Analysis 2 |
+| `crates/blaze_sky_exec/src/action_execution_function.rs` | 5 / 12 | `ActionExecutionKey` | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/artifact_function.rs` | 6 / 2 | `ArtifactKey` | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/build_driver_function.rs` | 2 / 3 | `BuildDriverKey` | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/completion_function.rs` | 1 / 2 | `TargetCompletionKey`, `AspectCompletionKey` | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/discovery_env.rs` | 4 / 6 | `ActionExecutionKey` (input discovery) | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/recursive_filesystem_traversal_function.rs` | 5 / 4 | `DirectoryArtifactTraversalRequest` | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/skyframe_action_executor.rs` | 2 / 1 | `ActionExecutionKey` | 5 | Execution 3 |
+| `crates/blaze_sky_exec/src/test_completion_function.rs` | 3 / 2 | `TestCompletionKey` | 5 | Execution 3 |
+| `crates/blaze_sky_loading/src/bzl_compile.rs` | 1 / 0 | `BzlCompileKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/bzl_load.rs` | 6 / 1 | `BzlLoadKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/containing_package_lookup.rs` | 3 / 0 | `ContainingPackageLookupKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/directory_listing.rs` | 2 / 1 | `DirectoryListingKey`, `DirectoryListingStateKey` | 6 | Sweep |
+| `crates/blaze_sky_loading/src/file.rs` | 5 / 4 | `FileKey` | 6 | Sweep |
+| `crates/blaze_sky_loading/src/file_state.rs` | 1 / 1 | `FileStateKey` | 6 | Sweep |
+| `crates/blaze_sky_loading/src/globs.rs` | 4 / 4 | `GlobsKey`, `GlobDescriptor` | 2 | configuration |
+| `crates/blaze_sky_loading/src/ignored_subdirectories.rs` | 4 / 4 | `IgnoredSubdirectoriesKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/package_function.rs` | 12 / 6 | `PACKAGE` | 2 | configuration |
+| `crates/blaze_sky_loading/src/package_lookup.rs` | 5 / 0 | `PackageLookupKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/package_pieces.rs` | 7 / 0 | `PackageDeclarationsKey`, `MacroInstanceKey`, `EvalMacroKey`, `NonFinalizerPackagePiecesKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/prepare_deps.rs` | 9 / 7 | `PrepareDepsOfPatternKey`, `PrepareDepsOfTargetsUnderDirectoryKey`, `CollectTargetsInPackageKey` | 6 | Query |
+| `crates/blaze_sky_loading/src/project_function.rs` | 4 / 0 | `ProjectKey`, `ProjectFilesLookupKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/recursive_pkg.rs` | 8 / 7 | `RecursivePkgKey`, `CollectPackagesUnderDirectoryKey` | 6 | Query |
+| `crates/blaze_sky_loading/src/repo_file.rs` | 5 / 2 | `RepoFileKey`, `RepoPackageArgsKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/repos.rs` | 2 / 0 | `RepositoryMappingKey`, `RepositoryDirectoryKey` | 4 | Server 2, with the configuration thread (file in blaze_sky_loading) |
+| `crates/blaze_sky_loading/src/starlark_builtins.rs` | 4 / 1 | `StarlarkBuiltinsKey` | 2 | configuration |
+| `crates/blaze_sky_loading/src/target_pattern_function.rs` | 6 / 1 | `TargetPatternKey`, `TargetPatternSequence` | 6 | Query |
+| `crates/blaze_sky_loading/src/transitive_target.rs` | 3 / 2 | `TransitiveTargetKey` | 6 | Query |
+| `crates/blaze_sky_loading/src/transitive_traversal.rs` | 2 / 4 | `TransitiveTraversalKey` | 6 | Query |
+| `crates/blaze_sky_top/src/action_lookup_conflict_finding_function.rs` | 10 / 4 | `ACTION_LOOKUP_CONFLICT_FINDING`, `TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING` | 6 | Sweep |
+| `crates/blaze_sky_top/src/action_template_expansion_function.rs` | 1 / 1 | `ActionTemplateExpansionKey` | 5 | Execution 3 |
+| `crates/blaze_sky_top/src/execution_seam.rs` | 19 / 3 | `ArtifactKey`, `BuildDriverKey` (the execution functions' hooks in blaze_sky_top) | 5 | Execution 3 |
+| `crates/blaze_sky_top/src/skyframe_executor.rs` | 4 / 0 | :2749, :2771: the environment callbacks of the configuration functions; :2376, :2387 are graph reads (`WalkableGraph`), not lookup sites | 2 | configuration, with the file's owner |
+| `crates/blaze_sky_top/src/target_pattern_phase.rs` | 13 / 10 | `TargetPatternPhaseKey`, `TestsForTargetPatternKey`, `TestExpansionKey`, `TargetPatternErrorKey` | 6 | Query |
