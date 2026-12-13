@@ -3812,3 +3812,25 @@ Each entry: date, decision, why, who decided.
   `testOutputStreamIsFileOutputStream` (UnixFileSystemTest.java:169/:176) assert the JVM
   class of the stream object; the callers that depend on the class are ported by path. The
   tests stay `#[ignore]` with that reason (sweep thread). The user may reverse this. Root.
+
+- **2026-12-13 00:57, depset re-check 4 at 57e: STOP, bound to `f4e0f01b`. Blocking: N-6 (S1, one oracle
+  probe).** N-4 is repaired for the routes it named and N-5 for a set of another order; N-1b
+  still repaired by reading. **N-6**: a node that is not its set's owner converts through
+  `NestedSetBuilder::build`, which returns the lone transitive set itself when the order
+  matches, so the depset takes another depset's set object where Java's was made by
+  `new NestedSet` (NestedSetBuilder.java:203). With `d = depset(files)`,
+  `e = depset(transitive = [d], order = "postorder")`, `g = depset(transitive = [e])`,
+  `OutputGroupInfo(a = d, b = g)`: oracle `[False, False, True, True, 0]`, Blaze
+  `[True, True, True, True, 1]`; with `g` hashed first one set has two identities.
+  **N-7** (S1, probed, outside the repair): an `OutputGroupInfo` whose groups are all empty
+  hands back the stored set instead of Java's `EMPTY_FILES` (OutputGroupInfo.java:286-290,
+  :375). **N-8** (S2, by reading): on a second element type an address is recorded as an
+  identity without being reserved. S4: eleven helpers without a PORT line, a stale SAFETY
+  comment, a process-wide lock on first conversions. Evidence
+  `~/.cache/blaze/work/review-performance-commits-57e/`; report
+  `docs/reviews/2026-12-13-performance-commits-recheck4.md`. Root: this is the fourth STOP
+  on depset identity, each on a hole in the same emulation (a lazily converted depset whose
+  identity is patched on afterwards). Before a fifth patch the owner compares it with Java's
+  own form (Depset.fromDirectAndTransitive builds the NestedSet at construction; identity is
+  the object) and root decides between them on that comparison. All three findings go to the
+  analysis thread, ahead of its harness work. Root.
