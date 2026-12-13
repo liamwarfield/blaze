@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use blaze_actions::actions::runfiles_tree::RunfilesMapping;
+use blaze_actions::actions::runfiles_tree_action::RunfilesTreeAction;
 use blaze_actions::{Action, ActionKeyContext, Artifact};
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::test::test_provider::TestProvider;
@@ -400,10 +402,66 @@ fn as_test_runner_action(action: &Arc<dyn Action>) -> &TestRunnerAction {
         .expect("TestRunnerAction")
 }
 
+/// `getShardRunfilesMappings(label)`: for each shard's test status artifact, the mapping of the
+/// runfiles tree of its `TestRunnerAction` (through the tree artifact's `RunfilesTreeAction`).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:166 TestActionBuilderTest.getShardRunfilesMappings
+fn get_shard_runfiles_mappings(
+    t: &mut BuildViewTestCase,
+    label: &str,
+) -> Vec<Arc<RunfilesMapping>> {
+    get_test_status_artifacts(t, label)
+        .iter()
+        .map(|status| {
+            let action = test_runner_action(t, status);
+            let tree_artifact = as_test_runner_action(&action).get_runfiles_tree().clone();
+            let tree_action = t
+                .get_generating_action(&tree_artifact)
+                .unwrap_or_else(|| panic!("no generating action of {tree_artifact}"));
+            let tree_action = tree_action
+                .as_any()
+                .downcast_ref::<RunfilesTreeAction>()
+                .expect("ClassCastException: not a RunfilesTreeAction");
+            tree_action.get_runfiles_tree().get_mapping()
+        })
+        .collect()
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:178 TestActionBuilderTest.testRunfilesMappingCached
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testRunfilesMappingCached"]
-fn test_runfiles_mapping_cached() {}
+fn test_runfiles_mapping_cached() {
+    let mut t = set_up();
+    t.scratch.file(
+        "a/BUILD",
+        &[r#"load("@rules_java//java:defs.bzl", "java_test")
+load('//test_defs:foo_test.bzl', 'foo_test')
+foo_test(
+    name = "sh",
+    srcs = ["a.sh"],
+    shard_count = 2,
+)
+
+java_test(
+    name = "java",
+    srcs = ["Java.java"],
+    shard_count = 2,
+)
+"#],
+    );
+
+    let sh_mappings = get_shard_runfiles_mappings(&mut t, "//a:sh");
+    assert_eq!(sh_mappings.len(), 2);
+    assert!(
+        Arc::ptr_eq(&sh_mappings[0], &sh_mappings[1]),
+        "expected the two shards of //a:sh to share one runfiles mapping"
+    );
+
+    let java_mappings = get_shard_runfiles_mappings(&mut t, "//a:java");
+    assert_eq!(java_mappings.len(), 2);
+    assert!(
+        Arc::ptr_eq(&java_mappings[0], &java_mappings[1]),
+        "expected the two shards of //a:java to share one runfiles mapping"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:207 TestActionBuilderTest.testSharding
 #[test]
@@ -1059,12 +1117,27 @@ fn test_target_test_exec_group_inheritance() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1025 TestActionBuilderTest.testNonExecutableCoverageReportGenerator
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testNonExecutableCoverageReportGenerator"]
-fn test_non_executable_coverage_report_generator() {}
+fn test_non_executable_coverage_report_generator() {
+    let mut t = set_up();
+    t.use_configuration(&[
+        "--coverage_report_generator=//bad_gen:bad_cov_gen",
+        "--collect_code_coverage",
+    ]);
+    t.check_error(
+        "bad_gen",
+        "some_test",
+        "--coverage_report_generator does not refer to an executable target",
+        &[
+            "load('@rules_cc//cc:cc_test.bzl', 'cc_test')",
+            "filegroup(name = 'bad_cov_gen')",
+            "cc_test(name = 'some_test')",
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1044 TestActionBuilderTest.testRunUnderConfiguredForTestExecPlatform
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testRunUnderConfiguredForTestExecPlatform"]
+#[ignore = "needs the BuildConfigurationValue behind an action owner: the test reads ((BuildConfigurationValue) getGeneratingAction(runUnderTool).getOwner().getBuildConfigurationInfo()).getOptions().get(PlatformOptions.class).platforms, and Blaze's ActionOwner holds a plain BuildConfigurationInfo (blaze_actions actions/action_owner.rs:33: mnemonic, checksum, event, tool flag; no options)"]
 fn test_run_under_configured_for_test_exec_platform() {}
 
 /// The `some_test.bzl` of the execution OS cases: a `run_shell` executable and a `test` exec

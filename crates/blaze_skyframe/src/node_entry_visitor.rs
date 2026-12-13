@@ -19,6 +19,10 @@ use crate::SkyKey;
 
 /// Where a key's task goes: the executor's one pool, or a pool of a
 /// `MultiThreadPoolsQuiescingExecutor` and whether it waits for the go-ahead.
+///
+/// PORT: no Java counterpart: `NodeEntryVisitor.innerEnqueueEvaluation` makes this choice
+/// inline (NodeEntryVisitor.java:243-260); the blocking engine keeps it to group roots per
+/// pool and to keep stalled tasks out of its count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Route {
     /// `quiescingExecutor.execute(runnable)`.
@@ -50,6 +54,9 @@ impl NodeEntryVisitor {
     }
 
     /// The executor (its pools get the evaluation's thread budget).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7): the engine starts
+    /// workers for queued tasks through it (`Run::apply`).
     pub(crate) fn executor(&self) -> &Arc<dyn QuiescingExecutor> {
         &self.quiescing_executor
     }

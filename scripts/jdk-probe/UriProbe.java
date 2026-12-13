@@ -122,6 +122,13 @@ public class UriProbe {
           case "path":
             out = "ok " + show(new URI(arg).getPath());
             break;
+          case "getters": {
+            URI u = new URI(arg);
+            out = "ok ssp=" + show(u.getSchemeSpecificPart()) + " userInfo=" + show(u.getUserInfo())
+                + " path=" + show(u.getPath()) + " query=" + show(u.getQuery())
+                + " fragment=" + show(u.getFragment());
+            break;
+          }
           case "blank":
             out = "ok " + arg.isBlank();
             break;

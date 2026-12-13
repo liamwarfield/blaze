@@ -614,6 +614,21 @@ pub fn owner_actions(
     }
 }
 
+/// `Actions.getAction(graph, actionLookupData)`: the action at the data's index among its owner's
+/// actions (`ActionLookupValue.getActions()`).
+// Java: com/google/devtools/build/lib/actions/Actions.java:406 Actions.getAction
+pub fn get_action(
+    graph: &dyn blaze_skyframe::WalkableGraph,
+    action_lookup_data: &blaze_actions::ActionLookupData,
+) -> ActionRef {
+    let action_lookup_key = action_lookup_data.get_action_lookup_key();
+    // (ActionLookupValue) graph.getValue(actionLookupKey): no value is Java's
+    // NullPointerException on `getActions()`.
+    let actions = owner_actions(graph, action_lookup_key)
+        .unwrap_or_else(|| panic!("NullPointerException: {action_lookup_data:?}"));
+    actions[action_lookup_data.get_action_index() as usize].clone()
+}
+
 /// A bipartite graph visitor which accumulates actions with matching mnemonics for a target.
 ///
 /// PORT: `ActionGraphVisitor` and `BipartiteVisitor` (its only use) are folded in; the visited

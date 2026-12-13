@@ -336,17 +336,15 @@ pub fn module_extension_usage(u: &ModuleExtensionUsage) -> String {
 // Java: com/google/devtools/build/lib/bazel/bzlmod/InterimModule.java:47 InterimModule
 pub fn interim_module(m: &InterimModule) -> String {
     // IndexRegistry does not override toString: `Object.toString`, the class name and the
-    // identity hash code. Java assigns the identity hash per object and per run; Blaze derives
-    // it from the registry's address (one registry object per URL, as Java's RegistryFactory
-    // cache), as blaze_analysis' `AliasConfiguredTarget` port does.
+    // identity hash code of the registry object (one per URL, as Java's RegistryFactory cache).
+    // PORT: java-identity-hash (blaze_util::java_class::identity_hash_code).
     // Java (JDK): java/lang/Object.java Object.toString
     let registry = match &m.registry {
         None => "null".to_owned(),
-        Some(r) => {
-            let address = std::sync::Arc::as_ptr(r) as *const () as usize as u64;
-            let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
-            format!("com.google.devtools.build.lib.bazel.bzlmod.IndexRegistry@{identity_hash:x}")
-        }
+        Some(r) => blaze_util::java_class::object_to_string(
+            "com.google.devtools.build.lib.bazel.bzlmod.IndexRegistry",
+            blaze_util::java_class::identity_hash_code(&**r),
+        ),
     };
     let deps = |deps: &indexmap::IndexMap<String, crate::module::DepSpec>| {
         java_map(deps.iter().map(|(k, d)| (k.clone(), d.to_string())))

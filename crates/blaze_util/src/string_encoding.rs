@@ -257,7 +257,7 @@ pub fn java_new_string_utf8(src: &[u8]) -> String {
     }
     fn malformed3(src: &[u8], sp: usize) -> usize {
         let b1 = src[sp];
-        let b2 = src[sp + 1]; // no need to lookup b3
+        let b2 = src[sp + 1]; // b3 is not read
         if (b1 == 0xe0 && b2 & 0xe0 == 0x80) || is_not_continuation(b2) {
             1
         } else {
@@ -265,7 +265,7 @@ pub fn java_new_string_utf8(src: &[u8]) -> String {
         }
     }
     fn malformed4(src: &[u8], sp: usize) -> usize {
-        // we don't care the speed here
+        // Error path only.
         let b1 = src[sp];
         let b2 = src[sp + 1];
         if b1 > 0xf4

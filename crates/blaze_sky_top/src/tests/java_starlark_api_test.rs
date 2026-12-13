@@ -8,7 +8,7 @@
 //! the Java method with the value's name as a suffix (`_linux`, `_darwin`, `_windows`). Bodies transcribed by
 //! the converter of `docs/analysis-harness.md` (expectations character for character).
 
-use blaze_actions::actions::action::CommandAction;
+use blaze_actions::actions::action::{Action, CommandAction};
 use blaze_actions::analysis::actions::spawn_action::SpawnAction;
 use blaze_actions::analysis::starlark::starlark_file::artifact_from_value;
 use blaze_actions::{ActionRef, Artifact};
@@ -16,6 +16,8 @@ use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::configuredtargets::target_value::StarlarkTarget;
 use blaze_cmdline::Label;
 use blaze_collect::NestedSet;
+use blaze_rules::java::java_compile_action::JavaCompileAction;
+use blaze_rules::java::java_header_compile_action::JavaHeaderCompileAction;
 use blaze_rules::java::java_toolchain_provider::JavaToolchainProvider;
 use blaze_starlark::depset::Depset;
 use blaze_starlark::structs::StarlarkInfo;
@@ -31,6 +33,7 @@ use blaze_analysis::test::instrumented_files_info::InstrumentedFilesInfo;
 use blaze_packages::starlark_defs::builtin_providers::INSTRUMENTED_FILES_INFO;
 
 use crate::testing::cpp::{CcInfo, LibraryToLink};
+use crate::testing::java::java_compile_action_test_helper;
 use crate::testing::java::java_info::JavaInfoProvider;
 use crate::testing::java::{
     JavaCompilationArgsProvider, JavaInfo, JavaInfoInternalProvider, JavaModuleFlagsProvider,
@@ -258,6 +261,24 @@ fn java_toolchain_label_of(target: &ConfiguredTarget) -> Label {
             .get_toolchain_label()
             .unwrap_or_else(|e| panic!("{e}"))
     })
+}
+
+/// `(JavaCompileAction) action`.
+fn as_java_compile_action(action: &ActionRef) -> &JavaCompileAction {
+    action
+        .as_any()
+        .downcast_ref::<JavaCompileAction>()
+        .expect("ClassCastException: not a JavaCompileAction")
+}
+
+/// `(SpawnAction) action`, read through the action's own (virtual) methods. Java's subclasses of
+/// `SpawnAction` are Rust types that wrap one: `JavaHeaderCompileAction` (Java: `extends
+/// SpawnAction`, JavaHeaderCompileAction.java:76), whose `getArguments` reads its own overrides.
+fn as_spawn_action_command(action: &ActionRef) -> &dyn CommandAction {
+    if let Some(header) = action.as_any().downcast_ref::<JavaHeaderCompileAction>() {
+        return header;
+    }
+    as_spawn_action(action)
 }
 
 /// `(SpawnAction) action`.
@@ -1658,8 +1679,88 @@ for_each_platform!(test_java_library_collects_coverage_dependencies_from_resourc
 
 // Java: JavaStarlarkApiTest.testSkipAnnotationProcessing
 #[test]
-#[ignore = "needs JavaCompileActionTestHelper.getProcessorNames and getProcessorPath (src/test/java/.../rules/java/JavaCompileActionTestHelper.java:37, :41), which parse the action's arguments with JavaBuilder's com.google.devtools.build.buildjar.OptionsParser (src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java); neither is in the harness"]
-fn test_skip_annotation_processing() {}
+fn test_skip_annotation_processing() {
+    let mut t = new_test();
+    write_build_file_for_java_toolchain(&t.scratch);
+    t.scratch.file("foo/custom_rule.bzl", &["load('@rules_java//java:defs.bzl', 'java_common', 'JavaInfo', 'JavaPluginInfo')", "def _impl(ctx):", "  output_jar = ctx.actions.declare_file('lib' + ctx.label.name + '.jar')", "  compilation_provider = java_common.compile(", "    ctx,", "    source_files = ctx.files.srcs,", "    output = output_jar,", "    java_toolchain = ctx.attr._java_toolchain[java_common.JavaToolchainInfo],", "    deps = [p[JavaInfo] for p in ctx.attr.deps],", "    plugins = [p[JavaPluginInfo] for p in ctx.attr.plugins],", "    enable_annotation_processing = False,", "  )", "  return [DefaultInfo(files = depset([output_jar])), compilation_provider]", "java_custom_library = rule(", "  implementation = _impl,", "  outputs = {", "    'my_output': 'lib%{name}.jar'", "  },", "  attrs = {", "    'srcs': attr.label_list(allow_files=True),", "    'deps': attr.label_list(providers=[JavaInfo]),", "    'plugins': attr.label_list(providers=[JavaPluginInfo]),", "    '_java_toolchain': attr.label(default = Label('//java/com/google/test:toolchain')),", "  },", "  toolchains = ['@@bazel_tools//tools/jdk:toolchain_type'],", "  fragments = ['java']", ")"
+    ]);
+    t.scratch.file(
+        "foo/BUILD",
+        &[r#"load(":custom_rule.bzl", "java_custom_library")
+load("@rules_java//java:defs.bzl", "java_library", "java_plugin")
+
+java_plugin(
+    name = "processor",
+    srcs = ["processor.java"],
+    data = ["processor_data.txt"],
+    generates_api = 1,  # so Turbine would normally run it
+    processor_class = "Foo",
+)
+
+java_library(
+    name = "exports_processor",
+    exported_plugins = [":processor"],
+)
+
+java_custom_library(
+    name = "custom",
+    srcs = ["custom.java"],
+    plugins = [":processor"],
+    deps = [":exports_processor"],
+)
+
+java_custom_library(
+    name = "custom_noproc",
+    srcs = ["custom.java"],
+)
+"#],
+    );
+
+    let custom = get_target(&mut t, "//foo:custom");
+    let custom_noproc = get_target(&mut t, "//foo:custom_noproc");
+    t.assert_no_events();
+
+    let javac_action_ref = t
+        .get_generating_action_for_label("//foo:libcustom.jar")
+        .expect("NullPointerException: no generating action for //foo:libcustom.jar");
+    let javac_action = as_java_compile_action(&javac_action_ref);
+    assert_eq!(javac_action.get_mnemonic(), "Javac");
+    let processor_names = java_compile_action_test_helper::get_processor_names(javac_action)
+        .unwrap_or_else(|e| panic!("{}", e.to_java_string()));
+    assert!(processor_names.is_empty(), "{processor_names:?}");
+    let processor_path = java_compile_action_test_helper::get_processor_path(javac_action)
+        .unwrap_or_else(|e| panic!("{}", e.to_java_string()));
+    assert!(!processor_path.is_empty());
+    let input_names = artifact_files_names(javac_action.get_inputs().to_list().iter());
+    assert!(
+        input_names.iter().any(|n| n == "processor_data.txt"),
+        "{input_names:?}"
+    );
+
+    let hjar = t.get_bin_artifact("libcustom-hjar.jar", &custom);
+    let turbine_action_ref = t
+        .get_generating_action(&hjar)
+        .expect("NullPointerException: no generating action for libcustom-hjar.jar");
+    let turbine_action = as_java_compile_action(&turbine_action_ref);
+    assert_eq!(turbine_action.get_mnemonic(), "JavacTurbine");
+    let args = turbine_action
+        .get_arguments()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!args.iter().any(|a| a == "--processors"), "{args:?}");
+
+    // enable_annotation_processing=False shouldn't disable direct classpaths if there are no
+    // annotation processors that need to be disabled
+    let hjar_noproc = t.get_bin_artifact("libcustom_noproc-hjar.jar", &custom_noproc);
+    let turbine_action_no_proc_ref = t
+        .get_generating_action(&hjar_noproc)
+        .expect("NullPointerException: no generating action for libcustom_noproc-hjar.jar");
+    let turbine_action_no_proc = as_spawn_action_command(&turbine_action_no_proc_ref);
+    assert_eq!(turbine_action_no_proc.get_mnemonic(), "Turbine");
+    let args = turbine_action_no_proc
+        .get_arguments()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!args.iter().any(|a| a == "--processors"), "{args:?}");
+}
 
 // Java: JavaStarlarkApiTest.testPackSourcesWithExternalResourceArtifact
 #[test]
@@ -1982,5 +2083,5 @@ for_each_platform!(explicit_lib_ct_sym =>
 
 // Java: JavaStarlarkApiTest.testNativeJavaInfoPrintableType_isJavaInfo
 #[test]
-#[ignore = "takes the NativeInfo arm of JavaStarlarkCommon.printableType (JavaStarlarkCommon.java:376, nativeInfo.getProvider().getPrintableName()) with the test-side JavaInfo, a NativeInfo whose getProvider() is JavaInfo.PROVIDER (src/test/java/.../rules/java/JavaInfo.java:273); testing/java/JavaInfo is a plain Rust value, and the Starlark value type that would provide its InfoProviderKey exists only for this test, so it is not built (root 2026-12-13: seam or not-applicable row, root decides)"]
+#[ignore = "not applicable (root's ruling 2026-12-13, row in docs/not-ported.md): the test passes the test-side native JavaInfo (src/test/java/.../rules/java/JavaInfo.java:63 extends NativeInfo) to the NativeInfo arm of JavaStarlarkCommon.printableType (JavaStarlarkCommon.java:376); the only class JavaInfo at the pin is that test class, and testing/java/JavaInfo is a plain Rust value, not a Starlark value"]
 fn test_native_java_info_printable_type_is_java_info() {}

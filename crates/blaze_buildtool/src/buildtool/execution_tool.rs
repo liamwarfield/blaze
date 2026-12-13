@@ -138,6 +138,16 @@ pub struct ExecutionToolConfig {
     pub strategy_policy: blaze_protos::blaze::strategy_policy::StrategyPolicy,
 }
 
+/// `Actions.getAction(graph, actionLookupData)` on the command's Skyframe graph, for
+/// `CriticalPathComputer.actionChangePruned`; `None` when the graph is gone (Java's
+/// `graph == null`).
+///
+/// PORT: Java hands the computer the graph (`WalkableGraph`); blaze_buildtool cannot read the
+/// action lookup values (blaze_runtime's `print_action::get_action` does), so the command
+/// passes this read.
+pub type ActionGraph =
+    Arc<dyn Fn(&blaze_actions::ActionLookupData) -> Option<blaze_actions::ActionRef> + Send + Sync>;
+
 /// `BuildSummaryStatsModule` + the `UiStateTracker` counters, as an event-bus subscriber.
 ///
 /// PORT: the `CriticalPathComputer` that `executorInit` registers on the event bus is called from
@@ -152,6 +162,8 @@ pub struct ExecutionEventCollector {
     pub forward: Mutex<Vec<Arc<dyn EventBus>>>,
     /// `criticalPathComputer`: set by `executorInit` with `--experimental_enable_critical_path_profiling`.
     critical_path_computer: Mutex<Option<Arc<CriticalPathComputer>>>,
+    /// The computer's `graph`, set with it by `executorInit`.
+    action_graph: Mutex<Option<ActionGraph>>,
     /// `statsSummary` (`--experimental_stats_summary`), set by `executorInit`.
     stats_summary: AtomicBool,
     /// `commandStartMillis` (`env.getCommandStartTime()`).
@@ -188,6 +200,7 @@ impl ExecutionEventCollector {
             target_complete_events: Mutex::new(Vec::new()),
             forward: Mutex::new(Vec::new()),
             critical_path_computer: Mutex::new(None),
+            action_graph: Mutex::new(None),
             stats_summary: AtomicBool::new(false),
             command_start_millis: AtomicI64::new(0),
             execution_start_millis: AtomicI64::new(0),
@@ -215,6 +228,7 @@ impl ExecutionEventCollector {
         enable_critical_path_profiling: bool,
         stats_summary: bool,
         can_be_shared: CanBeShared,
+        action_graph: ActionGraph,
     ) {
         // PORT: Blaze creates the executor before the analysis; the command calls this where
         // Java constructs the ExecutionTool, which happens once per build.
@@ -226,6 +240,7 @@ impl ExecutionEventCollector {
         if enabled {
             *self.critical_path_computer.lock() =
                 Some(Arc::new(CriticalPathComputer::new(can_be_shared)));
+            *self.action_graph.lock() = Some(action_graph);
         }
     }
 
@@ -305,9 +320,33 @@ impl ExecutionEventCollector {
             computer.next_critical_path_phase(&blaze_actions::Action::get_primary_output(
                 &**e.get_action(),
             ));
+        } else if let Some(e) =
+            downcast_event::<blaze_sky_exec::events::ActionChangePrunedEvent>(event)
+        {
+            // Java: com/google/devtools/build/lib/metrics/criticalpath/CriticalPathComputer.java:318 CriticalPathComputer.actionChangePruned
+            // if (graph == null) return;
+            let Some(graph) = self.action_graph.lock().clone() else {
+                return;
+            };
+            let Some(action) = graph(&e.action_lookup_data) else {
+                return;
+            };
+            // if (!(Actions.getAction(graph, actionLookupData) instanceof Action action)) return;
+            if blaze_exec::actions::action_template::as_action_template(&*action).is_some() {
+                return;
+            }
+            computer.action_change_pruned(Some(&action), e.finish_time_nanos);
+        } else if let Some(e) = downcast_event::<
+            blaze_sky_exec::rewinding::action_rewound_event::ActionRewoundEvent,
+        >(event)
+        {
+            // Java: com/google/devtools/build/lib/metrics/criticalpath/CriticalPathComputer.java:339 CriticalPathComputer.actionRewound
+            computer.action_rewound(
+                &e.failed_rewound_action,
+                nano_time_of(e.relative_action_start_time),
+                nano_time_of(e.relative_action_finish_time),
+            );
         }
-        // PORT: ActionChangePrunedEvent and ActionRewoundEvent are not posted by the execution
-        // side (change pruning and action rewinding are not ported there).
     }
 }
 
@@ -1718,6 +1757,7 @@ pub fn report_build_summary_stats(
 
     // finally: eventBus.unregister(criticalPathComputer); criticalPathComputer = null.
     *collector.critical_path_computer.lock() = None;
+    *collector.action_graph.lock() = None;
 }
 
 /// `UiStateTracker.buildComplete`: `Build completed successfully, N total actions` or

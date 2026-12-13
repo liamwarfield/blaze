@@ -319,11 +319,11 @@ impl SeekableByteChannel for FileChannel {
         let size = self.size()?;
         // get current position
         let mut p = self.position()?;
-        // truncate file if given size is less than the current size
+        // Shrink only; a larger size leaves the file as it is.
         if new_size < size {
             self.file.set_len(new_size as u64).map_err(channel_error)?;
         }
-        // if position is beyond new size then adjust it
+        // Clamp the position to the new end.
         if p > new_size {
             p = new_size;
         }

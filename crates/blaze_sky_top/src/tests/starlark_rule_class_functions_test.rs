@@ -745,7 +745,6 @@ impl ChildBzlEv {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:3654 StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requiredNativeAspect_getsParamsFromBaseRules
 #[test]
-#[ignore = "blocked: the test's createRuleClassProvider exposes TestAspects.PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER to .bzl files as `parametrized_native_aspect` (addBzlToplevel of a StarlarkNativeAspect); native aspects as Starlark values are not ported (blaze_packages starlark_defs/aspect.rs:847, aspect/aspect_class.rs:18); owner the server thread"]
 fn test_attr_with_aspect_requiring_aspects_required_native_aspect_gets_params_from_base_rules() {
     let mut t = set_up_with_parametrized_native_aspect();
     t.scratch.file(
@@ -831,7 +830,10 @@ fn set_up_with_parametrized_native_aspect() -> BuildViewTestCase {
 /// `TestAspects.PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER` as a Starlark value (a
 /// `StarlarkNativeAspect`).
 fn starlark_native_aspect_entry() -> blaze_packages::builtins::EnvEntry {
-    blaze_util::unported!("StarlarkNativeAspect (a native aspect as a Starlark value)")
+    use crate::testing::test_aspects::PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER;
+    blaze_packages::starlark_defs::aspect::StarlarkNativeAspect::env_entry(
+        PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone(),
+    )
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:3703 StarlarkRuleClassFunctionsTest.initializer_allowlist

@@ -28,9 +28,9 @@
 
 use std::cmp::Ordering;
 
-/// The first code point of each run of ten decimal digits (general category Nd) in the Basic
-/// Multilingual Plane, in Unicode 16.0 (JDK 25's version). Every Nd code point below U+10000 is
-/// in one of these runs, and its digit value is its offset in the run; `blaze_util`'s
+/// Where each block of ten `Nd` code points below U+10000 starts (its zero), per Unicode 16.0,
+/// the version JDK 25 uses. Every `Nd` code point below U+10000 lies in one of these blocks, and
+/// its digit value is its offset in the run; `blaze_util`'s
 /// `java_character` tests check this against the JDK general-category table of its `java_regex`.
 const BMP_DECIMAL_DIGIT_ZEROS: [u16; 37] = [
     0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
@@ -100,7 +100,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
     }
     let negative = ssign == b'-';
 
-    // Determine whether we are facing a symbolic value or hex notation.
+    // `Infinity`, `NaN`, a `0x` prefix, or else a decimal number.
     let mut is_dec = true;
     if i < len {
         let ch = b[i];
@@ -122,21 +122,20 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
         }
     }
 
-    let mut pt = 0; // index after point, 0 iff absent
-    let start = i; // index of start of the significand, excluding opt sign
+    let mut pt = 0; // position just past the '.', or 0 without one
+    let start = i; // first significand byte (after any sign)
     let literal_start = if ssign == b' ' { start } else { start - 1 };
 
-    // Skip opt leading zeros, including an opt point.
+    // Step over leading '0' and '.' bytes.
     while i < len && matches!(b[i], b'0' | b'.') {
         i += 1;
         if b[i - 1] == b'.' {
             pt = check_multiple_points(pt, i)?;
         }
     }
-    let lz = i; // index after leading group of zeros or point
+    let lz = i; // first byte past the leading '0'/'.' bytes
 
-    // Scan all remaining chars of the significand, including an opt point, and locate the
-    // index after the trailing group of non-zeros.
+    // Rest of the significand; `tnz` ends up just past its last nonzero digit.
     let mut tnz = 0; // 0 iff absent
     while i < len && (digit(b[i], is_dec) || b[i] == b'.') {
         let ch = b[i];
@@ -147,10 +146,10 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
             tnz = i;
         }
     }
-    check(s, i - start > usize::from(pt != 0))?; // must have at least one digit
+    check(s, i - start > usize::from(pt != 0))?; // a lone '.' is not a number
     let stop = i; // index after the significand
 
-    // Scan exponent part, optional for dec, mandatory for hex.
+    // Exponent: `e` may follow a decimal significand; `p` must follow a hex one.
     let mut ep: i64 = 0;
     let mut has_exp = false;
     if i < len && {
@@ -163,7 +162,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
             esign = b[i];
             i += 1;
         }
-        // Accumulate in ep, clamping at 10^10.
+        // `ep` saturates at 10^10.
         while i < len && digit(b[i], true) {
             ep = append_dec_digit(ep, b[i]);
             i += 1;
@@ -182,12 +181,12 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
         i += 1;
     }
 
-    // Skip optional trailing whitespaces, then must be at the end of input.
+    // Only whitespace may follow.
     check(s, skip_whitespaces(b, i) == len)?;
 
-    // By now, the input is syntactically correct.
+    // The literal is well formed from here on.
     if tnz == 0 {
-        // all zero digits, so ignore ep and point
+        // No nonzero digit: the value is a signed zero whatever the exponent.
         return Ok(if negative { -0.0 } else { 0.0 });
     }
 
@@ -200,16 +199,16 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
             .expect("a decimal literal Double.parseDouble accepts"));
     }
 
-    // Virtually adjust the point position to be just after the last non-zero digit by
-    // adjusting the exponent; in hexadecimal one position is 4 in the exponent.
+    // Fold the '.' position into `ep` so the significand reads as an integer ending at its
+    // last nonzero digit; each hex digit is worth 4 in the binary exponent.
     let emult: i64 = 4;
-    let mut n = tnz - lz; // number of significant digits, 1st approximation
+    let mut n = tnz - lz; // digit count, may still include the '.'
     if pt == 0 {
         ep += emult * (stop - tnz) as i64;
     } else {
         ep += emult * (pt as i64 - tnz as i64);
         if pt > tnz {
-            // '.' was counted as a position, adjust ep
+            // `pt` sits one past the '.', so take that position back out.
             ep -= emult;
         } else if lz < pt {
             // lz < pt <= tnz
@@ -217,8 +216,8 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
         }
     }
 
-    // Hexadecimal conversion: rounding the leftmost P bits +1 rounding bit +1 sticky bit has
-    // the same outcome as rounding all bits; that needs HEX_COUNT hex digits.
+    // Only P + 2 bits matter for round-half-even (P, a round bit and a sticky bit), so
+    // HEX_COUNT digits are read and any rest only sets the sticky bit.
     let mut j = 0;
     i = lz;
     let mut c: i64 = 0;
@@ -300,8 +299,7 @@ fn build_double(negative: bool, q: i64, c: i64) -> f64 {
     f64::from_bits(bits)
 }
 
-/// `FloatingDecimal.appendDecDigit`: appends the decimal digit `ch` to `v >= 0`, clamping at
-/// 10^10.
+/// `FloatingDecimal.appendDecDigit`: `10 * v + digit(ch)` for `v >= 0`, saturating at 10^10.
 // Java (JDK 25.0.1 src.zip): java.base/jdk/internal/math/FloatingDecimal.java:2265 FloatingDecimal.appendDecDigit
 fn append_dec_digit(v: i64, ch: u8) -> i64 {
     if v < 10_000_000_000 / 10 {
@@ -566,10 +564,9 @@ pub fn base64_decode(s: &str, url: bool) -> Result<Vec<u8>, String> {
         sp += 1;
         let Some(v) = value(b) else {
             if b == b'=' {
-                // =     shift_to == 18: unnecessary padding
-                // x=    shift_to == 12: a dangling single x
-                // xx=   shift_to == 6 and at the end: the last = missing
-                // xx=y  shift_to == 6: the last is not =
+                // '=' ends the data. Refused here: at the start of a unit (18), or after two
+                // symbols without a second '=' (6). After one symbol (12) the match below the
+                // loop refuses it; after three (0) one '=' is right.
                 let doubled = shift_to == 6 && sp < src.len() && {
                     sp += 1;
                     src[sp - 1] == b'='

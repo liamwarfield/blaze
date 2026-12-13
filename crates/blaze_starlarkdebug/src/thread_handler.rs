@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
 
 use blaze_protos::starlark_debugging::{
@@ -116,24 +116,21 @@ thread_local! {
     /// Threads which are currently servicing a client request: no pausing inside an evaluation.
     // Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:112 ThreadHandler.servicingEvalRequest
     static SERVICING_EVAL_REQUEST: Cell<bool> = const { Cell::new(false) };
-    static THREAD_ID: Cell<i64> = const { Cell::new(0) };
 }
 
-static NEXT_THREAD_ID: AtomicI64 = AtomicI64::new(1);
-
-/// `Thread.currentThread().getId()`: a number unique to the OS thread in this process.
+/// `Thread.currentThread().getId()`: the same number the profiler records for the thread
+/// (one id per Java thread, which an evaluation helper thread shares with its caller).
+// Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:230 ThreadHandler.pauseIfNecessary
+// Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:333 ThreadHandler.pauseCurrentThread
+// Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:350 ThreadHandler.shouldPauseCurrentThread
 pub fn current_thread_id() -> i64 {
-    THREAD_ID.with(|id| {
-        if id.get() == 0 {
-            id.set(NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed));
-        }
-        id.get()
-    })
+    blaze_util::profiler::thread_metadata::current_thread_id()
 }
 
 /// `Thread.currentThread().getName()`.
+// Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:336 ThreadHandler.pauseCurrentThread
 fn current_thread_name() -> String {
-    std::thread::current().name().unwrap_or("").to_owned()
+    blaze_util::profiler::thread_metadata::current_thread_name()
 }
 
 impl Default for ThreadHandler {
@@ -877,6 +874,27 @@ fn message_with_stack(
 #[cfg(test)]
 mod tests {
     use super::bind_in_frozen_module;
+
+    /// On an evaluation helper thread the debugger sees its caller's thread: the same id and
+    /// name, and the id is the profiler's.
+    // PORT: no Java counterpart (Java evaluates on the caller's thread).
+    #[test]
+    fn evaluation_thread_has_the_callers_debugger_id_and_name() {
+        let caller_id = super::current_thread_id();
+        let caller_name = super::current_thread_name();
+        assert_eq!(
+            caller_id,
+            blaze_util::profiler::thread_metadata::current_thread_id()
+        );
+        let on_helper = blaze_starlark::eval::run_on_evaluation_thread(|| {
+            (
+                super::current_thread_id(),
+                super::current_thread_name(),
+                blaze_util::profiler::thread_metadata::current_thread_id(),
+            )
+        });
+        assert_eq!(on_helper, (caller_id, caller_name, caller_id));
+    }
     use blaze_starlark::debug::{self, DebugLocation, Debugger};
     use blaze_starlark::loader::LoadMap;
     use starlark::environment::{FrozenModule, Module};

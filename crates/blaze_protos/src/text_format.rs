@@ -1964,7 +1964,7 @@ fn java_parse_big_integer(
         16 => 7,
         _ => unreachable!("parseInteger uses radix 8, 10 or 16"),
     };
-    // Process first (potentially short) digit group
+    // The leading group takes the remainder digits (a full group if none remain).
     let mut first_group_len = num_digits % digits_per_int;
     if first_group_len == 0 {
         first_group_len = digits_per_int;

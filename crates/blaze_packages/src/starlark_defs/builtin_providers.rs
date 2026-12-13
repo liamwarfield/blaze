@@ -92,7 +92,9 @@ pub type NativeConstructor = for<'v> fn(
 /// What calling a builtin provider does.
 #[derive(Clone, Copy)]
 pub enum BuiltinConstructor {
-    /// The constructor is not ported; the string is the Java method.
+    /// The loading-phase stand-in of a constructor whose Java object is also the analysis one;
+    /// the string is the Java method. Calling it is unreachable in the binary: see
+    /// [`BuiltinProviderData::invoke`].
     Unported(&'static str),
     Native(NativeConstructor),
     /// No `selfCall` method: Java's `Starlark.getStarlarkCallable` refuses the provider ("'T'
@@ -364,7 +366,22 @@ impl BuiltinProviderData {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
         match self.constructor {
-            BuiltinConstructor::Unported(m) => blaze_util::unported!(m),
+            // PORT: invariant (class A). Java registers one provider object for loading and
+            // analysis (StarlarkGlobalsImpl.java:101 getFixedBzlToplevels, TestingBootstrap.java:48,
+            // and the testing, platform_common and config_common modules). The binary builds
+            // every Starlark environment, @_builtins included (bazel_starlark_environment.rs:280
+            // create_builtins_bzl_env takes the same fixed toplevels and registrations), from
+            // blaze_rules bazel_environment.rs:22 bzl_toplevels_with_analysis, whose
+            // analysis_bzl_overrides (:28) replace these eight providers (DefaultInfo,
+            // OutputGroupInfo, RunEnvironmentInfo, MaterializedDepsInfo, AnalysisTestResultInfo,
+            // TemplateVariableInfo, ExecutionInfo, FeatureFlagInfo) with blaze_analysis's and
+            // blaze_rules' constructors (blaze_sky_top skyframe_executor.rs:582). Only
+            // environments without those overrides reach this arm: test harnesses built with
+            // RuleSetObjects::stand_ins and the dev binaries blaze-fetch-dev and blaze-query-dev.
+            BuiltinConstructor::Unported(m) => unreachable!(
+                "{m}: the loading-phase stand-in of a provider constructor; the binary's \
+                 environments use the analysis constructor (blaze_rules analysis_bzl_overrides)"
+            ),
             BuiltinConstructor::Native(f) => f(&self.id, me, args, eval),
             BuiltinConstructor::NotCallable => {
                 let _ = (args, eval);
@@ -400,7 +417,73 @@ impl BuiltinProviderData {
             printable_name: self.id.name.to_owned(),
             exported: true,
         });
+        // Java's toString: BuiltinProvider has no toString, so Object.toString, whose hash is
+        // BuiltinProvider.hashCode, getClass().hashCode(): the identity hash of the provider's
+        // Class object, one value per provider class.
+        // PORT: java-identity-hash. Java's value differs from JVM run to JVM run too (an identity
+        // hash: probe-pa/p1a.txt and p1b.txt print other identity hashes differently in two
+        // runs); the address of the provider's static name stands in for the Class's identity.
+        // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:64 BuiltinProvider.hashCode
+        if let Some(class) = java_provider_class(self.id.name) {
+            demand.provide_value(blaze_starlark::java_object::JavaToString(
+                blaze_util::java_class::object_to_string(
+                    class,
+                    blaze_util::java_class::identity_hash_code(self.id.name),
+                ),
+            ));
+        }
     }
+}
+
+/// The Java class of the builtin provider object named `name` (`getClass().getName()`: the
+/// provider classes are nested or anonymous classes of the info classes), for the providers a .bzl
+/// can name; `None` for the others (their toString stays unported).
+// Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (rows 42-50, 52-58 of
+// debugger-fix/p1-survey.md); the same classes in config's types probe (types.tsv).
+fn java_provider_class(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Actions" => "com.google.devtools.build.lib.analysis.ActionsProvider",
+        "AnalysisFailureInfo" => {
+            "com.google.devtools.build.lib.analysis.test.AnalysisFailureInfo$AnalysisFailureInfoProvider"
+        }
+        "AnalysisTestResultInfo" => {
+            "com.google.devtools.build.lib.analysis.test.AnalysisTestResultInfo$TestResultInfoProvider"
+        }
+        "DefaultInfo" => "com.google.devtools.build.lib.analysis.DefaultInfo$DefaultInfoProvider",
+        "InstrumentedFilesInfo" => {
+            "com.google.devtools.build.lib.analysis.test.InstrumentedFilesInfo$InstrumentedFilesProvider"
+        }
+        "MaterializedDepsInfo" => {
+            "com.google.devtools.build.lib.analysis.MaterializedDepsInfo$Provider"
+        }
+        "OutputGroupInfo" => {
+            "com.google.devtools.build.lib.analysis.OutputGroupInfo$OutputGroupInfoProvider"
+        }
+        "PackageSpecificationInfo" => {
+            "com.google.devtools.build.lib.analysis.PackageSpecificationProvider$1"
+        }
+        "RunEnvironmentInfo" => {
+            "com.google.devtools.build.lib.analysis.RunEnvironmentInfo$RunEnvironmentInfoProvider"
+        }
+        "FeatureFlagInfo" => {
+            "com.google.devtools.build.lib.rules.config.ConfigFeatureFlagProvider$Constructor"
+        }
+        "ConstraintSettingInfo" => {
+            "com.google.devtools.build.lib.analysis.platform.ConstraintSettingInfo$1"
+        }
+        "ConstraintValueInfo" => {
+            "com.google.devtools.build.lib.analysis.platform.ConstraintValueInfo$1"
+        }
+        "PlatformInfo" => "com.google.devtools.build.lib.analysis.platform.PlatformInfo$1",
+        "TemplateVariableInfo" => {
+            "com.google.devtools.build.lib.analysis.TemplateVariableInfo$Provider"
+        }
+        "ToolchainInfo" => "com.google.devtools.build.lib.analysis.platform.ToolchainInfo$Provider",
+        "ExecutionInfo" => {
+            "com.google.devtools.build.lib.analysis.test.ExecutionInfo$ExecutionInfoProvider"
+        }
+        _ => return None,
+    })
 }
 
 /// Defines a Starlark value type for builtin providers whose Starlark type name is `$type_name`

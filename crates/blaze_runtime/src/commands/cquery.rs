@@ -58,7 +58,14 @@ impl BlazeCommand for CqueryCommand {
         // BuildSummaryStatsModule's state for this request: executorInit when the ExecutionTool
         // is constructed, buildComplete in stopRequest.
         let collector = blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector::new();
-        let execution_tool = || construct_execution_tool(env, options, &collector);
+        let execution_tool = || {
+            construct_execution_tool(
+                env,
+                options,
+                &collector,
+                skyframe_executor.get_walkable_graph(),
+            )
+        };
         // BuildRequest.getOptionsDescription(): the command's options.
         if let Some(bep) = env.get_bep() {
             bep.set_build_request_options(options);
@@ -231,6 +238,7 @@ pub(crate) fn construct_execution_tool(
     env: &CommandEnvironment,
     options: &OptionsParsingResult,
     collector: &blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector,
+    graph: std::sync::Arc<dyn blaze_skyframe::WalkableGraph>,
 ) -> Result<(), blaze_query_engine::DetailedExitCode> {
     let build_request_options: BuildRequestOptions = options_or_default(options);
     let execution_options: ExecutionOptions = options_or_default(options);
@@ -327,6 +335,21 @@ pub(crate) fn construct_execution_tool(
         blaze_buildtool::buildtool::execution_tool::can_be_shared_with_executor(
             prepared.executor.clone(),
         ),
+        // PORT: the graph Java hands the CriticalPathComputer at construction
+        // (`SkyframeExecutorWrappingWalkableGraph.of(env.getSkyframeExecutor())`,
+        // BuildSummaryStatsModule.java:91-98), as the `Actions.getAction` reads of its
+        // `actionChangePruned`; held weakly, as build_remote.rs's graph is (a strong hold would make
+        // the evaluator own itself).
+        {
+            let graph = std::sync::Arc::downgrade(&graph);
+            std::sync::Arc::new(
+                move |action_lookup_data: &blaze_actions::ActionLookupData| {
+                    graph.upgrade().map(|graph| {
+                        crate::commands::print_action::get_action(&*graph, action_lookup_data)
+                    })
+                },
+            )
+        },
     );
     // catch (AbruptExitException e)
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:999 BuildTool.processRequest

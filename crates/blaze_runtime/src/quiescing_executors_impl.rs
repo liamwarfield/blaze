@@ -138,16 +138,16 @@ impl QuiescingExecutorsImpl {
 /// Java's `Object.toString()` (the class does not override it), which its `checkState` messages
 /// print: the class name, `@` and the identity hash code in hex.
 ///
-/// PORT: the class name is Java's; the hex digits are this object's address, as for the other
-/// identity texts (review of 2026-12-02 small ports, C-2).
-// Java: java/lang/Object.java Object.toString
+/// PORT: java-identity-hash. The class name is Java's; the hash is
+/// `blaze_util::java_class::identity_hash_code` of this object, as for the other identity texts
+/// (review of 2026-12-02 small ports, C-2).
+// Java (JDK): java/lang/Object.java Object.toString
 impl std::fmt::Display for QuiescingExecutorsImpl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let identity_hash = (self as *const QuiescingExecutorsImpl as usize as u32) & 0x7fff_ffff;
-        write!(
-            f,
-            "com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl@{identity_hash:x}"
-        )
+        f.write_str(&blaze_util::java_class::object_to_string(
+            "com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl",
+            blaze_util::java_class::identity_hash_code(self),
+        ))
     }
 }
 
@@ -213,10 +213,16 @@ impl QuiescingExecutors for QuiescingExecutorsImpl {
             self
         );
         let execution_phase_executor_service = if p.use_async_execution {
-            // Java: new WorkStealingThreadPoolExecutor(asyncExecutionMaxConcurrentActions,
-            // virtual threads named SKYFRAME_EVALUATOR_EXECUTION + "-").
-            let _ = p.async_execution_max_concurrent_actions;
-            blaze_util::unported!("WorkStealingThreadPoolExecutor.<init>")
+            // new WorkStealingThreadPoolExecutor(asyncExecutionMaxConcurrentActions, virtual
+            // threads named SKYFRAME_EVALUATOR_EXECUTION + "-"): --experimental_async_execution
+            // is an option error in the dispatcher (crates/blaze_runtime/src/dispatcher.rs, the
+            // check beside the use_action_cache read; docs/not-ported.md, 2026-12-12), so no
+            // command with the flag set gets here (class A, root 2026-12-13).
+            // Java: com/google/devtools/build/lib/runtime/QuiescingExecutorsImpl.java:158 QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor
+            unreachable!(
+                "--experimental_async_execution reached QuiescingExecutorsImpl (asyncExecutionMaxConcurrentActions {}): the dispatcher refuses it",
+                p.async_execution_max_concurrent_actions
+            )
         } else {
             new_evaluator_pool(
                 SKYFRAME_EVALUATOR_EXECUTION,

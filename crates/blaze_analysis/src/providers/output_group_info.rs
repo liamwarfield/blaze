@@ -28,31 +28,31 @@ fn errorf(msg: String) -> starlark::Error {
     starlark::Error::new_other(anyhow::anyhow!("{msg}"))
 }
 
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:63 OutputGroupInfo.STARLARK_NAME
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:77 OutputGroupInfo.STARLARK_NAME
 pub const STARLARK_NAME: &str = "output_groups";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:71 OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:85 OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX
 pub const HIDDEN_OUTPUT_GROUP_PREFIX: &str = "_";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:74 OutputGroupInfo.INTERNAL_SUFFIX
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:90 OutputGroupInfo.INTERNAL_SUFFIX
 pub const INTERNAL_SUFFIX: &str = "_INTERNAL_";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:81 OutputGroupInfo.FILES_TO_COMPILE
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:96 OutputGroupInfo.FILES_TO_COMPILE
 pub const FILES_TO_COMPILE: &str = "compilation_outputs";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:91 OutputGroupInfo.COMPILATION_PREREQUISITES
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:103 OutputGroupInfo.COMPILATION_PREREQUISITES
 pub const COMPILATION_PREREQUISITES: &str = "compilation_prerequisites_INTERNAL_";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:103 OutputGroupInfo.HIDDEN_TOP_LEVEL
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:111 OutputGroupInfo.HIDDEN_TOP_LEVEL
 pub const HIDDEN_TOP_LEVEL: &str = "_hidden_top_level_INTERNAL_";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:111 OutputGroupInfo.VALIDATION
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:126 OutputGroupInfo.VALIDATION
 pub const VALIDATION: &str = "_validation";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:122 OutputGroupInfo.VALIDATION_TOP_LEVEL
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:129 OutputGroupInfo.VALIDATION_TOP_LEVEL
 pub const VALIDATION_TOP_LEVEL: &str = "_validation_top_level_INTERNAL_";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:130 OutputGroupInfo.VALIDATION_TRANSITIVE
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:133 OutputGroupInfo.VALIDATION_TRANSITIVE
 pub const VALIDATION_TRANSITIVE: &str = "_validation_transitive";
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:137 OutputGroupInfo.TEMP_FILES
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:145 OutputGroupInfo.TEMP_FILES
 pub const TEMP_FILES: &str = "temp_files_INTERNAL_";
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:148 OutputGroupInfo.DEFAULT
 pub const DEFAULT: &str = "default";
 
 /// Java `OutputGroupInfo.DEFAULT_GROUPS` (an `ImmutableSortedSet`).
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:153 OutputGroupInfo.DEFAULT_GROUPS
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:151 OutputGroupInfo.DEFAULT_GROUPS
 pub fn default_groups() -> BTreeSet<String> {
     [DEFAULT, TEMP_FILES, HIDDEN_TOP_LEVEL]
         .iter()
@@ -61,7 +61,7 @@ pub fn default_groups() -> BTreeSet<String> {
 }
 
 /// Java `OutputGroupInfo.ValidationMode`.
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:160 OutputGroupInfo.ValidationMode
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:158 OutputGroupInfo.ValidationMode
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationMode {
     Off,
@@ -84,7 +84,7 @@ pub enum ValidationMode {
 // PORT: skipped, memory optimization (one struct): OutputGroupInfo.DefaultOnly.<init>, OutputGroupInfo.DefaultOnly.groupName
 // PORT: skipped, memory optimization (one struct): OutputGroupInfo.OtherGroupOnly.<init>, OutputGroupInfo.OtherGroupOnly.groupName
 // PORT: skipped, memory optimization (one struct): OutputGroupInfo.HiddenTopLevelAndOneOther.<init>, OutputGroupInfo.ArbitraryGroups.<init>
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:61 OutputGroupInfo
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:75 OutputGroupInfo
 fn intern_group_name(name: &str) -> Arc<str> {
     static DEFAULT_ARC: std::sync::LazyLock<Arc<str>> =
         std::sync::LazyLock::new(|| Arc::from(DEFAULT));
@@ -228,7 +228,7 @@ fn empty_files() -> NestedSet<Artifact> {
 impl OutputGroupInfo {
     /// Merges output groups from a list of output providers. The output groups must not
     /// overlap... PORT: merging is by name with NestedSet union, as Java.
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:173 OutputGroupInfo.merge
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:182 OutputGroupInfo.merge
     pub fn merge(providers: &[OutputGroupInfo]) -> Option<OutputGroupInfo> {
         if providers.is_empty() {
             return None;
@@ -257,7 +257,7 @@ impl OutputGroupInfo {
 
     /// Determines the output groups to build based on the flags: distinct names in Java's
     /// `ImmutableSortedSet` order (`String.compareTo`, UTF-16 code units).
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:211 OutputGroupInfo.determineOutputGroups
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:213 OutputGroupInfo.determineOutputGroups
     pub fn determine_output_groups(
         default_output_groups: &BTreeSet<String>,
         output_groups: &[String],
@@ -307,7 +307,7 @@ impl OutputGroupInfo {
     }
 
     /// Returns an `OutputGroupInfo` with a single group.
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:256 OutputGroupInfo.singleGroup
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:265 OutputGroupInfo.singleGroup
     pub fn single_group(group: &str, files: NestedSet<Artifact>) -> OutputGroupInfo {
         OutputGroupInfo {
             groups: OutputGroups::from_vec(vec![(intern_group_name(group), files)]),
@@ -315,7 +315,7 @@ impl OutputGroupInfo {
     }
 
     /// Creates an instance from builders sorted by group name.
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:268 OutputGroupInfo.fromBuilders
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:277 OutputGroupInfo.fromBuilders
     pub fn from_builders(
         builders: &BTreeMap<String, NestedSetBuilder<Artifact>>,
     ) -> OutputGroupInfo {
@@ -328,7 +328,7 @@ impl OutputGroupInfo {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:275 OutputGroupInfo.createInternal
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:284 OutputGroupInfo.createInternal
     fn create_internal(output_groups: IndexMap<String, NestedSet<Artifact>>) -> OutputGroupInfo {
         // PORT: all of Java's representations keep the input order of the group names (the
         // two-group case only specializes when HIDDEN_TOP_LEVEL comes first, which is the same
@@ -344,20 +344,20 @@ impl OutputGroupInfo {
 
     /// Returns the artifacts in a particular output group, or the empty set if the group is
     /// absent.
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:318 OutputGroupInfo.getOutputGroup
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:374 OutputGroupInfo.EmptyFiles.getOutputGroup
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:418 OutputGroupInfo.SingleGroup.getOutputGroup
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:510 OutputGroupInfo.HiddenTopLevelAndOneOther.getOutputGroup
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:545 OutputGroupInfo.ArbitraryGroups.getOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:327 OutputGroupInfo.getOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:375 OutputGroupInfo.EmptyFiles.getOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:419 OutputGroupInfo.SingleGroup.getOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:511 OutputGroupInfo.HiddenTopLevelAndOneOther.getOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:546 OutputGroupInfo.ArbitraryGroups.getOutputGroup
     pub fn get_output_group(&self, name: &str) -> NestedSet<Artifact> {
         self.groups.get(name).cloned().unwrap_or_else(empty_files)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:338 OutputGroupInfo.containsKey
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:379 OutputGroupInfo.EmptyFiles.containsKey
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:423 OutputGroupInfo.SingleGroup.containsKey
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:521 OutputGroupInfo.HiddenTopLevelAndOneOther.containsKey
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:550 OutputGroupInfo.ArbitraryGroups.containsKey
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:348 OutputGroupInfo.containsKey
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:380 OutputGroupInfo.EmptyFiles.containsKey
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:424 OutputGroupInfo.SingleGroup.containsKey
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:522 OutputGroupInfo.HiddenTopLevelAndOneOther.containsKey
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:551 OutputGroupInfo.ArbitraryGroups.containsKey
     pub fn contains_key(&self, name: &str) -> bool {
         self.groups.contains_key(name)
     }
@@ -369,19 +369,19 @@ impl OutputGroupInfo {
     }
 
     /// The group names, in iteration order (Java `iterator()` / `getFieldNames()`).
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:384 OutputGroupInfo.EmptyFiles.iterator
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:389 OutputGroupInfo.EmptyFiles.getFieldNames
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:428 OutputGroupInfo.SingleGroup.iterator
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:433 OutputGroupInfo.SingleGroup.getFieldNames
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:526 OutputGroupInfo.HiddenTopLevelAndOneOther.iterator
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:531 OutputGroupInfo.HiddenTopLevelAndOneOther.getFieldNames
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:555 OutputGroupInfo.ArbitraryGroups.iterator
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:560 OutputGroupInfo.ArbitraryGroups.getFieldNames
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:385 OutputGroupInfo.EmptyFiles.iterator
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:390 OutputGroupInfo.EmptyFiles.getFieldNames
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:429 OutputGroupInfo.SingleGroup.iterator
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:434 OutputGroupInfo.SingleGroup.getFieldNames
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:527 OutputGroupInfo.HiddenTopLevelAndOneOther.iterator
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:532 OutputGroupInfo.HiddenTopLevelAndOneOther.getFieldNames
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:556 OutputGroupInfo.ArbitraryGroups.iterator
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:561 OutputGroupInfo.ArbitraryGroups.getFieldNames
     pub fn groups(&self) -> Vec<String> {
         self.groups.keys().map(str::to_owned).collect()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:342 OutputGroupInfo.getValue
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:352 OutputGroupInfo.getValue
     // PORT: `heap` is the heap of the value handed out (None: read at once by Rust code, see
     // `depsets::depset_value_in_command`).
     fn get_value<'v>(&self, name: &str, heap: Option<Heap<'v>>) -> Option<Value<'v>> {
@@ -418,7 +418,7 @@ impl fmt::Display for OutputGroupInfo {
 // Java: com/google/devtools/build/lib/starlarkbuildapi/OutputGroupInfoApi.java:28 OutputGroupInfoApi
 #[starlark_value(type = "OutputGroupInfo")]
 impl<'v> StarlarkValue<'v> for OutputGroupInfo {
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:323 OutputGroupInfo.getIndex
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:330 OutputGroupInfo.getIndex
     fn at(&self, index: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let Some(key) = index.unpack_str() else {
             return Err(errorf(format!(
@@ -432,7 +432,7 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:334 OutputGroupInfo.containsKey
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:343 OutputGroupInfo.containsKey
     fn is_in(&self, other: Value<'v>) -> starlark::Result<bool> {
         Ok(other.unpack_str().is_some_and(|k| self.contains_key(k)))
     }
@@ -493,7 +493,7 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
     /// group-name set's hash (order-independent); the other representations use
     /// `StructImpl.hashCode`, the sorted field names and their values (each group's depset,
     /// hashed by the identity of its nested set).
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:316 OutputGroupInfo.isImmutable
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:317 OutputGroupInfo.isImmutable
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:406 OutputGroupInfo.EmptyFiles.hashCode
     // Java: com/google/devtools/build/lib/packages/StructImpl.java:122 StructImpl.hashCode
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
@@ -521,7 +521,7 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
         Ok(())
     }
 
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:311 OutputGroupInfo.getProvider
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:312 OutputGroupInfo.getProvider
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(OUTPUT_GROUP_INFO.key()));
         demand.provide_value(DeeplyImmutable);

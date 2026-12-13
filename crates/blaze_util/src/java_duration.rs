@@ -96,7 +96,7 @@ impl JavaDuration {
         let mut temp_seconds = self.seconds;
         let mut temp_nanos = self.nanos as i64;
         if temp_seconds < 0 {
-            // change the seconds and nano value to handle Long.MIN_VALUE case
+            // Borrow one second so negating cannot overflow at i64::MIN.
             temp_seconds += 1;
             temp_nanos -= NANOS_PER_SECOND;
         }

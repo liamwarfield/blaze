@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""usage: scripts/jdk-comment-overlap [--n N] RUST_FILE JAVA_FILE... | help
+
+Flags each comment line of RUST_FILE (`//`, `///`, `//!`) that shares a run of N or more
+words (default 6, case and punctuation ignored) with the comment text of the JAVA_FILEs
+(`//`, `/* */`, `/** */`). A tool for the rule that no JDK or HotSpot source text is copied
+into the repository (Bazel's own comment wording may stay: Blaze is a port of Bazel under its
+licence): every flagged line is to be rewritten in our own words or reduced to a line
+reference. `// Java...:` marker lines are skipped. A clean file prints nothing and
+exits 0; findings print `RUST_FILE:LINE: <line>` and exit 1.
+"""
+import re
+import sys
+
+
+def words(text):
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def java_comment_words(path):
+    src = open(path, encoding="utf-8", errors="replace").read()
+    out = []
+    for m in re.finditer(r"/\*.*?\*/|//[^\n]*", src, re.S):
+        out.extend(words(m.group(0)))
+        out.append("\0")  # no run crosses two comments
+    return out
+
+
+def main(argv):
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    n = 6
+    if argv[0] == "--n":
+        n = int(argv[1])
+        argv = argv[2:]
+    if len(argv) < 2:
+        print(__doc__.strip())
+        return 2
+    rust, javas = argv[0], argv[1:]
+    grams = set()
+    for j in javas:
+        w = java_comment_words(j)
+        for i in range(len(w) - n + 1):
+            g = tuple(w[i : i + n])
+            if "\0" not in g:
+                grams.add(g)
+    lines = open(rust, encoding="utf-8").read().split("\n")
+    # Comment lines with their words; consecutive comment lines are joined so that a run may
+    # cross a line break, and every line the run touches is flagged.
+    flagged = set()
+    block = []  # (line number, words)
+
+    def flush():
+        seq = []
+        for ln, ws in block:
+            seq.extend((ln, x) for x in ws)
+        for i in range(len(seq) - n + 1):
+            if tuple(x for _, x in seq[i : i + n]) in grams:
+                flagged.update(ln for ln, _ in seq[i : i + n])
+        block.clear()
+
+    for i, line in enumerate(lines, 1):
+        m = re.search(r"//[/!]?(.*)$", line)
+        is_comment = m is not None and line.lstrip().startswith("//")
+        if is_comment and not re.match(r"\s*// Java", line):
+            block.append((i, words(m.group(1))))
+        else:
+            flush()
+            tm = re.search(r"\s//[/!]?\s(.*)$", line)
+            if tm and not line.lstrip().startswith("//") and not re.search(r"// Java", line):
+                # A trailing comment after code (` // ` with spaces, so not a URL in a string):
+                # a block of its own.
+                block.append((i, words(tm.group(1))))
+                flush()
+    flush()
+    for ln in sorted(flagged):
+        print(f"{rust}:{ln}: {lines[ln - 1].strip()}")
+    return 1 if flagged else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

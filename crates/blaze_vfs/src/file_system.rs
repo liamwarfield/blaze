@@ -117,7 +117,7 @@ pub trait SeekableByteChannel: Read + Write + Send {
     // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.position(long)
     fn set_position(&mut self, new_position: i64) -> io::Result<()>;
 
-    /// `size()`: the size of the entity the channel is connected to.
+    /// `size()`: the current length in bytes of the file behind the channel.
     // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.size
     fn size(&mut self) -> io::Result<i64>;
 

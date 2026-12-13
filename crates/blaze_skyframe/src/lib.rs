@@ -140,13 +140,15 @@
 //! * `SkyFunction.Environment.getState` / `SkyKeyComputeState` ([`Environment::get_state`]).
 //! * `Environment.registerDependencies` ([`Environment::register_dependencies`]).
 //! * `Environment.dependOnFuture` and external deps ([`Environment::depend_on_future`]).
+//! * `Environment.getParallelEvaluationExecutor` (stage 0b); `ConcurrentSkyFunctionEnvironment`
+//!   (stage 2).
 //! * Partial reevaluation.
 //! * The per-key keep_going predicate (`ParallelEvaluatorContext.keepGoing(SkyKey)`): keep_going
 //!   is one flag per evaluation.
 //! * Max transitive source versions, Skyfocus, graph statistics (`postLoggingStats`), key
 //!   interning.
-//! * Interrupting invalidation: the invalidators run to completion; `evaluate` then sees the
-//!   interrupt.
+//! * Interrupting invalidation (stage 0b): the invalidators run to completion; `evaluate` then
+//!   sees the interrupt.
 
 //! ## Rules for ported SkyFunctions
 //!
@@ -424,7 +426,7 @@ unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *con
 // PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching, batch prefetch and partial reevaluation flags): SkyKey.getCanonicalName, SkyKey.valueIsShareable, SkyKey.skipsBatchPrefetch, SkyKey.supportsPartialReevaluation
 // PORT: skipped, keys are not interned (thin refcounted keys compared by value; the graph keeps one canonical copy per key): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
 // PORT: skipped, each key type is a struct with derived equality and hashing (Key impls), not an argument wrapper: AbstractSkyKey.<init>, AbstractSkyKey.argument, AbstractSkyKey.hashCode, AbstractSkyKey.equals, AbstractSkyKey.WithCachedHashCode.<init>, AbstractSkyKey.WithCachedHashCode.hashCode
-// PORT: skipped, values are never cleared (no `isCleared` state) and debug printing uses Debug: SkyValue.isCleared, SkyValue.debugPrint
+// PORT: skipped, values are never cleared (no `isCleared` state): SkyValue.isCleared
 /// A type-erased, cheaply clonable key (8-byte thin pointer to a single refcounted allocation).
 /// Java: `SkyKey`.
 ///

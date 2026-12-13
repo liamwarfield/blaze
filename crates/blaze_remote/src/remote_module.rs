@@ -496,8 +496,8 @@ impl RemoteModule {
 
     /// `actionContextProvider`.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1432 RemoteModule.getActionContextProvider
-    // PORT: skipped, test seams of the Java tests (the Rust tests build the module's channels and executor through RemoteModuleEnvironment): RemoteModule.getExecutorService, RemoteModule.getRepositoryRemoteHelpersFactoryDelegate
-    // PORT: skipped, the module's lookups of BlockWaitingModule and CredentialModule: Blaze runs the after-command task and reads the credential cache without module lookups (see after_command and remote_module::create_credentials): RemoteModule.workspaceInit
+    // PORT: skipped, test seams of the Java tests (the Rust tests build the module's channels and executor through RemoteModuleEnvironment): RemoteModule.getRepositoryRemoteHelpersFactoryDelegate
+    // PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: RemoteModule.workspaceInit
     pub fn get_action_context_provider(&self) -> Option<&RemoteActionContextProvider> {
         self.action_context_provider.as_ref()
     }

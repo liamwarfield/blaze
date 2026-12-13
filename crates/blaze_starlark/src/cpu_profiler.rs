@@ -1087,6 +1087,59 @@ mod tests {
         result.unwrap();
     }
 
+    /// Starts a profile, evaluates `source` as a file with the hook installed, stops the
+    /// profile, and returns the evaluation's error (if any) and the number of evaluations whose
+    /// state is still in the thread's map.
+    fn entries_left_after_module(source: &str) -> (Option<String>, usize) {
+        use starlark::environment::Module;
+        use starlark::syntax::{AstModule, Dialect};
+
+        let _profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            start(Box::new(Shared::default()), Duration::from_millis(10)),
+            Ok(true)
+        );
+        let ast = AstModule::parse("test/BUILD", source.to_owned(), &Dialect::Standard).unwrap();
+        let globals = GlobalsBuilder::standard()
+            .with(nested_evaluation_globals)
+            .build();
+        let error = Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            install_hook(&mut eval);
+            eval.eval_module(ast, &globals).err().map(|e| e.to_string())
+        });
+        stop().unwrap();
+        (error, EVALUATIONS.with(|e| e.borrow().len()))
+    }
+
+    // PORT: no Java counterpart (Java's state lives in the StarlarkThread and ends at its last
+    // pop, StarlarkThread.java:309-321; here the map entry must end with the evaluation).
+    #[test]
+    fn module_evaluation_leaves_no_state() {
+        assert_eq!(entries_left_after_module("x = 1\n"), (None, 0));
+        assert_eq!(
+            entries_left_after_module("def f():\n    return 1\n\nf()\n"),
+            (None, 0)
+        );
+        assert_eq!(entries_left_after_module("len([1])\n"), (None, 0));
+        assert_eq!(
+            entries_left_after_module(
+                "def g():\n    return len(sorted(range(1000)))\n\n\
+                 def main():\n    run_inner(g)\n\nmain()\n"
+            ),
+            (None, 0)
+        );
+    }
+
+    // PORT: no Java counterpart (the top level's pop also when it fails: Java's `fastcall` pops
+    // in a `finally`, Starlark.java:820).
+    #[test]
+    fn failing_module_evaluation_leaves_no_state() {
+        let (error, left) = entries_left_after_module("def f():\n    return 1 // 0\n\nf()\n");
+        assert!(error.is_some_and(|e| e.contains("zero")));
+        assert_eq!(left, 0);
+    }
+
     #[test]
     fn write_varint_is_unsigned_leb128_of_the_long() {
         let mut out = Vec::new();

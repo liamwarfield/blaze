@@ -37,6 +37,7 @@ use blaze_util::concurrent::executor::Runnable;
 use blaze_util::concurrent::fork_join_pool::{
     ForkJoinPool, SpareThreadBudget, WorkerSlot, managed_block,
 };
+use blaze_util::concurrent::multi_thread_pools_quiescing_executor::ThreadPoolType;
 use blaze_util::concurrent::named_fork_join_pool::new_named_pool_with_stack_size;
 use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 use blaze_util::profiler::{Profiler, ProfilerTask};
@@ -57,6 +58,36 @@ use std::time::Duration;
 thread_local! {
     /// Number of keys this thread is computing inline (its compute stack depth).
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// The pool of a multi-pool executor whose worker runs this thread's task, with the address
+    /// of the task's run ([`PoolScope`]); `None` on any other thread.
+    static POOL: Cell<Option<(usize, ThreadPoolType)>> = const { Cell::new(None) };
+}
+
+/// The pool a task of a run runs in, set on its thread for the task's duration
+/// ([`Run::compute_claimed_dep`] reads it).
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java runs every key on a
+/// thread of the pool `NodeEntryVisitor.innerEnqueueEvaluation` chose for it; the blocking engine
+/// computes a claimed dep on the thread that asks for it, which is that pool's thread only when
+/// the requester's pool is the dep's.
+struct PoolScope(Option<(usize, ThreadPoolType)>);
+
+impl PoolScope {
+    fn enter(run: &Run<'_>, route: Route) -> PoolScope {
+        let here = match route {
+            Route::Pool {
+                thread_pool_type, ..
+            } => Some((run as *const Run<'_> as usize, thread_pool_type)),
+            Route::Executor => None,
+        };
+        PoolScope(POOL.with(|p| p.replace(here)))
+    }
+}
+
+impl Drop for PoolScope {
+    fn drop(&mut self) {
+        POOL.with(|p| p.set(self.0));
+    }
 }
 
 /// The key of the [`ErrorTransienceValue`] node: every node with a directly transient error
@@ -200,10 +231,14 @@ fn install_test_crash_handler() {
 ///
 /// PORT: no Java counterpart (blocking engine, deleted in stage 7). SAFETY of its uses: a
 /// counted task ends, or is dropped unrun, before `Run::evaluate_roots` returns (it waits for
-/// `outstanding` to be 0), and the run outlives `evaluate_roots`. A stalled task, which is not
-/// counted (Java's executor does not count it either), reads the run only under a read lock of
-/// `alive` that it finds true; `evaluate_roots` sets it false under the write lock once no
-/// counted task is left, and no task reads the run after that.
+/// `outstanding` to be 0), and the run outlives `evaluate_roots`. A stalled task is not
+/// counted here (Java's evaluator does not count it either) and waits in the executor's
+/// stall queue; it runs only after the go-ahead hands it to a pool
+/// (`MultiExecutorQueueVisitor::execute_in_pool`), and from then on the visitor's own task
+/// count holds it until its closure returns. `evaluate_roots` waits for that count
+/// (`NodeEntryVisitor::wait_for_completion`) before it returns. A stalled task reads the run
+/// only after taking its batch slot, so one that runs after its requester has taken every
+/// slot (`BatchGuard`) does not touch it.
 #[derive(Clone, Copy)]
 struct RunPtr(*const Run<'static>);
 
@@ -302,6 +337,8 @@ impl Drop for CountedTask {
 
 /// What [`Run::wake_if_stuck`] found the evaluation needs, carried out by [`Run::apply`] once
 /// the activity lock is released.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7).
 #[derive(Default)]
 struct Wake {
     /// A root task for the root queue at this index (already counted).
@@ -412,11 +449,17 @@ impl ExtendedEventHandler for NoopEventHandler {
 // PORT: skipped, the context is built as a struct literal (`EvaluationContext::executor` is the field): EvaluationContext.Builder.setExecutor
 // PORT: skipped, flags only the parallel evaluator's state dropping and Skymeld scheduling read (not observable in output): EvaluationContext.isExecutionPhase, EvaluationContext.mergingSkyframeAnalysisExecutionPhases, EvaluationContext.Builder.setExecutionPhase, EvaluationContext.Builder.setMergingSkyframeAnalysisExecutionPhases
 // PORT: skipped, SkyKeyComputeState (getState) is not ported, so there is no temporary state to drop: EvaluationContext.UnnecessaryTemporaryStateDropper.drop, EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationStarted, EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationFinished, EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver, EvaluationContext.Builder.setUnnecessaryTemporaryStateDropperReceiver
-// PORT: skipped, the parallel evaluator's visitor and its scheduler (the blocking evaluator computes deps on the requesting thread or a new one; evaluator.rs): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.registerExternalDeps, NodeEntryVisitor.shouldPreventNewEvaluations, NodeEntryVisitor.noteCrash, NodeEntryVisitor.getCrashes
-// PORT: skipped, (as above): NodeEntryVisitor.getExceptionLatchForTestingOnly, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox
-// PORT: skipped, (as above): ParallelEvaluatorContext.RunnableMaker.make, ParallelEvaluatorContext.getGraph, ParallelEvaluatorContext.getMinimalVersion, ParallelEvaluatorContext.keepGoing, ParallelEvaluatorContext.getVisitor, ParallelEvaluatorContext.getProgressReceiver, ParallelEvaluatorContext.getEmittedEventState
-// PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager, ParallelEvaluatorContext.getExecutor, ParallelEvaluatorContext.stateCache, ParallelEvaluatorContext.NestedSetEventReceiver.<init>
-// PORT: skipped, (as above; an error or an interrupt ends the evaluation through Result values, not a scheduler exception): SchedulerException.ofInterruption, SchedulerException.getFailedValue, SchedulerException.getErrorInfo, SchedulerException.getRdepsToBubbleUpTo
+// PORT: skipped, partial reevaluation is not ported (stage 0b of docs/skyframe-restart.md): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox
+// PORT: skipped, external deps (Environment.dependOnFuture) are not ported (stage 0b): NodeEntryVisitor.registerExternalDeps
+// PORT: skipped, the blocking engine has no Evaluate runnable to make (stage 0b): ParallelEvaluatorContext.RunnableMaker.make
+// PORT: ported elsewhere, in evaluator.rs (the flag `Run::aborting`, read in `Run::enqueue_evaluation`): NodeEntryVisitor.shouldPreventNewEvaluations
+// PORT: ported elsewhere, in evaluator.rs (`Run::note_crash` keeps the first crash, `Run::propagate_crash_if_any` rethrows it; without the "Crashes detected: " error event of AbstractParallelEvaluator.java:923-927): NodeEntryVisitor.noteCrash, NodeEntryVisitor.getCrashes
+// PORT: ported elsewhere, in evaluator.rs (`Run::exception_latch_released_for_testing`): NodeEntryVisitor.getExceptionLatchForTestingOnly
+// PORT: skipped, accessors of the evaluation's context, whose fields the code reads directly (`Run` and `EvaluationContext` in this file): ParallelEvaluatorContext.getGraph, ParallelEvaluatorContext.getMinimalVersion, ParallelEvaluatorContext.getVisitor, ParallelEvaluatorContext.getProgressReceiver, ParallelEvaluatorContext.getEmittedEventState
+// PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager, ParallelEvaluatorContext.getExecutor
+// PORT: skipped, the receiver holds only the reporter, so `report_stored` (this file) takes the reporter as an argument: ParallelEvaluatorContext.NestedSetEventReceiver.<init>
+// PORT: skipped, SkyKeyComputeState (Environment.getState) is not ported (stage 0b): ParallelEvaluatorContext.stateCache
+// PORT: skipped, an error or an interrupt ends the evaluation through Result values (`SchedulerError`), not a thrown scheduler exception: SchedulerException.ofInterruption, SchedulerException.getFailedValue, SchedulerException.getErrorInfo, SchedulerException.getRdepsToBubbleUpTo
 // PORT: skipped, a private constructor of a static-only class (graph_traversing_helper.rs holds the functions): GraphTraversingHelper.<init>
 // PORT: skipped, constructors without behaviour (a unit struct, and a function in place of the runnable; short_circuiting_cycle_detector.rs): ShortCircuitingCycleDetector.<init>, ShortCircuitingCycleDetector.MarkCycle.<init>
 pub struct EvaluationContext {
@@ -1675,6 +1718,8 @@ impl Batch {
 
 /// The requester's side of a [`Batch`]: it waits for the batch's slots, also on unwind, after
 /// taking the ones no thread took (finished without evaluating them).
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7).
 struct BatchGuard<'a, 'e> {
     run: &'a Run<'e>,
     batch: &'a Arc<Batch>,
@@ -1688,6 +1733,12 @@ impl BatchGuard<'_, '_> {
                 self.batch.finish_slot();
             }
         }
+        self.join();
+    }
+
+    /// Waits until every slot is finished, taking none: the slots left to tasks of another pool
+    /// are evaluated there.
+    fn join(&self) {
         if self.batch.remaining.load(Ordering::SeqCst) == 0 {
             return;
         }
@@ -1706,6 +1757,64 @@ impl Drop for BatchGuard<'_, '_> {
     fn drop(&mut self) {
         // After `wait` it returns at once.
         self.wait();
+    }
+}
+
+/// A claimed key handed to a task of its own pool, and its requester's wait
+/// ([`Run::compute_in_pool`]).
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7).
+struct HandOff {
+    outcome: Mutex<Option<HandedOff>>,
+    cv: Condvar,
+    /// 1 until the task finished or was dropped: the requester's join count (`Parked::Join`).
+    pending: Arc<AtomicUsize>,
+}
+
+enum HandedOff {
+    /// The task computed the key (or its computation panicked).
+    Computed(std::thread::Result<Arc<DoneEntry>>),
+    /// The executor dropped the task without running it.
+    Dropped,
+}
+
+impl HandOff {
+    /// Before the task ends (its account in the activity is closed after this), so that the
+    /// requester's park condition is met when the task's thread stops running.
+    fn finish(&self, outcome: HandedOff) {
+        let mut g = self.outcome.lock();
+        *g = Some(outcome);
+        self.pending.store(0, Ordering::SeqCst);
+        self.cv.notify_all();
+    }
+
+    fn wait(&self) -> HandedOff {
+        let mut g = self.outcome.lock();
+        loop {
+            if let Some(outcome) = g.take() {
+                return outcome;
+            }
+            self.cv.wait(&mut g);
+        }
+    }
+}
+
+/// The task's side of a [`HandOff`]: it reports `Dropped` if the task is dropped unrun.
+struct HandOffSender(Option<Arc<HandOff>>);
+
+impl HandOffSender {
+    fn send(mut self, outcome: HandedOff) {
+        if let Some(hand_off) = self.0.take() {
+            hand_off.finish(outcome);
+        }
+    }
+}
+
+impl Drop for HandOffSender {
+    fn drop(&mut self) {
+        if let Some(hand_off) = self.0.take() {
+            hand_off.finish(HandedOff::Dropped);
+        }
     }
 }
 
@@ -2172,6 +2281,12 @@ impl<'e> Run<'e> {
                 None => queues.push((route, VecDeque::from([(key.clone(), done.is_some())]))),
             }
         }
+        // PORT: Java enqueues one task per root (ParallelEvaluator.java:141-147). Here at most
+        // `parallelism()` root tasks per route drain a queue of that route's roots; for the
+        // merged evaluation that bound is `--jobs` also for the regular pool, whose size is
+        // `--loading_phase_threads`. Thread use only (review 2026-12-13-engine-diff-57i F12):
+        // the drain takes the roots in queue order whatever the number of tasks. One task per
+        // root comes with stage 7, when the root queues go.
         let launches: Vec<(usize, usize)> = queues
             .iter()
             .enumerate()
@@ -2239,6 +2354,7 @@ impl<'e> Run<'e> {
             let run = unsafe { task.run.get() };
             run.task_started();
             task.started = true;
+            let _pool = PoolScope::enter(run, route);
             if let Err(payload) = catch_unwind(AssertUnwindSafe(|| body(run))) {
                 run.note_crash(payload);
             }
@@ -2739,11 +2855,7 @@ impl<'e> Run<'e> {
                 drop(state);
                 notify_after();
                 self.enqueue_evaluation(key);
-                let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
-                    self.compute_on_fresh_thread(key, &node)
-                } else {
-                    self.compute_claimed(key, &node)
-                };
+                let entry = self.compute_claimed_dep(key, &node);
                 Requested {
                     entry,
                     was_done: false,
@@ -2754,11 +2866,7 @@ impl<'e> Run<'e> {
                     drop(state);
                     notify_after();
                     // The registration that claimed it enqueued it (`register_done_deps`).
-                    let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
-                        self.compute_on_fresh_thread(key, &node)
-                    } else {
-                        self.compute_claimed(key, &node)
-                    };
+                    let entry = self.compute_claimed_dep(key, &node);
                     return Requested {
                         entry,
                         was_done: false,
@@ -2830,10 +2938,13 @@ impl<'e> Run<'e> {
         let child_running = Arc::new(std::sync::atomic::AtomicUsize::new(1));
         self.thread_started();
         let slot = WorkerSlot::current();
+        // It holds this thread's slot, so it runs in this thread's pool.
+        let pool = POOL.with(Cell::get);
         let r = std::thread::scope(|scope| {
             let join = child_running.clone();
             let slot = slot.as_ref();
             let spawned = self.spawn(scope, move || {
+                POOL.with(|p| p.set(pool));
                 let _exit = ThreadExit {
                     run: self,
                     join: Some(join),
@@ -2872,6 +2983,125 @@ impl<'e> Run<'e> {
             v.pop();
         }
         r
+    }
+
+    /// Computes a dep this thread claimed: on a task of the dep's own pool when this thread runs
+    /// a task of another pool of the executor ([`Run::compute_in_pool`]); otherwise here, or on
+    /// a fresh thread past the inline depth ([`Run::compute_on_fresh_thread`]).
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
+    fn compute_claimed_dep(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
+        if let Some(route) = self.foreign_pool(key)
+            && let Some(entry) = self.compute_in_pool(key, node, route)
+        {
+            return entry;
+        }
+        if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
+            self.compute_on_fresh_thread(key, node)
+        } else {
+            self.compute_claimed(key, node)
+        }
+    }
+
+    /// The execution pool's route when `key` is an execution-phase key of a multi-pool executor
+    /// with an execution pool and this thread runs a task of this run in another of its pools;
+    /// `None` when this thread computes `key` itself.
+    ///
+    /// PORT: Java enqueues every key to the pool `NodeEntryVisitor.innerEnqueueEvaluation`
+    /// chooses (NodeEntryVisitor.java:243-259: CPU-heavy keys to the CPU-heavy pool,
+    /// execution-phase keys to the execution pool, the rest to the regular pool). Here only the
+    /// execution-phase keys asked for from another pool go to their pool (engine re-check of
+    /// 57j, N2: their order at one execution thread, and the action lanes). Not done: a key of
+    /// the regular or CPU-heavy pool asked for from another pool is computed by its requester,
+    /// as the blocking engine does for every dep; it goes to its pool when its function becomes
+    /// restartable (docs/skyframe-restart.md section 4: stage 2 for loading keys, stage 3 for
+    /// CPU-heavy configured targets, stage 6 for the rest), and the inline computation is
+    /// deleted in stage 7. The reason: a
+    /// hand-off parks the requester, and the worker its pool starts in its place takes the
+    /// oldest task of the requester's deque (`fork_join_pool.rs` `take`), where Java's worker,
+    /// which does not wait, goes on with its newest (review N-11 of the plan's revision 5). That
+    /// would turn round the order at one thread of every batch above such a key, the action
+    /// batches of an execution thread whose actions ask for a source file included.
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
+    fn foreign_pool(&self, key: &SkyKey) -> Option<Route> {
+        let (run, here) = POOL.with(Cell::get)?;
+        if run != self as *const Run<'_> as usize || here == ThreadPoolType::ExecutionPhase {
+            return None;
+        }
+        match self.visitor.get()?.route(key) {
+            Route::Pool {
+                thread_pool_type: ThreadPoolType::ExecutionPhase,
+                ..
+            } => Some(Route::Pool {
+                thread_pool_type: ThreadPoolType::ExecutionPhase,
+                // A stallable key waits for the go-ahead in `compute_claimed`, as it does inline.
+                should_stall_awaiting_signal: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Computes a key this thread claimed on a counted task of the key's own pool, and waits for
+    /// it. `None` if the executor dropped the task without running it (the caller computes the
+    /// key itself then).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java enqueues every key
+    /// to its pool (`NodeEntryVisitor.innerEnqueueEvaluation`), so a pool's parallelism bounds
+    /// the keys that run on it: `--jobs` bounds the actions of a merged build
+    /// (QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor gives the execution-phase
+    /// keys a pool of `executionParallelism` threads, the regular keys one of
+    /// `analysisParallelism`). Inline, a dep would run on its requester's pool instead. As
+    /// [`Run::compute_on_fresh_thread`], the task continues this thread's stack (its wait is in
+    /// the wait-for graph); unlike it, this thread gives back its slot while it waits (a block:
+    /// the task holds a slot of its own pool). Liveness: the task's pool starts a worker for it
+    /// whatever the thread cap (as a fresh thread is reserved regardless of the cap), unless a
+    /// worker is idle or the pool's slots are taken by threads that run.
+    fn compute_in_pool(
+        &self,
+        key: &SkyKey,
+        node: &Arc<Node>,
+        route: Route,
+    ) -> Option<Arc<DoneEntry>> {
+        let me = std::thread::current().id();
+        {
+            let mut w = self.ev.waits.lock();
+            let frames = w.stacks.get(&me).map_or(0, Vec::len);
+            w.waiting
+                .entry(me)
+                .or_default()
+                .push((frames, WaitKeys::One(key.clone())));
+        }
+        let hand_off = Arc::new(HandOff {
+            outcome: Mutex::new(None),
+            cv: Condvar::new(),
+            pending: Arc::new(AtomicUsize::new(1)),
+        });
+        let sender = HandOffSender(Some(hand_off.clone()));
+        let task_key = key.clone();
+        let task_node = node.clone();
+        self.count_task();
+        self.submit_counted(route, move |run| {
+            let sender = sender;
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                run.compute_claimed(&task_key, &task_node)
+            }));
+            run.ev.unregister_thread();
+            sender.send(HandedOff::Computed(r));
+        });
+        self.apply(Wake {
+            root_task: None,
+            ensure_workers: true,
+        });
+        let token = self.park(Parked::Join(hand_off.pending.clone()));
+        let outcome = managed_block(false, || hand_off.wait());
+        self.unpark(token);
+        if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+            v.pop();
+        }
+        match outcome {
+            HandedOff::Computed(Ok(entry)) => Some(entry),
+            HandedOff::Computed(Err(payload)) => resume_unwind(payload),
+            HandedOff::Dropped => None,
+        }
     }
 
     fn compute_claimed(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
@@ -3964,11 +4194,7 @@ impl<'e> Run<'e> {
                 if self.take_unstarted_claim(&mut state) =>
             {
                 drop(state);
-                undone_kind(if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
-                    self.compute_on_fresh_thread(key, node)
-                } else {
-                    self.compute_claimed(key, node)
-                })
+                undone_kind(self.compute_claimed_dep(key, node))
             }
             DependencyState::NeedsScheduling | DependencyState::AlreadyEvaluating => {
                 // The answer of the registration can be out of date by now (this thread may have
@@ -4970,7 +5196,9 @@ impl<'e> Run<'e> {
         // PORT: no Java counterpart (blocking engine, deleted in stage 7; Java's node is
         // re-enqueued when its dep signals it). Invariant (I1): the node waited for is computed
         // by a running thread, never by a task that has not started (an unstarted claim is taken
-        // over by its requester, `take_unstarted_claim`), so the wait ends without this slot.
+        // over by its requester, `take_unstarted_claim`), so the wait ends without this slot;
+        // except a key its claimer handed to a task of the key's own pool (`compute_in_pool`),
+        // which that pool starts a worker for.
         let result = managed_block(false, || {
             let result = node
                 .wait_for_outcome_noting(&seen)
@@ -5196,11 +5424,7 @@ impl<'e> Run<'e> {
         }
         if self.take_unstarted_claim(&mut state) {
             drop(state);
-            let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
-                self.compute_on_fresh_thread(&d.key, &d.node)
-            } else {
-                self.compute_claimed(&d.key, &d.node)
-            };
+            let entry = self.compute_claimed_dep(&d.key, &d.node);
             return Requested {
                 entry,
                 was_done: false,
@@ -5264,12 +5488,18 @@ impl<'e> Run<'e> {
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's function returns
     /// with values missing and each missing dep is enqueued (`enqueueChild`); here the function
-    /// waits for its deps. This thread evaluates the first pending key itself and hands each
-    /// other one to the executor as a task, on the pool Java would choose for the key
-    /// ([`NodeEntryVisitor::route`]); then it takes the keys no task has started, last to first,
-    /// and waits for the rest. Invariants: each key of the batch is evaluated (or waited for)
-    /// once, by the one thread that took its slot; a task that finds its slot taken does nothing
-    /// (I1: this thread never waits for a task that has not started); and the wait ends without
+    /// waits for its deps. This thread hands every pending key to the executor as a task, on the
+    /// pool Java would choose for the key ([`NodeEntryVisitor::route`]). Of the keys of this
+    /// thread's own pool it then takes the ones no task has started, last to first (the
+    /// worker's own queue pops last in, first out). An execution-phase key, when this thread
+    /// is not of the execution pool, is left to the execution pool, as Java enqueues it there
+    /// (NodeEntryVisitor.java:243-260; see [`Run::foreign_pool`] for the keys that are not):
+    /// its task takes it, or, for a stallable key (whose task waits in the stall queue), a
+    /// counted task of its pool that this thread hands the slot to, first to last. Then this
+    /// thread waits for the rest. Invariants: each key of the batch is evaluated (or waited for)
+    /// once, by the one thread that took its slot; a task that finds its slot taken does
+    /// nothing; this thread waits only for tasks that have started or that wait for a worker of
+    /// another pool, which it makes sure of (`Wake::ensure_workers`); and the wait ends without
     /// this thread's slot, which it gives back (`managed_block`).
     fn eval_batch(
         &self,
@@ -5367,6 +5597,7 @@ impl<'e> Run<'e> {
                             let run = unsafe { run.get() };
                             run.thread_started();
                             let _exit = ThreadExit { run, join: None };
+                            let _pool = PoolScope::enter(run, route);
                             task_batch.run_slot(slot);
                             run.ev.unregister_thread();
                         }
@@ -5384,14 +5615,42 @@ impl<'e> Run<'e> {
                 }
             }
         }
-        // The keys no task has started, last to first, as the worker's own queue pops (the tasks
-        // that other workers take start first to last).
+        // Execution-phase keys asked for from another pool run on the execution pool (Java
+        // enqueues them there, NodeEntryVisitor.java:243-260; `foreign_pool`): not here. A stallable one's task waits in the stall
+        // queue; its slot goes to a counted task of its pool, first to last (Java launches the
+        // queued tasks in their order, MultiExecutorQueueVisitor.java:150), which waits for the
+        // go-ahead where the key is claimed, as an inline claim does.
+        let foreign: Vec<Option<Route>> =
+            rest.iter().map(|&i| self.foreign_pool(&keys[i])).collect();
+        let mut left_to_another_pool = false;
+        for (slot, &i) in rest.iter().enumerate() {
+            let Some(route) = foreign[slot] else {
+                continue;
+            };
+            left_to_another_pool = true;
+            if keys[i].is_stallable() && batch.take(slot) {
+                let task_batch = batch.clone();
+                self.count_task();
+                self.submit_counted(route, move |run| {
+                    task_batch.run_slot(slot);
+                    run.ev.unregister_thread();
+                });
+            }
+        }
+        if left_to_another_pool {
+            self.apply(Wake {
+                root_task: None,
+                ensure_workers: true,
+            });
+        }
+        // The keys of this thread's pool no task has started, last to first, as the worker's own
+        // queue pops (the tasks that other workers take start first to last).
         for slot in (0..rest.len()).rev() {
-            if batch.take(slot) {
+            if foreign[slot].is_none() && batch.take(slot) {
                 batch.run_slot(slot);
             }
         }
-        guard.wait();
+        guard.join();
         drop(guard);
         if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
             v.pop();

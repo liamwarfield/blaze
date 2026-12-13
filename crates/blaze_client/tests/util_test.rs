@@ -307,7 +307,7 @@ fn test_read_file_into_string() {
 
 // Java: src/test/cpp/util/file_test.cc:93 FileTest.TestReadFileIntoBuffer
 #[test]
-#[ignore = "ReadFile(path, void* data, size_t size) is not ported: the client does not use it"]
+#[ignore = "not applicable: docs/not-ported.md, 2026-12-13, the client's ReadFile overloads into a caller buffer"]
 fn test_read_file_into_buffer() {}
 
 // Java: src/test/cpp/util/file_test.cc:118 FileTest.TestWriteFile

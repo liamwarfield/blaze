@@ -6,8 +6,8 @@
 //!
 //! Bazel keeps URLs as `java.net.URI`: `toString()` returns the original text (error messages
 //! such as `Error downloading [<urls>] to ...` print it verbatim), and the getters split it per
-//! RFC 2396 with Java's quirks (`getHost()` is `null` for a registry-based authority such as a
-//! host name containing `_`; `getPath()` and `getUserInfo()` are percent-decoded).
+//! RFC 2396 with Java's quirks (`getHost()` is `null` when the authority is a registry name, e.g.
+//! a host name containing `_`; `getPath()` and `getUserInfo()` are percent-decoded).
 
 use std::cell::Cell;
 use std::fmt;
@@ -126,7 +126,8 @@ fn is_alnum(c: char) -> bool {
 
 /// A character class of `URI.Parser`: `ascii` stands for the class's low and high masks (which
 /// hold only US-ASCII chars other than NUL), `escaped` for `L_ESCAPED` in the low mask (an
-/// escape pair or a visible non-US-ASCII char then matches too, `URI.Parser.scanEscape`).
+/// `%XX` triple or a non-ASCII char other than a space or control char then matches too,
+/// `URI.Parser.scanEscape`).
 // Java (JDK): java/net/URI.java:2663 URI.match, :2678-2786 the L_*/H_* masks (JDK 25.0.1 source)
 #[derive(Clone, Copy)]
 struct CharClass {
@@ -272,11 +273,15 @@ fn is_iso_control(c: char) -> bool {
 }
 
 /// `URI.decode`: each run of `%XX` escapes is decoded as UTF-8 (malformed input becomes U+FFFD,
-/// as the JDK's replacing decoder does); every other char is copied as it is.
+/// as the JDK's replacing decoder does); every other char is copied as it is. With
+/// `ignore_percent_in_brackets` (Java's one-argument `decode`, which getSchemeSpecificPart,
+/// getAuthority, getUserInfo and getPath call; getQuery and getFragment pass `false`,
+/// URI.java:1464, :1495) a `%` after a `[` and before the next `]` is copied undecoded.
 // PORT: Java's parser has already rejected a `%` not followed by two hex digits; such a `%` is
 // copied here.
-// Java (JDK): java/net/URI.java:2919 URI.decode (JDK 25.0.1 source)
-fn percent_decode(s: &str) -> String {
+// Java (JDK): java/net/URI.java:2913 URI.decode(String) (JDK 25.0.1 source)
+// Java (JDK): java/net/URI.java:2919 URI.decode(String, boolean) (JDK 25.0.1 source)
+fn percent_decode(s: &str, ignore_percent_in_brackets: bool) -> String {
     if !s.contains('%') {
         return s.to_string();
     }
@@ -288,8 +293,14 @@ fn percent_decode(s: &str) -> String {
     };
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    let mut between_brackets = false;
     while i < b.len() {
-        if escape_at(i) {
+        match b[i] {
+            b'[' => between_brackets = true,
+            b']' if between_brackets => between_brackets = false,
+            _ => {}
+        }
+        if !(between_brackets && ignore_percent_in_brackets) && escape_at(i) {
             let mut run = Vec::new();
             while escape_at(i) {
                 run.push(u8::from_str_radix(&s[i + 1..i + 3], 16).expect("hex digits"));
@@ -317,7 +328,7 @@ struct Parser<'a> {
     uri: JavaUri,
 }
 
-/// What `parseServer` found; assigned to the URI only when the authority is server-based.
+/// What `parseServer` found; the URI takes it only for a server authority.
 #[derive(Default)]
 struct Server {
     user_info: Option<(usize, usize)>,
@@ -328,7 +339,7 @@ struct Server {
 type ParseResult<T> = Result<T, UriSyntaxException>;
 
 impl<'a> Parser<'a> {
-    // -- Methods for throwing URISyntaxException in various ways --
+    // Error construction (the JDK's section at URI.java:2993).
 
     // Java (JDK): java/net/URI.java:2999 URI.Parser.fail
     fn fail(&self, reason: &str, p: usize) -> UriSyntaxException {
@@ -341,7 +352,7 @@ impl<'a> Parser<'a> {
         fail(&format!("Expected {expected}"), self.input, p)
     }
 
-    // -- Simple access to the input string --
+    // Reading chars of the input (the JDK's section at URI.java:3013).
 
     // Java (JDK): java/net/URI.java:3017 URI.Parser.at
     fn at(&self, start: usize, end: usize, c: u8) -> bool {
@@ -353,7 +364,7 @@ impl<'a> Parser<'a> {
         s.len() <= end.saturating_sub(start) && &self.b[start..start + s.len()] == s
     }
 
-    // -- Scanning --
+    // Scanners (the JDK's section at URI.java:3040).
 
     // Java (JDK): java/net/URI.java:3070 URI.Parser.scan (char)
     fn scan_char(&self, start: usize, end: usize, c: u8) -> usize {
@@ -395,7 +406,7 @@ impl<'a> Parser<'a> {
         let p = start;
         let c = self.b[p];
         if c == b'%' {
-            // Process escape pair.
+            // A `%` and two hex digits.
             if p + 3 <= n && self.b[p + 1].is_ascii_hexdigit() && self.b[p + 2].is_ascii_hexdigit()
             {
                 return Ok(p + 3);
@@ -403,8 +414,8 @@ impl<'a> Parser<'a> {
             return Err(self.fail("Malformed escape pair", p));
         } else if c >= 0x80 {
             let ch = self.input[p..].chars().next().expect("char boundary");
-            // Allow unescaped but visible non-US-ASCII chars (Java looks at each UTF-16 char;
-            // both halves of a surrogate pair pass).
+            // A non-ASCII char that is neither a space char nor a control char passes as it is
+            // (Java tests each UTF-16 char; both halves of a surrogate pair pass).
             if u32::from(ch) > 128 && !is_java_space_char(ch) && !is_iso_control(ch) {
                 return Ok(p + ch.len_utf8());
             }
@@ -453,9 +464,10 @@ impl<'a> Parser<'a> {
         self.check_chars(p, p + 1, class, what)
     }
 
-    // -- Parsing --
+    // The parse (the JDK's section at URI.java:3188).
 
-    // [<scheme>:]<scheme-specific-part>[#<fragment>]
+    // An optional scheme and ':', then the scheme-specific part, then an optional '#' and
+    // fragment (URI.java:3190).
     // Java (JDK): java/net/URI.java:3192 URI.Parser.parse
     fn parse(&mut self) -> ParseResult<()> {
         let n = self.b.len();
@@ -469,13 +481,13 @@ impl<'a> Parser<'a> {
                 self.check_char(0, ALPHA, "scheme name")?;
                 self.check_chars(1, colon, SCHEME, "scheme name")?;
                 self.uri.scheme = Some(self.input[..colon].to_string());
-                // Skip ':'.
+                // Past the ':'.
                 p = colon + 1;
                 ssp_start = p;
                 if self.at(p, n, b'/') {
                     p = self.parse_hierarchical(p, n)?;
                 } else {
-                    // Opaque.
+                    // An opaque URI.
                     let q = self.scan_stop(p, n, b"#");
                     if q <= p {
                         return Err(self.fail_expecting("scheme-specific part", Some(p)));
@@ -502,7 +514,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    // [//authority]<path>[?<query>]
+    // An optional "//" and authority, then the path, then an optional '?' and query
+    // (URI.java:3226).
     // Java (JDK): java/net/URI.java:3240 URI.Parser.parseHierarchical
     fn parse_hierarchical(&mut self, start: usize, n: usize) -> ParseResult<usize> {
         let mut p = start;
@@ -512,13 +525,13 @@ impl<'a> Parser<'a> {
             if q > p {
                 p = self.parse_authority(p, q)?;
             } else if q < n {
-                // DEVIATION: Allow empty authority prior to non-empty path, query component or
-                // fragment identifier.
+                // Unlike RFC 2396, an empty authority is accepted when a path, query or fragment
+                // comes after it (URI.java:3250).
             } else {
                 return Err(self.fail_expecting("authority", Some(p)));
             }
         }
-        // DEVIATION: May be empty.
+        // The path can be empty, which RFC 2396 does not allow (URI.java:3255).
         let q = self.scan_stop(p, n, b"?#");
         self.check_chars(p, q, PATH, "path")?;
         self.uri.raw_path = Some(self.input[p..q].to_string());
@@ -533,8 +546,8 @@ impl<'a> Parser<'a> {
         Ok(p)
     }
 
-    // authority = server | reg_name: an authority that does not parse completely as a server is
-    // tried as a registry name.
+    // An authority is either server-based or a registry name (RFC 2396 section 3.2); text that
+    // does not parse completely as a server is tried as a registry name.
     // Java (JDK): java/net/URI.java:3277 URI.Parser.parseAuthority
     fn parse_authority(&mut self, start: usize, n: usize) -> ParseResult<usize> {
         let p = start;
@@ -548,18 +561,17 @@ impl<'a> Parser<'a> {
         let qreg = self.scan(p, n, REG_NAME)?;
         let reg_chars = qreg == n;
         if reg_chars && !server_chars {
-            // Must be a registry-based authority.
+            // Only the registry-name class matched: a registry name.
             self.uri.raw_authority = Some(self.input[p..n].to_string());
             return Ok(n);
         }
-        // When parsing a URI, skip creating exception objects if the server-based authority is
-        // not required and the registry parse is successful.
+        // With no server authority demanded and the registry class matching, a failed server
+        // parse makes no exception (URI.java:3306).
         let skip_parse_exception = !self.require_server_authority && reg_chars;
         let mut q = p;
         let mut ex = None;
         if server_chars {
-            // Might be (probably is) a server-based authority, so attempt to parse it as such.
-            // If the attempt fails, try to treat it as a registry-based authority.
+            // Try the server form first; on failure the registry form is tried below.
             let parsed = self
                 .parse_server(p, n, skip_parse_exception)
                 .and_then(|(q, server)| {
@@ -581,12 +593,11 @@ impl<'a> Parser<'a> {
                     q = end;
                 }
                 Err(x) => {
-                    // If we're insisting upon a server-based authority, then just re-throw
-                    // the exception.
+                    // A server authority was demanded: the server parse's error is the result.
                     if self.require_server_authority {
                         return Err(x);
                     }
-                    // Save the exception in case it doesn't parse as a registry either.
+                    // Kept, to be reported if the registry form fails too.
                     ex = Some(x);
                     q = p;
                 }
@@ -594,10 +605,10 @@ impl<'a> Parser<'a> {
         }
         if q < n {
             if reg_chars {
-                // Registry-based authority.
+                // A registry name.
                 self.uri.raw_authority = Some(self.input[p..n].to_string());
             } else if let Some(x) = ex {
-                // Re-throw exception; it was probably due to a malformed IPv6 address.
+                // The server parse's error (URI.java:3350; in practice a bad IPv6 literal).
                 return Err(x);
             } else {
                 return Err(self.fail(
@@ -609,7 +620,7 @@ impl<'a> Parser<'a> {
         Ok(n)
     }
 
-    // [<userinfo>@]<host>[:<port>]
+    // An optional user info and '@', the host, an optional ':' and port (URI.java:3360).
     // Java (JDK): java/net/URI.java:3362 URI.Parser.parseServer
     fn parse_server(
         &self,
@@ -623,24 +634,24 @@ impl<'a> Parser<'a> {
             ..Server::default()
         };
 
-        // userinfo
+        // User info.
         if let Some(q) = self.scan_err_stop(p, n, b"/?#", b"@")
             && q >= p
             && self.at(q, n, b'@')
         {
             self.check_chars(p, q, USERINFO, "user info")?;
             server.user_info = Some((p, q));
-            // Skip '@'.
+            // Past the '@'.
             p = q + 1;
         }
 
-        // hostname, IPv4 address, or IPv6 address
+        // Host: a bracketed IPv6 literal, an IPv4 address or a host name.
         if self.at(p, n, b'[') {
-            // DEVIATION from RFC2396: Support IPv6 addresses, per RFC2732.
+            // IPv6 literals in brackets are RFC 2732's addition to RFC 2396 (URI.java:3378).
             p += 1;
             match self.scan_err_stop(p, n, b"/?#", b"]") {
                 Some(q) if q > p && self.at(q, n, b']') => {
-                    // Look for a "%" scope id.
+                    // An optional scope id after a '%'.
                     let r = self.scan_stop(p, q, b"%");
                     if r > p {
                         self.parse_ipv6_reference(p, r)?;
@@ -671,7 +682,7 @@ impl<'a> Parser<'a> {
             p = q;
         }
 
-        // port
+        // Port.
         if self.at(p, n, b':') {
             p += 1;
             let q = self.scan_stop(p, n, b"/");
@@ -692,7 +703,7 @@ impl<'a> Parser<'a> {
         Ok((p, server))
     }
 
-    // Scan a string of decimal digits whose value fits in a byte.
+    // Decimal digits with a value of at most 255; returns `start` when the value is larger.
     // Java (JDK): java/net/URI.java:3431 URI.Parser.scanByte
     fn scan_byte(&self, start: usize, n: usize) -> usize {
         let p = start;
@@ -700,7 +711,7 @@ impl<'a> Parser<'a> {
         if q <= p {
             return q;
         }
-        // Handle leading zeros.
+        // Past the leading zeros.
         let mut i = p;
         loop {
             let j = self.scan_char(i, q, b'0');
@@ -709,13 +720,13 @@ impl<'a> Parser<'a> {
             }
             i = j;
         }
-        // The number of significant digits (after leading zeros).
+        // Digits after the leading zeros.
         let significant_digits_num = q - i;
         if significant_digits_num < 3 {
-            // Definitely < 255.
+            // At most two digits: below 256.
             return q;
         }
-        // If more than 3 significant digits, it's definitely > 255.
+        // Four or more digits: above 255.
         if significant_digits_num > 3 {
             return p;
         }
@@ -741,8 +752,8 @@ impl<'a> Parser<'a> {
         if m <= p || (strict && m != n) {
             return Ok(None);
         }
-        // Per RFC2732: At most three digits per byte. Further constraint: Each element fits in
-        // a byte.
+        // Four dot-separated parts, each `scan_byte` (at most three digits after the leading
+        // zeros, value at most 255; URI.java:3480-3486).
         let q = 'parse: {
             let mut q;
             q = self.scan_byte(p, m);
@@ -790,7 +801,7 @@ impl<'a> Parser<'a> {
         Ok(None)
     }
 
-    // Take an IPv4 address: throw an exception if the interval contains anything else.
+    // An IPv4 address that fills the interval, else an error naming `expected`.
     // Java (JDK): java/net/URI.java:3497 URI.Parser.takeIPv4Address
     fn take_ipv4_address(&self, start: usize, n: usize, expected: &str) -> ParseResult<usize> {
         match self.scan_ipv4_address(start, n, true)? {
@@ -805,8 +816,7 @@ impl<'a> Parser<'a> {
         // Java catches the URISyntaxException of the scan (only a strict scan throws).
         let p = self.scan_ipv4_address(start, n, false).ok()??;
         if p > start && p < n {
-            // IPv4 address is followed by something - check that it's a ":" as this is the
-            // only valid character to follow an address.
+            // Only a ':' (a port) may come after the address.
             if self.b[p] != b':' {
                 return None;
             }
@@ -814,9 +824,9 @@ impl<'a> Parser<'a> {
         Some(p)
     }
 
-    // hostname      = domainlabel [ "." ] | 1*( domainlabel "." ) toplabel [ "." ]
-    // domainlabel   = alphanum | alphanum *( alphanum | "-" ) alphanum
-    // toplabel      = alpha | alpha *( alphanum | "-" ) alphanum
+    // The host name grammar of RFC 2396 section 3.2.2 (the JDK states it at URI.java:3538-3540):
+    // dot-separated labels of letters, digits and inner hyphens; the last label starts with a
+    // letter when there is more than one.
     // Java (JDK): java/net/URI.java:3542 URI.Parser.parseHostname
     fn parse_hostname(
         &self,
@@ -825,10 +835,10 @@ impl<'a> Parser<'a> {
         skip_parse_exception: bool,
     ) -> ParseResult<usize> {
         let mut p = start;
-        // Start of the last parsed label.
+        // Where the latest label began.
         let mut l: Option<usize> = None;
         loop {
-            // domainlabel = alphanum [ *( alphanum | "-" ) alphanum ]
+            // One label (URI.java:3550).
             let q = self.scan(p, n, ALPHANUM)?;
             if q <= p {
                 break;
@@ -860,21 +870,15 @@ impl<'a> Parser<'a> {
         let Some(l) = l else {
             return Err(self.fail_expecting("hostname", Some(start)));
         };
-        // For a fully qualified hostname check that the rightmost label starts with an alpha
-        // character.
+        // With more than one label, the last must begin with a letter.
         if l > start && !self.b[l].is_ascii_alphabetic() {
             return Err(self.fail("Illegal character in hostname", l));
         }
         Ok(p)
     }
 
-    // IPv6 address parsing, from RFC2373 with the grammar revised to allow ::12.34.56.78:
-    //   IPv6address = hexseq [ ":" IPv4address ]
-    //               | hexseq [ "::" [ hexpost ] ]
-    //               | "::" [ hexpost ]
-    //   hexpost     = hexseq | hexseq ":" IPv4address | IPv4address
-    //   hexseq      = hex4 *( ":" hex4)
-    //   hex4        = 1*4HEXDIG
+    // IPv6 text forms of RFC 2373 (appendix B), with the JDK's own revision of that grammar so
+    // that a "::" may be followed by an embedded IPv4 address (stated at URI.java:3588-3627).
     // Java (JDK): java/net/URI.java:3631 URI.Parser.parseIPv6Reference
     fn parse_ipv6_reference(&self, start: usize, n: usize) -> ParseResult<usize> {
         let mut p = start;
@@ -944,7 +948,7 @@ impl<'a> Parser<'a> {
         if q <= p {
             return Ok(None);
         }
-        // Beginning of IPv4 address.
+        // A '.' here means the digits begin an IPv4 address.
         if self.at(q, n, b'.') {
             return Ok(None);
         }
@@ -958,7 +962,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.at(p + 1, n, b':') {
-                // "::"
+                // A double colon ends the sequence.
                 break;
             }
             p += 1;
@@ -967,7 +971,7 @@ impl<'a> Parser<'a> {
                 return Err(self.fail_expecting("digits for an IPv6 address", Some(p)));
             }
             if self.at(q, n, b'.') {
-                // Beginning of IPv4 address.
+                // The group begins an IPv4 address: end before its ':'.
                 p -= 1;
                 break;
             }
@@ -1097,7 +1101,7 @@ impl JavaUri {
 
     /// `URI.getSchemeSpecificPart()`.
     pub fn get_scheme_specific_part(&self) -> String {
-        percent_decode(&self.raw_ssp)
+        percent_decode(&self.raw_ssp, true)
     }
 
     /// `URI.getRawAuthority()`.
@@ -1107,7 +1111,9 @@ impl JavaUri {
 
     /// `URI.getUserInfo()` (decoded).
     pub fn get_user_info(&self) -> Option<String> {
-        self.raw_user_info.as_deref().map(percent_decode)
+        self.raw_user_info
+            .as_deref()
+            .map(|s| percent_decode(s, true))
     }
 
     /// `URI.getRawUserInfo()`.
@@ -1127,7 +1133,7 @@ impl JavaUri {
 
     /// `URI.getPath()` (decoded); `None` for an opaque URI.
     pub fn get_path(&self) -> Option<String> {
-        self.raw_path.as_deref().map(percent_decode)
+        self.raw_path.as_deref().map(|s| percent_decode(s, true))
     }
 
     /// `URI.getRawPath()`.
@@ -1137,7 +1143,7 @@ impl JavaUri {
 
     /// `URI.getQuery()` (decoded).
     pub fn get_query(&self) -> Option<String> {
-        self.raw_query.as_deref().map(percent_decode)
+        self.raw_query.as_deref().map(|s| percent_decode(s, false))
     }
 
     /// `URI.getRawQuery()`.
@@ -1147,7 +1153,9 @@ impl JavaUri {
 
     /// `URI.getFragment()` (decoded).
     pub fn get_fragment(&self) -> Option<String> {
-        self.raw_fragment.as_deref().map(percent_decode)
+        self.raw_fragment
+            .as_deref()
+            .map(|s| percent_decode(s, false))
     }
 
     /// `URI.getRawFragment()`.
@@ -1252,8 +1260,7 @@ pub fn url_decoder_decode_utf8(s: &str) -> String {
                     c = units[i];
                 }
             }
-            // A trailing, incomplete byte encoding such as "%x" will cause an exception to be
-            // thrown.
+            // A '%' with fewer than two chars after it is an error (URLDecoder.java:220).
             if i < num_chars && c == u16::from(b'%') {
                 panic!(
                     "IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern"
@@ -1406,6 +1413,31 @@ mod tests {
         assert_eq!(path_units("file:///a%FFb"), [0x2f, 0x61, 0xfffd, 0x62]);
         // A run ending in a truncated sequence is replaced; the next raw char is kept.
         assert_eq!(path_units("file:///a%C3\u{a9}"), [0x2f, 0x61, 0xfffd, 0xa9]);
+    }
+
+    /// Not a JDK test (JDK-skew re-check 2, N5): the bracket rule of `URI.decode`. Expected values
+    /// from the JDK on disk (`scripts/jdk-probe/run`, op `getters`, the oracle's embedded JDK
+    /// 25.0.2, 2026-12-13 12:49:45; ~/.cache/blaze/work/server-5/n5/out.txt).
+    #[test]
+    fn decoded_getters_keep_escapes_between_brackets_except_query_and_fragment() {
+        let ssp = |s: &str| JavaUri::create(s).unwrap().get_scheme_specific_part();
+        assert_eq!(ssp("file:a[%41]"), "a[%41]");
+        assert_eq!(ssp("file:a[%41]%42"), "a[%41]B");
+        assert_eq!(ssp("file:%41[%41]%41"), "A[%41]A");
+        assert_eq!(ssp("file:a[%41"), "a[%41");
+        assert_eq!(ssp("mailto:x[%41]y]%41"), "x[%41]y]A");
+        let u = JavaUri::create("http://h/p?a[%41]#b[%42]").unwrap();
+        assert_eq!(u.get_scheme_specific_part(), "//h/p?a[%41]");
+        assert_eq!(u.get_path().as_deref(), Some("/p"));
+        assert_eq!(u.get_query().as_deref(), Some("a[A]"));
+        assert_eq!(u.get_fragment().as_deref(), Some("b[B]"));
+        let u = JavaUri::create("http://u%41@h/p%41?q").unwrap();
+        assert_eq!(u.get_scheme_specific_part(), "//uA@h/pA?q");
+        assert_eq!(u.get_user_info().as_deref(), Some("uA"));
+        assert_eq!(u.get_path().as_deref(), Some("/pA"));
+        let u = JavaUri::create("http://[::1]/p%41").unwrap();
+        assert_eq!(u.get_scheme_specific_part(), "//[::1]/pA");
+        assert_eq!(u.get_path().as_deref(), Some("/pA"));
     }
 
     #[test]

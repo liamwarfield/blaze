@@ -148,9 +148,9 @@ fn test_http_url() {
     ));
 }
 
-#[test]
-#[ignore = "needs the HTTP downloader and netrc credentials (DownloadManager)"]
-fn test_http_url_with_netrc_creds() {}
+// moved: runs as crates/blaze_bzlmod/tests/registry_fetcher_test.rs test_http_url_with_netrc_creds
+// (it needs blaze_repo_fetch's DownloadManager and netrc credentials, above this crate).
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistryTest.java:115 IndexRegistryTest.testHttpUrlWithNetrcCreds
 
 #[test]
 fn test_file_url() {

@@ -675,7 +675,7 @@ impl<'p> Matcher<'p> {
                 let (local_index, group_index) = (*local_index, *group_index);
                 let tmp = self.locals[local_index];
                 if tmp >= 0 {
-                    // This is the normal group case.
+                    // Capturing group: record start and end, undo on failure.
                     let group_start = self.groups[group_index];
                     let group_end = self.groups[group_index + 1];
                     self.groups[group_index] = tmp;
@@ -687,7 +687,7 @@ impl<'p> Matcher<'p> {
                     self.groups[group_index + 1] = group_end;
                     false
                 } else {
-                    // This is a group reference case.
+                    // No start recorded (a tail used through a back reference).
                     self.last = i;
                     true
                 }
@@ -707,17 +707,16 @@ impl<'p> Matcher<'p> {
                 let j = self.groups[group_index];
                 let k = self.groups[group_index + 1];
                 let group_size = k - j;
-                // If the referenced group didn't match, neither can this
+                // An unset group makes the reference fail.
                 if j < 0 {
                     return false;
                 }
-                // If there isn't enough input left no match
+                // Too little text left for the group's length.
                 if i + group_size > self.to {
                     self.hit_end = true;
                     return false;
                 }
-                // Check each new char to make sure it matches what the group referenced
-                // matched last time around
+                // Compare unit by unit with the captured text.
                 for index in 0..group_size {
                     if self.char_at(i + index) != self.char_at(j + index) {
                         return false;
@@ -776,7 +775,7 @@ impl<'p> Matcher<'p> {
                 let condition_matched = if i < self.to {
                     !self.m(cond, i)
                 } else {
-                    // If a negative lookahead succeeds then more input could cause it to fail!
+                    // At the end a negative lookahead may hold now and fail with more text.
                     self.require_end = true;
                     !self.m(cond, i)
                 };
@@ -840,7 +839,6 @@ impl<'p> Matcher<'p> {
             }
         } else {
             while i <= guard {
-                // if ((ret = next.match(matcher, i, seq)) || i == guard)
                 if self.m(next, i) {
                     self.first = i;
                     self.groups[0] = self.first;
@@ -850,8 +848,7 @@ impl<'p> Matcher<'p> {
                 if i == guard {
                     break;
                 }
-                // Optimization to move to the next character. This is faster than
-                // countChars(seq, i, 1).
+                // Step one code point by hand (a surrogate pair is two units).
                 let c = self.char_at(i);
                 i += 1;
                 if is_high_surrogate(c)
@@ -889,17 +886,12 @@ impl<'p> Matcher<'p> {
                 }
             }
         }
-        // Matches before any line terminator; also matches at the end of input
-        // Before line terminator:
-        // If multiline, we match here no matter what
-        // If not multiline, fall through so that the end
-        // is marked as hit; this must be a /r/n or a /n
-        // at the very end so the end was hit; more input
-        // could make this not match here
+        // Succeeds at the text's end, or just before a terminator: any one with MULTILINE,
+        // else only a final one, which falls through to set hit_end and require_end.
         if i < end_index {
             let c = self.char_at(i);
             if c == '\n' as i32 {
-                // No match between \r\n
+                // never between the two units of "\r\n"
                 if i > 0 && self.char_at(i - 1) == '\r' as i32 {
                     return false;
                 }
@@ -911,14 +903,12 @@ impl<'p> Matcher<'p> {
                     return self.m(next, i);
                 }
             } else {
-                // No line terminator, no match
+                // not in front of a terminator
                 return false;
             }
         }
-        // Matched at current end so hit end
+        // At the end (or the final terminator): more text could change the answer.
         self.hit_end = true;
-        // If a $ matches because of end of input, then more input
-        // could cause it to fail!
         self.require_end = true;
         self.m(next, i)
     }
@@ -936,7 +926,7 @@ impl<'p> Matcher<'p> {
             let n = char_count(ch0);
             let mut j = grapheme::next_boundary(&self.text, i, self.to);
             if i + n == j {
-                // single cp grapheme, assume nfc
+                // a one-code-point cluster is taken as already normalized
                 if predicate.is(ch0) {
                     return self.m(next, j);
                 }
@@ -1032,7 +1022,7 @@ impl<'p> Matcher<'p> {
             let mut c = self.code_point_at(i);
             let mut len = char_count(c);
             if i + len > to {
-                // the region cut off the high half of a surrogate pair
+                // a lone high surrogate at the region end counts as one unit
                 self.hit_end = true;
                 c = self.char_at(i);
                 len = 1;
@@ -1053,9 +1043,8 @@ impl<'p> Matcher<'p> {
             if n == cmin {
                 return false;
             }
-            // backing off if match fails
+            // give back one code point, never past where the run started
             let c = self.code_point_before(i);
-            // check if the region cut off the low half of a surrogate pair
             i = starti.max(i - char_count(c));
             n -= 1;
         }
@@ -1085,7 +1074,7 @@ impl<'p> Matcher<'p> {
             if self.m(next, i) {
                 return true;
             }
-            i -= 1; // backing off if match fails
+            i -= 1; // give back one unit
             n -= 1;
         }
         false
@@ -1124,18 +1113,17 @@ impl<'p> Matcher<'p> {
     fn curly_match0(&mut self, next: NodeId, i: i32, j: i32, atom: NodeId, cmax: i32) -> bool {
         let (mut i, mut j) = (i, j);
         if j >= cmax {
-            // We have matched the maximum... continue with the rest of the regular expression
+            // `cmax` reached: go on with what follows.
             return self.m(next, i);
         }
         let back_limit = j;
         if self.m(atom, i) {
-            // k is the length of this match
+            // every further repetition is assumed to be `k` units long
             let k = self.last - i;
             if k != 0 {
-                // Move up index and number matched
                 i = self.last;
                 j += 1;
-                // We are greedy so match as many as we can
+                // greedy: repeat while the atom matches with the same length
                 while j < cmax {
                     if !self.m(atom, i) {
                         break;
@@ -1150,7 +1138,7 @@ impl<'p> Matcher<'p> {
                     i += k;
                     j += 1;
                 }
-                // Handle backing off if match fails
+                // then give back `k` units at a time
                 while j >= back_limit {
                     if self.m(next, i) {
                         return true;
@@ -1160,7 +1148,7 @@ impl<'p> Matcher<'p> {
                 }
                 return false;
             }
-            // Zero length match: fall out to next.match
+            // empty atom match: only the rest is tried
         }
         self.m(next, i)
     }
@@ -1170,23 +1158,19 @@ impl<'p> Matcher<'p> {
     fn curly_match1(&mut self, next: NodeId, i: i32, j: i32, atom: NodeId, cmax: i32) -> bool {
         let (mut i, mut j) = (i, j);
         loop {
-            // Try finishing match without consuming any more
+            // reluctant: try the rest first, then one more atom (which must consume text)
             if self.m(next, i) {
                 return true;
             }
-            // At the maximum, no match found
             if j >= cmax {
                 return false;
             }
-            // Okay, must try one more atom
             if !self.m(atom, i) {
                 return false;
             }
-            // If we haven't moved forward then must break out
             if i == self.last {
                 return false;
             }
-            // Move up index and number matched
             i = self.last;
             j += 1;
         }
@@ -1219,7 +1203,7 @@ impl<'p> Matcher<'p> {
             save1 = self.groups[g.group_index];
             save2 = self.groups[g.group_index + 1];
         }
-        // Notify GroupTail there is no need to setup group info because it will be set here
+        // -1 tells the group's tail node not to record bounds; this node records them.
         self.locals[g.local_index] = -1;
         let mut ret = true;
         for _ in 0..g.cmin {
@@ -1255,7 +1239,7 @@ impl<'p> Matcher<'p> {
     // Java (JDK): java/util/regex/Pattern.java Pattern.GroupCurly.match0
     fn group_curly_match0(&mut self, g: &GroupCurlyNode, i: i32, j: i32) -> bool {
         let (mut i, mut j) = (i, j);
-        // don't back off passing the starting "j"
+        // backtracking stops at the count we came in with
         let min = j;
         let (mut save0, mut save1) = (0, 0);
         if g.capture {
@@ -1389,20 +1373,18 @@ impl<'p> Matcher<'p> {
         else {
             unreachable!("a Loop node");
         };
-        // Avoid infinite loop in zero-length case.
+        // An iteration that consumed nothing ends the loop.
         if i > self.locals[begin_index] {
             let count = self.locals[count_index];
-            // This block is for before we reach the minimum iterations required for the loop
-            // to match
+            // Below cmin: the body must run again.
             if count < cmin {
                 self.locals[count_index] = count + 1;
                 let b = self.m(body, i);
-                // If match failed we must backtrack, so the loop count should NOT be
-                // incremented
+                // on failure restore the count before backtracking
                 if !b {
                     self.locals[count_index] = count;
                 }
-                // Return success or failure since we are under minimum
+                // below cmin nothing else may be tried
                 return b;
             }
             if lazy {
@@ -1412,8 +1394,7 @@ impl<'p> Matcher<'p> {
                 if count < cmax {
                     self.locals[count_index] = count + 1;
                     let result = self.m(body, i);
-                    // If match failed we must backtrack, so the loop count should NOT be
-                    // incremented
+                    // on failure restore the count before backtracking
                     if !result {
                         self.locals[count_index] = count;
                     }
@@ -1421,12 +1402,10 @@ impl<'p> Matcher<'p> {
                 }
                 return false;
             }
-            // This block is for after we have the minimum iterations required for the loop
-            // to match
+            // Greedy, cmin reached: one more body run if cmax allows, else the rest.
             if count < cmax {
-                // Let's check if we have already tried and failed at this starting position
-                // "i" in the past. If yes, then just return false without trying again, to
-                // stop the exponential backtracking.
+                // A position where another body run already failed is not retried (this keeps
+                // nested loops from backtracking exponentially); go on with the rest.
                 if pos_index != -1
                     && self.locals_pos[pos_index as usize]
                         .as_ref()
@@ -1438,10 +1417,9 @@ impl<'p> Matcher<'p> {
                 if self.m(body, i) {
                     return true;
                 }
-                // If match failed we must backtrack, so the loop count should NOT be
-                // incremented
+                // on failure restore the count before backtracking
                 self.locals[count_index] = count;
-                // save the failed position
+                // remember `i` as a failed start
                 if pos_index != -1 {
                     self.locals_pos[pos_index as usize]
                         .get_or_insert_with(HashSet::new)
@@ -1519,17 +1497,16 @@ impl<'p> Matcher<'p> {
         let mut j = self.groups[group_index];
         let k = self.groups[group_index + 1];
         let group_size_chars = k - j; // Group size in chars
-        // If the referenced group didn't match, neither can this
+        // An unset group makes the reference fail.
         if j < 0 {
             return false;
         }
-        // If there isn't enough input left no match
+        // Too little text left for the group's length.
         if i + group_size_chars > self.to {
             self.hit_end = true;
             return false;
         }
-        // Check each new char to make sure it matches what the group referenced matched last
-        // time around
+        // Compare code point by code point with the captured text, folding case.
         let mut x = i;
         let mut group_codepoints = group_size_chars;
         let mut index = 0;
@@ -1589,7 +1566,7 @@ impl<'p> Matcher<'p> {
         let from = (i.wrapping_sub(rmax_chars)).max(start_index);
         // Set end boundary
         self.lookbehind_to = i;
-        // Relax transparent region boundaries for lookbehind
+        // With transparent bounds the lookbehind may read before the region.
         if self.transparent_bounds {
             self.from = 0;
         }
@@ -1638,9 +1615,8 @@ impl<'p> Matcher<'p> {
             right = is_word(c)
                 || (ch::get_type(c) == ch::NON_SPACING_MARK && self.has_base_character(i));
         } else {
-            // Tried to access char past the end
+            // At the end: more text could remove this boundary.
             self.hit_end = true;
-            // The addition of another char could wreck a boundary
             self.require_end = true;
         }
         if left ^ right {
@@ -1650,8 +1626,8 @@ impl<'p> Matcher<'p> {
         }
     }
 
-    /// `Pattern.hasBaseCharacter`: non-spacing marks only count as word characters in
-    /// boundaries if they have a base character.
+    /// `Pattern.hasBaseCharacter`: walking back from `i` over combining marks (Mn), is a letter
+    /// or digit reached? `\b` treats such a mark as part of a word only then.
     // Java (JDK): java/util/regex/Pattern.java Pattern.hasBaseCharacter
     fn has_base_character(&self, i: i32) -> bool {
         let start = if !self.transparent_bounds {
@@ -1687,21 +1663,19 @@ impl<'p> Matcher<'p> {
         let mut i = i;
         let pattern_length = src.len() as i32;
         let last = self.to - pattern_length;
-        // Loop over all possible match positions in text
+        // Boyer-Moore: try each start, comparing the literal from its last unit backwards.
         'next: while i <= last {
-            // Loop over pattern from right to left
             let mut j = pattern_length - 1;
             while j >= 0 {
                 let c = self.char_at(i + j);
                 if c != src[j as usize] {
-                    // Shift search to the right by the maximum of the bad character shift and
-                    // the good suffix shift
+                    // mismatch: skip by the larger of the two Boyer-Moore shift tables
                     i += (j + 1 - last_occ[(c & 0x7F) as usize]).max(opto_sft[j as usize]);
                     continue 'next;
                 }
                 j -= 1;
             }
-            // Entire pattern matched starting at i
+            // the literal is at `i`; now the rest of the pattern
             self.first = i;
             let ret = self.m(next, i + pattern_length);
             if ret {
@@ -1712,9 +1686,8 @@ impl<'p> Matcher<'p> {
             }
             i += 1;
         }
-        // BnM is only used as the leading node in the unanchored case, and it replaced its
-        // Start() which always searches to the end if it doesn't find what it's looking for,
-        // so hitEnd is true.
+        // This node stands in for the unanchored scan, which reads to the end of the text
+        // when it fails; hence hit_end.
         self.hit_end = true;
         false
     }
@@ -1733,16 +1706,14 @@ impl<'p> Matcher<'p> {
         let mut i = i;
         let pattern_length = src.len() as i32;
         let last = self.to - length_in_chars;
-        // Loop over all possible match positions in text
+        // Boyer-Moore: try each start, comparing the literal from its last unit backwards.
         'next: while i <= last {
-            // Loop over pattern from right to left
             let mut j = self.count_chars(i, pattern_length);
             let mut x = pattern_length - 1;
             while j > 0 {
                 let c = self.code_point_before(i + j);
                 if c != src[x as usize] {
-                    // Shift search to the right by the maximum of the bad character shift and
-                    // the good suffix shift
+                    // mismatch: skip by the larger of the two Boyer-Moore shift tables
                     let n = (x + 1 - last_occ[(c & 0x7F) as usize]).max(opto_sft[x as usize]);
                     i += self.count_chars(i, n);
                     continue 'next;
@@ -1750,7 +1721,7 @@ impl<'p> Matcher<'p> {
                 j -= char_count(c);
                 x -= 1;
             }
-            // Entire pattern matched starting at i
+            // the literal is at `i`; now the rest of the pattern
             self.first = i;
             let ret = self.m(next, i + length_in_chars);
             if ret {

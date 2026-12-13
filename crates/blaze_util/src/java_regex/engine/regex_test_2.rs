@@ -179,7 +179,7 @@ fn literal_pattern_test() {
 
     flags |= DOTALL;
 
-    // note: this is case-sensitive.
+    // case matters here
     let pattern = pu(&to_supplementaries("a...b"), flags);
     check_pu(&pattern, &to_supplementaries("a...b"), true);
     check_pu(&pattern, &to_supplementaries("axxxb"), false);
@@ -232,7 +232,7 @@ fn literal_replacement_test() {
     let result = matcher.replace_all(&literal_replacement).unwrap();
     assert_eq!(result, to_supplementaries("zzz\\t$\\$zzz"));
 
-    // IAE should be thrown if backslash or '$' is the last character in replacement string
+    // a replacement ending in '\' or '$' is an IllegalArgument error
     let p = p("\u{ac00}");
     assert!(matches!(
         p.matcher_str("\u{ac00}").replace_all(&w("$")),

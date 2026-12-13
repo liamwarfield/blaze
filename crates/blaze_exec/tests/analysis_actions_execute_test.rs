@@ -503,7 +503,7 @@ mod symlink_action_test {
     }
 
     #[test]
-    #[ignore = "needs the Skyframe serialization framework (SerializationTester)"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): SymlinkActionTest.testCodec needs the Skyframe serialization framework (SerializationTester)"]
     fn test_codec() {}
 
     /// `ExecutableSymlink` to a non-executable file fails with Java's message.
@@ -668,7 +668,6 @@ mod spawn_action_test {
     use super::*;
     use std::sync::Arc;
 
-    use blaze_actions::ActionEnvironment;
     use blaze_actions::actions::param_file_info::ParamFileInfo;
     use blaze_actions::actions::parameter_file::ParameterFileType;
     use blaze_actions::actions::path_mapper::OutputPathsMode;
@@ -676,6 +675,7 @@ mod spawn_action_test {
     use blaze_actions::analysis::actions::spawn_action::{
         SpawnAction, SpawnActionBuilder, SpawnActionConfiguration,
     };
+    use blaze_actions::{ActionEnvironment, ActionOwner};
     use blaze_exec::actions::spawn_strategy::SpawnStrategy;
     use blaze_exec::actions::{
         ExecException, ResourceSet, SpawnExecException, SpawnResult, SpawnResultBuilder, Status,
@@ -839,9 +839,88 @@ mod spawn_action_test {
         );
     }
 
+    /// `nullOwnerWithTargetConfig()` under `--min_param_file_size=0`: `NULL_ACTION_OWNER` with
+    /// the target configuration, whose command line limit is `minParamFileSize`
+    /// (`BuildConfigurationValue.java:336`).
+    ///
+    /// PORT: of the target configuration only the command line limit is read by the test that
+    /// uses this owner; the other fields stay those of `NULL_ACTION_OWNER`.
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:566 SpawnActionTest.nullOwnerWithTargetConfig
+    fn null_owner_with_target_config_min_param_file_size_0() -> ActionOwner {
+        let null_owner = null_action_owner();
+        let mut target_config = null_owner.get_build_configuration_info().clone();
+        target_config.command_line_limits_max_length = 0;
+        ActionOwner::create(
+            null_owner.get_label().cloned(),
+            null_owner.get_location().clone(),
+            null_owner.get_target_kind(),
+            target_config,
+            null_owner.get_execution_platform().cloned(),
+            null_owner.get_aspect_descriptors().to_vec(),
+            null_owner.get_exec_properties().clone(),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:233 SpawnActionTest.testBuilderWithJarExecutableAndParameterFile2
     #[test]
-    #[ignore = "needs SpawnAction.Builder.setJarExecutable (not ported in blaze_actions)"]
-    fn test_builder_with_jar_executable_and_parameter_file() {}
+    fn test_builder_with_jar_executable_and_parameter_file2() {
+        // `useConfiguration("--min_param_file_size=0")`: see the owner below.
+        let dirs = TestDirs::new();
+        let jar_artifact = dirs.source_artifact("pkg/exe.jar");
+        let output = dirs.bin_artifact("output");
+        let mut b = SpawnActionBuilder::new();
+        b.add_output(output.clone())
+            .set_jar_executable(
+                blaze_vfs::PathFragment::create("/bin/java"),
+                jar_artifact,
+                blaze_collect::NestedSetBuilder::create(
+                    blaze_collect::Order::STABLE_ORDER,
+                    ["-jvmarg".to_string()],
+                ),
+            )
+            .add_command_line_with_param_file(
+                Arc::new(CustomCommandLine::builder().add("-X").build()),
+                Some(ParamFileInfo::builder(ParameterFileType::UNQUOTED).build()),
+            );
+        let action = b.build(
+            null_owner_with_target_config_min_param_file_size_0(),
+            &TestConfiguration,
+        );
+
+        // The action reports all arguments, including those inside the param file
+        use blaze_actions::actions::action::CommandAction;
+        assert_eq!(
+            action.get_arguments().unwrap(),
+            ["/bin/java", "-jvmarg", "-jar", "pkg/exe.jar", "-X"]
+        );
+
+        let ctx = dirs.context();
+        let spawn = get_spawn_with_env(&action, &ctx, &IndexMap::new(), true).unwrap();
+        use blaze_exec::actions::Spawn;
+        let param_file_name = format!("{}-0.params", output.get_exec_path_string());
+        // The spawn's primary arguments should reference the param file
+        assert_eq!(
+            spawn.get_arguments(),
+            [
+                "/bin/java".to_string(),
+                "-jvmarg".to_string(),
+                "-jar".to_string(),
+                "pkg/exe.jar".to_string(),
+                format!("@{param_file_name}"),
+            ]
+        );
+
+        // Asserts that the inputs contain the param file virtual input
+        let inputs = spawn.get_input_files().to_list();
+        let param_file = inputs
+            .iter()
+            .find_map(|i| i.0.as_virtual_action_input())
+            .expect("param file input");
+        let mut bytes = Vec::new();
+        param_file.write_to(&mut bytes).unwrap();
+        // `getBytes().toString(ISO_8859_1)`: the bytes are ASCII here.
+        assert_eq!(String::from_utf8(bytes).unwrap().trim(), "-X");
+    }
 
     /// The param-file part of `testBuilderWithJarExecutableAndParameterFile`: the spawn's
     /// arguments reference `<output>-0.params` and its inputs hold the param file.
@@ -1175,5 +1254,488 @@ mod starlark_action_unused_inputs_list_test {
             e.get_failure_detail(),
             &expected_detail(&dirs, "Is a directory")
         );
+    }
+}
+
+/// `BuildInfoFileWriteActionTest` (the parts that execute the action; the analysis parts are in
+/// `blaze_actions/tests/build_info_file_write_action_test.rs`).
+mod build_info_file_write_action_test {
+    use super::*;
+    use blaze_actions::analysis::actions::build_info_file_write_action::BuildInfoFileWriteAction;
+    use blaze_actions::analysis::workspace_status_action::BUILD_INFO_KEY;
+    use blaze_actions::{ActionLookupKeyRef, Artifact, ArtifactOwner};
+    use blaze_starlark::eval::{EvalOptions, compile, exec_module};
+    use blaze_starlark::loader::LoadMap;
+    use blaze_starlark::thread::{CollectingEvents, Phase, ThreadContext};
+    use blaze_starlark::{FileKind, StarlarkSemantics};
+    use blaze_vfs::PathFragment;
+    use std::sync::Arc;
+
+    /// `getSourceArtifact("input.txt", WorkspaceStatusValue.BUILD_INFO_KEY)`.
+    fn build_info_input(dirs: &TestDirs, name: &str) -> Artifact {
+        Artifact::new_source_artifact(
+            dirs.source_root.clone(),
+            PathFragment::create(name),
+            ArtifactOwner::ActionLookupKey(ActionLookupKeyRef::new(BUILD_INFO_KEY)),
+        )
+    }
+
+    /// `scratch.file(name, lines...)`: the lines, each ended by a newline.
+    fn scratch_file(dirs: &TestDirs, name: &str, lines: &[&str]) {
+        let mut content = String::new();
+        for line in lines {
+            content.push_str(line);
+            content.push('\n');
+        }
+        write(&dirs.workspace.get_relative_str(name), &content);
+    }
+
+    /// `createOutputFile()` and the action of the tests: `exec(lines...)` evaluates the lines as
+    /// the module `test/label.bzl` (universe only, `StarlarkSemantics.DEFAULT`) and passes its
+    /// function `t` to `new BuildInfoFileWriteAction(NULL_ACTION_OWNER, getSourceArtifact(
+    /// "input.txt", BUILD_INFO_KEY), outputFile, t, getSourceArtifact("template.txt"), false,
+    /// StarlarkSemantics.DEFAULT)`.
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:71 BuildInfoFileWriteActionTest.exec
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:93 BuildInfoFileWriteActionTest.createOutputFile
+    fn create_action(dirs: &TestDirs, lines: &[&str]) -> (BuildInfoFileWriteAction, Artifact) {
+        let output_file = dirs.bin_artifact("output.txt");
+        output_file
+            .get_path()
+            .get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        let semantics = Arc::new(StarlarkSemantics::default());
+        let globals = blaze_starlark::env::universe_builder(&semantics).build();
+        let compiled = compile(FileKind::Bzl, "test/label.bzl", lines.join("\n")).unwrap();
+        let thread = ThreadContext::new(
+            Phase::BzlLoad,
+            semantics.clone(),
+            Arc::new(CollectingEvents::default()),
+        );
+        let module = exec_module(
+            compiled,
+            &globals,
+            &LoadMap::new(),
+            &thread,
+            &EvalOptions::default(),
+        )
+        .unwrap();
+        let action = BuildInfoFileWriteAction::new(
+            null_action_owner(),
+            build_info_input(dirs, "input.txt"),
+            output_file.clone(),
+            module.get("t").unwrap(),
+            dirs.source_artifact("template.txt"),
+            false,
+            // bzlTransitiveDigest of the test module (`new byte[0]`).
+            Vec::new(),
+            semantics,
+        );
+        (action, output_file)
+    }
+
+    const NAME_CLIENT_FUNCTION: &[&str] = &[
+        "def t(d):",
+        " r = {}",
+        " r[\"{NAME}\"] = d[\"name\"] + \"_foo\"",
+        " r[\"{CLIENT}\"] = d[\"client\"] + \"_c\"",
+        " return r",
+    ];
+
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:120 BuildInfoFileWriteActionTest.execute_writesToOutputFile
+    #[test]
+    fn execute_writes_to_output_file() {
+        let dirs = TestDirs::new();
+        scratch_file(
+            &dirs,
+            "input.txt",
+            &["name test_name", "client test_client"],
+        );
+        scratch_file(
+            &dirs,
+            "template.txt",
+            &["#define NAME {NAME}", "#define CLIENT {CLIENT}"],
+        );
+        let (action, output_file) = create_action(&dirs, NAME_CLIENT_FUNCTION);
+        let expected = "#define NAME test_name_foo\n#define CLIENT test_client_c\n";
+
+        let ctx = dirs.context();
+        let action_result = execute(&ctx, &action).unwrap();
+        let actual = read(&output_file.get_path());
+
+        assert!(action_result.spawn_results().is_empty());
+        assert_eq!(action.get_outputs(), vec![output_file.clone()]);
+        assert_eq!(String::from_utf8_lossy(&actual), expected);
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:157 BuildInfoFileWriteActionTest.keyMissing_templatePartiallyExpanded
+    #[test]
+    fn key_missing_template_partially_expanded() {
+        let dirs = TestDirs::new();
+        scratch_file(
+            &dirs,
+            "input.txt",
+            &["name test_name", "client test_client"],
+        );
+        scratch_file(
+            &dirs,
+            "template.txt",
+            &["#define NAME {NAME}", "#define CLIENT {CLIENT_MISSING}"],
+        );
+        let (action, output_file) = create_action(&dirs, NAME_CLIENT_FUNCTION);
+        let expected = "#define NAME test_name_foo\n#define CLIENT {CLIENT_MISSING}\n";
+
+        let ctx = dirs.context();
+        let action_result = execute(&ctx, &action).unwrap();
+        let actual = read(&output_file.get_path());
+
+        assert!(action_result.spawn_results().is_empty());
+        assert_eq!(action.get_outputs(), vec![output_file.clone()]);
+        assert_eq!(String::from_utf8_lossy(&actual), expected);
+    }
+
+    /// `assertThrows(ActionExecutionException.class, () -> action.execute(context))`, then
+    /// `hasMessageThat().contains(expected)`.
+    fn assert_execute_fails_with(
+        dirs: &TestDirs,
+        action: &BuildInfoFileWriteAction,
+        expected: &str,
+    ) {
+        let ctx = dirs.context();
+        let e = execute(&ctx, action).unwrap_err();
+        assert!(
+            e.get_message().contains(expected),
+            "message {:?} does not contain {:?}",
+            e.get_message(),
+            expected
+        );
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:238 BuildInfoFileWriteActionTest.wrongKeyRead_exceptionThrown
+    #[test]
+    fn wrong_key_read_exception_thrown() {
+        let dirs = TestDirs::new();
+        scratch_file(
+            &dirs,
+            "input.txt",
+            &["name test_name", "extra_client test_client"],
+        );
+        scratch_file(
+            &dirs,
+            "template.txt",
+            &["#define NAME {NAME}", "#define CLIENT {CLIENT}"],
+        );
+        let (action, _) = create_action(&dirs, NAME_CLIENT_FUNCTION);
+        assert_execute_fails_with(&dirs, &action, "key \"client\" not found in dictionary");
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:271 BuildInfoFileWriteActionTest.callbackReturnValueInvalidType_exceptionThrown
+    #[test]
+    fn callback_return_value_invalid_type_exception_thrown() {
+        let dirs = TestDirs::new();
+        scratch_file(&dirs, "input.txt", &[]);
+        scratch_file(&dirs, "template.txt", &[]);
+        let (action, _) = create_action(&dirs, &["def t(d):", " return [2, 5]"]);
+        assert_execute_fails_with(
+            &dirs,
+            &action,
+            "BuildInfo translation callback function is expected to return dict of strings to \
+             strings, could not convert return value to Java type: got list for \
+             'substitution_dict', want dict",
+        );
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:294 BuildInfoFileWriteActionTest.callbackReturnDictContainsInvalidType_exceptionThrown
+    #[test]
+    fn callback_return_dict_contains_invalid_type_exception_thrown() {
+        let dirs = TestDirs::new();
+        scratch_file(&dirs, "input.txt", &[]);
+        scratch_file(&dirs, "template.txt", &[]);
+        let (action, _) = create_action(&dirs, &["def t(d):", " return {'a': 'b', 'c': 5}"]);
+        assert_execute_fails_with(
+            &dirs,
+            &action,
+            "could not convert return value to Java type: got dict<string, int> for \
+             'substitution_dict', want dict<string, string>",
+        );
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteActionTest.java:316 BuildInfoFileWriteActionTest.callbackFails_exceptionThrown
+    #[test]
+    fn callback_fails_exception_thrown() {
+        let dirs = TestDirs::new();
+        scratch_file(&dirs, "input.txt", &[]);
+        scratch_file(&dirs, "template.txt", &[]);
+        let (action, _) = create_action(&dirs, &["def t(d):", " fail('starlark error')"]);
+        assert_execute_fails_with(&dirs, &action, "Error in fail: starlark error");
+    }
+}
+
+/// `ExecutableSymlinkActionTest` (the parts that execute the action; the analysis parts are in
+/// `blaze_actions/tests/executable_symlink_action_test.rs`).
+mod executable_symlink_action_test {
+    use super::*;
+    use analysis_actions_common::NullArtifactOwner;
+    use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
+    use blaze_actions::{ActionLookupKeyRef, Artifact, ArtifactRoot, RootType};
+    use blaze_vfs::Path;
+
+    /// `createExecutor()`: the exec root with the derived roots `in` and `out` under it.
+    // Java: com/google/devtools/build/lib/actions/ExecutableSymlinkActionTest.java:56 ExecutableSymlinkActionTest.createExecutor
+    struct Roots {
+        dirs: TestDirs,
+        input_root: ArtifactRoot,
+        output_root: ArtifactRoot,
+    }
+
+    fn create_executor() -> Roots {
+        let dirs = TestDirs::new();
+        let exec_root = dirs.exec_root.clone();
+        exec_root
+            .get_relative_str("in")
+            .create_directory_and_parents()
+            .unwrap();
+        let input_root = ArtifactRoot::as_derived_root(&exec_root, RootType::OUTPUT, &["in"]);
+        exec_root
+            .get_child("out")
+            .create_directory_and_parents()
+            .unwrap();
+        let output_root = ArtifactRoot::as_derived_root(&exec_root, RootType::OUTPUT, &["out"]);
+        Roots {
+            dirs,
+            input_root,
+            output_root,
+        }
+    }
+
+    /// `ActionsTestUtil.createArtifact(root, path)`.
+    // Java: com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:260 ActionsTestUtil.createArtifact
+    fn create_artifact(root: &ArtifactRoot, path: &Path) -> Artifact {
+        let exec_path = root
+            .get_exec_path()
+            .get_relative(&root.get_root().relativize(path));
+        Artifact::create_derived_artifact(
+            root.clone(),
+            exec_path,
+            ActionLookupKeyRef::new(NullArtifactOwner),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/actions/ExecutableSymlinkActionTest.java:88 ExecutableSymlinkActionTest.testSimple
+    #[test]
+    fn test_simple() {
+        let r = create_executor();
+        let input_file = r.input_root.get_root().get_relative_str("some-file");
+        let output_file = r.output_root.get_root().get_relative_str("some-output");
+        write(&input_file, "");
+        input_file.set_executable(true).unwrap();
+        let input = create_artifact(&r.input_root, &input_file);
+        let output = create_artifact(&r.output_root, &output_file);
+        let action = SymlinkAction::to_executable(
+            null_action_owner(),
+            input.clone(),
+            output,
+            Some("progress".to_string()),
+        );
+
+        let ctx = r.dirs.context();
+        // inputMetadataProvider.put(input, FileArtifactValue.createForTesting(input))
+        ctx.metadata.put_for_testing(&input);
+
+        let action_result = execute(&ctx, &action).unwrap();
+        assert!(action_result.spawn_results().is_empty());
+        assert_eq!(output_file.resolve_symbolic_links().unwrap(), input_file);
+    }
+
+    // Java: com/google/devtools/build/lib/actions/ExecutableSymlinkActionTest.java:106 ExecutableSymlinkActionTest.testFailIfInputIsNotAFile
+    #[test]
+    fn test_fail_if_input_is_not_a_file() {
+        let r = create_executor();
+        let dir = r.input_root.get_root().get_relative_str("some-dir");
+        dir.create_directory_and_parents().unwrap();
+        let input = create_artifact(&r.input_root, &dir);
+        let output = create_artifact(
+            &r.output_root,
+            &r.output_root.get_root().get_relative_str("some-output"),
+        );
+        let action = SymlinkAction::to_executable(
+            null_action_owner(),
+            input.clone(),
+            output,
+            Some("progress".to_string()),
+        );
+        let ctx = r.dirs.context();
+        ctx.metadata.put_for_testing(&input);
+        let e = execute(&ctx, &action).unwrap_err();
+        assert!(
+            e.get_message().contains("'in/some-dir' is not a file"),
+            "{}",
+            e.get_message()
+        );
+    }
+}
+
+/// `ParamFileWriteActionTest` (the parts that execute the action; the analysis parts are in
+/// `blaze_actions/tests/param_file_write_action_test.rs`).
+mod param_file_write_action_test {
+    use super::*;
+    use analysis_actions_common::NullArtifactOwner;
+    use blaze_actions::actions::action_lookup::ActionLookupData;
+    use blaze_actions::actions::parameter_file::ParameterFileType;
+    use blaze_actions::actions::path_mapper::OutputPathsMode;
+    use blaze_actions::analysis::actions::abstract_file_write_action::MNEMONIC;
+    use blaze_actions::analysis::actions::custom_command_line::CustomCommandLine;
+    use blaze_actions::analysis::actions::parameter_file_write_action::ParameterFileWriteAction;
+    use blaze_actions::{
+        ActionLookupKeyRef, Artifact, ArtifactRoot, RootType, SpecialArtifactType,
+    };
+    use blaze_collect::{NestedSet, NestedSetBuilder, Order};
+    use blaze_exec::actions::action_adapters::artifact_input;
+    use blaze_exec::actions::{FileArtifactValue, TreeArtifactValue};
+    use indexmap::IndexMap;
+    use std::sync::Arc;
+
+    /// `createArtifacts()`.
+    // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:64 ParamFileWriteActionTest.createArtifacts
+    struct Fixture {
+        dirs: TestDirs,
+        output_artifact: Artifact,
+        tree_artifact: Artifact,
+    }
+
+    fn create_artifacts() -> Fixture {
+        let dirs = TestDirs::new();
+        let exec_root = blaze_vfs::Path::create(
+            blaze_vfs::PathFragment::create(dirs.tmp.path().to_str().unwrap()),
+            &dirs.fs,
+        )
+        .get_relative_str("exec");
+        let root_dir = ArtifactRoot::as_derived_root(&exec_root, RootType::OUTPUT, &["out"]);
+        let output_artifact = dirs.bin_artifact("destination.txt");
+        output_artifact
+            .get_path()
+            .get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        let tree_artifact = create_tree_artifact(&root_dir, "artifact/myTreeFileArtifact");
+        Fixture {
+            dirs,
+            output_artifact,
+            tree_artifact,
+        }
+    }
+
+    /// `ActionsTestUtil.createTreeArtifactWithGeneratingAction(rootDir,
+    /// rootDir.getExecPath().getRelative(rootRelativePath))`.
+    // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:144 ParamFileWriteActionTest.createTreeArtifact
+    fn create_tree_artifact(root_dir: &ArtifactRoot, root_relative_path: &str) -> Artifact {
+        let owner = ActionLookupKeyRef::new(NullArtifactOwner);
+        let tree = Artifact::create_special_artifact(
+            root_dir.clone(),
+            root_dir
+                .get_exec_path()
+                .get_relative_str(root_relative_path),
+            owner.clone(),
+            SpecialArtifactType::TREE,
+        );
+        tree.set_generating_action_key(ActionLookupData::create(owner, 0));
+        tree
+    }
+
+    impl Fixture {
+        // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:149 ParamFileWriteActionTest.createParameterFileWriteAction
+        fn create_parameter_file_write_action(
+            &self,
+            input_tree_artifacts: NestedSet<Artifact>,
+            command_line: blaze_actions::actions::command_line::CommandLineRef,
+            executable: bool,
+        ) -> ParameterFileWriteAction {
+            ParameterFileWriteAction::with_inputs(
+                null_action_owner(),
+                input_tree_artifacts,
+                self.output_artifact.clone(),
+                command_line,
+                ParameterFileType::UNQUOTED,
+                executable,
+                MNEMONIC,
+                /* execution_info= */ &IndexMap::new(),
+                OutputPathsMode::OFF,
+            )
+        }
+
+        /// `actionExecutionContext()`: the tree artifact's two children with
+        /// `MISSING_FILE_MARKER` in the input metadata provider.
+        // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:178 ParamFileWriteActionTest.actionExecutionContext
+        fn action_execution_context(&self) -> analysis_actions_common::TestContext {
+            let child1 = Artifact::create_tree_output_str(
+                &self.tree_artifact,
+                "artifacts/treeFileArtifact1",
+            );
+            let child2 = Artifact::create_tree_output_str(
+                &self.tree_artifact,
+                "artifacts/treeFileArtifact2",
+            );
+            let tree_artifact_value = TreeArtifactValue::build(
+                vec![
+                    (
+                        artifact_input(&child1),
+                        FileArtifactValue::MissingFileMarker,
+                    ),
+                    (
+                        artifact_input(&child2),
+                        FileArtifactValue::MissingFileMarker,
+                    ),
+                ],
+                None,
+                None,
+            );
+            let ctx = self.dirs.context();
+            ctx.metadata.trees.lock().insert(
+                self.tree_artifact.get_exec_path_string().to_string(),
+                Arc::new(tree_artifact_value),
+            );
+            ctx
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:163 ParamFileWriteActionTest.createNormalCommandLine
+    fn create_normal_command_line() -> blaze_actions::actions::command_line::CommandLineRef {
+        Arc::new(
+            CustomCommandLine::builder()
+                .add("--flag1")
+                .add("--flag2")
+                .add_all_with_arg("--flag3", ["value1", "value2"])
+                .build(),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:93 ParamFileWriteActionTest.testNonExecutableOutput
+    #[test]
+    fn test_non_executable_output() {
+        let f = create_artifacts();
+        let action = f.create_parameter_file_write_action(
+            NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            create_normal_command_line(),
+            false,
+        );
+        let context = f.action_execution_context();
+        execute(&context, &action).unwrap();
+        assert!(!f.output_artifact.get_path().is_executable().unwrap());
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/actions/ParamFileWriteActionTest.java:103 ParamFileWriteActionTest.testExecutableOutput
+    #[test]
+    fn test_executable_output() {
+        let f = create_artifacts();
+        let action = f.create_parameter_file_write_action(
+            NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            create_normal_command_line(),
+            true,
+        );
+        let context = f.action_execution_context();
+        execute(&context, &action).unwrap();
+        assert!(f.output_artifact.get_path().is_executable().unwrap());
     }
 }

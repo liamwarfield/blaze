@@ -508,8 +508,8 @@ fn starlark_java_hash_code(v: Value) -> Result<i32, String> {
     }
     // Left out (root, 2026-12-13): every class not handled above, among them depset, struct and
     // provider instances, functions, rules, aspects and the other Bazel-defined Starlark values.
-    // Their Java hashCode is not ported here; printing a transition that holds one fails with
-    // `unported!("<class>.hashCode")` (see `provide`).
+    // Their Java hashCode is not ported here; printing a transition that holds one fails loudly
+    // as not ported, naming `<class>.hashCode` (see `provide`).
     let starlark_type = v.get_type();
     Err(
         match blaze_util::java_class::binary_name(

@@ -8,10 +8,15 @@ use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier, Condvar, Mutex};
 
+use blaze_actions::{
+    ActionLookupData, ActionLookupKeyRef, Artifact as BlazeArtifact, ArtifactRoot, RootType,
+    SpecialArtifactType,
+};
 use blaze_collect::{NestedSetBuilder, Order};
+use blaze_exec::actions::action_adapters::artifact_input;
 use blaze_exec::actions::{
     ActionInput, ActionInputRef, BasicActionInput, BasicVirtualActionInput, FakeOwner,
-    HierarchicalPath, InputMapping, ResourceSet, SimpleSpawn, VirtualActionInput,
+    HierarchicalPath, InputMapping, PathMapper, ResourceSet, SimpleSpawn, VirtualActionInput,
 };
 use blaze_exec::exec::bin_tools::PathActionInput;
 use blaze_exec::sandbox::SynchronousTreeDeleter;
@@ -21,6 +26,9 @@ use indexmap::{IndexMap, IndexSet};
 
 mod hook_fs;
 use hook_fs::HookFs;
+
+mod analysis_actions_common;
+use analysis_actions_common::NullArtifactOwner;
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -668,9 +676,94 @@ fn clean_existing_with_in_memory_contents_tracks_empty_inputs_keep_empty_input_f
     clean_existing_with_in_memory_contents_tracks_empty_inputs(false);
 }
 
+/// A `PathMapper` given as a lambda in the Java test.
+struct FnPathMapper(fn(&PathFragment) -> PathFragment);
+
+impl blaze_actions::actions::path_mapper::PathMapper for FnPathMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        (self.0)(exec_path)
+    }
+}
+
+/// `execPath -> PathFragment.create(execPath.getPathString().replace("config/", ""))`.
+fn strip_config_path_mapper() -> PathMapper {
+    PathMapper::of(Arc::new(FnPathMapper(|exec_path| {
+        PathFragment::create(&exec_path.get_path_string().replace("config/", ""))
+    })))
+}
+
+/// `new SpawnBuilder().withOutputs(outputs...).setPathMapper(pathMapper).build()`.
+fn spawn_with_outputs_and_path_mapper(
+    outputs: Vec<ActionInputRef>,
+    path_mapper: PathMapper,
+) -> SimpleSpawn {
+    SimpleSpawn::new(
+        Arc::new(FakeOwner::new("Mnemonic", Some("progress message"), None)),
+        Vec::new(),
+        IndexMap::new(),
+        IndexMap::new(),
+        NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+        NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+        outputs,
+        None,
+        Arc::new(ResourceSet::zero()),
+        path_mapper,
+    )
+}
+
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:434 SandboxHelpersTest.populateInputsAndDirsToCreate_createsMappedDirectories
 #[test]
-#[ignore = "needs a non-noop PathMapper (path mapping is not ported) and tree artifacts from blaze_actions"]
-fn populate_inputs_and_dirs_to_create_creates_mapped_directories() {}
+fn populate_inputs_and_dirs_to_create_creates_mapped_directories() {
+    let f = Fixture::new();
+    let output_root = ArtifactRoot::as_derived_root(&f.exec_root, RootType::OUTPUT, &["outputs"]);
+    // `ActionsTestUtil.createArtifact(outputRoot, "bin/config/dir/file")`.
+    let output_file = BlazeArtifact::create_derived_artifact(
+        output_root.clone(),
+        output_root
+            .get_exec_path()
+            .get_relative_str("bin/config/dir/file"),
+        ActionLookupKeyRef::new(NullArtifactOwner),
+    );
+    // `ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "bin/config/other_dir/subdir")`.
+    let output_dir = BlazeArtifact::create_special_artifact(
+        output_root.clone(),
+        output_root
+            .get_exec_path()
+            .get_relative_str("bin/config/other_dir/subdir"),
+        ActionLookupKeyRef::new(NullArtifactOwner),
+        SpecialArtifactType::TREE,
+    );
+    output_dir.set_generating_action_key(ActionLookupData::create(
+        ActionLookupKeyRef::new(NullArtifactOwner),
+        0,
+    ));
+    let spawn = spawn_with_outputs_and_path_mapper(
+        vec![artifact_input(&output_file), artifact_input(&output_dir)],
+        strip_config_path_mapper(),
+    );
+    let writable_dirs: IndexSet<PathFragment> = IndexSet::new();
+    let mut inputs_to_create: IndexSet<PathFragment> = IndexSet::new();
+    let mut dirs_to_create: IndexSet<PathFragment> = IndexSet::new();
+
+    sandbox_helpers::populate_inputs_and_dirs_to_create(
+        &writable_dirs,
+        &mut inputs_to_create,
+        &mut dirs_to_create,
+        std::iter::empty::<&PathFragment>(),
+        &sandbox_helpers::get_outputs(&spawn),
+    );
+
+    assert!(writable_dirs.is_empty());
+    assert!(inputs_to_create.is_empty());
+    assert_eq!(
+        hs(&dirs_to_create),
+        hs(&[
+            PathFragment::create("outputs/bin/dir"),
+            PathFragment::create("outputs/bin/other_dir/subdir"),
+        ])
+    );
+    assert_eq!(dirs_to_create.len(), 2);
+}
 
 fn move_outputs_moves_file(force_copy: bool) {
     let f = Fixture::new();
@@ -865,10 +958,55 @@ fn move_outputs_fixes_permissions_on_directory_when_copying() {
     assert_eq!(read_content(&real_dir.get_relative_str("file")), "hello");
 }
 
-#[test]
-#[ignore = "needs a non-noop PathMapper (path mapping is not ported)"]
-fn move_outputs_mapped_path_moved_to_unmapped_path_force_copy_false() {}
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:570 SandboxHelpersTest.moveOutputs_mappedPathMovedToUnmappedPath
+fn move_outputs_mapped_path_moved_to_unmapped_path(force_copy: bool) {
+    let f = Fixture::new();
+    if force_copy {
+        f.forbid_rename_to();
+    }
+
+    let unmapped_output_path = PathFragment::create("bin/config/output");
+    let spawn = spawn_with_outputs_and_path_mapper(
+        vec![ActionInputRef::new(BasicActionInput::from_path(
+            unmapped_output_path.get_path_string(),
+        ))],
+        strip_config_path_mapper(),
+    );
+    let mapped_output_path = PathFragment::create("bin/output");
+    f.sandbox_root
+        .get_relative(&mapped_output_path)
+        .get_parent_directory()
+        .unwrap()
+        .create_directory_and_parents()
+        .unwrap();
+    // `FileSystemUtils.writeLinesAs(path, UTF_8, "hello", "pathmapper")`.
+    write_content(
+        &f.sandbox_root.get_relative(&mapped_output_path),
+        "hello\npathmapper\n",
+    );
+
+    sandbox_helpers::move_outputs(
+        &sandbox_helpers::get_outputs(&spawn),
+        &f.sandbox_root,
+        &f.exec_root,
+    )
+    .unwrap();
+
+    assert_eq!(
+        read_lines(
+            &f.exec_root
+                .get_relative_str(unmapped_output_path.get_path_string())
+        ),
+        vec!["hello".to_string(), "pathmapper".to_string()]
+    );
+}
 
 #[test]
-#[ignore = "needs a non-noop PathMapper (path mapping is not ported)"]
-fn move_outputs_mapped_path_moved_to_unmapped_path_force_copy_true() {}
+fn move_outputs_mapped_path_moved_to_unmapped_path_force_copy_false() {
+    move_outputs_mapped_path_moved_to_unmapped_path(false);
+}
+
+#[test]
+fn move_outputs_mapped_path_moved_to_unmapped_path_force_copy_true() {
+    move_outputs_mapped_path_moved_to_unmapped_path(true);
+}

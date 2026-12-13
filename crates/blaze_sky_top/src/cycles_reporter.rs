@@ -771,8 +771,9 @@ mod tests {
     // Java: src/test/java/com/google/devtools/build/skyframe/CyclesReporterTest.java:50 CyclesReporterTest.notReportedAssertion
     #[test]
     #[ignore = "the bug report rethrows only in a test environment (TestType.isInTest: TEST_TMPDIR set \
-                when the process starts); run the test binary with TEST_TMPDIR set and --ignored \
-                (scripts/cargo-capped does not pass TEST_TMPDIR)"]
+                when the process starts, read once per process, so the test cannot set it itself); \
+                passes with `TEST_TMPDIR=<dir> BLAZE_NO_NETWORK=1 scripts/cargo-capped test -p \
+                blaze_sky_top --lib -- cycles_reporter::tests::not_reported_assertion --ignored`"]
     #[should_panic(expected = "java.lang.IllegalStateException")]
     fn not_reported_assertion() {
         let (single_reporter, _) = recording(false);

@@ -185,7 +185,7 @@ fn test_absolute_symlink_to_directory() {
 
 // Java: PathCanonicalizerTest.java:88 PathCanonicalizerTest.testAbsoluteSymlinkToDifferentDrive
 #[test]
-#[ignore = "Windows only: assumeTrue(OS.getCurrent() == OS.WINDOWS) at PathCanonicalizerTest.java:89; JUnit skips it on Linux"]
+#[ignore = "not applicable (root, 2026-12-04, windows): needs a Windows host (assumeTrue(OS.getCurrent() == OS.WINDOWS) at PathCanonicalizerTest.java:89; JUnit skips it on Linux)"]
 fn test_absolute_symlink_to_different_drive() {
     let t = Fixture::new();
     t.create_symlink("C:/a/b", "D:/e/f");
@@ -281,7 +281,7 @@ fn test_distinguish_paths_with_common_prefix() {
 
 // Java: PathCanonicalizerTest.java:164 PathCanonicalizerTest.testDistinguishPathsWithDifferentDriveLetter
 #[test]
-#[ignore = "Windows only: assumeTrue(OS.getCurrent() == OS.WINDOWS) at PathCanonicalizerTest.java:165; JUnit skips it on Linux"]
+#[ignore = "not applicable (root, 2026-12-04, windows): needs a Windows host (assumeTrue(OS.getCurrent() == OS.WINDOWS) at PathCanonicalizerTest.java:165; JUnit skips it on Linux)"]
 fn test_distinguish_paths_with_different_drive_letter() {
     let t = Fixture::new();
     t.create_symlink("C:/a/b", "D:/d");

@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 use std::time::Instant;
 
 use blaze_actions::Artifact;
@@ -626,6 +626,21 @@ struct ModuleState {
     command: Option<CommandSettings>,
     /// `nanosToMillis`, reset by `beforeCommand`.
     nanos_to_millis: Option<Arc<dyn Fn(i64) -> i64 + Send + Sync>>,
+    /// `graph`: the Skyframe graph the change-pruned actions are looked up in, set at the start
+    /// of execution when `--experimental_execution_graph_include_change_pruned_actions` is set.
+    ///
+    /// PORT: held weakly, as the critical path's graph (`commands::build`
+    /// `executor_init_build_summary_stats`) and build_remote.rs's are: the evaluator reaches this
+    /// state through the event bus that its progress receiver posts to, so a strong hold would
+    /// make the evaluator own itself. A graph already dropped reads as Java's `graph == null`.
+    graph: Option<Weak<dyn blaze_skyframe::WalkableGraph>>,
+    /// The graph of `env.getSkyframeExecutor()`.
+    ///
+    /// PORT: Blaze's build command creates its `SkyframeExecutor` itself
+    /// (`commands::build`), so the command environment has none; the command hands the
+    /// executor's graph over with [`set_skyframe_executor_graph`]. Cleared with `env = null`
+    /// in `shutdown`. Held weakly, as `graph` is.
+    skyframe_executor_graph: Option<Weak<dyn blaze_skyframe::WalkableGraph>>,
 }
 
 #[derive(Clone)]
@@ -673,14 +688,6 @@ impl ExecutionGraphModule {
                     )
                 });
             if options.enable_execution_graph_log {
-                if options.include_change_pruned_actions {
-                    // ActionChangePrunedEvent (posted for actions whose execution change
-                    // pruning skipped in an incremental build) is not posted by Blaze.
-                    blaze_util::unported!(
-                        "ExecutionGraphModule.actionChangePruned",
-                        "--experimental_execution_graph_include_change_pruned_actions"
-                    );
-                }
                 state.command = Some(CommandSettings {
                     module_environment: env.get_blaze_module_environment().clone(),
                     options: options.clone(),
@@ -731,6 +738,16 @@ impl ExecutionGraphModule {
     }
 }
 
+/// Hands the module the graph of the command's `SkyframeExecutor` (what
+/// `env.getSkyframeExecutor()` returns in Java); a no-op when the module has no command.
+// Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:267 ExecutionGraphModule.handleExecutionBegin (env.getSkyframeExecutor())
+pub fn set_skyframe_executor_graph(graph: Arc<dyn blaze_skyframe::WalkableGraph>) {
+    let state = STATE.lock().clone();
+    if let Some(state) = state {
+        state.lock().skyframe_executor_graph = Some(Arc::downgrade(&graph));
+    }
+}
+
 /// `ExecutionGraphModule.buildComplete(BuildCompleteEvent)`: shuts the writer down and lists the
 /// log in `logs`.
 // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:291 ExecutionGraphModule.buildComplete
@@ -749,7 +766,11 @@ fn shutdown(state: &Arc<Mutex<ModuleState>>, logs: Option<&mut BuildToolLogColle
     if let Some(writer) = local_writer {
         writer.shutdown(logs);
     }
-    state.lock().command = None;
+    // finally: env = null; graph = null.
+    let mut state = state.lock();
+    state.command = None;
+    state.skyframe_executor_graph = None;
+    state.graph = None;
 }
 
 /// The `@Subscribe` methods of [`ExecutionGraphModule`].
@@ -763,18 +784,15 @@ impl ExecutionGraphSubscriber {
         self.state.lock().writer.clone()
     }
 
-    fn to_epoch_millis(&self, instant: Instant) -> i64 {
-        let converter = self
-            .state
-            .lock()
-            .nanos_to_millis
-            .clone()
-            .expect("set by beforeCommand");
-        converter(blaze_events::nano_time_of(instant))
-    }
-
     // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:265 ExecutionGraphModule.handleExecutionBegin
     fn handle_execution_begin(&self) {
+        {
+            let mut state = self.state.lock();
+            if state.include_change_pruned_actions {
+                // SkyframeExecutorWrappingWalkableGraph.of(env.getSkyframeExecutor())
+                state.graph = state.skyframe_executor_graph.clone();
+            }
+        }
         let settings = self.state.lock().command.clone();
         let Some(settings) = settings else {
             return;
@@ -809,14 +827,58 @@ impl ExecutionGraphSubscriber {
         start: Instant,
         finish: Instant,
     ) {
+        self.action_event_nanos(
+            action,
+            input_metadata_provider,
+            blaze_events::nano_time_of(start),
+            blaze_events::nano_time_of(finish),
+        );
+    }
+
+    /// `actionEvent` with the times as `System.nanoTime()` values (`ActionChangePrunedEvent`
+    /// carries its finish time so).
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:365 ExecutionGraphModule.actionEvent
+    fn action_event_nanos(
+        &self,
+        action: &blaze_actions::actions::action::ActionRef,
+        input_metadata_provider: Option<&dyn InputMetadataProvider>,
+        nano_time_start: i64,
+        nano_time_finish: i64,
+    ) {
         let Some(writer) = self.writer() else {
             return;
         };
+        let converter = self
+            .state
+            .lock()
+            .nanos_to_millis
+            .clone()
+            .expect("set by beforeCommand");
         let node = action_node(action, input_metadata_provider);
         writer.enqueue_action(
             &node,
-            self.to_epoch_millis(start),
-            self.to_epoch_millis(finish),
+            converter(nano_time_start),
+            converter(nano_time_finish),
+        );
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:333 ExecutionGraphModule.actionChangePruned
+    fn action_change_pruned(&self, event: &blaze_sky_exec::events::ActionChangePrunedEvent) {
+        let graph = self.state.lock().graph.as_ref().and_then(Weak::upgrade);
+        let Some(graph) = graph else {
+            return;
+        };
+        let action = crate::commands::print_action::get_action(&*graph, &event.action_lookup_data);
+        // `instanceof Action`: an action template is only an ActionAnalysisMetadata.
+        if blaze_exec::actions::action_template::as_action_template(&*action).is_some() {
+            return;
+        }
+        // TODO(chiwang): Handle runfiles for change-pruned actions.
+        self.action_event_nanos(
+            &action,
+            /* input_metadata_provider= */ None,
+            event.finish_time_nanos,
+            event.finish_time_nanos,
         );
     }
 }
@@ -890,6 +952,11 @@ impl blaze_events::EventBus for ExecutionGraphSubscriber {
                 e.related_time_start,
                 e.finish_time,
             );
+        // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:333 ExecutionGraphModule.actionChangePruned
+        } else if let Some(e) =
+            event.downcast_ref::<blaze_sky_exec::events::ActionChangePrunedEvent>()
+        {
+            self.action_change_pruned(e);
         // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:357 ExecutionGraphModule.actionCached
         } else if let Some(e) =
             event.downcast_ref::<blaze_sky_exec::skyframe_action_executor::CachedActionEvent>()
@@ -1362,10 +1429,130 @@ mod tests {
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/runtime/ExecutionGraphModuleTest.java:327 ExecutionGraphModuleTest.changePruning_hasEdgesToPrunedSpawn
+    ///
+    /// PORT: Java's graph returns its `ActionLookupValue` for any `ActionLookupKey` and the event
+    /// names `NULL_ACTION_LOOKUP_DATA`. The port reads an owner's actions by the key's type
+    /// (`print_action::get_action` through `owner_actions`, every owner type the build creates),
+    /// so the event names
+    /// the coverage report key and the graph holds a `CoverageReportValue` (a
+    /// `BasicActionLookupValue`, like Java's anonymous value). `MockAction(out1 -> out2)` is
+    /// `NullAction(out1 -> out2)`: both have `NULL_ACTION_OWNER`, the only part read here. The
+    /// spawns are enqueued as the module's `spawnExecuted` does (see the other tests).
     #[test]
-    #[ignore = "ActionChangePrunedEvent is not posted by Blaze; \
-                --experimental_execution_graph_include_change_pruned_actions fails loudly"]
-    fn change_pruning_has_edges_to_pruned_spawn() {}
+    fn change_pruning_has_edges_to_pruned_spawn() {
+        use blaze_analysis::coverage_report_value::{COVERAGE_REPORT_KEY, CoverageReportValue};
+        use blaze_events::EventBus as _;
+        use blaze_exec::actions::action_adapters::artifact_input;
+        use blaze_skyframe::{SkyError, SkyKey, SkyValue};
+
+        struct FakeGraph(blaze_actions::actions::action::ActionRef);
+        impl blaze_skyframe::WalkableGraph for FakeGraph {
+            fn get_value(&self, _key: &SkyKey) -> Option<SkyValue> {
+                Some(Arc::new(CoverageReportValue {
+                    actions: vec![self.0.clone()],
+                }))
+            }
+            fn get_successful_values(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, SkyValue)> {
+                panic!("UnsupportedOperationException")
+            }
+            fn get_missing_and_exceptions(
+                &self,
+                _keys: &[SkyKey],
+            ) -> Vec<(SkyKey, Option<SkyError>)> {
+                panic!("UnsupportedOperationException")
+            }
+            fn get_exception(&self, _key: &SkyKey) -> Option<SkyError> {
+                panic!("UnsupportedOperationException")
+            }
+            fn is_cycle(&self, _key: &SkyKey) -> bool {
+                panic!("UnsupportedOperationException")
+            }
+            fn get_direct_deps(&self, _key: &SkyKey) -> Vec<SkyKey> {
+                panic!("UnsupportedOperationException")
+            }
+            fn get_reverse_deps(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, Vec<SkyKey>)> {
+                panic!("UnsupportedOperationException")
+            }
+        }
+
+        let out1 = bin_artifact("foo/out1");
+        let out2 = bin_artifact("foo/out2");
+        let out3 = bin_artifact("foo/out3");
+        let action_out2: blaze_actions::actions::action::ActionRef = Arc::new(
+            blaze_sky_top::testing::actions_test_util::NullAction::with_inputs_and_outputs(
+                vec![out1.clone()],
+                vec![out2.clone()],
+            ),
+        );
+        let m = SpawnMetrics {
+            execution_wall_time_in_ms: 2345,
+            process_outputs_time_in_ms: 3456,
+            ..metrics(ExecKind::Local, 1234)
+        };
+
+        // module.setGraph(...); startLogging(eventBus, uuid, buffer, DependencyInfo.ALL).
+        let (writer, buffer) = start_logging(false, DependencyInfo::ALL, None);
+        let clock = blaze_events::blaze_clock::instance();
+        let fake_graph: Arc<dyn blaze_skyframe::WalkableGraph> = Arc::new(FakeGraph(action_out2));
+        let subscriber = ExecutionGraphSubscriber {
+            state: Arc::new(Mutex::new(ModuleState {
+                include_change_pruned_actions: true,
+                writer: Some(writer.clone()),
+                nanos_to_millis: Some(Arc::new(
+                    blaze_events::blaze_clock::create_nanos_to_millis_since_epoch_converter(
+                        &*clock,
+                    ),
+                )),
+                graph: Some(Arc::downgrade(&fake_graph)),
+                ..Default::default()
+            })),
+            execution_started: Arc::new(AtomicBool::new(false)),
+        };
+        let start_millis = 1_700_000_000_000;
+
+        let outputs1 = [artifact_input(&out1)];
+        writer.enqueue_spawn(&spawn(
+            "//foo1:foo1",
+            &outputs1,
+            vec![],
+            &m,
+            "local",
+            start_millis,
+            "out1",
+        ));
+        // spawnOut2 is change pruned.
+        subscriber.post(Arc::new(blaze_sky_exec::events::ActionChangePrunedEvent {
+            action_lookup_data: blaze_actions::ActionLookupData::create(
+                blaze_actions::ActionLookupKeyRef::new(COVERAGE_REPORT_KEY),
+                0,
+            ),
+            finish_time_nanos: start_millis * 1_000_000,
+        }));
+        let outputs3 = [artifact_input(&out3)];
+        writer.enqueue_spawn(&spawn(
+            "//foo3:foo3",
+            &outputs3,
+            vec![artifact_input(&out2)],
+            &m,
+            "local",
+            start_millis,
+            "out3",
+        ));
+        writer.shutdown(None);
+
+        let nodes = parse(&buffer);
+        assert_eq!(nodes.len(), 3);
+
+        assert_eq!(nodes[0].target_label, "//foo1:foo1");
+        assert_eq!(nodes[0].index, 0);
+        assert!(nodes[0].dependent_index.is_empty());
+
+        assert_eq!(nodes[1].target_label, "//null/action:owner");
+        assert_eq!(nodes[1].dependent_index, vec![nodes[0].index]);
+
+        assert_eq!(nodes[2].target_label, "//foo3:foo3");
+        assert_eq!(nodes[2].dependent_index, vec![nodes[1].index]);
+    }
 
     /// The output streams of `FailingOutputStreamFactory`.
     struct FailingOutput {

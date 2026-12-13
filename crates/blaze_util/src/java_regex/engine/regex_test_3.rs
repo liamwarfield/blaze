@@ -474,9 +474,7 @@ fn case_folding_test() {
     let mut matcher = pattern.matcher_str("Ab");
     assert!(!matcher.matches());
 
-    // ASCII               "a"
-    // Latin-1 Supplement  "a" + grave
-    // Cyrillic            "a"
+    // Each pattern kind three times: in Basic Latin, Latin-1 and Cyrillic; texts in upper case.
     let patterns = [
         // single
         "a",
@@ -536,7 +534,7 @@ fn case_folding_test() {
         let mut matcher = pattern.matcher_str(texts[i]);
         assert!(matcher.matches(), "<2> Failed at {i}");
     }
-    // flag unicode_case alone should do nothing
+    // UNICODE_CASE without CASE_INSENSITIVE changes nothing
     let flags = UNICODE_CASE;
     for i in 0..patterns.len() {
         let pattern = pf(patterns[i], flags);
@@ -544,7 +542,7 @@ fn case_folding_test() {
         assert!(!matcher.matches(), "<3> Failed at {i}");
     }
 
-    // Special cases: i, I, u+0131 and u+0130
+    // dotless i (U+0131) and dotted I (U+0130) against the range h-j
     let flags = UNICODE_CASE | CASE_INSENSITIVE;
     let pattern = pf("[h-j]+", flags);
     assert!(pattern.matcher_str("\u{0131}\u{0130}").matches());

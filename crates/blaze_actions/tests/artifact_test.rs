@@ -1,7 +1,16 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/actions/ArtifactTest.java`.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+
+use blaze_actions::actions::path_mapper::{FileRoot, PathMapper};
+use blaze_actions::analysis::starlark::starlark_file::{
+    alloc_file_root, get_dirname_for_starlark, get_exec_path_string_for_starlark,
+    get_root_for_starlark, with_stored_path_mapper,
+};
+use blaze_util::profiler::java_hash_order::string_hash_code;
+use starlark::values::Heap;
 
 use blaze_actions::actions::action_lookup::ActionLookupKey;
 use blaze_actions::actions::artifact::OwnerlessArtifactWrapper;
@@ -123,7 +132,7 @@ fn test_construction_bad_root_dir() {
 }
 
 #[test]
-#[ignore = "measures JVM heap usage"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): ArtifactTest.testMemoryUsage (ArtifactTest.java:100) measures JVM heap usage"]
 fn test_memory_usage() {}
 
 // PORT: no Java counterpart (System.identityHashCode of an Artifact, as
@@ -238,11 +247,11 @@ fn test_weird_artifact() {
 }
 
 #[test]
-#[ignore = "needs serialization codecs (not ported: single-process Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): ArtifactTest.derivedArtifactCodecs (ArtifactTest.java:212) needs the Skyframe serialization codecs"]
 fn derived_artifact_codecs() {}
 
 #[test]
-#[ignore = "needs serialization codecs (not ported: single-process Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): ArtifactTest.sourceArtifactCodecRecyclesSourceArtifactInstances (ArtifactTest.java:298) needs the Skyframe serialization codecs"]
 fn source_artifact_codec_recycles_source_artifact_instances() {}
 
 fn create_dir_name_artifact(f: &Fixture) -> Artifact {
@@ -492,7 +501,7 @@ fn archived_tree_artifact_create_with_custom_derived_tree_root_returns_artifact_
 }
 
 #[test]
-#[ignore = "needs serialization codecs (not ported: single-process Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): ArtifactTest.archivedTreeArtifact_codec_roundTripsArchivedArtifact (ArtifactTest.java:580) needs the Skyframe serialization codecs"]
 fn archived_tree_artifact_codec_round_trips_archived_artifact() {}
 
 #[test]
@@ -505,7 +514,180 @@ fn archived_tree_artifact_get_exec_path_within_archived_artifacts_tree_returns_c
     );
 }
 
+// ArtifactTest.PATH_MAPPER: output/k8-opt/bin/path/to/pkg/file --> output/<hash>/path/to/pkg/file,
+// the hash being `Integer.toUnsignedString` of the root-relative part's `PathFragment.hashCode`
+// (`String.hashCode` of its path string, PathFragment.java:501).
+struct TestPathMapper;
+
+impl PathMapper for TestPathMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        if exec_path.starts_with(&PathFragment::create("output")) {
+            let rest = exec_path.sub_fragment_from(3);
+            let hash = string_hash_code(rest.get_path_string()) as u32;
+            exec_path
+                .sub_fragment(0, 1)
+                .get_relative_str(&hash.to_string())
+                .get_relative(&rest)
+        } else {
+            exec_path.clone()
+        }
+    }
+}
+
+// Guava's EqualsTester: equal (with equal hashes) within a group, unequal across groups.
+fn assert_equality_groups(groups: &[&[&FileRoot]]) {
+    fn hash_of(r: &FileRoot) -> u64 {
+        let mut h = DefaultHasher::new();
+        r.hash(&mut h);
+        h.finish()
+    }
+    for (i, group) in groups.iter().enumerate() {
+        for a in group.iter() {
+            for b in group.iter() {
+                assert_eq!(a, b);
+                assert_eq!(hash_of(a), hash_of(b));
+            }
+            for (j, other) in groups.iter().enumerate() {
+                if i != j {
+                    for b in other.iter() {
+                        assert_ne!(a, b);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
-#[ignore = "needs PathMapper.storeIn / loadFrom (a PathMapper stored in StarlarkSemantics), not \
-            ported: starlark_custom_command_line.rs calls unported! for it"]
-fn mapped_artifact() {}
+fn mapped_artifact() {
+    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let source_root = Root::from_path(path(&fs, "/some/path"));
+    let source_artifact_root = ArtifactRoot::as_source_root(source_root);
+    let source_artifact1 = create_artifact_with_exec_path(
+        &source_artifact_root,
+        PathFragment::create("path/to/pkg/file1"),
+    );
+    let source_artifact2 = create_artifact_with_exec_path(
+        &source_artifact_root,
+        PathFragment::create("path/to/pkg/file2"),
+    );
+
+    let exec_root = path(&fs, "/some/path");
+    let output_artifact_root =
+        ArtifactRoot::as_derived_root(&exec_root, RootType::OUTPUT, &["output", "k8-opt", "bin"]);
+    let output_artifact1 = create_artifact_with_exec_path(
+        &output_artifact_root,
+        PathFragment::create("output/k8-opt/bin/path/to/pkg/file1"),
+    );
+    let output_artifact2 = create_artifact_with_exec_path(
+        &output_artifact_root,
+        PathFragment::create("output/k8-opt/bin/path/to/pkg/file2"),
+    );
+
+    // PATH_MAPPER.storeIn(StarlarkSemantics.DEFAULT): the getters below read the stored mapper.
+    with_stored_path_mapper(&TestPathMapper, || {
+        assert_eq!(
+            get_exec_path_string_for_starlark(&source_artifact1),
+            "path/to/pkg/file1"
+        );
+        assert_eq!(get_dirname_for_starlark(&source_artifact1), "path/to/pkg");
+
+        let mapped_source_root1 = get_root_for_starlark(&source_artifact1);
+        assert_eq!(mapped_source_root1.get_exec_path_string(), "");
+
+        assert_eq!(
+            get_exec_path_string_for_starlark(&source_artifact2),
+            "path/to/pkg/file2"
+        );
+        assert_eq!(get_dirname_for_starlark(&source_artifact2), "path/to/pkg");
+
+        let mapped_source_root2 = get_root_for_starlark(&source_artifact1);
+        assert_eq!(mapped_source_root2.get_exec_path_string(), "");
+
+        assert_eq!(
+            get_exec_path_string_for_starlark(&output_artifact1),
+            "output/3540078408/path/to/pkg/file1"
+        );
+        assert_eq!(
+            get_dirname_for_starlark(&output_artifact1),
+            "output/3540078408/path/to/pkg"
+        );
+
+        let mapped_output_root1 = get_root_for_starlark(&output_artifact1);
+        assert_eq!(
+            mapped_output_root1.get_exec_path_string(),
+            "output/3540078408"
+        );
+
+        assert_eq!(
+            get_exec_path_string_for_starlark(&output_artifact2),
+            "output/3540078409/path/to/pkg/file2"
+        );
+        assert_eq!(
+            get_dirname_for_starlark(&output_artifact2),
+            "output/3540078409/path/to/pkg"
+        );
+
+        let mapped_output_root2 = get_root_for_starlark(&output_artifact2);
+        assert_eq!(
+            mapped_output_root2.get_exec_path_string(),
+            "output/3540078409"
+        );
+
+        // Starlark equality uses Object#equals.
+        // Mapped roots are always distinct from non-mapped roots, even if their paths are equal.
+        // PORT: Java's group `sourceRoot` is the `Root` itself, a class no FileRootApi equals;
+        // Rust's `Root` is not a `FileRoot`, so the source `ArtifactRoot` as a root value stands
+        // for it (its exec path, "", equals the mapped source roots' exec path).
+        let source_file_root = FileRoot::Artifact(source_artifact_root.clone());
+        let output_file_root = FileRoot::Artifact(output_artifact_root.clone());
+        assert_equality_groups(&[
+            &[&mapped_source_root1, &mapped_source_root2],
+            &[&mapped_output_root1],
+            &[&mapped_output_root2],
+            &[&source_file_root],
+            &[&output_file_root],
+        ]);
+
+        Heap::temp(|heap| {
+            let value = |r: &FileRoot| alloc_file_root(heap, r.clone());
+            let (ms1, ms2) = (value(&mapped_source_root1), value(&mapped_source_root2));
+            let (mo1, mo2) = (value(&mapped_output_root1), value(&mapped_output_root2));
+
+            // The same groups under Starlark equality.
+            assert!(ms1.equals(ms2).unwrap());
+            assert!(!mo1.equals(mo2).unwrap());
+            assert!(!ms1.equals(value(&source_file_root)).unwrap());
+            assert!(!mo1.equals(value(&output_file_root)).unwrap());
+
+            let e = mo1.compare(value(&output_file_root)).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "unsupported comparison: mapped_root <=> root"
+            );
+
+            // Starlark.ORDERING in both directions: equivalent within a group, not across.
+            fn equivalent<'v>(
+                a: starlark::values::Value<'v>,
+                b: starlark::values::Value<'v>,
+            ) -> bool {
+                a.compare(b).unwrap() == Ordering::Equal && b.compare(a).unwrap() == Ordering::Equal
+            }
+            let groups = [vec![ms1, ms2], vec![mo1], vec![mo2]];
+            for (i, group) in groups.iter().enumerate() {
+                for &a in group {
+                    for &b in group {
+                        assert!(equivalent(a, b));
+                    }
+                    for (j, other) in groups.iter().enumerate() {
+                        if i != j {
+                            for &b in other {
+                                assert!(!equivalent(a, b));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
+}

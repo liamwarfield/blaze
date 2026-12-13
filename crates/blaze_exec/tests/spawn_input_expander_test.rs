@@ -219,20 +219,26 @@ impl RunfilesTree for TestRunfilesTree {
     fn is_build_runfile_links(&self) -> bool {
         false
     }
+    // Java: com/google/devtools/build/lib/analysis/util/FakeRunfilesTree.java:97 FakeRunfilesTree.getArtifactsAtCanonicalLocationsForLogging
     fn get_artifacts_at_canonical_locations_for_logging(&self) -> NestedSet<ActionInputRef> {
-        unimplemented!()
+        unreachable!("getArtifactsAtCanonicalLocationsForLogging: not called by this test")
     }
+    // Java: com/google/devtools/build/lib/analysis/util/FakeRunfilesTree.java:107 FakeRunfilesTree.getSymlinksForLogging
     fn get_symlinks_for_logging(&self) -> NestedSet<blaze_exec::actions::SymlinkEntry> {
-        unimplemented!()
+        unreachable!("getSymlinksForLogging: not called by this test")
     }
+    // Java: com/google/devtools/build/lib/analysis/util/FakeRunfilesTree.java:112 FakeRunfilesTree.getRootSymlinksForLogging
     fn get_root_symlinks_for_logging(&self) -> NestedSet<blaze_exec::actions::SymlinkEntry> {
-        unimplemented!()
+        unreachable!("getRootSymlinksForLogging: not called by this test")
     }
+    // Java: com/google/devtools/build/lib/analysis/util/FakeRunfilesTree.java:102 FakeRunfilesTree.getEmptyFilenamesForLogging
     fn get_empty_filenames_for_logging(&self) -> Vec<PathFragment> {
-        unimplemented!()
+        unreachable!("getEmptyFilenamesForLogging: not called by this test")
     }
+    // Java: com/google/devtools/build/lib/analysis/util/FakeRunfilesTree.java:118 FakeRunfilesTree.getRepoMappingManifestForLogging
+    // (`AnalysisTestUtil.createRunfilesTree` passes a null repo mapping manifest)
     fn get_repo_mapping_manifest_for_logging(&self) -> Option<ActionInputRef> {
-        unimplemented!()
+        None
     }
 }
 
@@ -416,9 +422,47 @@ fn test_runfiles_two_files() {
     );
 }
 
+/// A `PathMapper` given as a lambda in the Java test.
+struct FnPathMapper(fn(&PathFragment) -> PathFragment);
+
+impl blaze_actions::actions::path_mapper::PathMapper for FnPathMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        (self.0)(exec_path)
+    }
+}
+
+// Java: com/google/devtools/build/lib/exec/SpawnInputExpanderTest.java:158 SpawnInputExpanderTest.testRunfilesTwoFiles_pathMapped
 #[test]
-#[ignore = "needs PathMapper other than NOOP (path mapping is not ported)"]
-fn test_runfiles_two_files_path_mapped() {}
+fn test_runfiles_two_files_path_mapped() {
+    let artifact1 = source_artifact("dir/file");
+    let artifact2 = source_artifact("dir/baz");
+    let runfiles_tree = TestRunfilesTree::new(
+        "bazel-out/k8-opt/bin/foo.runfiles",
+        vec![
+            ("workspace/dir/baz", Some(artifact2.clone())),
+            ("workspace/dir/file", Some(artifact1.clone())),
+        ],
+    );
+    let mut input_map = InputMapping::new();
+
+    SpawnInputExpander::new().add_single_runfiles_tree_to_inputs(
+        &runfiles_tree,
+        &mut input_map,
+        &FakeActionInputFileCache::default(),
+        &PathMapper::of(Arc::new(FnPathMapper(|exec_path| {
+            PathFragment::create(&exec_path.get_path_string().replace("k8-opt/", ""))
+        }))),
+        &PathFragment::empty_fragment(),
+    );
+
+    assert_contains_exactly(
+        &input_map,
+        &[
+            ("bazel-out/bin/foo.runfiles/workspace/dir/file", &artifact1),
+            ("bazel-out/bin/foo.runfiles/workspace/dir/baz", &artifact2),
+        ],
+    );
+}
 
 #[test]
 fn test_runfiles_symlink() {
@@ -500,9 +544,54 @@ fn test_runfiles_with_tree_artifacts() {
     );
 }
 
+// Java: com/google/devtools/build/lib/exec/SpawnInputExpanderTest.java:277 SpawnInputExpanderTest.testRunfilesWithTreeArtifacts_pathMapped
 #[test]
-#[ignore = "needs PathMapper other than NOOP (path mapping is not ported)"]
-fn test_runfiles_with_tree_artifacts_path_mapped() {}
+fn test_runfiles_with_tree_artifacts_path_mapped() {
+    let mut fake_action_input_file_cache = FakeActionInputFileCache::default();
+    let (tree_artifact, file1, file2) = tree_with_two_files(&mut fake_action_input_file_cache);
+
+    let runfiles_tree = TestRunfilesTree::new(
+        "bazel-out/k8-opt/bin/foo.runfiles",
+        vec![("workspace/treeArtifact", Some(tree_artifact.clone()))],
+    );
+
+    let path_mapper = PathMapper::of(Arc::new(FnPathMapper(|exec_path| {
+        // Replace the config segment "k8-opt" in "bazel-bin/k8-opt/bin" with a hash of the full
+        // path to verify that the new paths are constructed by appending the child paths to the
+        // mapped parent path, not by mapping the child paths directly.
+        let runfiles_path = exec_path.sub_fragment_from(3);
+        let runfiles_path_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            runfiles_path.get_path_string().as_bytes(),
+        ));
+        exec_path
+            .sub_fragment(0, 1)
+            .get_relative_str(&runfiles_path_hash[..8])
+            .get_relative(&exec_path.sub_fragment_from(2))
+    })));
+
+    let mut input_map = InputMapping::new();
+    SpawnInputExpander::new().add_single_runfiles_tree_to_inputs(
+        &runfiles_tree,
+        &mut input_map,
+        &fake_action_input_file_cache,
+        &path_mapper,
+        &PathFragment::empty_fragment(),
+    );
+
+    assert_contains_exactly(
+        &input_map,
+        &[
+            (
+                "bazel-out/2c26b46b/bin/foo.runfiles/workspace/treeArtifact/file1",
+                &file1,
+            ),
+            (
+                "bazel-out/2c26b46b/bin/foo.runfiles/workspace/treeArtifact/file2",
+                &file2,
+            ),
+        ],
+    );
+}
 
 #[test]
 fn test_runfiles_with_archived_tree_artifacts() {

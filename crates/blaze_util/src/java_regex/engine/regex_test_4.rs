@@ -59,31 +59,29 @@ fn split_test() {
             }
         }
     }
-    // Check the case for no match found
+    // no match: the whole input, for every limit
     for limit in -2..3 {
         let result = strs(&p("e").split(&w(source), limit));
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], source);
     }
-    // Check the case for limit == 0, source = "";
-    // split() now returns 0-length for empty source "" see #6559590
+    // empty input, limit 0: one empty piece (compare JDK-6559590)
     let source = "";
     let result = strs(&p("e").split(&w(source), 0));
     assert_eq!(result.len(), 1);
     assert_eq!(result[0], source);
 
-    // Check both split() and splitAsStraem(), especially for zero-lenth
-    // input and zero-lenth match cases
+    // split and split_as_stream side by side; empty inputs and empty matches included
     let input: [[&str; 2]; 19] = [
-        [" ", "Abc Efg Hij"],         // normal non-zero-match
-        [" ", " Abc Efg Hij"],        // leading empty str for non-zero-match
-        [" ", "Abc  Efg Hij"],        // non-zero-match in the middle
-        ["(?=\\p{Lu})", "AbcEfgHij"], // no leading empty str for zero-match
+        [" ", "Abc Efg Hij"],         // plain separator
+        [" ", " Abc Efg Hij"],        // separator first: empty first piece
+        [" ", "Abc  Efg Hij"],        // two separators in a row
+        ["(?=\\p{Lu})", "AbcEfgHij"], // empty match at 0: no empty first piece
         ["(?=\\p{Lu})", "AbcEfg"],
         ["(?=\\p{Lu})", "Abc"],
-        [" ", ""], // zero-length input
+        [" ", ""], // empty input
         [".*", ""],
-        // some tests from PatternStreamTest.java
+        // cases taken over from the JDK's stream test of Pattern
         ["4", "awgqwefg1fefw4vssv1vvv1"],
         [
             "\u{00a3}a",
@@ -151,7 +149,7 @@ fn split_test() {
             expected[i],
             "split {i}"
         );
-        // splitAsStream() return empty resulting array for zero-length input for now
+        // empty input is skipped: split_as_stream gives one empty piece there
         assert!(
             !(!input[i][1].is_empty()
                 && strs(&pattern.split_as_stream(&w(input[i][1]))) != expected[i]),
@@ -295,16 +293,16 @@ fn empty_pattern_test() {
     let p1 = p("");
     let mut m = p1.matcher_str("foo");
 
-    // Should find empty pattern at beginning of input
+    // empty pattern: found at 0
     assert!(m.find());
     assert_eq!(m.start().unwrap(), 0);
 
-    // Should not match entire input if input is not empty
+    // matches() is false on non-empty text
     m.reset();
     assert!(!m.matches());
     assert!(matches!(m.start_of(0), Err(MatcherError::IllegalState(_))));
 
-    // Should match entire input if input is empty
+    // and true on empty text
     m.reset_input(w(""));
     assert!(m.matches());
 
@@ -334,12 +332,7 @@ fn char_class_test() {
     check_p(&pattern, "ab\u{00b5}cd", true);
     check_p(&pattern, "Ab\u{039c}Cd", true);
 
-    // Special cases
-    //  (1)LatinSmallLetterLongS u+017f
-    //  (2)LatinSmallLetterDotlessI u+0131
-    //  (3)LatineCapitalLetterIWithDotAbove u+0130
-    //  (4)KelvinSign u+212a
-    //  (5)AngstromSign u+212b
+    // U+017F, U+0131, U+0130, U+212A and U+212B fold to or from s, i, k and U+00C5.
     let flags = UNICODE_CASE | CASE_INSENSITIVE;
     let pattern = pf("[sik\u{00c5}]+", flags);
     assert!(

@@ -16,13 +16,12 @@ use blaze_starlark::syntax::java::ast::java_double_to_string;
 // Java: com/google/devtools/build/lib/packages/semantics/ConsistencyTest.java:60 ConsistencyTest.NUM_RANDOM_TRIALS
 const NUM_RANDOM_TRIALS: i64 = 10;
 
-/// `java.util.Random` with a seed: the 48-bit linear congruential generator and the four methods
-/// the test calls. The algorithms are the ones the class's documentation specifies, which every
-/// Java implementation must use (JDK 25.0.1 java/util/Random.java, read from the remotejdk25
-/// src.zip on disk): the class Javadoc, lines 47-52 ("particular algorithms are specified for
-/// the class Random. Java implementations must use all the algorithms shown here"); the seed
-/// scramble at :389 and the `next` update at :418; the `@implSpec` bodies of `nextInt(bound)`
-/// at :502, `nextLong` at :571, `nextBoolean` at :598 and `nextDouble` at :665.
+/// `java.util.Random` with a seed: a 48-bit linear congruential generator and the four methods
+/// the test calls. The class documentation binds every Java implementation to these algorithms,
+/// so a seed gives the same numbers on any JDK (JDK 25.0.1 java/util/Random.java:47-52, read
+/// from the remotejdk25 src.zip on disk). Followed: the seed set-up (Random.java:389), the state
+/// update of `next` (:418), and the specified behaviour of `nextInt(bound)` (:502), `nextLong`
+/// (:571), `nextBoolean` (:598) and `nextDouble` (:665).
 // Java (JDK): java/util/Random.java Random
 struct JavaRandom {
     seed: u64,
@@ -33,7 +32,8 @@ impl JavaRandom {
     const ADDEND: u64 = 0xB;
     const MASK: u64 = (1 << 48) - 1;
 
-    /// `new Random(seed)`: `initialScramble(seed)`.
+    /// `new Random(seed)`: the seed mixed with the multiplier and cut to 48 bits
+    /// (`initialScramble`, Random.java:357).
     fn new(seed: i64) -> JavaRandom {
         JavaRandom {
             seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK,
@@ -50,7 +50,7 @@ impl JavaRandom {
         (self.seed >> (48 - bits)) as i64 as i32
     }
 
-    /// `nextBoolean()` (Random.java:610): `next(1) != 0`.
+    /// `nextBoolean()` (Random.java:610): whether a one-bit draw is non-zero.
     fn next_boolean(&mut self) -> bool {
         self.next(1) != 0
     }
@@ -75,13 +75,15 @@ impl JavaRandom {
         r
     }
 
-    /// `nextLong()` (Random.java:584): `((long) next(32) << 32) + next(32)`.
+    /// `nextLong()` (Random.java:584): a 32-bit draw as the high half, plus a second 32-bit draw
+    /// taken as signed.
     fn next_long(&mut self) -> i64 {
         let high = i64::from(self.next(32)) << 32;
         high.wrapping_add(i64::from(self.next(32)))
     }
 
-    /// `nextDouble()` (Random.java:691): `(((long) next(26) << 27) + next(27)) * 0x1.0p-53`.
+    /// `nextDouble()` (Random.java:691): a 26-bit and a 27-bit draw joined into 53 bits, scaled
+    /// into [0, 1).
     fn next_double(&mut self) -> f64 {
         let high = i64::from(self.next(26)) << 27;
         (high + i64::from(self.next(27))) as f64 * (1.0 / (1u64 << 53) as f64)

@@ -361,6 +361,10 @@ impl JavaInfo {
             let java_constraints = extract_constraints(v, heap)?;
             let creation_location = match blaze_starlark::structs::StarlarkInfo::from_value(v) {
                 Some(info) => info.creation_location().clone(),
+                // Stays unported (not unreachable): no Java line excludes it, since
+                // JavaInfo(StructImpl) asks any StructImpl for its creation location and a
+                // NativeInfo answers. It is only unreached: no native StructImpl has JavaInfo's
+                // fields, so the extracts above (Java's earlier constructor arguments) fail first.
                 None => blaze_util::unported!(
                     "NativeInfo.getCreationLocation",
                     "a rules_java JavaInfo that is not a StarlarkInfo"

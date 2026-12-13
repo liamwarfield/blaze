@@ -25,7 +25,7 @@ use parking_lot::{Condvar, Mutex};
 /// waits in `Semaphore.acquireUninterruptibly` and `Condition.awaitUninterruptibly`; it is the
 /// meter, not the evaluator's pool, that bounds the actions, SkyframeActionExecutor.java:262-270).
 // Java: com/google/devtools/build/lib/actions/ActionConcurrencyMeter.java:74 ActionConcurrencyMeter
-// PORT: skipped, proposed not applicable (i3 not-applicable.tsv, 2026-12-13): the heap heuristic between the watermarks reads the JVM's garbage-collection notifications, and only a meter with `minActiveAction < maxActiveAction` registers for them, which no valid input makes (`ActionConcurrencyMeter::new`, unreachable!): ActionConcurrencyMeter.handleNotification
+// PORT: skipped, not applicable (docs/not-ported.md, 2026-12-13, ActionConcurrencyMeter.handleNotification): the heap heuristic between the watermarks reads the JVM's garbage-collection notifications, and only a meter with `minActiveAction < maxActiveAction` registers for them, which no valid input makes (`ActionConcurrencyMeter::new`, unreachable!): ActionConcurrencyMeter.handleNotification
 pub struct ActionConcurrencyMeter {
     lock: Mutex<()>,
     cond: Condvar,
@@ -129,6 +129,12 @@ impl ActionConcurrencyMeter {
         }
 
         self.max_active_action_semaphore.release();
+    }
+
+    /// The number of permits taken and not given back (`activeAction`).
+    #[cfg(test)]
+    pub(crate) fn active_action_for_testing(&self) -> i32 {
+        self.active_action.load(Ordering::SeqCst)
     }
 }
 

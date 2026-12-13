@@ -57,6 +57,7 @@ use crate::aspect::AspectDefinitionBuilder;
 use crate::aspect::AspectParameters;
 use crate::aspect::AspectPropagationEdgesSupplier;
 use crate::aspect::AspectPropagationPredicate;
+use crate::aspect::NativeAspectClass;
 use crate::aspect::StarlarkAspectClass;
 use crate::aspect::aspect_propagation_edges_supplier::create_for_attr_aspects;
 use crate::aspect::aspect_propagation_edges_supplier::create_for_toolchains_aspects;
@@ -71,6 +72,7 @@ use crate::rule_class::StarlarkAspectInfo;
 use crate::rule_class::StarlarkCallable;
 use crate::rule_class::StarlarkProviderIdentifier;
 use crate::rule_class::ToolchainTypeRequirement;
+use crate::rule_class::aspects_list::StarlarkAspectRef;
 use crate::target::Rule;
 use crate::target::TargetData;
 use crate::types::AttrValue;
@@ -107,9 +109,9 @@ pub struct AspectData {
     /// Aspect attributes that are required to be specified by rules propagating this aspect
     /// (Java `paramAttributes`).
     pub param_attributes: IndexSet<String>,
-    /// Java `requiredAspects` (`ImmutableSet<StarlarkAspect>`): the data of each required
-    /// aspect, deduplicated by aspect identity.
-    pub required_aspects: Vec<Arc<AspectData>>,
+    /// Java `requiredAspects` (`ImmutableSet<StarlarkAspect>`): each required aspect,
+    /// deduplicated by aspect identity.
+    pub required_aspects: Vec<RequiredAspect>,
     pub propagation_predicate: Option<AspectPropagationPredicate>,
     pub fragments: IndexSet<String>,
     pub toolchain_types: IndexSet<ToolchainTypeRequirement>,
@@ -216,7 +218,7 @@ impl AspectData {
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:425 StarlarkDefinedAspect.getRequiredAspects
-    pub fn get_required_aspects(&self) -> &[Arc<AspectData>] {
+    pub fn get_required_aspects(&self) -> &[RequiredAspect] {
         &self.required_aspects
     }
 
@@ -292,8 +294,7 @@ impl AspectData {
         builder.apply_to_generating_rules(self.apply_to_generating_rules);
         let mut required_aspects_classes: IndexSet<AspectClass> = IndexSet::new();
         for required_aspect in &self.required_aspects {
-            required_aspects_classes
-                .insert(AspectClass::Starlark(required_aspect.get_aspect_class()));
+            required_aspects_classes.insert(required_aspect.get_aspect_class());
         }
         builder.required_aspect_classes(required_aspects_classes);
         builder.propagation_predicate(self.propagation_predicate.clone());
@@ -628,6 +629,175 @@ fn starlark_int_parse(s: &str, base: i32) -> Result<BigInt, String> {
     Ok(if is_negative { -magnitude } else { magnitude })
 }
 
+/// One of Java `StarlarkDefinedAspect.requiredAspects` (a `StarlarkAspect`): a Starlark-defined
+/// aspect or a native aspect offered to .bzl files ([`StarlarkNativeAspect`]).
+#[derive(Debug, Clone)]
+pub enum RequiredAspect {
+    /// A `StarlarkDefinedAspect` (its data).
+    Defined(Arc<AspectData>),
+    /// A `StarlarkNativeAspect` (its native aspect class).
+    Native(Arc<dyn StarlarkNativeAspectClass>),
+}
+
+impl RequiredAspect {
+    /// The required aspect of Starlark value `v` (`None` if `v` is not a `StarlarkAspect`).
+    pub fn of(v: Value) -> Option<RequiredAspect> {
+        match aspect_data(v) {
+            Some(data) => Some(RequiredAspect::Defined(data)),
+            None => native_aspect_class(v).map(RequiredAspect::Native),
+        }
+    }
+
+    /// Java `StarlarkAspect.getAspectClass()`.
+    // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:172 StarlarkDefinedAspect.getAspectClass
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:33 StarlarkNativeAspect.getAspectClass
+    pub fn get_aspect_class(&self) -> AspectClass {
+        match self {
+            RequiredAspect::Defined(data) => AspectClass::Starlark(data.get_aspect_class()),
+            RequiredAspect::Native(aspect_class) => AspectClass::Native(aspect_class.clone()),
+        }
+    }
+
+    /// Java `equals` as `ImmutableSet.copyOf` uses it: a Starlark-defined aspect by identity
+    /// (as the aspect value's `equals`), a native aspect class by class (it is a singleton per
+    /// class).
+    fn same(&self, other: &RequiredAspect) -> bool {
+        match (self, other) {
+            (RequiredAspect::Defined(a), RequiredAspect::Defined(b)) => same_aspect(a, b),
+            (RequiredAspect::Native(a), RequiredAspect::Native(b)) => **a == **b,
+            _ => false,
+        }
+    }
+}
+
+/// The native aspect classes that extend Java `StarlarkNativeAspect`, with the two methods a
+/// subclass may override; the defaults are `StarlarkNativeAspect`'s own.
+///
+/// PORT: Java `StarlarkNativeAspect` is an abstract class (a `NativeAspectClass` that is also a
+/// `StarlarkAspect`); this trait stands for its two overridable methods,
+/// `getParamAttributes` (StarlarkNativeAspect.java:39) and `getDefaultParametersExtractor`
+/// (StarlarkNativeAspect.java:44). A subclass implements it; [`StarlarkNativeAspect`] is the
+/// Starlark value of one.
+// Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:24 StarlarkNativeAspect
+pub trait StarlarkNativeAspectClass: NativeAspectClass {
+    /// Java `getParamAttributes()`: a native aspect has none.
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:39 StarlarkNativeAspect.getParamAttributes
+    fn get_param_attributes(&self) -> IndexSet<String> {
+        IndexSet::new()
+    }
+
+    /// Java `getDefaultParametersExtractor()`: the class's one `EMPTY_FUNCTION`.
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:44 StarlarkNativeAspect.getDefaultParametersExtractor
+    fn get_default_parameters_extractor(&self) -> AspectParametersExtractor {
+        StarlarkNativeAspect::empty_function()
+    }
+}
+
+impl PartialEq for dyn StarlarkNativeAspectClass {
+    /// As the native aspect class (`dyn NativeAspectClass`'s equality).
+    fn eq(&self, other: &dyn StarlarkNativeAspectClass) -> bool {
+        let a: &dyn NativeAspectClass = self;
+        let b: &dyn NativeAspectClass = other;
+        a == b
+    }
+}
+
+impl fmt::Debug for dyn StarlarkNativeAspectClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let a: &dyn NativeAspectClass = self;
+        fmt::Debug::fmt(a, f)
+    }
+}
+
+/// A natively-defined aspect that .bzl files may reference (Java `StarlarkNativeAspect`, an
+/// abstract `NativeAspectClass` that is also a Starlark value). At the pin only test classes
+/// extend it (`TestAspects`), offered to .bzl files by their rule class providers.
+// Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:24 StarlarkNativeAspect
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub struct StarlarkNativeAspect {
+    #[allocative(skip)]
+    aspect_class: Arc<dyn StarlarkNativeAspectClass>,
+}
+
+starlark::starlark_simple_value!(StarlarkNativeAspect);
+
+impl StarlarkNativeAspect {
+    pub fn new(aspect_class: Arc<dyn StarlarkNativeAspectClass>) -> StarlarkNativeAspect {
+        StarlarkNativeAspect { aspect_class }
+    }
+
+    /// Java `getAspectClass()`: the aspect itself, as a native aspect class.
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:33 StarlarkNativeAspect.getAspectClass
+    pub fn get_aspect_class(&self) -> Arc<dyn NativeAspectClass> {
+        self.aspect_class.clone()
+    }
+
+    /// Java `getParamAttributes()`, as the class answers it.
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:39 StarlarkNativeAspect.getParamAttributes
+    pub fn get_param_attributes(&self) -> IndexSet<String> {
+        self.aspect_class.get_param_attributes()
+    }
+
+    /// Java `getDefaultParametersExtractor()`, as the class answers it.
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:44 StarlarkNativeAspect.getDefaultParametersExtractor
+    pub fn get_default_parameters_extractor(&self) -> AspectParametersExtractor {
+        self.aspect_class.get_default_parameters_extractor()
+    }
+
+    /// Java `EMPTY_FUNCTION`: the one extractor of the class that gives empty parameters (the
+    /// extractor's equality is identity, as Java's constant).
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:26 StarlarkNativeAspect.EMPTY_FUNCTION
+    pub fn empty_function() -> AspectParametersExtractor {
+        static EMPTY_FUNCTION: std::sync::LazyLock<AspectParametersExtractor> =
+            std::sync::LazyLock::new(|| {
+                AspectParametersExtractor::new(|_| Some(AspectParameters::empty()))
+            });
+        EMPTY_FUNCTION.clone()
+    }
+}
+
+impl fmt::Display for StarlarkNativeAspect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<native aspect>")
+    }
+}
+
+// Not hashable and not immutable: Java's StarlarkValue.isImmutable default (StarlarkValue.java:92).
+#[starlark_value(type = "Aspect")]
+impl<'v> StarlarkValue<'v> for StarlarkNativeAspect {
+    // Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:28 StarlarkNativeAspect.repr
+    fn collect_repr(&self, collector: &mut String) {
+        collector.push_str("<native aspect>");
+    }
+
+    // Java `Object.equals` (identity) of the class's singleton instance.
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(match other.downcast_ref::<StarlarkNativeAspect>() {
+            Some(o) => *self.aspect_class == *o.aspect_class,
+            None => false,
+        })
+    }
+}
+
+impl StarlarkNativeAspect {
+    /// The aspect as a predeclared .bzl symbol (Java `ConfiguredRuleClassProvider.Builder
+    /// .addBzlToplevel(name, aspect)`: the object is the aspect itself).
+    pub fn env_entry(
+        aspect_class: Arc<dyn StarlarkNativeAspectClass>,
+    ) -> crate::builtins::EnvEntry {
+        crate::builtins::EnvEntry::plain(crate::builtins::env::freeze_value(move |m| {
+            m.heap()
+                .alloc_simple(StarlarkNativeAspect::new(aspect_class))
+        }))
+    }
+}
+
+/// The native aspect class of a `StarlarkNativeAspect` value (`None` for any other value).
+pub fn native_aspect_class(v: Value) -> Option<Arc<dyn StarlarkNativeAspectClass>> {
+    v.downcast_ref::<StarlarkNativeAspect>()
+        .map(|a| a.aspect_class.clone())
+}
+
 /// A Starlark-defined aspect (Java `StarlarkDefinedAspect`).
 // PORT: skipped, serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): StarlarkDefinedAspect.Codec.getEncodedClass, StarlarkDefinedAspect.Codec.getBzlLoadKey, StarlarkDefinedAspect.Codec.getExportedName
 // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:48 StarlarkDefinedAspect
@@ -855,11 +1025,10 @@ pub fn aspect_data(v: Value) -> Option<Arc<AspectData>> {
         .map(|a| a.data.clone())
 }
 
-/// Java `x instanceof StarlarkAspect`.
-// PORT: native aspects exposed to Starlark (StarlarkNativeAspect) are not created by any ported
-// builtin.
+/// Java `x instanceof StarlarkAspect`: a `StarlarkDefinedAspect` or a `StarlarkNativeAspect`.
+/// (Java `x instanceof StarlarkDefinedAspect` is `aspect_data(x).is_some()`.)
 pub fn is_starlark_aspect(v: Value) -> bool {
-    aspect_data(v).is_some()
+    aspect_data(v).is_some() || native_aspect_class(v).is_some()
 }
 
 fn required_aspects_of<'v>(v: Value<'v>) -> Vec<Value<'v>> {
@@ -872,12 +1041,15 @@ fn required_aspects_of<'v>(v: Value<'v>) -> Vec<Value<'v>> {
     }
 }
 
-/// What `AspectsList` needs to know about aspect value `v` (see A1's [`StarlarkAspectInfo`]), and
-/// the values its handles refer to.
+/// What `AspectsList` needs to know about aspect value `v` (a `StarlarkDefinedAspect`: see A1's
+/// [`StarlarkAspectInfo`]; or a `StarlarkNativeAspect`), and the values its handles refer to.
 pub fn aspect_info_of<'v>(
     v: Value<'v>,
     eval: &Evaluator<'v, '_, '_>,
-) -> starlark::Result<(StarlarkAspectInfo, Vec<PendingValue<'v>>)> {
+) -> starlark::Result<(StarlarkAspectRef, Vec<PendingValue<'v>>)> {
+    if let Some(aspect_class) = native_aspect_class(v) {
+        return Ok((StarlarkAspectRef::Native(aspect_class), Vec::new()));
+    }
     let Some(data) = aspect_data(v) else {
         return Err(errorf(format!(
             "got value of type '{}', want 'Aspect'",
@@ -893,7 +1065,7 @@ pub fn aspect_info_of<'v>(
         pending.extend(p);
     }
     Ok((
-        StarlarkAspectInfo {
+        StarlarkAspectRef::Defined(StarlarkAspectInfo {
             aspect: handle.handle,
             name: data.get_name().unwrap_or_default(),
             exported: data.is_exported(),
@@ -901,7 +1073,7 @@ pub fn aspect_info_of<'v>(
             required_parameters: data.param_attributes.iter().cloned().collect(),
             aspect_attributes: data.attributes.clone(),
             data,
-        },
+        }),
         pending,
     ))
 }
@@ -926,7 +1098,10 @@ pub fn aspect_info_of_frozen(v: FrozenValue) -> Option<StarlarkAspectInfo> {
     let data = aspect.data.clone();
     let mut required_aspects = Vec::new();
     for required in aspect.required_aspects.iter() {
-        required_aspects.push(aspect_info_of_frozen(*required)?);
+        required_aspects.push(match native_aspect_class(required.to_value()) {
+            Some(aspect_class) => StarlarkAspectRef::Native(aspect_class),
+            None => StarlarkAspectRef::Defined(aspect_info_of_frozen(*required)?),
+        });
     }
     Some(StarlarkAspectInfo {
         aspect: handle,
@@ -1272,12 +1447,12 @@ pub fn register_aspect(builder: &mut GlobalsBuilder) {
         // Java: ImmutableSet.copyOf(Sequence.cast(requiredAspects, StarlarkAspect.class,
         // "requires")).
         let mut required_aspects: Vec<Value<'v>> = Vec::new();
-        let mut required_aspects_data: Vec<Arc<AspectData>> = Vec::new();
+        let mut required_aspects_data: Vec<RequiredAspect> = Vec::new();
         for a in sequence_cast(requires, "Aspect", |a| is_starlark_aspect(a), "requires")? {
-            let data = aspect_data(a).expect("checked by sequence_cast");
-            if !required_aspects_data.iter().any(|d| same_aspect(d, &data)) {
+            let required = RequiredAspect::of(a).expect("checked by sequence_cast");
+            if !required_aspects_data.iter().any(|d| d.same(&required)) {
                 required_aspects.push(a);
-                required_aspects_data.push(data);
+                required_aspects_data.push(required);
             }
         }
         let fragments: IndexSet<String> = sequence_cast_strings(fragments, "fragments")?

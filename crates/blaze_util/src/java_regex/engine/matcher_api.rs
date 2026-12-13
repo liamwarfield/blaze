@@ -289,7 +289,7 @@ impl<'p> Matcher<'p> {
             } else if next_char == '$' as u16 {
                 // Skip past $
                 cursor += 1;
-                // Throw IAE if this "$" is the last character in replacement
+                // A trailing '$' has no group after it: error.
                 if cursor == replacement.len() {
                     return Err(IllegalArgument(
                         "Illegal group reference: group index is missing".into(),
@@ -330,13 +330,13 @@ impl<'p> Matcher<'p> {
                     ref_num = number as i32;
                     cursor += 1;
                 } else {
-                    // The first number is always a group
+                    // One digit is taken unconditionally.
                     ref_num = i32::from(next_char) - i32::from(b'0');
                     if !(0..=9).contains(&ref_num) {
                         return Err(IllegalArgument("Illegal group reference".into()));
                     }
                     cursor += 1;
-                    // Capture the largest legal group string
+                    // Take more digits while the number stays a valid group index.
                     while cursor < replacement.len() {
                         let next_digit = i32::from(replacement[cursor]) - i32::from(b'0');
                         if !(0..=9).contains(&next_digit) {
@@ -499,7 +499,7 @@ impl<'p> Matcher<'p> {
 /// The iterator of [`Matcher::results`] (`MatchResultIterator`).
 pub(crate) struct Results<'m, 'p> {
     matcher: &'m mut Matcher<'p>,
-    /// -ve for call to find, 0 for not found, 1 for found
+    /// Below 0: `find` not tried yet; 0: no further match; 1: a match is pending.
     state: i32,
 }
 

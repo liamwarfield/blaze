@@ -5510,7 +5510,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  pub(crate) mod rust_loc;
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval.rs starlark/src/eval.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark/src/eval.rs	2026-12-13 00:30:03.251935702 -0700
++++ starlark/src/eval.rs	2026-12-13 12:47:37.166284162 -0700
 @@ -33,6 +33,9 @@
  pub use runtime::before_stmt::BeforeStmtFunc;
  pub use runtime::before_stmt::BeforeStmtFuncDyn;
@@ -5592,9 +5592,15 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                      globals,
                  )),
          );
-@@ -133,6 +182,10 @@
+@@ -132,7 +181,16 @@
+ 
          // Set up the world to allow evaluation (do NOT use ? from now on)
  
++        // BLAZE PATCH 0085: the top level is pushed and popped through the hook too (Java runs it
++        // as a call: `Starlark.execFileProgram` -> `positionalOnlyCall` -> `thread.push`).
++        if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
++            hook(crate::eval::CallStackEvent::BeforePush, self); // BLAZE PATCH 0085
++        } // BLAZE PATCH 0085
          self.call_stack.push(Value::new_none(), None).unwrap();
 +        // BLAZE PATCH 0083: the top level starts at its own location.
 +        let outer_frame_call = self.java_frame_call.take(); // BLAZE PATCH 0083
@@ -5603,7 +5609,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  
          // Evaluation
          let mut compiler = Compiler {
-@@ -144,12 +197,16 @@
+@@ -144,12 +202,19 @@
              check_types: dialect.enable_types == DialectTypes::Enable,
              top_level_stmt_count,
              typecheck,
@@ -5613,6 +5619,9 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          let res = compiler.eval_module(cst, local_names);
  
          // Clean up the world, putting everything back
++        if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
++            hook(crate::eval::CallStackEvent::BeforePop, self); // BLAZE PATCH 0085
++        } // BLAZE PATCH 0085
          self.call_stack.pop();
 +        self.java_frame_call = outer_frame_call; // BLAZE PATCH 0083
 +        self.java_statement_loc = outer_statement; // BLAZE PATCH 0091
@@ -5620,7 +5629,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  
          self.module_def_info = old_def_info;
  
-@@ -169,6 +226,13 @@
+@@ -169,6 +234,13 @@
          positional: &[Value<'v>],
          named: &[(&str, Value<'v>)],
      ) -> crate::Result<Value<'v>> {
@@ -8160,7 +8169,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  pub use crate::values::types::float::unpack::UnpackFloat;
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/values/types/function.rs starlark/src/values/types/function.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/values/types/function.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark/src/values/types/function.rs	2026-12-13 10:52:54.394679028 -0700
++++ starlark/src/values/types/function.rs	2026-12-13 10:52:54.534678084 -0700
 @@ -67,6 +67,10 @@
  /// Return value of `type(any function)`.
  pub const FUNCTION_TYPE: &str = "function";
@@ -14497,7 +14506,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          payload: (),
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/parser_rd.rs starlark_syntax/src/syntax/parser_rd.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/parser_rd.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark_syntax/src/syntax/parser_rd.rs	2026-12-03 15:19:54.479913620 -0700
++++ starlark_syntax/src/syntax/parser_rd.rs	2026-12-13 13:13:39.649269403 -0700
 @@ -37,6 +37,7 @@
  use crate::lexer::Token;
  use crate::syntax::ast::*;
@@ -14831,16 +14840,20 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  continue;
              }
  
-@@ -813,7 +955,7 @@
-             lhs =
-                 Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
+@@ -810,10 +952,9 @@
+             self.advance(); // consume operator
+             let rhs = self.parse_expr(right_bp)?;
+             let r = rhs.span.end();
+-            lhs =
+-                Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
++            lhs = fold_binary_op(lhs, op, rhs, l.get() as usize, r.get() as usize); // BLAZE PATCH 0103
              if Self::is_comparison(op) {
 -                self.reject_chained_comparison()?;
 +                self.reject_chained_comparison(Some(op))?; // BLAZE PATCH 0054
              }
          }
  
-@@ -865,6 +1007,13 @@
+@@ -865,6 +1006,13 @@
                      let l = lhs.span.begin().get() as usize;
                      self.consume(&Token::OpeningRound);
                      let args = self.parse_comma_separated_args()?;
@@ -14854,7 +14867,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                      self.expect(&Token::ClosingRound)?;
                      let r = self.last_end;
                      lhs = Expr::check_call(lhs, args, &mut self.state).ast(l, r);
-@@ -907,6 +1056,15 @@
+@@ -907,6 +1055,15 @@
              Ok(Expr::Slice(Box::new(expr), None, stop, step).ast(l, r))
          } else {
              let first = self.parse_test()?;
@@ -14870,7 +14883,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              match self.peek() {
                  Some(Token::Colon) => {
                      // Slice: [start:...]
-@@ -950,6 +1108,12 @@
+@@ -950,6 +1107,12 @@
      }
  
      fn parse_atom(&mut self) -> Result<AstExpr, EvalException> {
@@ -14883,7 +14896,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          match self.peek() {
              Some(Token::Identifier(_)) => {
                  let (l, ident, r) = take_payload!(self, Token::Identifier);
-@@ -1027,6 +1191,17 @@
+@@ -1027,6 +1190,17 @@
                  let l = self.pos();
                  self.advance();
                  let r = self.last_end;
@@ -14901,7 +14914,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  Ok(Expr::Literal(AstLiteral::Ellipsis).ast(l, r))
              }
              Some(Token::OpeningRound) => {
-@@ -1060,7 +1235,7 @@
+@@ -1060,7 +1234,7 @@
          // Check for comprehension
          if self.peek() == Some(&Token::For) {
              let (for_clause, clauses) = self.parse_comp_clauses()?;
@@ -14910,7 +14923,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              let r = self.last_end;
              return Ok(
                  Expr::ListComprehension(Box::new(first), Box::new(for_clause), clauses).ast(l, r),
-@@ -1068,6 +1243,10 @@
+@@ -1068,6 +1242,10 @@
          }
  
          // Regular list
@@ -14921,7 +14934,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          let mut items = vec![first];
          while self.eat(&Token::Comma) {
              if self.peek() == Some(&Token::ClosingSquare) {
-@@ -1096,7 +1275,7 @@
+@@ -1096,7 +1274,7 @@
          // Check for comprehension
          if self.peek() == Some(&Token::For) {
              let (for_clause, clauses) = self.parse_comp_clauses()?;
@@ -14930,7 +14943,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              let r = self.last_end;
              return Ok(Expr::DictComprehension(
                  Box::new((key, value)),
-@@ -1152,6 +1331,10 @@
+@@ -1152,6 +1330,10 @@
      // ==================== Helpers ====================
  
      fn parse_identifier_string(&mut self) -> Result<AstString, EvalException> {
@@ -14941,7 +14954,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          match &self.current {
              Some((_, Token::Identifier(_), _)) => match self.take_current() {
                  Some((l, Token::Identifier(s), r)) => Ok(s.ast(l, r)),
-@@ -1182,9 +1365,109 @@
+@@ -1182,9 +1364,109 @@
          }
      }
  
@@ -15053,7 +15066,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
      }
  
      // ==================== Parameters ====================
-@@ -1346,7 +1629,10 @@
+@@ -1346,7 +1628,10 @@
                  let r = self.last_end;
                  Ok(Argument::Args(e).ast(l, r))
              }
@@ -15065,7 +15078,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  // Could be `ident = expr` (named) or just a positional expr
                  // We need to tentatively parse as identifier, then check for `=`
                  let (id_l, ident, id_r) = take_payload!(self, Token::Identifier);
-@@ -1395,6 +1681,13 @@
+@@ -1395,6 +1680,13 @@
                      let l = lhs.span.begin().get() as usize;
                      self.advance();
                      let args = self.parse_comma_separated_args()?;
@@ -15079,7 +15092,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                      self.expect(&Token::ClosingRound)?;
                      let r = self.last_end;
                      lhs = Expr::check_call(lhs, args, &mut self.state).ast(l, r);
-@@ -1421,14 +1714,14 @@
+@@ -1421,14 +1713,14 @@
                  let l = lhs.span.begin();
                  self.advance();
                  if self.peek() != Some(&Token::In) {
@@ -15096,7 +15109,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  continue;
              }
  
-@@ -1445,7 +1738,7 @@
+@@ -1445,7 +1737,7 @@
              lhs =
                  Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
              if Self::is_comparison(op) {
@@ -15105,7 +15118,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              }
          }
          Ok(lhs)
-@@ -1457,6 +1750,13 @@
+@@ -1457,6 +1749,13 @@
              let l = expr.span.begin().get() as usize;
              self.advance();
              let cond = self.parse_or_test()?;
@@ -15119,7 +15132,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              self.expect(&Token::Else)?;
              let else_expr = self.parse_test()?;
              let r = self.last_end;
-@@ -1484,3 +1784,157 @@
+@@ -1484,3 +1783,172 @@
      };
      ParserRd::new(tokens, temp_state).parse_module()
  }
@@ -15264,6 +15277,21 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
 +}
 +
 +/// BLAZE PATCH 0054: Java `TokenKind.toString` of a binary operator.
++/// BLAZE PATCH 0103: a binary operation as Java's parser makes it: `string literal + string
++/// literal` is folded into one string literal from x's start to y's end (so `"a" + "b" + "c"`
++/// folds left to right); any other operation stays an operation.
++// Java: net/starlark/java/syntax/Parser.java:1045 Parser.optimizeBinOpExpression
++fn fold_binary_op(lhs: AstExpr, op: BinOp, rhs: AstExpr, l: usize, r: usize) -> AstExpr { // BLAZE PATCH 0103
++    match (op, lhs, rhs) { // BLAZE PATCH 0103
++        ( // BLAZE PATCH 0103
++            BinOp::Add, // BLAZE PATCH 0103
++            Spanned { node: Expr::Literal(AstLiteral::String(x)), .. }, // BLAZE PATCH 0103
++            Spanned { node: Expr::Literal(AstLiteral::String(y)), .. }, // BLAZE PATCH 0103
++        ) => Expr::Literal(AstLiteral::String((x.node + &y.node).ast(l, r))).ast(l, r), // BLAZE PATCH 0103
++        (op, lhs, rhs) => Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l, r), // BLAZE PATCH 0103
++    } // BLAZE PATCH 0103
++} // BLAZE PATCH 0103
++
 +fn java_binop(op: BinOp) -> &'static str {
 +    match op {
 +        BinOp::Equal => "==",

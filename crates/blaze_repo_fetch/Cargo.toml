@@ -20,6 +20,8 @@ regex.workspace = true
 hex.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+# MD5 for NTLM's HMAC-MD5 (downloader/jdk_http_auth.rs).
+md-5.workspace = true
 blake3.workspace = true
 base64.workspace = true
 libc.workspace = true

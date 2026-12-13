@@ -53,6 +53,17 @@ pub fn android_common_value() -> OwnedFrozenValue {
 
 #[starlark_value(type = "android_common")]
 impl<'v> StarlarkValue<'v> for AndroidStarlarkCommon {
+    // Java: com/google/devtools/build/lib/rules/android/AndroidStarlarkCommon.java:51 AndroidStarlarkCommon (Object.toString and hashCode: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (p1e2-default.txt and p1e2-flag.txt, r72_android_common: loaded at the default).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.rules.android.AndroidStarlarkCommon",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("android_common", android_common_methods);
         Some(RES.methods())

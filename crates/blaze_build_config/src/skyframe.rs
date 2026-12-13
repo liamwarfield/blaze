@@ -576,7 +576,7 @@ const BUILD_OPTIONS_MAP_SINGLETON_KEY: &str = "key";
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:42 BuildConfigurationKeyFunction.compute
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:90 BuildConfigurationKeyValue.create
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:100 BuildConfigurationKeyValue.buildConfigurationKey
-// PORT: skipped (rust-idiom): the value is the BuildConfigurationKey itself (Key::Value), which has its own equals, hashCode and toString: BuildConfigurationKeyValue.<init>, BuildConfigurationKeyValue.hashCode, BuildConfigurationKeyValue.toString
+// PORT: skipped (rust-idiom): the value is the BuildConfigurationKey itself (Key::Value), which has its own equals and hashCode (the value's toString is the dump printer in register_debug_prints): BuildConfigurationKeyValue.<init>, BuildConfigurationKeyValue.hashCode
 fn compute_build_configuration_key(
     key: &BuildConfigurationKeyValueKey,
     env: &mut Environment<'_>,
@@ -1453,18 +1453,31 @@ fn get_baseline_options(
     }
 }
 
-/// Registers the configuration functions on an evaluator builder. The client must be a
-/// [`ConfigurationEnvironment`].
+/// Registers the configuration functions on an evaluator builder, with a `FragmentFactory` of
+/// their own. The client must be a [`ConfigurationEnvironment`].
 pub fn register_configuration_functions(builder: EvaluatorBuilder) -> EvaluatorBuilder {
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:47 BuildConfigurationFunction.fragmentFactory
+    register_configuration_functions_with(builder, Arc::new(FragmentFactory::default()))
+}
+
+/// [`register_configuration_functions`] with the `FragmentFactory` the caller keeps. Java's is a
+/// field of `BuildConfigurationFunction`, which the `SkyframeExecutor` makes once
+/// (SkyframeExecutor.java:882), so one factory serves the server's life and its fragments are
+/// shared across commands; a caller that builds the evaluator anew for each command passes the
+/// same factory each time to keep that.
+// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:47 BuildConfigurationFunction.fragmentFactory
+pub fn register_configuration_functions_with(
+    builder: EvaluatorBuilder,
+    fragment_factory: Arc<FragmentFactory>,
+) -> EvaluatorBuilder {
     register_debug_prints();
     builder
-        .function(<BuildConfigurationKey as Key>::FUNCTION, {
-            // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:47 BuildConfigurationFunction.fragmentFactory
-            let fragment_factory = FragmentFactory::default();
+        .function(
+            <BuildConfigurationKey as Key>::FUNCTION,
             move |key: &SkyKey, env: &mut Environment<'_>| {
                 build_configuration_function(key, env, &fragment_factory)
-            }
-        })
+            },
+        )
         .typed_function::<BuildConfigurationKeyValueKey, _>(compute_build_configuration_key)
         .typed_function::<BaselineOptionsKey, _>(compute_baseline_options)
         .typed_function::<PlatformMappingSkyKey, _>(compute_platform_mapping)

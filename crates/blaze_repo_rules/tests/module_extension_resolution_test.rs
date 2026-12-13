@@ -20,6 +20,9 @@ use blaze_events::{EventKind, EventKindSet, Location};
 use blaze_repo_rules::bzlmod::module_extension_metadata::generate_fixup;
 use blaze_repo_rules::precomputed::RequireRepoExtensionMetadataMode;
 use blaze_sky_loading::bzl_load::BzlLoadKey;
+use blaze_sky_loading::package_function::PackageKey;
+use blaze_sky_top::bzlmod_cycle_reporters::{BzlLoadCycleReporter, BzlmodRepoCycleReporter};
+use blaze_sky_top::cycles_reporter::CyclesReporter;
 use blaze_sky_top::testing::{BuildViewTestCase, InjectedPrecomputedValue, create_module_key};
 use blaze_skyframe::{EvaluationResult, Key, SkyKey};
 use blaze_vfs::PathFragment;
@@ -172,6 +175,31 @@ fn indent(s: &str, n: usize) -> String {
     }
     let pad = " ".repeat(n);
     s.lines().map(|l| format!("{pad}{l}\n")).collect()
+}
+
+/// The class's `cyclesReporter` field.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionResolutionTest.java:62 ModuleExtensionResolutionTest.cyclesReporter
+fn cycles_reporter() -> CyclesReporter {
+    CyclesReporter::new(vec![
+        Box::new(BzlLoadCycleReporter),
+        Box::new(BzlmodRepoCycleReporter),
+    ])
+}
+
+/// The body shared by the three `testReportRepoAndBzlCycles_*` tests after their scratch files:
+/// `SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter)` of a
+/// `PackageValue` key, the error's cycle info reported with `cyclesReporter`.
+fn evaluate_package_and_report_cycles(t: &mut BuildViewTestCase, repo: &str, package: &str) {
+    let sky_key = SkyKey::new(PackageKey::key(blaze_cmdline::PackageIdentifier::create(
+        blaze_cmdline::RepositoryName::create_unvalidated(repo),
+        PathFragment::create(package),
+    )));
+    let result = t.evaluate(std::slice::from_ref(&sky_key), false);
+    assert!(result.has_error());
+    let error = result.get_first_error().expect("an error");
+    assert!(!error.get_cycle_info().is_empty());
+    t.remove_fail_fast_handler();
+    cycles_reporter().report_cycles(error.get_cycle_info(), &sky_key, &t.event_handler());
 }
 
 // Java: ModuleExtensionResolutionTest#evaluateSimpleModuleExtension
@@ -939,10 +967,126 @@ fn labels_read_in_module_extension() {
     );
 }
 
-// Java: ModuleExtensionResolutionTest.labels_passedOnToRepoRule
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionResolutionTest.java:609 ModuleExtensionResolutionTest.labels_passedOnToRepoRule
 #[test]
-#[ignore = "not ported yet: asserts the lockfile's recorded inputs (RepoRecordedInput.WithValue of a RecordedRepoMapping)"]
-fn labels_passed_on_to_repo_rule() {}
+fn labels_passed_on_to_repo_rule() {
+    use blaze_repo_rules::repository::repo_recorded_input::{
+        RepoRecordedInput, RepoRecordedInputWithValue,
+    };
+    let mut t = new_test();
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &[
+            "bazel_dep(name='ext',version='1.0')",
+            "bazel_dep(name='foo',version='1.0')",
+            "ext = use_extension('@ext//:defs.bzl','ext')",
+            "ext.tag(file='//:requirements.txt')",
+            "use_repo(ext,'ext_repo')",
+        ],
+    );
+    t.scratch.overwrite_file("BUILD", &[]);
+    t.scratch.file(
+        "data.bzl",
+        &[
+            "load('@ext_repo//:data.bzl', ext_data='data')",
+            "data=ext_data",
+        ],
+    );
+    t.scratch.file("requirements.txt", &["get up at 6am."]);
+
+    t.registry().add_module(
+        &create_module_key("foo", "1.0"),
+        &[
+            "module(name='foo',version='1.0')",
+            "bazel_dep(name='ext',version='1.0')",
+            "bazel_dep(name='bar',version='2.0')",
+            "ext = use_extension('@ext//:defs.bzl','ext')",
+            "ext.tag(file='@bar//:requirements.txt')",
+        ],
+    );
+    t.registry().add_module(
+        &create_module_key("bar", "2.0"),
+        &["module(name='bar',version='2.0')"],
+    );
+    t.scratch.file(&module_path(&t, "bar+2.0/REPO.bazel"), &[]);
+    t.scratch.file(&module_path(&t, "bar+2.0/BUILD"), &[]);
+    t.scratch.file(
+        &module_path(&t, "bar+2.0/requirements.txt"),
+        &["go to bed at 11pm."],
+    );
+
+    t.registry().add_module(
+        &create_module_key("ext", "1.0"),
+        &["module(name='ext',version='1.0')"],
+    );
+    t.scratch.file(&module_path(&t, "ext+1.0/REPO.bazel"), &[]);
+    t.scratch.file(&module_path(&t, "ext+1.0/BUILD"), &[]);
+    t.scratch.file(
+        &module_path(&t, "ext+1.0/defs.bzl"),
+        &[
+            "def _data_repo_impl(ctx):",
+            "  ctx.file('BUILD')",
+            "  content = ' '.join([ctx.read(l).strip() for l in ctx.attr.files])",
+            "  ctx.file('data.bzl', 'data='+json.encode(content))",
+            "data_repo = repository_rule(",
+            "  implementation=_data_repo_impl, attrs={'files':attr.label_list()})",
+            "",
+            "def _ext_impl(ctx):",
+            "  data_files = []",
+            "  for mod in ctx.modules:",
+            "    for tag in mod.tags.tag:",
+            "      data_files.append(tag.file)",
+            "  data_repo(name='ext_repo',files=data_files)",
+            "tag=tag_class(attrs={'file':attr.label()})",
+            "ext=module_extension(implementation=_ext_impl,tag_classes={'tag':tag})",
+        ],
+    );
+    t.invalidate_packages();
+
+    let result = evaluate_bzl(&mut t, "//:data.bzl");
+    result.throw_if_error();
+    assert_eq!(
+        result.global_str("data"),
+        "get up at 6am. go to bed at 11pm."
+    );
+
+    let extension_sky_key = SingleExtensionValue::key(ModuleExtensionId::create(
+        Label::parse_canonical_unchecked("@@ext+//:defs.bzl"),
+        "ext",
+        None,
+    ));
+    let extension_result = Evaluated {
+        result: t.evaluate(&[SkyKey::new(extension_sky_key.clone())], false),
+        key: extension_sky_key,
+    };
+    extension_result.throw_if_error();
+    // PORT: the lockfile model keeps each recorded input in its string form
+    // (`RepoRecordedInput.WithValue.toString`); each is parsed back for the comparison.
+    let recorded_inputs: Vec<RepoRecordedInputWithValue> = extension_result
+        .get()
+        .lock_file_info
+        .as_ref()
+        .expect("lockFileInfo")
+        .module_extension
+        .recorded_inputs
+        .iter()
+        .map(|i| {
+            RepoRecordedInputWithValue::parse(&i.0)
+                .unwrap_or_else(|| panic!("unparsable recorded input {}", i.0))
+        })
+        .collect();
+    let expected = RepoRecordedInputWithValue::new(
+        RepoRecordedInput::RecordedRepoMapping {
+            source_repo: blaze_cmdline::RepositoryName::create("foo+").unwrap(),
+            apparent_name: "bar".to_owned(),
+        },
+        Some("bar+".to_owned()),
+    );
+    assert!(
+        recorded_inputs.contains(&expected),
+        "{expected} not in {recorded_inputs:?}"
+    );
+}
 
 // Java: ModuleExtensionResolutionTest.labels_fromExtensionGeneratedRepo
 #[test]
@@ -1953,20 +2097,136 @@ fn extension_repo_ctx_reads_from_another_extension_repo() {
     );
 }
 
-// Java: ModuleExtensionResolutionTest.testReportRepoAndBzlCycles_circularExtReposCtxRead
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionResolutionTest.java:1512 ModuleExtensionResolutionTest.testReportRepoAndBzlCycles_circularExtReposCtxRead
 #[test]
-#[ignore = "not ported yet: evaluates a PackageValue key and reports cycles with CyclesReporter (BzlLoadCycleReporter, BzlmodRepoCycleReporter)"]
-fn test_report_repo_and_bzl_cycles_circular_ext_repos_ctx_read() {}
+fn test_report_repo_and_bzl_cycles_circular_ext_repos_ctx_read() {
+    let mut t = new_test();
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &[
+            "bazel_dep(name='data_repo',version='1.0')",
+            "my_ext = use_extension('@//:defs.bzl', 'my_ext')",
+            "use_repo(my_ext, 'candy1')",
+            "my_ext2 = use_extension('@//:defs.bzl', 'my_ext2')",
+            "use_repo(my_ext2, 'candy2')",
+        ],
+    );
+    t.scratch.file(
+        "defs.bzl",
+        &[
+            "load('@data_repo//:defs.bzl','data_repo')",
+            "def _ext_impl(ctx):",
+            "  ctx.read(Label('@candy2//:data.bzl'))",
+            "  data_repo(name='candy1',data='lollipops')",
+            "my_ext=module_extension(implementation=_ext_impl)",
+            "def _ext_impl2(ctx):",
+            "  ctx.read(Label('@candy1//:data.bzl'))",
+            "  data_repo(name='candy2',data='lollipops')",
+            "my_ext2=module_extension(implementation=_ext_impl2)",
+        ],
+    );
+    t.scratch.overwrite_file("BUILD", &[]);
+    t.invalidate_packages();
 
-// Java: ModuleExtensionResolutionTest.testReportRepoAndBzlCycles_circularExtReposLoadInDefFile
-#[test]
-#[ignore = "not ported yet: evaluates a PackageValue key and reports cycles with CyclesReporter (BzlLoadCycleReporter, BzlmodRepoCycleReporter)"]
-fn test_report_repo_and_bzl_cycles_circular_ext_repos_load_in_def_file() {}
+    evaluate_package_and_report_cycles(&mut t, "+my_ext+candy1", "");
+    t.assert_contains_event(
+        "ERROR <no location>: Circular definition of repositories generated by module extensions \
+         or files in external repositories:
+.-> @@+my_ext+candy1
+|   module extension @@//:defs.bzl%my_ext
+|   @@+my_ext2+candy2
+|   module extension @@//:defs.bzl%my_ext2
+`-- @@+my_ext+candy1",
+    );
+}
 
-// Java: ModuleExtensionResolutionTest.testReportRepoAndBzlCycles_extRepoLoadSelfCycle
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionResolutionTest.java:1556 ModuleExtensionResolutionTest.testReportRepoAndBzlCycles_circularExtReposLoadInDefFile
 #[test]
-#[ignore = "not ported yet: evaluates a PackageValue key and reports cycles with CyclesReporter (BzlLoadCycleReporter, BzlmodRepoCycleReporter)"]
-fn test_report_repo_and_bzl_cycles_ext_repo_load_self_cycle() {}
+fn test_report_repo_and_bzl_cycles_circular_ext_repos_load_in_def_file() {
+    let mut t = new_test();
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &[
+            "bazel_dep(name='data_repo',version='1.0')",
+            "my_ext = use_extension('@//:defs.bzl', 'my_ext')",
+            "use_repo(my_ext, 'candy1')",
+            "my_ext2 = use_extension('@//:defs2.bzl', 'my_ext2')",
+            "use_repo(my_ext2, 'candy2')",
+        ],
+    );
+    t.scratch.file(
+        "defs.bzl",
+        &[
+            "load('@data_repo//:defs.bzl','data_repo')",
+            "def _ext_impl(ctx):",
+            "  ctx.read(Label('@candy2//:data.bzl'))",
+            "  data_repo(name='candy1',data='lollipops')",
+            "my_ext=module_extension(implementation=_ext_impl)",
+        ],
+    );
+    t.scratch.file(
+        "defs2.bzl",
+        &[
+            "load('@data_repo//:defs.bzl','data_repo')",
+            "load('@candy1//:data.bzl','data')",
+            "def _ext_impl(ctx):",
+            "  data_repo(name='candy2',data='lollipops')",
+            "my_ext2=module_extension(implementation=_ext_impl)",
+        ],
+    );
+    t.scratch.overwrite_file("BUILD", &[]);
+    t.invalidate_packages();
+
+    evaluate_package_and_report_cycles(&mut t, "+my_ext+candy1", "data.bzl");
+    t.assert_contains_event(
+        "ERROR <no location>: Circular definition of repositories generated by module extensions \
+         or files in external repositories:
+.-> @@+my_ext+candy1
+|   module extension @@//:defs.bzl%my_ext
+|   @@+my_ext2+candy2
+|   module extension @@//:defs2.bzl%my_ext2
+|   //:defs2.bzl
+|   @@+my_ext+candy1//:data.bzl
+`-- @@+my_ext+candy1",
+    );
+}
+
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionResolutionTest.java:1605 ModuleExtensionResolutionTest.testReportRepoAndBzlCycles_extRepoLoadSelfCycle
+#[test]
+fn test_report_repo_and_bzl_cycles_ext_repo_load_self_cycle() {
+    let mut t = new_test();
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &[
+            "bazel_dep(name='data_repo',version='1.0')",
+            "my_ext = use_extension('@//:defs.bzl', 'my_ext')",
+            "use_repo(my_ext, 'candy1')",
+        ],
+    );
+    t.scratch.file(
+        "defs.bzl",
+        &[
+            "load('@data_repo//:defs.bzl','data_repo')",
+            "load('@candy1//:data.bzl','data')",
+            "def _ext_impl(ctx):",
+            "  data_repo(name='candy1',data='lollipops')",
+            "my_ext=module_extension(implementation=_ext_impl)",
+        ],
+    );
+    t.scratch.overwrite_file("BUILD", &[]);
+    t.invalidate_packages();
+
+    evaluate_package_and_report_cycles(&mut t, "+my_ext+candy1", "data.bzl");
+    t.assert_contains_event(
+        "ERROR <no location>: Circular definition of repositories generated by module extensions \
+         or files in external repositories:
+.-> @@+my_ext+candy1
+|   module extension @@//:defs.bzl%my_ext
+|   //:defs.bzl
+|   @@+my_ext+candy1//:data.bzl
+`-- @@+my_ext+candy1",
+    );
+}
 
 // Java: ModuleExtensionResolutionTest.extensionMetadata_exactlyOneArgIsNone
 #[test]
@@ -2859,10 +3119,97 @@ Fix the use_repo calls by running 'bazel mod tidy'."), warning_kinds());
     );
 }
 
-// Java: ModuleExtensionResolutionTest.facts_supportedTypes
+/// A fact value with every dict's entries sorted by key.
+///
+/// PORT: Java compares the facts with `Map.equals`, which ignores entry order; both sides are
+/// sorted by key before the comparison here.
+fn facts_as_map(value: &blaze_bzlmod_model::FactValue) -> blaze_bzlmod_model::FactValue {
+    use blaze_bzlmod_model::FactValue;
+    match value {
+        FactValue::List(items) => FactValue::List(items.iter().map(facts_as_map).collect()),
+        FactValue::Dict(entries) => {
+            let mut entries: Vec<(String, FactValue)> = entries
+                .iter()
+                .map(|(k, v)| (k.clone(), facts_as_map(v)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            FactValue::Dict(entries)
+        }
+        other => other.clone(),
+    }
+}
+
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionResolutionTest.java:2581 ModuleExtensionResolutionTest.facts_supportedTypes
 #[test]
-#[ignore = "not ported yet: compares the facts Dict with a Java map of Starlark values (StarlarkInt, StarlarkFloat, StarlarkList, Dict)"]
-fn facts_supported_types() {}
+fn facts_supported_types() {
+    use blaze_bzlmod_model::FactValue;
+    let mut t = new_test();
+    let result = evaluate_simple_module_extension(
+        &mut t,
+        r#"return ctx.extension_metadata(
+    facts = {
+        "one": "string",
+        "two": 42,
+        "three": 3.14,
+        "four": True,
+        "five": None,
+        "six": [1, 2, 3],
+        "seven": {
+            "c": "v1",
+            "b": "v2",
+            "a": "v3",
+        },
+        "eight": (4, 5, "foo"),
+    }
+)"#,
+        false,
+    );
+
+    result.throw_if_error();
+    let value = result.get();
+    let facts = FactValue::Dict(value.facts.value().to_vec());
+    let int = |i: i64| FactValue::Int(num_bigint::BigInt::from(i));
+    let string = |s: &str| FactValue::String(s.to_owned());
+    let expected = FactValue::Dict(vec![
+        ("one".to_owned(), string("string")),
+        ("two".to_owned(), int(42)),
+        ("three".to_owned(), FactValue::Float(3.14)),
+        ("four".to_owned(), FactValue::Bool(true)),
+        ("five".to_owned(), FactValue::None),
+        (
+            "six".to_owned(),
+            FactValue::List(vec![int(1), int(2), int(3)]),
+        ),
+        (
+            "seven".to_owned(),
+            FactValue::Dict(vec![
+                ("a".to_owned(), string("v3")),
+                ("b".to_owned(), string("v2")),
+                ("c".to_owned(), string("v1")),
+            ]),
+        ),
+        (
+            "eight".to_owned(),
+            FactValue::List(vec![int(4), int(5), string("foo")]),
+        ),
+    ]);
+    assert_eq!(facts_as_map(&facts), facts_as_map(&expected));
+    // Validate that keys in a Dict are sorted.
+    let seven = value
+        .facts
+        .value()
+        .iter()
+        .find(|(k, _)| k == "seven")
+        .map(|(_, v)| v)
+        .expect("seven");
+    let FactValue::Dict(seven) = seven else {
+        panic!("not a dict: {seven:?}");
+    };
+    assert_eq!(
+        seven.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b", "c"]
+    );
+}
 
 // Java: ModuleExtensionResolutionTest.facts_unsupportedType
 #[test]

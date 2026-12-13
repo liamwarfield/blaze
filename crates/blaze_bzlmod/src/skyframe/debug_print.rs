@@ -49,12 +49,14 @@ pub fn register_debug_prints() {
             )
         });
         // The REGISTRY value: an IndexRegistry, which does not override toString
-        // (Object.toString: the identity hash code, as in `interim_module`).
+        // (Object.toString: the identity hash code, as in `interim_module`; PORT:
+        // java-identity-hash, blaze_util::java_class::identity_hash_code).
         // Java: com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java IndexRegistry
         register_to_string::<std::sync::Arc<dyn blaze_bzlmod_model::Registry>>(|r| {
-            let address = std::sync::Arc::as_ptr(r) as *const () as usize as u64;
-            let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
-            format!("com.google.devtools.build.lib.bazel.bzlmod.IndexRegistry@{identity_hash:x}")
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.bazel.bzlmod.IndexRegistry",
+                blaze_util::java_class::identity_hash_code(&**r),
+            )
         });
         // The values of this crate's precomputed variables (`<BuildVariable ...>`).
         // Java: java/lang/Enum.java Enum.toString

@@ -792,13 +792,14 @@ impl AttributeBuilder {
         Ok(self)
     }
 
-    /// Java `aspect(StarlarkAspect)` with the aspect's description.
+    /// Java `aspect(StarlarkAspect)` with the aspect's description (a `StarlarkDefinedAspect` or a
+    /// `StarlarkNativeAspect`).
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1002 Attribute.Builder.aspect
     pub fn aspect_info(
         &mut self,
-        aspect: &crate::rule_class::StarlarkAspectInfo,
+        aspect: &crate::rule_class::aspects_list::StarlarkAspectRef,
     ) -> Result<&mut Self, EvalException> {
-        self.aspects_list_builder.add_starlark_aspect_info(aspect)?;
+        self.aspects_list_builder.add_starlark_aspect_ref(aspect)?;
         Ok(self)
     }
 

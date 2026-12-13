@@ -2178,7 +2178,7 @@ async fn with_deadline_at<T>(
 // `closeTimeout` when the step ends.
 // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:165 RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.resetTimeout
 // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:177 RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.closeTimeout
-// PORT: skipped, a forwarding call's plumbing: the timeout wraps each receive step of the call, so there is no call object to forward start, sendMessage, halfClose and cancel through: RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.<init>, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.start, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.sendMessage, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.halfClose, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.cancel
+// PORT: ported elsewhere, in blaze_remote/src/remote_download_idle_timeout_interceptor.rs: RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.<init>, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.start, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.sendMessage, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.halfClose, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.cancel
 async fn with_idle_timeout<T>(
     idle_timeout: Option<&IdleTimeoutHandle>,
     step: impl Future<Output = Result<T, tonic::Status>>,

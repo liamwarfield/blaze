@@ -49,17 +49,15 @@ static BUILD_INFO_KEY_IDENTITY: u8 = 0;
 impl fmt::Display for BuildInfoKey {
     // Java: `BuildInfoKey` (WorkspaceStatusValue.java:55) overrides neither `toString` nor
     // `hashCode`, so it prints `Object.toString`: the class name, '@' and its identity hash. The
-    // identity hash is an address-derived stand-in (decisions.md 2026-12-03 17:32, ruling (2):
-    // it differs between two oracle runs too).
+    // identity hash is the shared address-derived stand-in (decisions.md 2026-12-03 17:32,
+    // ruling (2): it differs between two oracle runs too), `blaze_util::java_class`'s one copy.
     // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusValue.java:55 WorkspaceStatusValue.BuildInfoKey
     // Java (JDK): java/lang/Object.java Object.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let identity_hash =
-            (std::ptr::addr_of!(BUILD_INFO_KEY_IDENTITY) as usize as u32) & 0x7fff_ffff;
-        write!(
-            f,
-            "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@{identity_hash:x}"
-        )
+        f.write_str(&blaze_util::java_class::object_to_string(
+            "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey",
+            blaze_util::java_class::identity_hash_code(&BUILD_INFO_KEY_IDENTITY),
+        ))
     }
 }
 
@@ -280,5 +278,18 @@ mod tests {
         );
         assert!(u32::from_str_radix(hash, 16).unwrap() <= 0x7fff_ffff);
         assert_eq!(BuildInfoKey.to_string(), printed);
+    }
+
+    /// The hash is the shared identity hash of the singleton's stand-in object.
+    // Java (JDK): java/lang/System.java System.identityHashCode
+    #[test]
+    fn build_info_key_uses_the_shared_identity_hash() {
+        assert_eq!(
+            BUILD_INFO_KEY.to_string(),
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey",
+                blaze_util::java_class::identity_hash_code(&BUILD_INFO_KEY_IDENTITY),
+            )
+        );
     }
 }

@@ -32,7 +32,7 @@ fn random_letter_or_digit(generator: &mut JavaRandom, max_character: i32) -> i32
 // Java (JDK): RegExTest.doSlice
 fn do_slice(generator: &mut JavaRandom, max_character: i32) {
     for _ in 0..100 {
-        // Create a short pattern to search for
+        // a literal of 4 to 10 code points
         let pattern_length = generator.next_int_bound(7) + 4;
         let mut pattern = Vec::new();
         for _ in 0..pattern_length {
@@ -41,7 +41,7 @@ fn do_slice(generator: &mut JavaRandom, max_character: i32) {
         }
         let p = pu(&pattern, UNICODE_CASE);
 
-        // Create a buffer with random chars that does not match the sample
+        // 100 random code points in which the literal does not occur
         let mut m = p.matcher(Vec::new());
         let mut s = loop {
             let mut s = Vec::new();
@@ -55,21 +55,19 @@ fn do_slice(generator: &mut JavaRandom, max_character: i32) {
             }
         };
 
-        // Insert the pattern at a random spot
+        // splice the literal in, not inside a surrogate pair
         let mut insert_index = generator.next_int_bound(99) as usize;
         if (0xDC00..=0xDFFF).contains(&s[insert_index]) {
             insert_index += 1;
         }
         s.splice(insert_index..insert_index, pattern.iter().copied());
 
-        // Make sure that the pattern is found
+        // found, as itself, where it was put
         m.reset_input(s);
         assert!(m.find());
 
-        // Make sure that the match text is the pattern
         assert_eq!(m.group(0).unwrap().unwrap(), pattern);
 
-        // Make sure match occured at insertion point
         assert_eq!(m.start().unwrap(), insert_index as i32);
     }
 }
@@ -299,7 +297,7 @@ fn unicode_properties_test() {
     let mut last_bp: Pattern = p("\\p{block=basic_latin}");
     for cp in 1..0x10FFFF {
         if cp >= 0x30000 && (cp & 0x70) == 0 {
-            continue; // only pick couple code points, they are the same
+            continue; // from U+30000 on, skip some (the values repeat there)
         }
         // Unicode Script
         let script = UnicodeScript::of(cp);

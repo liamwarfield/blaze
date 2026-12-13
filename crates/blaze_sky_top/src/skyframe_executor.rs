@@ -3041,10 +3041,6 @@ fn get_updated_sky_functions_semaphore(
     Some(Arc::new(blaze_util::semaphore::Semaphore::new(new_size)))
 }
 
-/// `cpuBoundSemaphore.set(getUpdatedSkyFunctionsSemaphore(options))` for a command. The
-/// executor's current semaphore is the server-lived one with incremental state, else (a new
-/// executor) Java's initial `new Semaphore(DEFAULT_SEMAPHORE_SIZE)`.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2999 SkyframeExecutor.sync
 /// Switches analysis on for its life: the constructor calls
 /// `skyframeBuildView.enableAnalysis(true)`, `close` calls `enableAnalysis(false)`.
 ///
@@ -3073,6 +3069,10 @@ impl Drop for EnableAnalysisScope<'_> {
     }
 }
 
+/// `cpuBoundSemaphore.set(getUpdatedSkyFunctionsSemaphore(options))` for a command. The
+/// executor's current semaphore is the server-lived one with incremental state, else (a new
+/// executor) Java's initial `new Semaphore(DEFAULT_SEMAPHORE_SIZE)`.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2999 SkyframeExecutor.sync
 fn sync_cpu_bound_semaphore(
     incremental: Option<&crate::incremental::SkyframeIncrementalState>,
     options: &OptionsParser,

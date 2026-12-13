@@ -100,7 +100,7 @@ pub(crate) fn next_boundary(src: &[u16], off: i32, limit: i32) -> i32 {
     }
     let mut ch0 = code_point_at(src, off);
     let mut ret = off + char_count(ch0);
-    // indicates whether gb11 or gb12 is underway
+    // Track state for UAX #29 rules GB11 (emoji ZWJ) and GB12/13 (regional indicator pairs).
     let mut t0 = get_type(ch0);
     let mut ri_count = if t0 == RI { 1 } else { 0 };
     let mut gb11 = t0 == EXTENDED_PICTOGRAPHIC;
@@ -232,8 +232,8 @@ fn get_type(cp: i32) -> usize {
             OTHER
         }
         ch::MODIFIER_LETTER | ch::MODIFIER_SYMBOL => {
-            // WARNING:
-            // not mentioned in tr29 but listed in GraphemeBreakProperty.txt
+            // Extend per the UCD file GraphemeBreakProperty.txt, although UAX #29's
+            // table does not name these code points.
             if cp == 0xFF9E || cp == 0xFF9F || (0x1F3FB..=0x1F3FF).contains(&cp) {
                 return EXTEND;
             }

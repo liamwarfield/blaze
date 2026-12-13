@@ -21,7 +21,7 @@ fn test_command_echo() {
 }
 
 #[test]
-#[ignore = "needs ProcessWrapper (lib/runtime) and the process-wrapper binary"]
+#[ignore = "moved: runs as blaze_exec/tests/shell_command_using_process_wrapper_test.rs test_process_wrapped_command_echo (ProcessWrapper lives in blaze_exec, above this crate)"]
 fn test_process_wrapped_command_echo() {}
 
 #[test]

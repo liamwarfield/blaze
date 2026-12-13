@@ -556,9 +556,66 @@ fn vanilla_zero_exit() {
     );
 }
 
+// Java: com/google/devtools/build/lib/exec/local/LocalSpawnRunnerTest.java:313 LocalSpawnRunnerTest.testParamFiles
 #[test]
-#[ignore = "needs CommandLines.ParamFileActionInput (blaze_actions)"]
-fn test_param_files() {}
+fn test_param_files() {
+    let _lock = FACTORY_LOCK.lock();
+    let (t, resource_manager) = setup_environment_for_fake_execution();
+
+    let factory = CapturingFactory::new(FactoryBehavior::Finished(0));
+    SubprocessBuilder::set_default_subprocess_factory(Some(factory.clone()));
+
+    let mut options = defaults();
+    options.local_sigkill_grace_seconds = 456;
+    let exec_root = t.get_path("/execroot");
+    let pw = make_process_wrapper(&options);
+    let (runner, _) = tested_local_spawn_runner(
+        exec_root.clone(),
+        options,
+        resource_manager,
+        Some(pw),
+        Arc::new(KeepLocalEnvUnchanged),
+    );
+    let param_file_action_input = ActionInputRef::new(
+        blaze_actions::actions::command_lines::ParamFileActionInput::new(
+            PathFragment::create("some/dir/params"),
+            vec!["--foo".to_string(), "--bar".to_string()],
+            blaze_actions::actions::parameter_file::ParameterFileType::UNQUOTED,
+        ),
+    );
+    let spawn = SpawnBuilder::new(&["/bin/echo", "Hi!"])
+        .with_input(param_file_action_input)
+        .with_environment("VARIABLE", "value")
+        .build();
+    let context = SpawnExecutionContextForTesting::new(
+        spawn.clone(),
+        file_out_err(&t),
+        Duration::from_secs(123),
+    );
+    assert!(t.get_path("/execroot").create_directory().unwrap());
+    let result = runner.exec(&*spawn, &context).unwrap();
+    assert_eq!(result.status(), Status::Success);
+    assert_eq!(result.exit_code(), 0);
+    assert!(result.setup_success());
+    assert_eq!(
+        result.get_executor_host_name(),
+        Some(get_cached_short_host_name().as_str())
+    );
+    let param_file = exec_root.get_relative_str("some/dir/params");
+    assert!(param_file.exists());
+    let mut contents = String::new();
+    param_file
+        .get_input_stream()
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+    // `split("\n")`: Java drops trailing empty strings.
+    let mut lines: Vec<&str> = contents.split('\n').collect();
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    assert_eq!(lines, vec!["--foo", "--bar"]);
+}
 
 #[test]
 fn exec_materializes_virtual_input_as_executable() {

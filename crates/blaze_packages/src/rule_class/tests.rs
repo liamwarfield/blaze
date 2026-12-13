@@ -371,13 +371,68 @@ fn test_override_with_right_type() {
     child.override_(&attr("attr", Type::String));
 }
 
-#[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_copy_and_override_attribute() {}
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1401 RuleClassTest.createParentRuleClass
+// PORT: Java's parent comes from the RuleClass constructor, with the attributes `name` and
+// `attr` only; `create_parent_rule_class` (built through the builder) also has `tags`, which the
+// child below adds itself. `new_rule_class_for_test` takes no required fragments: Java's
+// DummyFragment is read only by testRequiredFragmentInheritance, which keeps the other parent.
+fn create_parent_rule_class_from_constructor() -> Arc<RuleClass> {
+    Arc::new(crate::rule_class::rule_class::new_rule_class_for_test(
+        "parent_rule",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::None,
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        vec![attr("attr", Type::String).build()],
+    ))
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1419 RuleClassTest.createChildRuleClass
+fn create_child_rule_class(parent_rule_class: Arc<RuleClass>) -> Arc<RuleClass> {
+    let mut child_rule_class_builder =
+        builder("child_rule", RuleClassType::Normal, &[parent_rule_class]);
+    child_rule_class_builder.factory(DUMMY_CONFIGURED_TARGET_FACTORY);
+    let mut copied = child_rule_class_builder.copy("attr");
+    copied.mandatory();
+    child_rule_class_builder.override_(&copied);
+    child_rule_class_builder.add(&attr("tags", Type::StringList));
+    Arc::new(child_rule_class_builder.build())
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1299 RuleClassTest.testCopyAndOverrideAttribute
 #[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_copy_and_override_attribute_mandatory_missing() {}
+fn test_copy_and_override_attribute() {
+    let parent_rule_class = create_parent_rule_class_from_constructor();
+    let child_rule_class = create_child_rule_class(parent_rule_class.clone());
+
+    let (_, parent_events) = create_rule_events(&parent_rule_class, "parent_rule", |_| vec![]);
+    let (_, child_events) = create_rule_events(&child_rule_class, "child_rule", |heap| {
+        vec![("attr", heap.alloc_str("somevalue").to_value())]
+    });
+    // The fail-fast handler: no error event.
+    for event in parent_events.iter().chain(child_events.iter()) {
+        assert_ne!(event.get_kind(), blaze_events::EventKind::Error, "{event}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1311 RuleClassTest.testCopyAndOverrideAttributeMandatoryMissing
+#[test]
+fn test_copy_and_override_attribute_mandatory_missing() {
+    let parent_rule_class = create_parent_rule_class_from_constructor();
+    let child_rule_class = create_child_rule_class(parent_rule_class);
+
+    let (_, events) = create_rule_events(&child_rule_class, "child_rule", |_| vec![]);
+
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_contains_event(
+        &events,
+        "//testpackage:child_rule: missing value for mandatory attribute 'attr' in 'child_rule' rule",
+    );
+}
 
 #[test]
 fn test_required_fragment_inheritance() {
@@ -582,10 +637,30 @@ fn test_build_too_long_attribute_name_rejected() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1624 RuleClassTest.testPackageMetadataAlternateName
 #[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
 fn test_package_metadata_alternate_name() {
-    let _ = APPLICABLE_METADATA_ATTR;
+    let noop_class = Arc::new(
+        builder("noop", RuleClassType::Normal, &[])
+            .factory(DUMMY_CONFIGURED_TARGET_FACTORY)
+            .add(&attr("tags", Type::StringList))
+            .add(attr(APPLICABLE_METADATA_ATTR, Type::LabelList).legacy_allow_any_file_type())
+            .build(),
+    );
+    let (noop_rule, _) = create_rule(&noop_class, "noop", |heap| {
+        vec![(
+            "applicable_licenses",
+            heap.alloc(starlark::values::list::AllocList([":info"])),
+        )]
+    });
+
+    use crate::target::rule_or_macro_instance::RuleOrMacroInstance;
+    assert_eq!(
+        noop_rule.get_attr_typed(APPLICABLE_METADATA_ATTR, Type::LabelList),
+        Some(AttrValue::LabelList(vec![
+            Label::parse_canonical("//testpackage:info").unwrap()
+        ]))
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:100 RuleClassTest.createRuleClassA
@@ -709,10 +784,6 @@ fn test_rule_class_inheritance() {
     }
 }
 
-#[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_duplicated_deps() {}
-
 // ---- RuleClassTest.createRule: a rule of a test rule class on a dummy package builder.
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:260 RuleClassTest.TEST_PACKAGE_NAME
@@ -758,7 +829,7 @@ fn create_dummy_package_builder() -> crate::package::TargetDefinitionContext {
 /// builds the attribute values on a heap; `name` is added as `my-name` unless given
 /// (`ensureNameAttrValuePresent`).
 // Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1250 RuleClassTest.createRule
-fn create_rule(
+fn create_rule_events(
     rule_class: &Arc<RuleClass>,
     name: &str,
     values: impl for<'v> FnOnce(
@@ -798,13 +869,112 @@ fn create_rule(
             )
             .unwrap_or_else(|e| panic!("{e}"))
     });
-    let errors = pkg_builder
+    // pkgBuilder.getLocalEventHandler().replayOn(reporter): the reporter's collector keeps
+    // EventKind.ERRORS_WARNINGS_AND_INFO (FoundationTestCase.initializeLogging).
+    let events = pkg_builder
         .get_local_event_handler()
         .get_events()
+        .into_iter()
+        .filter(|e| blaze_events::EventKind::ERRORS_WARNINGS_AND_INFO.contains(e.get_kind()))
+        .collect();
+    (rule, events)
+}
+
+/// [`create_rule_events`] keeping only the error events.
+fn create_rule(
+    rule_class: &Arc<RuleClass>,
+    name: &str,
+    values: impl for<'v> FnOnce(
+        starlark::values::Heap<'v>,
+    ) -> Vec<(&'static str, starlark::values::Value<'v>)>,
+) -> (crate::target::Rule, Vec<blaze_events::Event>) {
+    let (rule, events) = create_rule_events(rule_class, name, values);
+    let errors = events
         .into_iter()
         .filter(|e| e.get_kind() == blaze_events::EventKind::Error)
         .collect();
     (rule, errors)
+}
+
+/// `MoreAsserts.assertContainsEvent(eventCollector, expected)`: an event whose `toString()`
+/// contains `expected`.
+// Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:286 MoreAsserts.assertContainsEvent
+fn assert_contains_event(events: &[blaze_events::Event], expected_event: &str) {
+    assert!(
+        events
+            .iter()
+            .any(|event| event.to_string().contains(expected_event)),
+        "Event '{expected_event}' not found; found these though: {events:?}"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:329 RuleClassTest.assertDupError
+fn assert_dup_error(events: &[blaze_events::Event], label: &str, attr_name: &str, rule_name: &str) {
+    assert_contains_event(
+        events,
+        &format!(
+            "Label '{label}' is duplicated in the '{attr_name}' attribute of rule '{rule_name}'"
+        ),
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:294 RuleClassTest.testDuplicatedDeps
+#[test]
+fn test_duplicated_deps() {
+    let deps_rule_class = Arc::new(crate::rule_class::rule_class::new_rule_class_for_test(
+        "ruleDeps",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::None,
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        vec![
+            attr("list1", Type::LabelList)
+                .mandatory()
+                .legacy_allow_any_file_type()
+                .build(),
+            attr("list2", Type::LabelList)
+                .mandatory()
+                .legacy_allow_any_file_type()
+                .build(),
+            attr("list3", Type::LabelList)
+                .mandatory()
+                .legacy_allow_any_file_type()
+                .build(),
+        ],
+    ));
+
+    // LinkedHashMap -> predictable iteration order for testing
+    let (_, events) = create_rule_events(&deps_rule_class, "depsRule", |heap| {
+        vec![
+            (
+                "list1",
+                heap.alloc(starlark::values::list::AllocList([
+                    "//testpackage:dup1",
+                    ":dup1",
+                    ":nodup",
+                ])),
+            ),
+            (
+                "list2",
+                heap.alloc(starlark::values::list::AllocList([":nodup1", ":nodup2"])),
+            ),
+            (
+                "list3",
+                heap.alloc(starlark::values::list::AllocList([
+                    ":dup1", ":dup1", ":dup2", ":dup2",
+                ])),
+            ),
+        ]
+    });
+
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_dup_error(&events, "//testpackage:dup1", "list1", "depsRule");
+    assert_dup_error(&events, "//testpackage:dup1", "list3", "depsRule");
+    assert_dup_error(&events, "//testpackage:dup2", "list3", "depsRule");
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:824 RuleClassTest.testCreateRule
@@ -895,21 +1065,239 @@ fn test_create_rule() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:886 RuleClassTest.testImplicitOutputs
 #[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_implicit_outputs() {}
+fn test_implicit_outputs() {
+    let rule_class_c = Arc::new(crate::rule_class::rule_class::new_rule_class_for_test(
+        "ruleC",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::from_templates(&[
+            "foo-%{name}.bar",
+            "lib%{name}-wazoo-%{name}.mumble",
+            "stuff-%{outs}-bar",
+        ]),
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        vec![attr("outs", Type::OutputList).build()],
+    ));
 
-#[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_computed_default() {}
+    let (rule, _) = create_rule(&rule_class_c, "myrule", |heap| {
+        vec![
+            (
+                "outs",
+                heap.alloc(starlark::values::list::AllocList(["explicit_out"])),
+            ),
+            ("name", heap.alloc_str("myrule").to_value()),
+        ]
+    });
+    let rule = Arc::new(rule);
 
-#[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_outputs_are_ordered() {}
+    let mut set: IndexSet<String> = IndexSet::new();
+    for output_file in rule.get_output_files() {
+        set.insert(output_file.get_name().to_owned());
+        assert!(Arc::ptr_eq(output_file.get_generating_rule(), &rule));
+    }
+    let mut actual: Vec<String> = set.into_iter().collect();
+    actual.sort();
+    let mut expected = vec![
+        "foo-myrule.bar",
+        "libmyrule-wazoo-myrule.mumble",
+        "stuff-explicit_out-bar",
+        "explicit_out",
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:982 RuleClassTest.getRuleClassWithComputedDefault
+fn get_rule_class_with_computed_default(
+    computed_default: crate::attribute::Attribute,
+) -> Arc<RuleClass> {
+    Arc::new(crate::rule_class::rule_class::new_rule_class_for_test(
+        "ruleClass",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::from_templates(&["empty"]),
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        vec![
+            attr("condition", Type::Boolean)
+                .value(Some(AttrValue::Bool(false)))
+                .build(),
+            attr("declared1", Type::Boolean)
+                .value(Some(AttrValue::Bool(false)))
+                .build(),
+            attr("declared2", Type::Boolean)
+                .value(Some(AttrValue::Bool(false)))
+                .build(),
+            attr("nonconfigurable", Type::Boolean)
+                .nonconfigurable("test")
+                .value(Some(AttrValue::Bool(false)))
+                .build(),
+            computed_default,
+        ],
+    ))
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1007 RuleClassTest.checkValidComputedDefault
+fn check_valid_computed_default(
+    expected_value: AttrValue,
+    computed_default: &crate::attribute::Attribute,
+    attr_value_map: impl for<'v> FnOnce(
+        starlark::values::Heap<'v>,
+    ) -> Vec<(&'static str, starlark::values::Value<'v>)>,
+) {
+    assert!(
+        matches!(
+            computed_default.get_default_value_unchecked(),
+            Some(AttrValue::ComputedDefault(_))
+        ),
+        "{:?}",
+        computed_default.get_default_value_unchecked()
+    );
+    let (rule, _) = create_rule(
+        &get_rule_class_with_computed_default(computed_default.clone()),
+        "myRule",
+        attr_value_map,
+    );
+    use crate::attribute::AttributeMap;
+    let attributes = crate::attribute::raw_attribute_mapper::RawAttributeMapper::of(&rule);
+    assert_eq!(
+        attributes.get(computed_default.get_name(), computed_default.get_type()),
+        Some(expected_value)
+    );
+}
+
+/// Tests computed default values are computed as expected.
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1034 RuleClassTest.testComputedDefault
 #[test]
-#[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]
-fn test_order_independent_attribute() {}
+fn test_computed_default() {
+    let mut computed_default_builder = attr("$result", Type::Boolean);
+    computed_default_builder.value_computed_default(Arc::new(
+        crate::attribute::ComputedDefault::new_native(
+            vec!["condition".to_owned()],
+            // Java: the anonymous `new Attribute.ComputedDefault("condition") {...}` of
+            // RuleClassTest.java:1038, the class's first anonymous class.
+            "com.google.devtools.build.lib.packages.RuleClassTest$1",
+            Arc::new(|rule: &dyn crate::attribute::AttributeMap| {
+                rule.get("condition", Type::Boolean)
+            }),
+        ),
+    ));
+    let computed_default = computed_default_builder.build();
+
+    check_valid_computed_default(AttrValue::Bool(false), &computed_default, |_| {
+        vec![("condition", starlark::values::Value::new_bool(false))]
+    });
+    check_valid_computed_default(AttrValue::Bool(true), &computed_default, |_| {
+        vec![("condition", starlark::values::Value::new_bool(true))]
+    });
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1148 RuleClassTest.testOutputsAreOrdered
+#[test]
+fn test_outputs_are_ordered() {
+    let rule_class_c = Arc::new(crate::rule_class::rule_class::new_rule_class_for_test(
+        "ruleC",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::from_templates(&[
+            "first-%{name}",
+            "second-%{name}",
+            "out-%{outs}",
+        ]),
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        vec![attr("outs", Type::OutputList).build()],
+    ));
+
+    let (rule, _) = create_rule(&rule_class_c, "myrule", |heap| {
+        vec![
+            (
+                "outs",
+                heap.alloc(starlark::values::list::AllocList(["third", "fourth"])),
+            ),
+            ("name", heap.alloc_str("myrule").to_value()),
+        ]
+    });
+    let rule = Arc::new(rule);
+
+    let mut actual: Vec<String> = Vec::new();
+    for output_file in rule.get_output_files() {
+        actual.push(output_file.get_name().to_owned());
+        assert!(Arc::ptr_eq(output_file.get_generating_rule(), &rule));
+    }
+    let expected = [
+        "first-myrule",
+        "second-myrule",
+        "out-third",
+        "out-fourth",
+        "third",
+        "fourth",
+    ];
+    let mut actual_sorted = actual.clone();
+    actual_sorted.sort();
+    let mut expected_sorted = expected.to_vec();
+    expected_sorted.sort();
+    assert_eq!(actual_sorted, expected_sorted, "unexpected output set");
+    assert_eq!(actual, expected, "invalid output ordering");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1227 RuleClassTest.testOrderIndependentAttribute
+#[test]
+fn test_order_independent_attribute() {
+    let rule_class_a = Arc::new(create_rule_class_a());
+
+    let list = ["foo", "bar", "baz"];
+    let (rule, _) = create_rule(&rule_class_a, "testrule", |heap| {
+        vec![
+            // mandatory values
+            ("my-string-attr", heap.alloc_str("").to_value()),
+            ("my-label-attr", heap.alloc_str("//project").to_value()),
+            ("my-string-attr2", heap.alloc_str("").to_value()),
+            (
+                "my-labellist-attr",
+                heap.alloc(starlark::values::list::AllocList::EMPTY),
+            ),
+            // to compare the effect of .orderIndependent()
+            (
+                "my-stringlist-attr",
+                heap.alloc(starlark::values::list::AllocList(list)),
+            ),
+            (
+                "my-sorted-stringlist-attr",
+                heap.alloc(starlark::values::list::AllocList(list)),
+            ),
+        ]
+    });
+    use crate::attribute::AttributeMap;
+    let attributes = crate::attribute::raw_attribute_mapper::RawAttributeMapper::of(&rule);
+
+    assert_eq!(
+        attributes.get("my-stringlist-attr", Type::StringList),
+        Some(AttrValue::StringList(
+            list.iter().map(|s| (*s).to_owned()).collect()
+        ))
+    );
+    assert_eq!(
+        attributes.get("my-sorted-stringlist-attr", Type::StringList),
+        Some(AttrValue::StringList(vec![
+            "bar".to_owned(),
+            "baz".to_owned(),
+            "foo".to_owned()
+        ]))
+    );
+}
 
 // ---- RequiredProvidersTest
 

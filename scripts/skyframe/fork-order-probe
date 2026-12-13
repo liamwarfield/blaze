@@ -2,7 +2,7 @@
 """Fork-join order probes of stage 0a (docs/skyframe-restart.md 2.1), oracle and Blaze.
 
 usage: scripts/skyframe/fork-order-probe help
-       scripts/skyframe/fork-order-probe run [--blaze B] [--oracle O] [--side oracle|blaze|both]
+       scripts/skyframe/fork-order-probe run --blaze B [--oracle O] [--side oracle|blaze|both]
                                              [--repeat N] [--only CASE[,CASE]] [--keep]
 
 The question: does a Skyframe task enqueued from a worker of the same pool run before the tasks
@@ -55,7 +55,6 @@ import sys
 HOME = os.path.expanduser("~")
 ROOT = os.path.join(HOME, ".cache/blaze/work/i3/0a/fork-order")
 ORACLE = os.path.join(HOME, ".cache/blaze/oracle/bazel-9.3.2-linux-x86_64")
-BLAZE = os.path.join(HOME, ".cache/blaze/work/root-runs/blaze-7a01607")
 REPO_CACHE = os.path.join(HOME, ".cache/blaze/repo-cache")
 PKGS = ["p1", "p2", "p3", "p4", "p5"]
 
@@ -187,7 +186,7 @@ def main(argv):
     if argv[1] != "run":
         print(__doc__)
         return 2
-    blaze, oracle, side, repeat, only, keep = BLAZE, ORACLE, "both", 2, None, False
+    blaze, oracle, side, repeat, only, keep = None, ORACLE, "both", 2, None, False
     i = 2
     while i < len(argv):
         a = argv[i]
@@ -213,6 +212,9 @@ def main(argv):
             print("unknown option " + a, file=sys.stderr)
             return 2
         i += 2
+    if side in ("blaze", "both") and not blaze:
+        print("--blaze is required (the Blaze binary to probe)", file=sys.stderr)
+        return 2
     if side in ("oracle", "both"):
         run_side("oracle", oracle, repeat, only, keep)
     if side in ("blaze", "both"):

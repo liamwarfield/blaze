@@ -1,6 +1,5 @@
 //! Port of `com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java`.
 
-use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
@@ -87,11 +86,8 @@ const SLIM_PROFILE_MAXIMAL_DURATION_NS: i64 = 250_000_000;
 
 static NEXT_WRITER_ID: AtomicU64 = AtomicU64::new(1);
 
-thread_local! {
-    /// `metadataPosted` (a `ThreadLocal` of one writer): the id of the last writer this thread
-    /// posted its metadata to.
-    static METADATA_POSTED_TO: Cell<u64> = const { Cell::new(0) };
-}
+// `metadataPosted` (a `ThreadLocal` of one writer) is kept in the current Java thread's record
+// (`thread_metadata::mark_metadata_posted`), which a helper thread acting as that thread shares.
 
 /// The data the writer thread needs (`JsonTraceFileWriter`'s final fields).
 struct WriterConfig {
@@ -246,14 +242,7 @@ impl JsonTraceFileWriter {
         // We assign a virtual lane for virtual thread and the metadata for the virtual lane is
         // posted at creation time.
         // PORT: Rust threads are never virtual.
-        let first = METADATA_POSTED_TO.with(|posted| {
-            if posted.get() != self.id {
-                posted.set(self.id);
-                true
-            } else {
-                false
-            }
-        });
+        let first = super::thread_metadata::mark_metadata_posted(self.id);
         if first {
             self.queue
                 .send(QueuedTraceData::Other(Box::new(ThreadMetadata::current())));
@@ -516,6 +505,41 @@ mod tests {
     fn instant_to_string_matches_java() {
         assert_eq!(instant_to_string(1795126627689), "2026-11-19T22:17:07.689Z");
         assert_eq!(instant_to_string(0), "1970-01-01T00:00:00Z");
+    }
+
+    /// Two helper threads that act as one Java thread post that thread's metadata to a writer
+    /// once, as the one Java thread would.
+    // PORT: no Java counterpart (JavaThread::adopt).
+    #[test]
+    fn helpers_of_one_thread_post_its_metadata_once() {
+        let writer = JsonTraceFileWriter::new(
+            ProfileOutputStream::Plain(Box::new(io::sink())),
+            0,
+            0,
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        let caller = super::super::thread_metadata::JavaThread::current();
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                let caller = caller.clone();
+                let writer = &writer;
+                s.spawn(move || {
+                    let _adopted = caller.adopt();
+                    writer.enqueue(QueuedTraceData::PoisonPill);
+                })
+                .join()
+                .unwrap();
+            }
+        });
+        let queued = writer.queue.buf.lock();
+        let metadata = queued
+            .iter()
+            .filter(|item| matches!(item, QueuedTraceData::Other(_)))
+            .count();
+        assert_eq!((queued.len(), metadata), (3, 1));
     }
 }
 

@@ -761,6 +761,12 @@ fn run_build_with_bep(
             .executor
             .set_memoizing_evaluator_graph(skyframe_executor.get_walkable_graph());
     }
+    // ExecutionGraphModule.handleExecutionBegin reads the graph of env.getSkyframeExecutor()
+    // (see `set_skyframe_executor_graph`).
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:267 ExecutionGraphModule.handleExecutionBegin
+    crate::execution_graph_module::set_skyframe_executor_graph(
+        skyframe_executor.get_walkable_graph(),
+    );
     if let Some(remote) = remote {
         remote.set_merged_analysis_and_execution(merged_analysis_and_execution);
         if let Some(execution) = skyframe_executor.get_execution() {
@@ -1470,6 +1476,7 @@ fn executor_init_build_summary_stats(
     collector: &ExecutionEventCollector,
     execution_options: &ExecutionOptions,
     state: &blaze_sky_top::execution_phase::ExecutionState,
+    graph: Arc<dyn blaze_skyframe::WalkableGraph>,
 ) {
     collector.executor_init(
         execution_options.enable_critical_path_profiling,
@@ -1477,6 +1484,21 @@ fn executor_init_build_summary_stats(
         blaze_buildtool::buildtool::execution_tool::can_be_shared_with_executor(
             state.prepared.executor.clone(),
         ),
+        // PORT: the graph Java hands the CriticalPathComputer at construction
+        // (`SkyframeExecutorWrappingWalkableGraph.of(env.getSkyframeExecutor())`,
+        // BuildSummaryStatsModule.java:91-98), as the `Actions.getAction` reads of its
+        // `actionChangePruned`; held weakly, as build_remote.rs's graph is (a strong hold would make
+        // the evaluator own itself).
+        {
+            let graph = Arc::downgrade(&graph);
+            Arc::new(
+                move |action_lookup_data: &blaze_actions::ActionLookupData| {
+                    graph.upgrade().map(|graph| {
+                        crate::commands::print_action::get_action(&*graph, action_lookup_data)
+                    })
+                },
+            )
+        },
     );
 }
 
@@ -1686,6 +1708,7 @@ impl ExecutionToolConstruction<'_> {
             &self.execution_phase.collector,
             &self.execution_phase.execution_options,
             state,
+            skyframe_executor.get_walkable_graph(),
         );
         // The registries of ExecutionTool.<init> (records SpawnStrategyRegistry.<init> and
         // ModuleActionContextRegistry), once per build.

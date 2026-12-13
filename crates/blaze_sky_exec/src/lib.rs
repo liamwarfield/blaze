@@ -25,6 +25,7 @@
 
 pub mod action_concurrency_meter;
 pub mod action_execution_function;
+pub mod action_execution_permit;
 pub mod action_execution_value;
 pub mod action_template_expansion_value;
 pub mod analysis_seam;

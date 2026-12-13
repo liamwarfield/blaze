@@ -574,21 +574,38 @@ fn typed_accessors_answer_for_a_test_options_class() {
     );
 }
 
-// Builder.getFragmentOptions of a class that was not added is null; a test options class
-// outside the product registry was never added.
+// Builder.getFragmentOptions of a class that was not added is null.
 #[test]
 fn builder_get_fragment_options_of_a_test_options_class_is_absent() {
     let mut builder = BuildOptions::builder();
     assert!(builder.get_fragment_options::<DummyTestOptions>().is_none());
 }
 
-// Builder.addFragmentOptions takes any FragmentOptions class in Java; a class outside the
-// product registry is not ported.
+// Builder.addFragmentOptions takes any FragmentOptions class in Java: a test options class comes
+// in with its class handle (add_fragment_options_dyn), and Builder.getFragmentOptions finds it.
 #[test]
-#[should_panic(
-    expected = "blaze: not ported yet: BuildOptions.Builder.addFragmentOptions: a FragmentOptions class outside the product registry"
-)]
-fn builder_add_fragment_options_of_a_test_options_class_is_unported() {
+fn builder_add_fragment_options_of_a_test_options_class_by_its_handle() {
+    let options = BuildOptions::of(
+        &build_config_options(),
+        &parser_for(&build_config_options()),
+    );
+    let dummy = options.get::<DummyTestOptions>().unwrap().clone();
+    let mut builder = BuildOptions::builder();
+    builder.add_fragment_options_dyn(&DUMMY_TEST_OPTIONS, &dummy);
+    assert_eq!(
+        builder
+            .get_fragment_options::<DummyTestOptions>()
+            .unwrap()
+            .dummy_option,
+        dummy.dummy_option
+    );
+}
+
+// The typed form finds its class handle in the product registry only; a test options class has
+// its handle in the test's static.
+#[test]
+#[should_panic(expected = "is not a registered FragmentOptions class")]
+fn builder_add_fragment_options_typed_of_a_test_options_class_panics() {
     let options = BuildOptions::of(
         &build_config_options(),
         &parser_for(&build_config_options()),
@@ -607,4 +624,56 @@ fn view_get_of_a_test_options_class_not_allowed() {
         vec![&DUMMY_TEST_OPTIONS],
     );
     view.get::<SecondDummyTestOptions>();
+}
+
+/// A stored `OutputGroupInfo` iterates as its group names (`OutputGroupInfo` implements
+/// `StarlarkIterable<String>`), which its constructor sorts (OutputGroupInfo.java:578).
+/// Oracle probe config-cluster ogi-probe, case `match` (2026-12-13): a transition returning
+/// `OutputGroupInfo(zz = depset(), aa = depset())` for a `string_list` setting whose default
+/// is `["zz", "aa"]` leaves the object in the configuration (the dependency prints
+/// `struct(aa = depset([]), zz = depset([]))`), because `StarlarkTransition.validate`'s
+/// conversion gives `["aa", "zz"]`, not the default; with the default `["aa", "zz"]`
+/// (case `sorted`) the setting keeps its default.
+/// Not a Java test: the regression test of `OutputGroupInfo.iterator` in
+/// `function_transition_util::starlark_object_iterable` (root, 2026-12-13). The object is
+/// evaluated with blaze_analysis's `OutputGroupInfo` (a dev-dependency) and put in its
+/// `BuildOptions` form as `function_transition_util.rs` `java_to_starlark_option` does for a
+/// stored object.
+#[test]
+fn list_conversion_iterates_an_output_group_info_by_sorted_group_name() {
+    use blaze_build_config::build_options::StarlarkObjectJava;
+    use blaze_build_config::starlark_transition::to_java_object_owned;
+    use starlark::environment::{GlobalsBuilder, LibraryExtension, Module};
+    use starlark::eval::Evaluator;
+    use starlark::syntax::{AstModule, Dialect};
+    let globals = GlobalsBuilder::extended_by(&[LibraryExtension::StructType])
+        .with(blaze_starlark::depset::register_depset)
+        .with(blaze_analysis::providers::register_provider_toplevels)
+        .build();
+    let frozen = Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        let ast = AstModule::parse(
+            "t.bzl",
+            "x = OutputGroupInfo(zz = depset(), aa = depset())".to_owned(),
+            &Dialect::Extended,
+        )
+        .expect("parses");
+        eval.eval_module(ast, &globals).expect("evaluates");
+        drop(eval);
+        module.freeze().expect("freezes")
+    });
+    let owned = frozen.get("x").expect("x");
+    let java = to_java_object_owned(owned.value(), Some(&owned));
+    let stored = StarlarkOptionValue::StarlarkObject {
+        repr: java.starlark_repr(),
+        type_name: java.starlark_type().into_owned(),
+        java: StarlarkObjectJava(Some(std::sync::Arc::new(java))),
+    };
+    assert_eq!(
+        stored.java_iterable_elements(),
+        Some(vec![
+            StarlarkOptionValue::Str("aa".to_owned()),
+            StarlarkOptionValue::Str("zz".to_owned()),
+        ])
+    );
 }

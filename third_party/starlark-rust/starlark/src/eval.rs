@@ -181,6 +181,11 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
 
         // Set up the world to allow evaluation (do NOT use ? from now on)
 
+        // BLAZE PATCH 0085: the top level is pushed and popped through the hook too (Java runs it
+        // as a call: `Starlark.execFileProgram` -> `positionalOnlyCall` -> `thread.push`).
+        if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
+            hook(crate::eval::CallStackEvent::BeforePush, self); // BLAZE PATCH 0085
+        } // BLAZE PATCH 0085
         self.call_stack.push(Value::new_none(), None).unwrap();
         // BLAZE PATCH 0083: the top level starts at its own location.
         let outer_frame_call = self.java_frame_call.take(); // BLAZE PATCH 0083
@@ -203,6 +208,9 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
         let res = compiler.eval_module(cst, local_names);
 
         // Clean up the world, putting everything back
+        if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
+            hook(crate::eval::CallStackEvent::BeforePop, self); // BLAZE PATCH 0085
+        } // BLAZE PATCH 0085
         self.call_stack.pop();
         self.java_frame_call = outer_frame_call; // BLAZE PATCH 0083
         self.java_statement_loc = outer_statement; // BLAZE PATCH 0091

@@ -20,8 +20,8 @@ use super::named_fork_join_pool::new_named_pool;
 use super::quiescing_executor::QuiescingExecutor;
 use super::thread_pool_executor::{NameFormatThreadFactory, ThreadPoolExecutor};
 use super::throwable::Throwable;
+use crate::check_state;
 use crate::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
-use crate::{check_state, unported};
 
 /// The Java class name, for the logger.
 const CLASS_NAME: &str = "com.google.devtools.build.lib.concurrent.AbstractQueueVisitor";
@@ -49,9 +49,11 @@ pub enum ExceptionHandlingMode {
 }
 
 /// A throwable the visitor keeps (`unhandled`, `catastrophe`): Java keeps the object in both
-/// fields when `recordError` saves it. PORT: a panic payload can be thrown again only once
-/// (`resume_unwind` takes it), so the two fields share it, with its classification taken when
-/// it was caught (`classify` depends only on the throwable).
+/// fields when `recordError` saves it, never clears them, and throws the same object at every
+/// later wait that reads them (AbstractQueueVisitor.java:264-265, :288-290, :586, :611). PORT: a
+/// panic payload can be thrown only once (`resume_unwind` moves it), so the two fields share it,
+/// with its classification taken when it was caught (`classify` depends only on the throwable),
+/// and each throw is a copy of it where the payload can be copied ([`Throwable::try_clone`]).
 struct Saved {
     throwable: Mutex<Option<Throwable>>,
     classification: ErrorClassification,
@@ -66,16 +68,33 @@ impl Saved {
     }
 
     /// `Throwables.propagateIfPossible(t)` / `throwIfUnchecked(t)`: every throwable of a task is
-    /// unchecked, so it is thrown.
+    /// unchecked, so it is thrown. The field keeps it for the next wait.
     fn rethrow(&self) -> ! {
-        let throwable = self.throwable.lock().take();
-        match throwable {
-            Some(t) => t.rethrow(),
-            None => unported!(
-                "AbstractQueueVisitor.awaitTermination",
-                "a throwable thrown a second time"
-            ),
-        }
+        let mut held = self.throwable.lock();
+        let throwable = match held.as_ref().and_then(Throwable::try_clone) {
+            Some(copy) => copy,
+            // A payload that cannot be copied is thrown itself, so only once.
+            None => match held.take() {
+                Some(t) => t,
+                // Not reached: a throwable is kept only when a task's throw is classified
+                // critical, and every classifier that can do that at the pin
+                // (ErrorClassifier.java:43-49, :64-69; ParallelEvaluatorErrorClassifier.java:30-41;
+                // InvalidatingNodeVisitor.java:79-87; AbstractShardedVisitor.java:38-46;
+                // LegacyIncludeScanner.java:654-667; ParallelVisitor.java:107-120) gets, in Blaze,
+                // only payloads that `Throwable::try_clone` copies: a `JavaError`
+                // (thread_pool_executor.rs:242, fork_join_pool.rs:569), a
+                // `RejectedExecutionException` (thread_pool_executor.rs:218,
+                // fork_join_pool.rs:866), or a panic message (`String`, `&'static str`). A port
+                // that adds a classifier, or a typed panic payload that can reach a visitor,
+                // reopens this line: copy the payload in `try_clone`, or port the second throw.
+                None => unreachable!(
+                    "AbstractQueueVisitor: a kept throwable that cannot be copied was thrown a \
+                     second time"
+                ),
+            },
+        };
+        drop(held);
+        throwable.rethrow()
     }
 }
 

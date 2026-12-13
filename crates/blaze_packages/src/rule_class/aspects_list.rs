@@ -29,7 +29,7 @@ pub struct StarlarkAspectInfo {
     /// Java `isExported()`.
     pub exported: bool,
     /// Java `getRequiredAspects()`.
-    pub required_aspects: Vec<StarlarkAspectInfo>,
+    pub required_aspects: Vec<StarlarkAspectRef>,
     /// Java `StarlarkDefinedAspect.getParamAttributes()` names (public names).
     pub required_parameters: Vec<String>,
     /// Java `getAttributes()` of the aspect definition.
@@ -47,6 +47,26 @@ impl PartialEq for StarlarkAspectInfo {
             && self.required_parameters == other.required_parameters
             && self.aspect_attributes == other.aspect_attributes
             && Arc::ptr_eq(&self.data, &other.data)
+    }
+}
+
+/// A Java `StarlarkAspect` as `AspectsList.Builder.addAspect` receives it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StarlarkAspectRef {
+    /// A `StarlarkDefinedAspect`.
+    Defined(StarlarkAspectInfo),
+    /// A `StarlarkNativeAspect` (its native aspect class).
+    Native(Arc<dyn crate::starlark_defs::aspect::StarlarkNativeAspectClass>),
+}
+
+impl StarlarkAspectRef {
+    /// Java `StarlarkAspect.getName()`.
+    // Java: com/google/devtools/build/lib/packages/StarlarkAspect.java:30 StarlarkAspect.getName
+    pub fn get_name(&self) -> &str {
+        match self {
+            StarlarkAspectRef::Defined(info) => &info.name,
+            StarlarkAspectRef::Native(aspect_class) => aspect_class.get_name(),
+        }
     }
 }
 
@@ -428,38 +448,60 @@ impl AspectsListBuilder {
         self.add_starlark_aspect_info(&info)
     }
 
-    /// Java `addAspect(StarlarkAspect)`.
+    /// Java `addAspect(StarlarkAspect)` for a `StarlarkDefinedAspect`.
     // Java: com/google/devtools/build/lib/packages/AspectsList.java:343 AspectsList.Builder.addAspect
     pub fn add_starlark_aspect_info(
         &mut self,
         starlark_aspect: &StarlarkAspectInfo,
     ) -> Result<(), EvalException> {
-        self.add_starlark_aspect_required_by(starlark_aspect, None)
+        self.add_aspect_required_by(&StarlarkAspectRef::Defined(starlark_aspect.clone()), None)
+    }
+
+    /// Java `addAspect(StarlarkAspect)`.
+    // Java: com/google/devtools/build/lib/packages/AspectsList.java:343 AspectsList.Builder.addAspect
+    pub fn add_starlark_aspect_ref(
+        &mut self,
+        starlark_aspect: &StarlarkAspectRef,
+    ) -> Result<(), EvalException> {
+        self.add_aspect_required_by(starlark_aspect, None)
     }
 
     // Java: com/google/devtools/build/lib/packages/AspectsList.java:347 AspectsList.Builder.addAspect
-    fn add_starlark_aspect_required_by(
+    fn add_aspect_required_by(
         &mut self,
-        starlark_aspect: &StarlarkAspectInfo,
+        starlark_aspect: &StarlarkAspectRef,
         required_by_aspect: Option<&str>,
     ) -> Result<(), EvalException> {
-        if !starlark_aspect.exported {
-            return Err(EvalException::new(
-                "Aspects should be top-level values in extension files that define them.",
-            ));
+        if let StarlarkAspectRef::Defined(starlark_defined_aspect) = starlark_aspect {
+            if !starlark_defined_aspect.exported {
+                return Err(EvalException::new(
+                    "Aspects should be top-level values in extension files that define them.",
+                ));
+            }
+            for required_aspect in &starlark_defined_aspect.required_aspects {
+                self.add_aspect_required_by(required_aspect, Some(&starlark_defined_aspect.name))?;
+            }
         }
-        for required_aspect in &starlark_aspect.required_aspects {
-            self.add_starlark_aspect_required_by(required_aspect, Some(&starlark_aspect.name))?;
-        }
-        let needs_to_add = self.needs_to_be_added(&starlark_aspect.name, required_by_aspect)?;
+        let needs_to_add =
+            self.needs_to_be_added(starlark_aspect.get_name(), required_by_aspect)?;
         if needs_to_add {
-            self.aspects.insert(
-                starlark_aspect.name.clone(),
-                AspectDetails::Starlark {
-                    info: Box::new(starlark_aspect.clone()),
+            let aspect_details = match starlark_aspect {
+                StarlarkAspectRef::Defined(info) => AspectDetails::Starlark {
+                    info: Box::new(info.clone()),
                     required_by_aspect: required_by_aspect.map(str::to_owned),
                 },
-            );
+                // Java: com/google/devtools/build/lib/packages/AspectsList.java:367 AspectsList.Builder.addAspect
+                StarlarkAspectRef::Native(aspect_class) => AspectDetails::Native {
+                    aspect_class_name: aspect_class.get_name().to_owned(),
+                    required_by_aspect: required_by_aspect.map(str::to_owned),
+                    aspect_class: aspect_class.clone(),
+                    // `starlarkAspect.getDefaultParametersExtractor()`: the class's own (a
+                    // subclass may override it).
+                    parameters_extractor: aspect_class.get_default_parameters_extractor(),
+                },
+            };
+            self.aspects
+                .insert(starlark_aspect.get_name().to_owned(), aspect_details);
         }
         Ok(())
     }

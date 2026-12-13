@@ -818,6 +818,11 @@ impl BlazeRuntime {
                 // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:930 BlazeRuntime.main
                 // PORT: the server process exits with the crash's code; in-process it is the
                 // response's, with the termination expected.
+                // This catch still takes the crashes `serverMain` raises on the main thread: the
+                // creation of the runtime and its modules before the command runs, and the
+                // server's shutdown after it. A crash that escapes the command itself halts
+                // (`execute_command` in `server_main_single_command_internal`, GrpcServerImpl.java
+                // :685).
                 let crash = crate::bugreport::Crash::from_panic(payload.as_ref());
                 crate::bugreport::BugReport::handle_crash(
                     &crash,
@@ -909,52 +914,71 @@ impl BlazeRuntime {
             .iter()
             .map(|a| platform_bytes_to_internal_string(a))
             .collect();
-        // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:607 GrpcServerImpl.executeCommand
-        let result = match InvocationPolicyParser::parse_policy(Some(&request.invocation_policy)) {
-            Ok(policy) => match dispatcher.exec(
-                policy,
-                args,
-                OutErr::system_out_err().clone(),
-                if request.block_for_lock {
-                    LockingMode::WAIT
-                } else {
-                    LockingMode::ERROR_OUT
+        // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:685 GrpcServerImpl.run
+        // PORT: Java runs `executeCommand` on a `commandExecutorPool` thread, so an exception
+        // that escapes `dispatcher.exec` (one raised before execExclusively's `try`, such as an
+        // option converter's RuntimeException, BlazeCommandDispatcher.java:394) reaches that
+        // thread's uncaught exception handler, which halts the server; BlazeRuntime.main's catch
+        // (`server_main_single_command`) is not on that path. Here the command runs on this
+        // thread, so such a panic goes to the handler the daemon's pool thread uses (blaze_server
+        // grpc_server_impl.rs `command_executor_pool_execute`); the client reports the halt
+        // (`InProcessServer::set_crash_report`).
+        let execute_command = || {
+            // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:607 GrpcServerImpl.executeCommand
+            match InvocationPolicyParser::parse_policy(Some(&request.invocation_policy)) {
+                Ok(policy) => match dispatcher.exec(
+                    policy,
+                    args,
+                    OutErr::system_out_err().clone(),
+                    if request.block_for_lock {
+                        LockingMode::WAIT
+                    } else {
+                        LockingMode::ERROR_OUT
+                    },
+                    if request.quiet {
+                        UiVerbosity::QUIET
+                    } else {
+                        UiVerbosity::NORMAL
+                    },
+                    &request.client_description,
+                    Some(startup_options_tagged_with_bazel_rc),
+                ) {
+                    Ok(result) => result,
+                    // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:637 GrpcServerImpl.executeCommand
+                    // PORT: Java also clears the command id ("the client will ignore it"); the
+                    // in-process response has none.
+                    Err(_interrupted) => BlazeCommandResult::detailed_exit_code(
+                        DetailedExitCode::of(FailureDetail {
+                            message: "Command dispatch interrupted".to_string(),
+                            category: Some(failure_detail::Category::Interrupted(
+                                failure_details::Interrupted {
+                                    code: failure_details::interrupted::Code::Interrupted as i32,
+                                },
+                            )),
+                        }),
+                    ),
                 },
-                if request.quiet {
-                    UiVerbosity::QUIET
-                } else {
-                    UiVerbosity::NORMAL
-                },
-                &request.client_description,
-                Some(startup_options_tagged_with_bazel_rc),
-            ) {
-                Ok(result) => result,
-                // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:637 GrpcServerImpl.executeCommand
-                // PORT: Java also clears the command id ("the client will ignore it"); the
-                // in-process response has none.
-                Err(_interrupted) => {
+                Err(e) => {
+                    // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:623 GrpcServerImpl.executeCommand
+                    OutErr::system_out_err().print_err_ln(e.get_message());
                     BlazeCommandResult::detailed_exit_code(DetailedExitCode::of(FailureDetail {
-                        message: "Command dispatch interrupted".to_string(),
-                        category: Some(failure_detail::Category::Interrupted(
-                            failure_details::Interrupted {
-                                code: failure_details::interrupted::Code::Interrupted as i32,
+                        message: format!("Invocation policy parsing failed: {}", e.get_message()),
+                        category: Some(failure_detail::Category::Command(
+                            failure_details::Command {
+                                code: failure_details::command::Code::InvocationPolicyParseFailure
+                                    as i32,
                             },
                         )),
                     }))
                 }
-            },
-            Err(e) => {
-                // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:623 GrpcServerImpl.executeCommand
-                OutErr::system_out_err().print_err_ln(e.get_message());
-                BlazeCommandResult::detailed_exit_code(DetailedExitCode::of(FailureDetail {
-                    message: format!("Invocation policy parsing failed: {}", e.get_message()),
-                    category: Some(failure_detail::Category::Command(
-                        failure_details::Command {
-                            code: failure_details::command::Code::InvocationPolicyParseFailure
-                                as i32,
-                        },
-                    )),
-                }))
+            }
+        };
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute_command)) {
+            Ok(result) => result,
+            Err(payload) => {
+                blaze_server::uncaught_exception::handle_uncaught_exception(&*payload);
+                // The handler halts; were it to return, the panic would go on as before.
+                std::panic::resume_unwind(payload)
             }
         };
         runtime.shutdown();

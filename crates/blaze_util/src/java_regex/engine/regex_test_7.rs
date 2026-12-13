@@ -330,14 +330,13 @@ pub(super) fn get_random_alpha_string(generator: &mut JavaRandom, length: i32) -
 fn substitution_basher_runs(seed: i64) {
     let mut generator = JavaRandom::new(seed);
     for _ in 0..1000 {
-        // Create a base string to work in
+        // random lower-case prefix
         let leading_chars = generator.next_int_bound(10);
         let leading_string = get_random_alpha_string(&mut generator, leading_chars);
         let mut base_buffer = leading_string.clone();
 
-        // Create 5 groups of random number of random chars
-        // Create the string to substitute
-        // Create the pattern string to search for
+        // five random words: concatenated they are the text to find, each in parentheses
+        // they form the pattern
         let mut buffer_to_sub = String::new();
         let mut buffer_to_pat = String::new();
         let mut groups = Vec::new();
@@ -351,31 +350,28 @@ fn substitution_basher_runs(seed: i64) {
             groups.push(g);
         }
 
-        // Place sub string into working string at random index
+        // text = prefix + words + random suffix
         base_buffer.push_str(&buffer_to_sub);
 
-        // Append random chars to end
         let trailing_chars = generator.next_int_bound(10);
         let trailing_string = get_random_alpha_string(&mut generator, trailing_chars);
         base_buffer.push_str(&trailing_string);
 
-        // Create test pattern and matcher
         let p = p(&buffer_to_pat);
         let mut m = p.matcher_str(&base_buffer);
 
-        // Reject candidate if pattern happens to start early
+        // skip texts where the first match lies inside the prefix
         m.find();
         if m.start().unwrap() < leading_chars {
             continue;
         }
 
-        // Reject candidate if more than one match
+        // or where it matches twice
         if m.find() {
             continue;
         }
 
-        // Construct a replacement string with :
-        // random group + random string + random group
+        // replacement: `$a`, five random letters, `$b`
         let group_index1 = generator.next_int_bound(5);
         let random_mid_string = get_random_alpha_string(&mut generator, 5);
         let group_index2 = generator.next_int_bound(5);
@@ -446,7 +442,7 @@ fn push_code_point(sb: &mut Vec<u16>, ch: i32) {
 // Java (JDK): RegExTest.doBnM
 fn do_bn_m(generator: &mut JavaRandom, base_character: i32) {
     for _ in 0..100 {
-        // Create a short pattern to search for
+        // a literal of 4 to 10 code points
         let pattern_length = generator.next_int_bound(7) + 4;
         // As in Java, the buffer is not cleared when a pattern is retried.
         let mut pattern_buffer: Vec<u16> = Vec::new();
@@ -456,8 +452,7 @@ fn do_bn_m(generator: &mut JavaRandom, base_character: i32) {
                 push_code_point(&mut pattern_buffer, ch);
             }
             let pattern = pattern_buffer.clone();
-            // Avoid patterns that start and end with the same substring
-            // See JDK-6854417
+            // retry when a proper suffix is also a prefix (JDK-6854417)
             for x in 1..pattern.len() {
                 if pattern.starts_with(&pattern[x..]) {
                     continue 'retry;
@@ -468,8 +463,7 @@ fn do_bn_m(generator: &mut JavaRandom, base_character: i32) {
 
         let p = pu(&pattern, 0);
 
-        // Create a buffer with random ASCII chars that does
-        // not match the sample
+        // 100 random code points in which the literal does not occur
         let mut m = p.matcher(Vec::new());
         let mut s = loop {
             let mut s = Vec::new();
@@ -483,21 +477,19 @@ fn do_bn_m(generator: &mut JavaRandom, base_character: i32) {
             }
         };
 
-        // Insert the pattern at a random spot
+        // splice the literal in, not inside a surrogate pair
         let mut insert_index = generator.next_int_bound(99) as usize;
         if (0xDC00..=0xDFFF).contains(&s[insert_index]) {
             insert_index += 1;
         }
         s.splice(insert_index..insert_index, pattern.iter().copied());
 
-        // Make sure that the pattern is found
+        // found, as itself, where it was put
         m.reset_input(s);
         assert!(m.find());
 
-        // Make sure that the match text is the pattern
         assert_eq!(m.group(0).unwrap().unwrap(), pattern);
 
-        // Make sure match occured at insertion point
         assert_eq!(m.start().unwrap(), insert_index as i32);
     }
 }

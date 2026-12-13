@@ -530,7 +530,7 @@ fn horizontal_and_vertical_ws_test() {
             }
         }
     }
-    // \v in range is interpreted as 0x0B. This is the undocumented behavior
+    // as a range end `\v` is U+000B
     assert!(matches("[\\v-\\v]", &[0x0B]));
 }
 

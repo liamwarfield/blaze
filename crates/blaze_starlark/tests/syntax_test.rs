@@ -76,6 +76,77 @@ my_macro(
     assert_eq!(names, ["BUILD:1:11 lib", "BUILD:2:10 all", "BUILD:4:9 m"]);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackageFactoryTest.java testGlobPatternExtractor
+// (staged by the sweep thread, ignored until the parser folded string literals: patch 0103).
+#[test]
+fn test_glob_pattern_extractor() {
+    let src = "\
+pattern = '*'
+some_variable = glob([
+  '**/*',
+  'a' + 'b',
+  pattern,
+])
+other_variable = glob(include = ['a'], exclude = ['b'])
+third_variable = glob(['c'], exclude_directories = 0)
+";
+    let c = compile(FileKind::Build, "BUILD", src.to_owned()).unwrap();
+    let f = c.build_facts;
+    // containsExactly: in any order.
+    let mut globs = f.globs.clone();
+    globs.sort();
+    let mut expected = vec!["ab", "a", "**/*"];
+    expected.sort();
+    assert_eq!(globs, expected);
+    assert_eq!(f.globs_with_dirs, ["c"]);
+    assert!(f.subpackages.is_empty());
+}
+
+// PORT: no Java counterpart (PackageFactory.java:641 recordGeneratorName takes a `name` that is a
+// StringLiteral; Java's parser makes `"a" + "b"` one, Parser.java:1045). Oracle:
+// ~/.cache/blaze/work/debugger-fix/probe-pa/fold-oracle.txt (fold3: rule ab_x, generator_name "ab").
+#[test]
+fn folded_name_is_a_generator_name() {
+    let c = compile(
+        FileKind::Build,
+        "BUILD",
+        "my_macro(name = \"a\" + \"b\")\n".to_owned(),
+    )
+    .unwrap();
+    let names: Vec<String> = c
+        .build_facts
+        .generator_name_by_location
+        .iter()
+        .map(|(l, n)| format!("{l} {n}"))
+        .collect();
+    assert_eq!(names, ["BUILD:1:9 ab"]);
+}
+
+// PORT: no Java counterpart (Resolver.checkLoadAfterStatement skips a statement that is a
+// StringLiteral; Java's parser makes `"a" + "b"` one). Oracle: probe-pa/fold-oracle.txt (fold2
+// loads; blaze-f16ce89 failed with "load statements must appear before any other statement").
+#[test]
+fn folded_docstring_before_load_is_allowed() {
+    assert!(
+        errors(
+            FileKind::Bzl,
+            "a.bzl",
+            "\"a\" + \"b\"\nload(\":b.bzl\", \"x\")\n"
+        )
+        .is_empty()
+    );
+}
+
+// PORT: no Java counterpart (the lexer reports a non-ASCII character of a .scl string literal at
+// its own position, Lexer.java:422; a folded literal keeps it).
+#[test]
+fn scl_non_ascii_in_a_folded_literal() {
+    assert_eq!(
+        errors(FileKind::Scl, "a.scl", "x = \"a\" + \"caf\u{e9}\"\n"),
+        ["a.scl:1:15: string literal contains non-ASCII character"]
+    );
+}
+
 #[test]
 fn bzl_load_must_come_first() {
     assert_eq!(

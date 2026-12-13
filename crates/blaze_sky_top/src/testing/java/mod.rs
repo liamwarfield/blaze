@@ -20,9 +20,11 @@ use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
 use starlark::values::{FrozenValue, Heap, OwnedFrozenValue, Value};
 
+pub mod buildjar_options_parser;
 pub mod java_cc_info_provider;
 pub mod java_compilation_args_provider;
 pub mod java_compilation_info_provider;
+pub mod java_compile_action_test_helper;
 pub mod java_gen_jars_provider;
 pub mod java_info;
 pub mod java_module_flags_provider;

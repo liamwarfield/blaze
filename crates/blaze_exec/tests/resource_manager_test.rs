@@ -10,10 +10,25 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io;
+
+use blaze_exec::actions::execution_requirements::WorkerProtocolFormat;
 use blaze_exec::actions::machine_load_provider::MachineLoadProvider;
-use blaze_exec::actions::resource_manager::{ResourceHandle, ResourceManager, ResourcePriority};
+use blaze_exec::actions::resource_manager::{
+    InvalidateCause, ResourceHandle, ResourceManager, ResourcePriority,
+};
 use blaze_exec::actions::{ExecException, FakeOwner, ResourceSet, ResourceSetConverter};
-use indexmap::IndexMap;
+use blaze_exec::sandbox::sandbox_helpers::{SandboxInputs, SandboxOutputs};
+use blaze_exec::worker::worker::{Worker, WorkerBase, WorkerError};
+use blaze_exec::worker::worker_key::WorkerKey;
+use blaze_exec::worker::worker_pool::{BorrowError, WorkerPool};
+use blaze_exec::worker::worker_process_status::{Status as WorkerStatus, WorkerProcessStatus};
+use blaze_protos::blaze::worker::{WorkRequest, WorkResponse};
+use blaze_protos::failure_details::worker::Code as WorkerCode;
+use blaze_vfs::{DigestHashFunction, Path, PathFragment, UnixFileSystem};
+use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Condvar, Mutex};
 
 const WAIT_TIMEOUT_MILLISECONDS: u64 = 60_000;
@@ -713,13 +728,241 @@ fn test_nonexisting_resource() {
     thread1.join_and_assert_state(1000).unwrap();
 }
 
-#[test]
-#[ignore = "needs persistent workers (WorkerPool, WorkerKey), which are not ported"]
-fn test_acquire_with_worker_acquire_and_release() {}
+/// `mock(Worker.class)`: every method answers Mockito's default; `getStatus()` answers the
+/// test's status and `getWorkerKey()` the key the test stubbed.
+struct MockWorker {
+    base: WorkerBase,
+}
 
+impl MockWorker {
+    fn new(worker_key: WorkerKey, status: Arc<WorkerProcessStatus>) -> Arc<dyn Worker> {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        Arc::new(MockWorker {
+            base: WorkerBase::new(
+                Arc::new(worker_key),
+                0,
+                Path::create(PathFragment::create("/worker.log"), &fs),
+                status,
+            ),
+        })
+    }
+}
+
+impl fmt::Display for MockWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mock for Worker")
+    }
+}
+
+impl Worker for MockWorker {
+    fn base(&self) -> &WorkerBase {
+        &self.base
+    }
+    fn is_sandboxed(&self) -> bool {
+        false
+    }
+    fn prepare_execution(
+        &self,
+        _input_files: &SandboxInputs,
+        _outputs: &SandboxOutputs,
+        _worker_files: &BTreeSet<PathFragment>,
+        _client_env: &IndexMap<String, String>,
+    ) -> Result<(), WorkerError> {
+        Ok(())
+    }
+    fn put_request(&self, _request: &WorkRequest) -> io::Result<()> {
+        Ok(())
+    }
+    fn get_response(&self, _request_id: i32) -> Result<Option<WorkResponse>, WorkerError> {
+        Ok(None)
+    }
+    fn finish_execution(
+        &self,
+        _exec_root: &Path,
+        _outputs: &SandboxOutputs,
+    ) -> Result<(), WorkerError> {
+        Ok(())
+    }
+    fn destroy(&self) {}
+    fn died_unexpectedly(&self) -> bool {
+        false
+    }
+    fn get_exit_value(&self) -> Option<i32> {
+        None
+    }
+    fn get_recording_stream_message(&self) -> String {
+        String::new()
+    }
+    fn get_process_id(&self) -> i64 {
+        0
+    }
+}
+
+/// `WorkerTestUtils.createTestWorkerPool(worker)`.
+// Java: com/google/devtools/build/lib/worker/WorkerTestUtils.java:324 WorkerTestUtils.createTestWorkerPool
+struct TestWorkerPool {
+    worker: Arc<dyn Worker>,
+}
+
+impl WorkerPool for TestWorkerPool {
+    fn get_max_total_per_key(&self, _key: &Arc<WorkerKey>) -> i32 {
+        1
+    }
+    fn get_num_active(&self, _key: &Arc<WorkerKey>) -> i32 {
+        0
+    }
+    fn has_available_quota(&self, _key: &Arc<WorkerKey>) -> bool {
+        true
+    }
+    fn evict_workers(&self, _worker_ids_to_evict: &IndexSet<i32>) -> IndexSet<i32> {
+        IndexSet::new()
+    }
+    fn get_idle_workers(&self) -> IndexSet<i32> {
+        IndexSet::new()
+    }
+    fn borrow_worker(&self, _key: &Arc<WorkerKey>) -> Result<Arc<dyn Worker>, BorrowError> {
+        Ok(self.worker.clone())
+    }
+    fn return_worker(&self, _key: &Arc<WorkerKey>, _worker: Arc<dyn Worker>) {}
+    fn invalidate_worker(&self, _worker: &Arc<dyn Worker>) {}
+    fn reset(&self) {}
+    fn close(&self) {}
+}
+
+/// `createWorkerKey(mnemonic)`.
+// Java: com/google/devtools/build/lib/actions/ResourceManagerTest.java:149 ResourceManagerTest.createWorkerKey
+fn create_worker_key(mnemonic: &str) -> WorkerKey {
+    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    WorkerKey::new(
+        /* args= */ Vec::new(),
+        /* env= */ IndexMap::new(),
+        /* exec_root= */
+        Path::create(PathFragment::create("/outputbase/execroot/workspace"), &fs),
+        /* mnemonic= */ mnemonic.to_string(),
+        // `HashCode.fromInt(0)`.
+        /* worker_files_combined_hash= */
+        vec![0, 0, 0, 0],
+        /* worker_files_with_digests= */ BTreeMap::new(),
+        /* sandboxed= */ false,
+        /* use_in_memory_tracking= */ false,
+        /* multiplex= */ false,
+        /* cancellable= */ false,
+        WorkerProtocolFormat::Proto,
+    )
+}
+
+impl Fixture {
+    /// `manager.setWorkerPool(WorkerTestUtils.createTestWorkerPool(worker))` of
+    /// `configureResourceManager()`.
+    fn set_worker(&self, worker: Arc<dyn Worker>) {
+        self.manager
+            .set_worker_pool(Arc::new(TestWorkerPool { worker }));
+    }
+
+    /// `acquire(ram, cpu, tests, mnemonic)`: a resource set with a worker key.
+    // Java: com/google/devtools/build/lib/actions/ResourceManagerTest.java:107 ResourceManagerTest.acquire
+    fn acquire_worker(
+        &self,
+        ram: f64,
+        cpu: f64,
+        tests: i32,
+        mnemonic: &str,
+    ) -> Result<ResourceHandle, ExecException> {
+        let mut resources = IndexMap::new();
+        resources.insert(ResourceSet::MEMORY.to_string(), ram);
+        resources.insert(ResourceSet::CPU.to_string(), cpu);
+        self.manager.acquire_resources(
+            &resource_owner(),
+            &ResourceSet::create_with_worker_key(
+                resources,
+                tests,
+                Some(Arc::new(create_worker_key(mnemonic))),
+            ),
+            ResourcePriority::Local,
+        )
+    }
+}
+
+// Java: com/google/devtools/build/lib/actions/ResourceManagerTest.java:695 ResourceManagerTest.testAcquireWithWorker_acquireAndRelease
 #[test]
-#[ignore = "needs persistent workers (WorkerPool, WorkerKey), which are not ported"]
-fn test_invalidate_and_close() {}
+fn test_acquire_with_worker_acquire_and_release() {
+    let f = configure_resource_manager();
+    let memory = 100.0;
+    // `when(worker.getWorkerKey()).thenReturn(createWorkerKey("dummy"))`.
+    f.set_worker(MockWorker::new(
+        create_worker_key("dummy"),
+        Arc::new(WorkerProcessStatus::new()),
+    ));
+
+    assert!(!f.manager.in_use());
+    let handle = f.acquire_worker(memory, 1.0, 0, "dummy").unwrap();
+    assert!(f.manager.in_use());
+
+    assert_eq!(
+        handle.get_worker().unwrap().get_worker_key().get_mnemonic(),
+        "dummy"
+    );
+    // `release(handle)`: `manager.releaseResources(handle.getRequest(), /* worker= */ null)`;
+    // the handle is then leaked, as in Java.
+    f.manager
+        .release_resources(handle.get_request().unwrap())
+        .unwrap();
+    std::mem::forget(handle);
+    // When that RAM is released,
+    // Then Resource Manager will not be "in use":
+    assert!(!f.manager.in_use());
+}
+
+// Java: com/google/devtools/build/lib/actions/ResourceManagerTest.java:711 ResourceManagerTest.testInvalidateAndClose
+//
+// PORT: Java spies on one `WorkerProcessStatus` and verifies each `maybeUpdateStatus` call. The
+// Rust status is a concrete type with no call recording, and a second pending-kill status cannot
+// replace the first (same priority), so each step gets a fresh worker whose status starts at
+// NOT_STARTED and checks the status (and worker code) the call left; every expected status
+// outranks NOT_STARTED, so the call shows in the state.
+#[test]
+fn test_invalidate_and_close() {
+    let f = configure_resource_manager();
+    let step = |cause: Option<InvalidateCause>| -> Arc<WorkerProcessStatus> {
+        let worker_status = Arc::new(WorkerProcessStatus::new());
+        f.set_worker(MockWorker::new(
+            create_worker_key("dummy"),
+            worker_status.clone(),
+        ));
+        // `verify(workerStatus, times(0)).maybeUpdateStatus(any())`.
+        assert_eq!(worker_status.get(), WorkerStatus::NotStarted);
+        let handle = f.acquire_worker(0.0, 0.0, 0, "dummy").unwrap();
+        handle.invalidate_and_close(cause).unwrap();
+        worker_status
+    };
+
+    let worker_status = step(Some(InvalidateCause::Interrupted));
+    assert_eq!(
+        worker_status.get(),
+        WorkerStatus::PendingKillDueToInterruptedException
+    );
+
+    let worker_status = step(Some(InvalidateCause::Io));
+    assert_eq!(
+        worker_status.get(),
+        WorkerStatus::PendingKillDueToIoException
+    );
+
+    let worker_status = step(Some(InvalidateCause::UserExec(Some(
+        WorkerCode::NoResponse,
+    ))));
+    assert_eq!(
+        worker_status.get(),
+        WorkerStatus::PendingKillDueToUserExecException
+    );
+    assert_eq!(
+        worker_status.get_worker_code(),
+        Some(WorkerCode::NoResponse)
+    );
+
+    let worker_status = step(None);
+    assert_eq!(worker_status.get(), WorkerStatus::PendingKillDueToUnknown);
+}
 
 /// `mock(MachineLoadProvider.class)`: `getCurrentCpuUsage()` answers what the test set with
 /// `when(...).thenReturn(...)`, else Mockito's default 0.0.

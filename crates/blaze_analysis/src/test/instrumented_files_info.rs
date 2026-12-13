@@ -662,6 +662,17 @@ impl<'v> StarlarkValue<'v> for CoverageCommon {
         Some(RES.methods())
     }
 
+    // Java: com/google/devtools/build/lib/analysis/test/CoverageCommon.java:44 CoverageCommon (Object.toString and hashCode: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r62_coverage_common).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.test.CoverageCommon",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     // Java: StarlarkValue.checkHashable (isImmutable is false).
     fn write_hash(&self, _hasher: &mut StarlarkHasher) -> starlark::Result<()> {
         Err(errorf("unhashable type: 'coverage_common'".to_owned()))

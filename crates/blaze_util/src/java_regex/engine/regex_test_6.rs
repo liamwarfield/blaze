@@ -8,7 +8,7 @@ use super::regex_test::*;
 // Java (JDK): RegExTest.ceTest
 #[test]
 fn ce_test() {
-    // Decomposed char outside char classes
+    // a + ring (NFD) in the pattern, outside a class
     let p1 = pf("testa\u{030a}", CANON_EQ);
     let mut m = p1.matcher_str("test\u{00e5}");
     assert!(m.matches());
@@ -16,7 +16,7 @@ fn ce_test() {
     m.reset_input(w("testa\u{030a}"));
     assert!(m.matches());
 
-    // Composed char outside char classes
+    // U+00E5 (NFC) in the pattern, outside a class
     let p2 = pf("test\u{00e5}", CANON_EQ);
     let mut m = p2.matcher_str("test\u{00e5}");
     assert!(m.matches());
@@ -24,7 +24,7 @@ fn ce_test() {
     m.reset_input(w("testa\u{030a}"));
     assert!(m.find());
 
-    // Decomposed char inside a char class
+    // NFD form in a class
     let p3 = pf("test[abca\u{030a}]", CANON_EQ);
     let mut m = p3.matcher_str("test\u{00e5}");
     assert!(m.find());
@@ -32,7 +32,7 @@ fn ce_test() {
     m.reset_input(w("testa\u{030a}"));
     assert!(m.find());
 
-    // Composed char inside a char class
+    // NFC form in a class
     let p4 = pf("test[abc\u{00e5}def\u{00e0}]", CANON_EQ);
     let mut m = p4.matcher_str("test\u{00e5}");
     assert!(m.find());
@@ -43,17 +43,17 @@ fn ce_test() {
     m.reset_input(w("testa\u{030a}"));
     assert!(m.find());
 
-    // Marks that cannot legally change order and be equivalent
+    // two marks of the same combining class: order matters
     let p5 = pf("testa\u{0308}\u{0300}", CANON_EQ);
     check_p(&p5, "testa\u{0308}\u{0300}", true);
     check_p(&p5, "testa\u{0300}\u{0308}", false);
 
-    // Marks that can legally change order and be equivalent
+    // marks of different combining classes: either order is equal
     let p6 = pf("testa\u{0308}\u{0323}", CANON_EQ);
     check_p(&p6, "testa\u{0308}\u{0323}", true);
     check_p(&p6, "testa\u{0323}\u{0308}", true);
 
-    // Test all equivalences of the sequence ạ̈̀
+    // every canonically equal ordering of a + U+0308 + U+0323 + U+0300
     let p7 = pf("testa\u{0308}\u{0323}\u{0300}", CANON_EQ);
     check_p(&p7, "testa\u{0308}\u{0323}\u{0300}", true);
     check_p(&p7, "testa\u{0323}\u{0308}\u{0300}", true);
@@ -116,16 +116,15 @@ fn ce_test() {
             "m",
             true,
         ),
-        // JDK-6728861, same cause as above one
+        // JDK-6728861
         ("\u{00e9}\u{00e9}n", "e\u{0301}e\u{0301}n", "m", true),
         // JDK-6995635
         ("(\u{00e9})", "e\u{0301}", "m", true),
         // JDK-6736245
-        // intereting special case, nfc(u2add+u0338) -> u2add+u0338) NOT u2adc
+        // U+2ADC is a composition exclusion: NFC keeps U+2ADD U+0338 apart
         ("\u{2ADC}", "\u{2ADC}", "m", true),         // NFC
         ("\u{2ADC}", "\u{2ADD}\u{0338}", "m", true), // NFD
-        //  4916384.
-        // Decomposed hangul (jamos) works inside clazz
+        // JDK-4916384: Hangul jamo sequences inside a class
         ("[\u{1100}\u{1161}]", "\u{1100}\u{1161}", "m", true),
         ("[\u{1100}\u{1161}]", "\u{ac00}", "m", true),
         ("[\u{ac00}]", "\u{1100}\u{1161}", "m", true),
@@ -136,7 +135,7 @@ fn ce_test() {
         // Composed hangul
         ("\u{ac00}", "\u{1100}\u{1161}", "m", true),
         ("\u{ac00}", "\u{ac00}", "m", true),
-        // Need a NFDSlice to nfd the source to solve this issue (see the Java test)
+        // supplementary chars with canonical decompositions (U+1D1BC, U+1D1C0)
         (
             "test\u{1d1bc}\u{1d16f}",
             "test\u{1d1bc}\u{1d16f}",
@@ -168,7 +167,7 @@ fn ce_test() {
 #[test]
 fn global_substitute() {
     for ts in [w as fn(&str) -> Vec<u16>, to_supplementaries] {
-        // Global substitution with a literal
+        // replace_all with literal text
         let p1 = pu(&ts("(ab)(c*)"), 0);
         let mut m = p1.matcher(ts("abccczzzabcczzzabccc"));
         assert_eq!(
@@ -235,7 +234,7 @@ fn string_buffer_subtitute_with_groups() {
 // Java (JDK): RegExTest.stringBufferThreeSubstitution
 #[test]
 fn string_buffer_three_substitution() {
-    // SB substitution with 3 groups
+    // append_replacement with three groups
     let blah = "zzzabcdcdefzzz";
     let p = p("(ab)(cd)*(ef)");
     let mut m = p.matcher_str(blah);
@@ -252,8 +251,7 @@ fn string_buffer_three_substitution() {
 // Java (JDK): RegExTest.stringBufferSubstituteGroupsThreeMatches
 #[test]
 fn string_buffer_substitute_groups_three_matches() {
-    // SB substitution with groups and three matches
-    // skipping middle match
+    // append_replacement over three matches, the second one left out
     let blah = "zzzabcdzzzabcddzzzabcdzzz";
     let p = p("(ab)(cd*)");
     let mut m = p.matcher_str(blah);

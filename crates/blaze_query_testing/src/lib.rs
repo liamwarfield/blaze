@@ -468,7 +468,6 @@ impl QueryHelper {
                 .delete_trees_below()
                 .unwrap_or_else(|e| panic!("IOException: {e}"));
         }
-        self.t.invalidate_packages();
     }
 
     /// `getIgnoredSubdirectoriesFile()`.

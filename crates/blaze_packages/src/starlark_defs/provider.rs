@@ -886,6 +886,17 @@ impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for RawConstructorGen<V>
 where
     Self: ProvidesStaticType<'v>,
 {
+    // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:362 StarlarkProvider.RawConstructor (Object.toString and hashCode: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r03_provider_init_raw_ctor).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.packages.StarlarkProvider$RawConstructor",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:370 StarlarkProvider.RawConstructor.requestArgumentProcessor
     fn invoke(
         &self,

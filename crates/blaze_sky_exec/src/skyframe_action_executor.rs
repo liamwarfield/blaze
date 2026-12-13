@@ -69,6 +69,7 @@ use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Mutex, RwLock};
 
 use crate::action_concurrency_meter::ActionConcurrencyMeter;
+use crate::action_execution_permit::ActionExecutionPermit;
 
 use crate::action_execution_value::ActionExecutionValue;
 use crate::artifact_function::execution_failure;
@@ -770,6 +771,14 @@ pub trait ActionCompletedReceiver: Send + Sync {
 impl SkyframeActionExecutor {
     /// Creates an executor whose action cache is disabled (`--nouse_action_cache`); see
     /// [`SkyframeActionExecutor::with_action_cache`].
+    ///
+    /// A test seam: the product creates the executor unprepared and prepares it for each build
+    /// ([`SkyframeActionExecutor::new_unprepared`], [`SkyframeActionExecutor::with_jobs`],
+    /// [`SkyframeActionExecutor::prepare_for_execution`]). `--jobs` is at its default as in
+    /// Java's `TimestampBuilderTestCase`, which parses `BuildRequestOptions` without arguments
+    /// and hands those options to `prepareForExecution`.
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:157 TimestampBuilderTestCase.initialize
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:344 TimestampBuilderTestCase.createBuilder
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
     pub fn new(mut config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
@@ -970,6 +979,14 @@ impl SkyframeActionExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:698 SkyframeActionExecutor.releaseActionExecutionSemaphore
     pub(crate) fn release_action_execution_semaphore(&self) {
         self.prepared().action_concurrency_meter.release();
+    }
+
+    /// The action execution permits taken and not given back.
+    #[cfg(test)]
+    pub(crate) fn active_actions_for_testing(&self) -> i32 {
+        self.prepared()
+            .action_concurrency_meter
+            .active_action_for_testing()
     }
 
     /// Sets `rewindingEnabled` / `invocationRetriesEnabled` and the `LostInputsEvent` handler
@@ -1761,6 +1778,7 @@ impl SkyframeActionExecutor {
         action_lookup_data: &ActionLookupData,
         postprocessing: &mut ActionPostprocessing<'_>,
         has_discovered_inputs: bool,
+        permit: &ActionExecutionPermit,
     ) -> SharedResult {
         let adapter = CacheCheckActionAdapter::new(action.as_ref(), &self.action_key_context);
         if self
@@ -1847,7 +1865,30 @@ impl SkyframeActionExecutor {
                 action_lookup_data,
             );
         }
-        match wait_for_shared_result(&cell) {
+        // The wait gives the execution block's permit back and takes it again after it, where
+        // Java's node returns (its `finally` releases the permit) and its restart acquires it
+        // (crate::action_execution_permit).
+        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:115 ActionExecutionState.getResultOrDependOnFuture
+        permit.give_back();
+        let waited = match wait_for_shared_result(&cell) {
+            // Java: the primary action lost inputs and its state is not done; this node waits for
+            // its completion future (`obsolete` sets it) and restarts.
+            Err(ExecutionFailure::LostInputs(_)) => match rewind_signal.wait() {
+                Ok(RewindOutcome::Obsolete) => Err(ExecutionFailure::RestartNode),
+                Ok(RewindOutcome::Failed(failure)) => Err(failure),
+                Err(interrupted) => Err(interrupted),
+            },
+            other => other,
+        };
+        // An interrupted wait ends without the permit: Java runs no restarted function after an
+        // interrupt (AbstractQueueVisitor.java:429, :489-492).
+        if matches!(waited, Err(ExecutionFailure::Interrupted)) {
+            return waited;
+        }
+        permit
+            .take_again()
+            .map_err(|_| ExecutionFailure::Interrupted)?;
+        match waited {
             // sharedActionCallback.actionCompleted(), once the primary action's value is
             // there (not when it failed: `state.get()` throws first).
             // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:86 ActionExecutionState.getResultOrDependOnFuture
@@ -1869,12 +1910,6 @@ impl SkyframeActionExecutor {
                     "IllegalStateException: Cannot share {:?} and {:?}: {}",
                     owner, action_lookup_data, e
                 ),
-            },
-            // Java: the primary action lost inputs and its state is not done; this node waits for
-            // its completion future (`obsolete` sets it) and restarts.
-            Err(ExecutionFailure::LostInputs(_)) => match rewind_signal.wait()? {
-                RewindOutcome::Obsolete => Err(ExecutionFailure::RestartNode),
-                RewindOutcome::Failed(failure) => Err(failure),
             },
             other => other,
         }

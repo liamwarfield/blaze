@@ -401,9 +401,8 @@ impl OutputStream for SwitchingPrintStream {
     }
 }
 
-/// The class implements a buffered output stream. By setting up such an output stream, an
-/// application can write bytes to the underlying output stream without necessarily causing a
-/// call to the underlying system for each byte written. Port of `java.io.BufferedOutputStream`
+/// Collects small writes in a fixed buffer and hands them on in larger pieces. Port of
+/// `java.io.BufferedOutputStream`
 /// (`BlazeCommandDispatcher.bufferOut` / `bufferErr` wrap the command's streams in it).
 ///
 /// PORT: the JDK's buffer may start smaller and grow up to its size; what reaches the
@@ -452,9 +451,7 @@ impl OutputStream for BufferedOutputStream {
     fn write(&self, b: &[u8]) -> io::Result<()> {
         let mut buf = self.buf.lock();
         if b.len() >= self.size {
-            // If the request length exceeds the max size of the output buffer, flush the output
-            // buffer and then write the data directly. In this way buffered streams will cascade
-            // harmlessly.
+            // `b` would fill the whole buffer: flush what is held, then send `b` on directly.
             self.flush_buffer(&mut buf)?;
             return self.out.write(b);
         }

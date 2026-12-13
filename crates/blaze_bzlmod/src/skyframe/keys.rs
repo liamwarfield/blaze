@@ -153,10 +153,9 @@ fn lambda_to_string(
     instance: &'static u8,
 ) -> fmt::Result {
     let class_address = class as *const u8 as usize;
-    // `System.identityHashCode`: the stand-in of blaze_analysis java_hash_codes.rs
-    // identity_hash_code (the same derivation).
-    let address = instance as *const u8 as usize as u64;
-    let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+    // `System.identityHashCode` (PORT: java-identity-hash,
+    // blaze_util::java_class::identity_hash_code).
+    let identity_hash = blaze_util::java_class::identity_hash_code(instance) as u32;
     write!(
         f,
         "{capturing_class}$$Lambda/0x{class_address:016x}@{identity_hash:x}"

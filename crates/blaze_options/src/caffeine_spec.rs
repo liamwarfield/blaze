@@ -183,7 +183,7 @@ fn duration_parse(text: &str) -> JavaDuration {
     let Some(m) = PATTERN.captures(text) else {
         fail("")
     };
-    // check for letter T but no time sections
+    // A bare `T` with nothing after it is an error.
     if m.get(3)
         .is_some_and(|t| t.as_str().eq_ignore_ascii_case("T"))
     {

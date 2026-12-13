@@ -262,6 +262,17 @@ impl fmt::Display for CoverageCommon {
 // Java: com/google/devtools/build/lib/starlarkbuildapi/test/CoverageCommonApi.java:35 CoverageCommonApi
 #[starlark_value(type = "coverage_common")]
 impl<'v> StarlarkValue<'v> for CoverageCommon {
+    // Java: com/google/devtools/build/lib/analysis/test/CoverageCommon.java:44 CoverageCommon (Object.toString and hashCode: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r62_coverage_common).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.test.CoverageCommon",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("coverage_common", coverage_common_methods);
         Some(RES.methods())

@@ -62,6 +62,17 @@ fn exec_bzl_with_events(
     semantics: StarlarkSemantics,
     events: Arc<CollectingEvents>,
 ) -> Result<FrozenModule, EvalError> {
+    exec_bzl_in(registry, file_name, src, semantics, events)
+}
+
+/// [`exec_bzl_with_events`] with the predeclared symbols of `make_registry()`.
+fn exec_bzl_in(
+    make_registry: fn() -> NativeRegistry,
+    file_name: &str,
+    src: &str,
+    semantics: StarlarkSemantics,
+    events: Arc<CollectingEvents>,
+) -> Result<FrozenModule, EvalError> {
     let file_name = file_name.to_owned();
     let src = src.to_owned();
     eval::run_on_evaluation_thread(move || {
@@ -93,7 +104,7 @@ fn exec_bzl_with_events(
                 fragment_names: vec!["cpp".to_owned(), "java".to_owned(), "apple".to_owned()],
                 main_repo_mapping: mapping,
             });
-        let globals = registry().build(FileKind::Bzl, &semantics);
+        let globals = make_registry().build(FileKind::Bzl, &semantics);
         eval::compile(FileKind::Bzl, &file_name, src).and_then(|c| {
             eval::exec_module_with_extra_value(
                 c,
@@ -2880,4 +2891,181 @@ fn test_base_rule_has_the_network_allowlist_attribute() {
             Label::parse_canonical("//allowlists:network").unwrap()
         ))
     );
+}
+
+// StarlarkNativeAspect: a native aspect offered to .bzl files (the e2e cases are
+// StarlarkDefinedAspectsTest.testAspectRequiresAspect_requireNativeAspect and
+// StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requiredNativeAspect_*, in
+// blaze_sky_top). PORT: no Java counterpart for these unit tests; the expected values are the
+// Java's at the cited lines.
+
+/// A native aspect class for the tests below (its definition is never asked for).
+struct TestNativeAspect;
+
+impl crate::aspect::NativeAspectClass for TestNativeAspect {
+    fn get_name(&self) -> &str {
+        "TestNativeAspect"
+    }
+
+    fn get_definition(
+        &self,
+        _aspect_parameters: &crate::aspect::AspectParameters,
+    ) -> Arc<crate::aspect::AspectDefinition> {
+        unreachable!("not asked for in these tests")
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl super::aspect::StarlarkNativeAspectClass for TestNativeAspect {}
+
+/// [`registry`] plus the global `test_native_aspect` (Java `addBzlToplevel` of a
+/// `StarlarkNativeAspect`).
+fn registry_with_native_aspect() -> NativeRegistry {
+    fn register(builder: &mut starlark::environment::GlobalsBuilder) {
+        builder.set(
+            "test_native_aspect",
+            super::aspect::StarlarkNativeAspect::new(Arc::new(TestNativeAspect)),
+        );
+    }
+    let mut r = registry();
+    r.register(&[FileKind::Bzl], register);
+    r
+}
+
+fn exec_bzl_with_native_aspect(file_name: &str, src: &str) -> FrozenModule {
+    exec_bzl_in(
+        registry_with_native_aspect,
+        file_name,
+        src,
+        StarlarkSemantics::default(),
+        Arc::new(CollectingEvents::default()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn module_string(m: &FrozenModule, name: &str) -> String {
+    m.get(name)
+        .unwrap()
+        .value()
+        .to_value()
+        .unpack_str()
+        .unwrap()
+        .to_owned()
+}
+
+// Java: com/google/devtools/build/lib/packages/StarlarkNativeAspect.java:28 StarlarkNativeAspect.repr
+// Java: com/google/devtools/build/lib/starlarkbuildapi/StarlarkAspectApi.java:31 StarlarkAspectApi
+#[test]
+fn starlark_native_aspect_repr_and_type() {
+    let m = exec_bzl_with_native_aspect(
+        "tn1.bzl",
+        "r = repr(test_native_aspect)\nt = type(test_native_aspect)\n\
+         same = test_native_aspect == test_native_aspect\n",
+    );
+    assert_eq!(module_string(&m, "r"), "<native aspect>");
+    assert_eq!(module_string(&m, "t"), "Aspect");
+    assert_eq!(
+        m.get("same").unwrap().value().to_value().unpack_bool(),
+        Some(true)
+    );
+}
+
+// `requires` takes any StarlarkAspect, kept once (ImmutableSet.copyOf), and the definition
+// requires its aspect class.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1507 StarlarkRuleClassFunctions.aspect
+// Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:255 StarlarkDefinedAspect.getDefinition
+#[test]
+fn aspect_requires_a_native_aspect() {
+    let m = exec_bzl_with_native_aspect(
+        "tn2.bzl",
+        "def _impl(target, ctx):\n  pass\n\
+         base = aspect(_impl)\n\
+         a = aspect(_impl, requires = [test_native_aspect, base, test_native_aspect])\n",
+    );
+    let data = super::aspect::aspect_data(m.get("a").unwrap().value().to_value()).unwrap();
+    let required: Vec<String> = data
+        .get_required_aspects()
+        .iter()
+        .map(|r| r.get_aspect_class().get_name().to_owned())
+        .collect();
+    assert_eq!(required, vec!["TestNativeAspect", "//pkg:tn2.bzl%base"]);
+    let definition = data.get_definition(&crate::aspect::AspectParameters::empty());
+    assert_eq!(
+        definition
+            .get_required_aspect_classes()
+            .iter()
+            .map(|c| c.get_name().to_owned())
+            .collect::<Vec<_>>(),
+        vec!["TestNativeAspect", "//pkg:tn2.bzl%base"]
+    );
+}
+
+// `attr.label_list(aspects = [...])` takes a StarlarkNativeAspect: NativeAspectDetails with no
+// requiring aspect.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:506 StarlarkAttrModule.createAttribute
+// Java: com/google/devtools/build/lib/packages/AspectsList.java:367 AspectsList.Builder.addAspect
+#[test]
+fn attr_aspects_take_a_native_aspect() {
+    let m = exec_bzl_with_native_aspect(
+        "tn3.bzl",
+        "x = attr.label_list(aspects = [test_native_aspect])\n",
+    );
+    let attr = as_descriptor(m.get("x").unwrap().value().to_value())
+        .unwrap()
+        .build("x");
+    let details = attr.get_aspects_list().get_aspect_details();
+    assert_eq!(details.len(), 1);
+    match &details[0] {
+        crate::rule_class::AspectDetails::Native {
+            aspect_class_name,
+            required_by_aspect,
+            parameters_extractor,
+            ..
+        } => {
+            assert_eq!(aspect_class_name, "TestNativeAspect");
+            assert_eq!(*required_by_aspect, None);
+            // StarlarkNativeAspect.getDefaultParametersExtractor (StarlarkNativeAspect.java:44):
+            // EMPTY_FUNCTION (:26), the class does not override it.
+            assert!(*parameters_extractor == super::aspect::StarlarkNativeAspect::empty_function());
+        }
+        other => panic!("expected NativeAspectDetails, got {other:?}"),
+    }
+}
+
+// A Starlark aspect that requires a native aspect adds the native aspect first, required by the
+// Starlark aspect, from the value being built and from the frozen value.
+// Java: com/google/devtools/build/lib/packages/AspectsList.java:355 AspectsList.Builder.addAspect
+// Java: com/google/devtools/build/lib/packages/AspectsList.java:367 AspectsList.Builder.addAspect
+#[test]
+fn native_aspect_required_by_a_starlark_aspect() {
+    let m = exec_bzl_with_native_aspect(
+        "tn4.bzl",
+        "def _impl(target, ctx):\n  pass\n\
+         a = aspect(_impl, requires = [test_native_aspect])\n\
+         x = attr.label_list(aspects = [a])\n",
+    );
+    let check = |list: &crate::rule_class::AspectsList| {
+        let details = list.get_aspect_details();
+        assert_eq!(
+            details.iter().map(|d| d.get_name()).collect::<Vec<_>>(),
+            vec!["TestNativeAspect", "//pkg:tn4.bzl%a"]
+        );
+        assert!(matches!(
+            details[0],
+            crate::rule_class::AspectDetails::Native { .. }
+        ));
+        assert_eq!(details[0].required_by_aspect(), Some("//pkg:tn4.bzl%a"));
+        assert_eq!(details[1].required_by_aspect(), None);
+    };
+    let attr = as_descriptor(m.get("x").unwrap().value().to_value())
+        .unwrap()
+        .build("x");
+    check(attr.get_aspects_list());
+    let mut b = crate::rule_class::AspectsListBuilder::new();
+    b.add_starlark_aspect(super::aspect::aspect_handle_of(&m.get("a").unwrap()).unwrap())
+        .unwrap();
+    check(&b.build());
 }

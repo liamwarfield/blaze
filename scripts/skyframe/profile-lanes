@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Counts the events of a JSON trace profile (`command.profile.gz`, Bazel's or Blaze's) per thread
+lane, grouped by the lane's thread-name prefix (the name without its trailing number: the pool),
+and per event category.
+
+usage: scripts/skyframe/profile-lanes help
+       scripts/skyframe/profile-lanes <profile.gz|profile.json> [--cat CAT[,CAT]] [--json]
+
+Lane names come from the profile's `thread_name` metadata events (ThreadMetadata.java:146 and its
+port, blaze_util/src/profiler/thread_metadata.rs). `--cat` keeps only events of those categories
+(for example `action processing`). The output lists per prefix: lanes, events, and the categories
+with their counts; `--json` prints the same as one JSON object.
+"""
+import collections
+import gzip
+import json
+import re
+import sys
+
+
+def load(path):
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt") as f:
+        data = json.load(f)
+    return data["traceEvents"] if isinstance(data, dict) else data
+
+
+def prefix(name):
+    # A name without a trailing number stays apart from a pool of numbered threads of the same
+    # prefix (Blaze's deep-key thread is named "skyframe-evaluator", its regular pool's threads
+    # "skyframe-evaluator-N").
+    stripped = re.sub(r"[-_ ]?\d+$", "", name)
+    return stripped if stripped != name else f"{name} (no number)"
+
+
+def main(argv):
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    path = argv[0]
+    cats = None
+    as_json = False
+    rest = argv[1:]
+    while rest:
+        a = rest.pop(0)
+        if a == "--cat" and rest:
+            cats = set(rest.pop(0).split(","))
+        elif a == "--json":
+            as_json = True
+        else:
+            print(f"unknown argument: {a}", file=sys.stderr)
+            return 2
+    events = load(path)
+    names = {}
+    for e in events:
+        if e.get("ph") == "M" and e.get("name") == "thread_name":
+            names[e.get("tid")] = e.get("args", {}).get("name", "")
+    lanes = collections.defaultdict(set)
+    counts = collections.Counter()
+    by_cat = collections.defaultdict(collections.Counter)
+    for e in events:
+        if e.get("ph") == "M":
+            continue
+        cat = e.get("cat", "")
+        if cats is not None and cat not in cats:
+            continue
+        tid = e.get("tid")
+        p = prefix(names.get(tid, f"<no name, tid {tid}>"))
+        lanes[p].add(tid)
+        counts[p] += 1
+        by_cat[p][cat] += 1
+    out = {
+        p: {"lanes": len(lanes[p]), "events": counts[p], "categories": dict(by_cat[p].most_common())}
+        for p in sorted(counts, key=lambda p: -counts[p])
+    }
+    if as_json:
+        print(json.dumps(out, indent=1))
+    else:
+        for p, v in out.items():
+            cats_s = ", ".join(f"{c or '<none>'}: {n}" for c, n in v["categories"].items())
+            print(f"{p}: lanes {v['lanes']}, events {v['events']} ({cats_s})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

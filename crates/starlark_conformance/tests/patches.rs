@@ -4557,7 +4557,9 @@ fn patch_0086_range_type_before_arity() {
 /// the `(` of the call above it; the top entry at its last call's `(`, at a push already the call
 /// being made, else none (its own location). `sorted([3, 1])` inside a `def` gives a push and a
 /// pop of `sorted`, a builtin, after its arguments; a failing call is popped too. (`len` and
-/// `type` are compiled to intrinsics and push no entry; Java pushes one.)
+/// `type` are compiled to intrinsics and push no entry; Java pushes one.) The module's top level
+/// is pushed (on an empty stack) and popped (at its last call's `(`) through the hook as well,
+/// also when it fails (Java's `execFileProgram` runs it as a call).
 #[test]
 fn patch_0085_call_stack_hook() {
     std::thread::Builder::new()
@@ -4594,12 +4596,14 @@ fn patch_0085_call_stack_hook() {
             assert_eq!(
                 *seen.borrow(),
                 [
+                    "BeforePush ",
                     "BeforePush None@()",
                     "BeforePush None@() f@([3, 1])",
                     "BeforePop None@() f@([3, 1]) sorted@",
                     "BeforePop None@() f@([3, 1])",
                     "BeforePush None@(1)",
                     "BeforePop None@(1) sorted@",
+                    "BeforePop None@(1)",
                 ]
             );
         })
@@ -4651,12 +4655,12 @@ fn patch_0087_len_and_type_push_with_a_hook() {
             .spawn(move || {
                 let seen = std::cell::RefCell::new(Vec::new());
                 let record = |ev: CallStackEvent, eval: &Evaluator| {
+                    // The top level's own push sees an empty stack.
                     let top = eval
                         .java_call_stack()
                         .last()
-                        .unwrap()
-                        .function
-                        .callable_name();
+                        .map(|f| f.function.callable_name())
+                        .unwrap_or_else(|| "-".to_owned());
                     seen.borrow_mut().push(format!("{ev:?} {top}"));
                 };
                 let globals = dialect::bazel_universe();
@@ -4682,12 +4686,14 @@ fn patch_0087_len_and_type_push_with_a_hook() {
     assert_eq!(
         seen,
         [
+            "BeforePush -",
             "BeforePush None",
             "BeforePop len",
             "BeforePush None",
             "BeforePop type",
             "BeforePush None",
             "BeforePop len",
+            "BeforePop None",
         ]
     );
     let failing = "def f():\n    return len(1)\n\nf()\n";
@@ -6234,6 +6240,55 @@ fn patch_0101_java_receiver() {
             "frozen {name}"
         );
     }
+}
+
+/// Patch 0103: Java's parser folds `string literal + string literal` into one string literal
+/// (Parser.java:1045 optimizeBinOpExpression), from x's start to y's end, left to right; a
+/// parenthesized literal is the literal itself. Any other operand or operator stays an operation.
+#[test]
+fn patch_0103_string_literal_plus_string_literal_is_one_literal() {
+    use starlark::syntax::ast::{AstLiteral, ExprP, StmtP};
+    let src = "a = \"x\" + \"y\"\nb = \"x\" + \"y\" + 'z'\nc = \"x\" + (\"y\" + \"z\")\n\
+               d = a + \"z\"\ne = \"x\" * 2\nf = \"x\" + 1\ng = (\"x\") + \"y\"\n";
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    let StmtP::Statements(stmts) = &ast.statement().node else {
+        panic!("statements");
+    };
+    let rhs: Vec<String> = stmts
+        .iter()
+        .map(|s| {
+            let StmtP::Assign(assign) = &s.node else {
+                panic!("assignment")
+            };
+            let text = ast.file_span(assign.rhs.span).source_span().to_owned();
+            match &assign.rhs.node {
+                ExprP::Literal(AstLiteral::String(s)) => {
+                    assert_eq!(s.span, assign.rhs.span);
+                    format!("literal {:?} at {text}", s.node)
+                }
+                ExprP::Op(..) => format!("op at {text}"),
+                _ => format!("other at {text}"),
+            }
+        })
+        .collect();
+    assert_eq!(
+        rhs,
+        [
+            "literal \"xy\" at \"x\" + \"y\"",
+            "literal \"xyz\" at \"x\" + \"y\" + 'z'",
+            // A parenthesized operand keeps the inner expression's offsets (Java: the paren
+            // expression is not materialized, Parser.java:731), so the span ends at `"z"`.
+            "literal \"xyz\" at \"x\" + (\"y\" + \"z\"",
+            "op at a + \"z\"",
+            "op at \"x\" * 2",
+            "op at \"x\" + 1",
+            "literal \"xy\" at \"x\") + \"y\"",
+        ]
+    );
+    assert_eq!(
+        eval("r = [\"a\" + \"b\", \"a\" + \"b\" + \"c\", (\"a\") + \"b\"]\n"),
+        Ok("[\"ab\", \"abc\", \"ab\"]".to_owned())
+    );
 }
 
 #[test]

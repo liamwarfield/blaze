@@ -167,13 +167,14 @@ fn create_artifact(root: &ArtifactRoot, name: &str) -> Artifact {
 }
 
 #[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; this case is not ported \
-            there (tests/analysis_actions_execute_test.rs has only the not-executable failure)"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs executable_symlink_action_test::test_simple"]
 fn test_simple() {}
 
 #[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; this case is not ported \
-            there (tests/analysis_actions_execute_test.rs has only the not-executable failure)"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs \
+            executable_symlink_action_test::test_fail_if_input_is_not_a_file"]
 fn test_fail_if_input_is_not_a_file() {}
 
 #[test]
@@ -182,7 +183,7 @@ fn test_fail_if_input_is_not_a_file() {}
 fn test_fail_if_input_is_not_executable() {}
 
 #[test]
-#[ignore = "serialization codecs are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): ExecutableSymlinkActionTest.testCodec (ExecutableSymlinkActionTest.java:145) needs the Skyframe serialization framework (SerializationTester)"]
 fn test_codec() {}
 
 /// The analysis-time part of `testSimple` (the action as constructed before `execute`).

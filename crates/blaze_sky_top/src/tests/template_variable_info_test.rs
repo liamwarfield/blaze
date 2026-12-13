@@ -1,14 +1,27 @@
 //! Port of
 //! `src/test/java/com/google/devtools/build/lib/analysis/platform/TemplateVariableInfoTest.java`.
 
+use blaze_actions::actions::action::CommandAction;
+use blaze_actions::analysis::actions::spawn_action::SpawnAction;
 use blaze_analysis::info::downcast_info;
 use blaze_analysis::platform::template_variable_info::TemplateVariableInfo;
 use blaze_packages::starlark_defs::platform_common::TEMPLATE_VARIABLE_INFO;
 use blaze_starlark::structs::StarlarkInfo;
+use blaze_util::java_regex::Pattern;
 use starlark::values::dict::DictRef;
 use starlark::values::{OwnedFrozenValue, Value};
 
 use crate::testing::BuildViewTestCase;
+
+/// Truth `assertThat(actual).containsMatch(regex)`: `Pattern.compile(regex).matcher(actual)
+/// .find()`.
+fn assert_contains_match(actual: &str, regex: &str) {
+    let pattern = Pattern::compile(regex, 0).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        pattern.find(actual).is_some(),
+        "expected to contain a match for /{regex}/, but was <{actual}>"
+    );
+}
 
 /// `info` as a value (the frozen heap is kept alive by `info`).
 fn frozen<'v>(info: &'v OwnedFrozenValue) -> Value<'v> {
@@ -19,7 +32,6 @@ fn frozen<'v>(info: &'v OwnedFrozenValue) -> Value<'v> {
 
 // Java: TemplateVariableInfoTest.proxyTemplateVariableInfo
 #[test]
-#[ignore = "needs SpawnAction.getArguments of the genrule action (unported! in the test, template_variable_info_test.rs)"]
 fn proxy_template_variable_info() {
     let mut t = BuildViewTestCase::new();
     t.scratch.file(
@@ -52,14 +64,18 @@ genrule(
         ],
     );
 
-    let g = t.get_configured_target("//a:g").unwrap();
-    let action = t
+    let g = t
+        .get_configured_target("//a:g")
+        .expect("NullPointerException: no configured target //a:g");
+    let action_ref = t
         .get_generating_action_for_output(&g, "a/go")
-        .expect("action");
-    blaze_util::unported!(
-        "TemplateVariableInfoTest.proxyTemplateVariableInfo",
-        "SpawnAction.getArguments of {action:?}"
-    );
+        .expect("NullPointerException: no generating action for a/go");
+    let action = action_ref
+        .as_any()
+        .downcast_ref::<SpawnAction>()
+        .expect("ClassCastException: not a SpawnAction");
+    let arguments = action.get_arguments().unwrap_or_else(|e| panic!("{e}"));
+    assert_contains_match(&arguments[2], "VAR .*gcc");
 }
 
 // Java: TemplateVariableInfoTest.templateVariableInfo

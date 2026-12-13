@@ -3,7 +3,9 @@
 //! `AbstractQueueVisitor.createWithExecutorService`, `MultiExecutorQueueVisitor`).
 //!
 //! PORT: JDK class `ForkJoinPool`, behaviour from its documented contract and from the order the
-//! oracle shows; not a port of its source. The pool here:
+//! oracle shows; not a port of its source: the structure is Blaze's own. Where one behaviour was
+//! checked against the JDK 25.0.1 source, the comment at that spot names the JDK lines. The
+//! pool here:
 //!
 //! - Has up to `parallelism` worker threads, started when work arrives and no worker is idle,
 //!   named by the pool's thread factory in the order they start. A worker that has found no
@@ -37,8 +39,9 @@
 //!   the JDK constructs it without one); once no task is queued or running the pool is
 //!   terminated and its workers end. `awaitTermination`, `isShutdown`, `isTerminated`.
 //!
-//! Left out: `asyncMode` true (`unported!`), `submit` / `invoke` / joins and results, the common
-//! pool (`fork` from a thread outside every pool is `unported!`), `shutdownNow`, `close`,
+//! Left out: `asyncMode` true (no caller passes it: `unreachable!`), `submit` / `invoke` / joins
+//! and results, the common pool (no caller forks from a thread outside every pool:
+//! `unreachable!`), `shutdownNow`, `close`,
 //! `awaitQuiescence`, the statistics (`getStealCount`, ...), custom uncaught exception handlers,
 //! `getParallelism` and the other accessors, saturation and minimum-runnable settings.
 //!
@@ -49,9 +52,8 @@
 //! [`ForkJoinWorkerThreadFactory::stack_size`]. Bazel's pool threads never block on a
 //! dependency, so Bazel never calls `ForkJoinPool.managedBlock`; Blaze's blocking Skyframe engine
 //! waits on its pool threads (docs/skyframe-restart.md section 1), and these keep a pool from
-//! running fewer than `parallelism` tasks while some of its workers wait. The contract followed
-//! is `managedBlock`'s documented one ("may arrange for a spare thread to be activated if
-//! necessary to ensure sufficient parallelism while the current thread is blocked"), made exact:
+//! running fewer than `parallelism` tasks while some of its workers wait. They follow the
+//! contract of `managedBlock`'s Javadoc (JDK 25.0.1, ForkJoinPool.java:4280), made exact:
 //! at most `parallelism` threads run a task and are not blocked (the slots), a thread that
 //! returns from a block waits for a slot, and the pool has at most `parallelism` workers plus one
 //! per blocked thread. Every worker is reserved from the pool's budget while it lives: under the
@@ -149,7 +151,8 @@ impl ForkJoinWorkerThreadFactory for DefaultForkJoinWorkerThreadFactory {
 }
 
 enum Task {
-    /// Given to `execute`: a throwable ends the worker.
+    /// Given to `execute`: a throwable goes to the thread's uncaught exception handler, and the
+    /// worker goes on (`run_worker`).
     Executed(Runnable),
     /// `ForkJoinTask.adapt(r).fork()`: a throwable completes the task exceptionally.
     Forked(Runnable),
@@ -239,8 +242,8 @@ pub struct ForkJoinPool {
 }
 
 impl ForkJoinPool {
-    /// `new ForkJoinPool()`: parallelism of the number of available processors, the default
-    /// thread factory.
+    /// `new ForkJoinPool()`: one slot per processor the system reports, and the default thread
+    /// factory.
     pub fn new() -> ForkJoinPool {
         let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
         ForkJoinPool::with_factory(
@@ -259,7 +262,12 @@ impl ForkJoinPool {
         // The JDK's documented `IllegalArgumentException`.
         crate::check_argument!(parallelism > 0 && parallelism <= MAX_CAP);
         if async_mode {
-            crate::unported!("ForkJoinPool.<init>", "asyncMode true");
+            // Every caller passes false: `NamedForkJoinPool`'s constructor
+            // (NamedForkJoinPool.java:39) and `ForkJoinPool::new` (the JDK's no-argument
+            // constructor is not in async mode).
+            unreachable!(
+                "ForkJoinPool.<init>: asyncMode true (NamedForkJoinPool.java:39 passes false)"
+            );
         }
         ForkJoinPool {
             inner: Arc::new(Inner {
@@ -331,6 +339,9 @@ impl ForkJoinPool {
     }
 
     /// Workers started and not ended, and threads holding a slot or blocked (for tests).
+    ///
+    /// PORT: no Java counterpart; a test hook, public because blaze_skyframe's executor tests
+    /// read it.
     pub fn thread_counts_for_testing(&self) -> (usize, usize, usize) {
         let st = self.inner.state.lock();
         (st.live, st.running, st.blocked)
@@ -394,9 +405,11 @@ pub fn fork(runnable: Runnable) {
     let current = CURRENT_WORKER.with(|c| c.borrow().clone());
     match current {
         Some((pool, queue)) => pool.push_own(&queue, Task::Forked(runnable)),
-        None => crate::unported!(
-            "ForkJoinTask.fork",
-            "a fork from a thread outside every pool (the common pool)"
+        // The only caller, `ForkJoinQuiescingExecutor::execute_wrapped_runnable`, forks only on
+        // a worker of the executor's own pool (ForkJoinQuiescingExecutor.java:81-83).
+        None => unreachable!(
+            "ForkJoinTask.fork from a thread outside every pool (the common pool); \
+             ForkJoinQuiescingExecutor.java:81-83 forks only on a worker of its pool"
         ),
     }
 }
@@ -764,8 +777,9 @@ impl Inner {
         } else if handed_on {
             // PORT: no Java counterpart (blocking engine, deleted in stage 7). A worker beyond
             // the pool's limit (`run_worker`) may end with tasks on its deque; they stay queued,
-            // as submissions, for the other workers. Invariant: a task handed to the pool runs
-            // unless its worker dies or the pool is shut down now.
+            // as submissions, for the other workers. Invariant: every task the pool accepts is
+            // run, except when the thread that holds it dies (`shutdownNow`, which drops queued
+            // tasks, is not ported).
             self.submissions.lock().extend(left);
         }
         #[cfg(test)]

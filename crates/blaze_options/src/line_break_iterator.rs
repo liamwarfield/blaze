@@ -340,7 +340,7 @@ pub(crate) fn line_boundaries(text: &str) -> Vec<usize> {
     let mut boundaries = vec![0usize];
     let mut pos = 0usize;
     while pos < chars.len() {
-        // no matter what, we always advance at least one character forward
+        // Each step moves by one char or more.
         let mut result = pos + 1;
         let fstart = original_index.partition_point(|&i| i < pos);
         if fstart < filtered.len() {

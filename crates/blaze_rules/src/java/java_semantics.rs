@@ -17,11 +17,15 @@ pub const RULES_JAVA_PROVIDER_LABELS_PREFIX: &str = "@@rules_java+//";
 
 /// Name of the output group used for transitive source jars.
 // Java: com/google/devtools/build/lib/rules/java/JavaSemantics.java:39 JavaSemantics.SOURCE_JARS_OUTPUT_GROUP
-pub const SOURCE_JARS_OUTPUT_GROUP: &str = "_hidden_top_level_INTERNAL_source_jars";
+// Java: OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX + "source_jars" (the prefix "_",
+// com/google/devtools/build/lib/analysis/OutputGroupInfo.java:85).
+pub const SOURCE_JARS_OUTPUT_GROUP: &str = "_source_jars";
 
 /// Name of the output group used for direct source jars.
 // Java: com/google/devtools/build/lib/rules/java/JavaSemantics.java:42 JavaSemantics.DIRECT_SOURCE_JARS_OUTPUT_GROUP
-pub const DIRECT_SOURCE_JARS_OUTPUT_GROUP: &str = "_hidden_top_level_INTERNAL_direct_source_jars";
+// Java: OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX + "direct_source_jars" (the prefix "_",
+// com/google/devtools/build/lib/analysis/OutputGroupInfo.java:85).
+pub const DIRECT_SOURCE_JARS_OUTPUT_GROUP: &str = "_direct_source_jars";
 
 /// Pluggable Java compilation semantics.
 // Java: com/google/devtools/build/lib/rules/java/JavaSemantics.java:29 JavaSemantics

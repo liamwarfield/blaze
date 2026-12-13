@@ -23,7 +23,7 @@ fn as_source_root_creates_valid_source_root() {
 }
 
 #[test]
-#[ignore = "Rust has no null; ArtifactRoot.asSourceRoot(null) cannot be expressed"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): ArtifactRootTest.asSourceRoot_nullRoot_fails (ArtifactRootTest.java:52) passes null; Rust has no null"]
 fn as_source_root_null_root_fails() {}
 
 #[test]
@@ -73,7 +73,7 @@ fn as_derived_root_no_prefixes_fails() {
 }
 
 #[test]
-#[ignore = "Rust has no null; ArtifactRoot.asDerivedRoot(null, ...) cannot be expressed"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): ArtifactRootTest.asDerivedRoot_nullExecPath_fails (ArtifactRootTest.java:101) passes null; Rust has no null"]
 fn as_derived_root_null_exec_path_fails() {}
 
 #[test]
@@ -156,7 +156,7 @@ fn as_derived_root_path_fragment_exec_path_contains_directory_up_fails() {
 }
 
 #[test]
-#[ignore = "needs serialization codecs (not ported: single-process Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): ArtifactRootTest.derivedRootSerialization_rootMatchesDesignatedLikelyRoot_skipsRootInSerialization (ArtifactRootTest.java:175) needs the Skyframe serialization codecs"]
 fn derived_root_serialization_root_matches_designated_likely_root_skips_root_in_serialization() {}
 
 #[test]

@@ -56,7 +56,7 @@ use blaze_packages::aspect::{
 };
 use blaze_packages::exceptions::{NoSuchPackageException, NoSuchThingException};
 use blaze_packages::package::Package;
-use blaze_packages::starlark_defs::aspect::{aspect_data, is_starlark_aspect};
+use blaze_packages::starlark_defs::aspect::aspect_data;
 use blaze_packages::target::Target;
 use blaze_packages::types::AttrValue;
 use blaze_sky_loading::bzl_load::{BzlLoadFailedException, BzlLoadKey, BzlLoadValue};
@@ -1283,7 +1283,8 @@ pub fn load_aspect_from_bzl(
         .get_module()
         .java_get_global(starlark_value_name);
     let found = starlark_value.is_some();
-    match starlark_value.filter(|v| is_starlark_aspect(v.value())) {
+    // `instanceof StarlarkDefinedAspect`: a StarlarkNativeAspect global is "not an aspect" here.
+    match starlark_value.filter(|v| aspect_data(v.value()).is_some()) {
         Some(aspect) => Ok(aspect),
         None => Err(AspectCreationException::for_label(
             if !found {

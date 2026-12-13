@@ -60,12 +60,13 @@ struct NamedForkJoinWorkerThreadFactory {
 impl NamedForkJoinWorkerThreadFactory {
     // Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:60 NamedForkJoinPool.NamedForkJoinWorkerThreadFactory.<init>
     fn new(name_format: String) -> NamedForkJoinWorkerThreadFactory {
-        // `String.format(nameFormat, index)` with the one `%s` the constructor appends; a name
-        // with formatting parameters of its own is outside the method's contract.
+        // `String.format(nameFormat, index)` with the one `%s` the constructor appends
+        // (NamedForkJoinPool.java:37). Every caller passes a constant pool name, and none has a
+        // `%` of its own.
         if name_format.matches('%').count() != 1 {
-            crate::unported!(
-                "NamedForkJoinPool.newNamedPool",
-                "a pool name with formatting parameters: {name_format:?}"
+            unreachable!(
+                "NamedForkJoinPool.newNamedPool: a pool name with formatting parameters \
+                 (NamedForkJoinPool.java:37 appends the only one): {name_format:?}"
             );
         }
         NamedForkJoinWorkerThreadFactory {

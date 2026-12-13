@@ -91,68 +91,83 @@ fn test_unresolved_symlink_input() {
 }
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_file_input() {}
+fn test_runfiles_file_input() {
+    base::test_runfiles_file_input(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_tool_in_runfiles_tree() {}
+fn test_tool_in_runfiles_tree() {
+    base::test_tool_in_runfiles_tree(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_directory_input() {}
+fn test_runfiles_directory_input() {
+    base::test_runfiles_directory_input(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
+#[ignore = "needs PythonUtils.GetInitPyFiles (BazelPyBuiltins.GET_INIT_PY_FILES, SpawnLogContextTestBase.java:2189), ported in blaze_rules python/python_utils.rs:33, which blaze_exec's tests cannot reach (no dev-dependency on blaze_rules)"]
 fn test_runfiles_empty_input() {}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_mixed_roots() {}
+fn test_runfiles_mixed_roots() {
+    base::test_runfiles_mixed_roots(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_external_only() {}
+fn test_runfiles_external_only() {
+    base::test_runfiles_external_only(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_files_collide() {}
+fn test_runfiles_files_collide() {
+    base::test_runfiles_files_collide(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_files_and_symlinks_collide() {}
+fn test_runfiles_files_and_symlinks_collide() {
+    base::test_runfiles_files_and_symlinks_collide(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_file_and_root_symlink_collide() {}
+fn test_runfiles_file_and_root_symlink_collide() {
+    base::test_runfiles_file_and_root_symlink_collide(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_cross_type_collision() {}
+fn test_runfiles_cross_type_collision() {
+    base::test_runfiles_cross_type_collision(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_post_order_collision() {}
+fn test_runfiles_post_order_collision() {
+    base::test_runfiles_post_order_collision(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_artifact_post_order_collision_with_duplicate() {}
+fn test_runfiles_artifact_post_order_collision_with_duplicate() {
+    base::test_runfiles_artifact_post_order_collision_with_duplicate(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_symlink_post_order_collision_with_semantic_duplicate() {}
+fn test_runfiles_symlink_post_order_collision_with_semantic_duplicate() {
+    base::test_runfiles_symlink_post_order_collision_with_semantic_duplicate(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_symlink_post_order_collision_with_equal_duplicate() {}
+fn test_runfiles_symlink_post_order_collision_with_equal_duplicate() {
+    base::test_runfiles_symlink_post_order_collision_with_equal_duplicate(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_symlink_targets() {}
+fn test_runfiles_symlink_targets() {
+    base::test_runfiles_symlink_targets(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfile_symlink_file_with_directory_contents() {}
+fn test_runfile_symlink_file_with_directory_contents() {
+    base::test_runfile_symlink_file_with_directory_contents(T);
+}
 
 #[test]
 fn test_fileset_input() {

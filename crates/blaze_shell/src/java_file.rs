@@ -48,7 +48,7 @@ fn normalize(pathname: &str) -> String {
 }
 
 // Java (JDK 25.0.1): java.base/java/io/UnixFileSystem.java:110 UnixFileSystem.trimSeparator
-/// Removes a trailing '/' if present and there are at least two characters.
+/// `s` without its last char when that is '/' and `s` is longer than one char.
 fn trim_separator(s: String) -> String {
     if s.len() > 1 && s.ends_with('/') {
         return s[..s.len() - 1].to_string();

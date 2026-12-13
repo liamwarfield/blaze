@@ -43,7 +43,7 @@ use crate::terminal_writers::{
 /// PORT: belongs to `lib/clock`; lives here until that package is ported.
 // Java: com/google/devtools/build/lib/clock/Clock.java:19 Clock
 pub trait Clock: Send + Sync {
-    /// Returns the current time in milliseconds since the epoch.
+    /// Wall-clock time in ms since 1970-01-01T00:00Z.
     // Java: com/google/devtools/build/lib/clock/Clock.java:25 Clock.currentTimeMillis
     fn current_time_millis(&self) -> i64;
     /// Returns the current time in nanoseconds, for measuring elapsed time.

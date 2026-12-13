@@ -153,6 +153,13 @@ const NOT_RECORDING: &[(&str, &str, &str)] = &[
         "ImmutableMap.hashCode/Dict.hashCode read contents",
     ),
     (
+        "blaze_config/src/transitions.rs",
+        "starlark_java_hash_code",
+        "Dict.hashCode is contents.hashCode() (Dict.java:204), the private map, not the \
+         entrySet()/keySet() that ImmutableKeyTrackingDict overrides (Dict.java:822, :829); the \
+         dicts are a transition's settings, made at loading, never ctx.var",
+    ),
+    (
         "blaze_packages/src/starlark_defs/util.rs",
         "dict_entries",
         "the raw reader under dict_cast (which records); its other callers run at loading \

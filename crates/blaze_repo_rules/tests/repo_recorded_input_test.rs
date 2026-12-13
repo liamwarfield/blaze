@@ -227,7 +227,3 @@ fn describe_change_texts() {
         "file info or contents of /usr/bin/chmod changed"
     );
 }
-
-#[test]
-#[ignore = "needs a Skyframe evaluator with FILE, DIRECTORY_LISTING, REPOSITORY_ENVIRONMENT_VARIABLE and REPOSITORY_MAPPING functions"]
-fn is_any_value_outdated() {}

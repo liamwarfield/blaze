@@ -464,7 +464,7 @@ impl FormatSpecifier {
     fn check_numeric(&self) {
         // The width and the precision are never negative here: the pattern admits digits only
         // (Java's checks of `width < 0` and `precision < 0` cannot fire).
-        // '-' and '0' require a width
+        // Without a width, the left-justify and zero-pad flags are refused.
         if self.width == -1
             && flags::contains_any(self.flags, flags::LEFT_JUSTIFY | flags::ZERO_PAD)
         {
@@ -622,7 +622,9 @@ fn java_string_hash_code(s: &str) -> u32 {
 }
 
 /// A match of Java's `FORMAT_SPECIFIER` pattern at a `%`:
-/// `%(\d+\$)?([-#+ 0,(\<]*)?(\d+)?(\.\d+)?([tT])?([a-zA-Z%])`.
+/// its parts in order, each optional but the last: an argument index closed by `$`; flags
+/// drawn from `-#+ 0,(<`; a width; a `.` with a precision; a `t` or `T`; one conversion
+/// letter, or `%`.
 struct SpecifierMatch<'a> {
     index: Option<&'a [char]>,
     flags: &'a [char],
@@ -705,12 +707,12 @@ fn parse(s: &[char]) -> Vec<FormatString> {
     let max = s.len();
     while i < max {
         let Some(n) = s[i..].iter().position(|&c| c == '%').map(|p| p + i) else {
-            // No more format specifiers, but since i < max there's some trailing text
+            // Nothing from i up to max holds a `%`: all of it is kept as fixed text.
             al.push(FormatString::Fixed(s[i..max].iter().collect()));
             break;
         };
         if i != n {
-            // Previous characters were fixed text
+            // Whatever lies between i and this `%` is kept as fixed text.
             al.push(FormatString::Fixed(s[i..n].iter().collect()));
         }
         i = n + 1;
@@ -740,7 +742,7 @@ fn parse(s: &[char]) -> Vec<FormatString> {
 pub fn java_string_format(format: &str, args: &[String]) -> String {
     let chars: Vec<char> = format.chars().collect();
     let mut out = String::with_capacity(format.len());
-    // index of last argument referenced
+    // The argument that a `<` index means: the one used most recently.
     let mut last: i64 = -1;
     // last ordinary index
     let mut lasto: i64 = -1;

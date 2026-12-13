@@ -819,18 +819,8 @@ fn test_multiple_outs_preserves_ordering() {
     assert_contains_match(&get_command(&mut t, "//multiple/outs:test"), regex);
 }
 
-/// `getDirectPrerequisites(target)` (Java `BuildViewForTesting.getDirectPrerequisitesForTesting`),
-/// which the harness does not have.
-fn get_direct_prerequisites(
-    _t: &mut BuildViewTestCase,
-    _target: &ConfiguredTarget,
-) -> Vec<ConfiguredTarget> {
-    panic!("needs BuildViewForTesting.getDirectPrerequisitesForTesting in the harness")
-}
-
 // Java: GenRuleConfiguredTargetTest.testToolsAreExecConfiguration
 #[test]
-#[ignore = "needs getDirectPrerequisites (BuildViewForTesting.getDirectPrerequisitesForTesting) in the harness"]
 fn test_tools_are_exec_configuration() {
     let mut t = set_up();
     t.scratch.file(
@@ -859,7 +849,7 @@ genrule(
 
     let parent_target = t.get_configured_target("//config").unwrap();
 
-    let prereqs = get_direct_prerequisites(&mut t, &parent_target);
+    let prereqs = t.get_direct_prerequisites(&parent_target);
 
     let mut found_src = false;
     let mut found_tool = false;

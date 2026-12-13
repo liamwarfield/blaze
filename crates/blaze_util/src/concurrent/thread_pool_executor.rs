@@ -1,5 +1,5 @@
-//! `java.util.concurrent.ThreadPoolExecutor` with a fixed number of threads, and the thread
-//! factories that name its threads.
+//! A port of `java.util.concurrent.ThreadPoolExecutor` limited to a constant thread count, with
+//! the factories that give its threads their names.
 //!
 //! PORT: JDK class `ThreadPoolExecutor`, behaviour from its documented contract; not a port of
 //! its source. Bazel's executor classes at the pin make it with `corePoolSize ==
@@ -20,7 +20,7 @@
 //!   pool is terminated.
 //! - `awaitTermination`, `isShutdown`, `isTerminated`, `getActiveCount`.
 //!
-//! Left out: `shutdownNow`, `maximumPoolSize > corePoolSize` (`unported!`), keep-alive timeouts
+//! Left out: `shutdownNow`, `maximumPoolSize > corePoolSize` (no caller passes it: `unreachable!`), keep-alive timeouts
 //! (they apply only to threads above the core size, or with `allowCoreThreadTimeOut`, which
 //! Bazel does not set here), bounded queues, `prestartCoreThread`, the `beforeExecute` /
 //! `afterExecute` / `terminated` hooks, the other rejection policies, and the statistics other
@@ -96,9 +96,11 @@ impl NameFormatThreadFactory {
     pub fn new(name_format: impl Into<String>) -> NameFormatThreadFactory {
         let name_format = name_format.into();
         if name_format.matches("%d").count() != 1 || name_format.replace("%d", "").contains('%') {
-            crate::unported!(
-                "ThreadFactoryBuilder.setNameFormat",
-                "a name format other than one %d: {name_format:?}"
+            // The only caller, `AbstractQueueVisitor::create_executor_service`, passes the pool
+            // name and " %d" (AbstractQueueVisitor.java:161), and no pool name has a `%`.
+            unreachable!(
+                "ThreadFactoryBuilder.setNameFormat: a name format other than one %d \
+                 (AbstractQueueVisitor.java:161 passes poolName + \" %d\"): {name_format:?}"
             );
         }
         NameFormatThreadFactory {
@@ -181,9 +183,13 @@ impl ThreadPoolExecutor {
         // The JDK's own argument checks (its documented `IllegalArgumentException`).
         crate::check_argument!(maximum_pool_size > 0 && maximum_pool_size >= core_pool_size);
         if maximum_pool_size != core_pool_size {
-            crate::unported!(
-                "ThreadPoolExecutor.<init>",
-                "maximumPoolSize {maximum_pool_size} above corePoolSize {core_pool_size}"
+            // The only caller outside tests, `AbstractQueueVisitor::create_executor_service`,
+            // passes the parallelism as both sizes (AbstractQueueVisitor.java:154-156); the
+            // tests pass equal sizes too. blaze_remote has an executor of its own.
+            unreachable!(
+                "ThreadPoolExecutor.<init>: maximumPoolSize {maximum_pool_size} above \
+                 corePoolSize {core_pool_size} (AbstractQueueVisitor.java:154-156 passes equal \
+                 sizes)"
             );
         }
         ThreadPoolExecutor {
@@ -270,7 +276,7 @@ impl Pool {
         self.worker_exit(&worker, false);
     }
 
-    /// The next queued task, or `None` once the pool is shut down and the queue is empty.
+    /// Takes a task from the queue; `None` when the queue is drained after `shutdown`.
     fn get_task(&self) -> Option<Runnable> {
         loop {
             if self.state.lock().run_state >= RunState::Shutdown && self.queue.is_empty() {

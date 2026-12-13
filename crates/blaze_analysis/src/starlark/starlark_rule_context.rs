@@ -1498,11 +1498,16 @@ fn starlark_option_to_value<'v>(v: &StarlarkOptionValue, heap: Heap<'v>) -> Valu
             });
             heap.access_owned_frozen_value(&frozen.get("value").expect("the frozen value"))
         }
-        // Anything else is no StarlarkValue a transition stored.
-        StarlarkOptionValue::StarlarkObject { type_name, .. } => blaze_util::unported!(
-            "Starlark.fromJava",
-            "a stored {} that is no Starlark object of a transition",
-            type_name
+        // A transition stores an output setting's value only once the setting's type converts it
+        // (StarlarkTransition.validate, `validateAndCheckIfAtDefault`: `Type.convert` of the raw
+        // value, a ConversionException otherwise); past the plain values, only a list setting's
+        // `Iterable` or `Depset` converts (Type.ListType.convert, Type.java:734), which are the
+        // `Dict` and the stored Starlark objects above. Every StarlarkObject of a configuration
+        // keeps its Java object (applyTransition; root's ruling, 2026-12-04).
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTransition.java:265 StarlarkTransition.validateAndCheckIfAtDefault
+        StarlarkOptionValue::StarlarkObject { type_name, .. } => unreachable!(
+            "a stored {type_name} that no build setting type converts: StarlarkTransition.java:265-268 \
+             (Type.convert of each output setting) keeps it out of the configuration"
         ),
         StarlarkOptionValue::List(items) => {
             let elems: Vec<Value<'v>> = items

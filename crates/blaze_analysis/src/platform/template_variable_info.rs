@@ -126,8 +126,13 @@ impl<'v> StarlarkValue<'v> for TemplateVariableInfo {
         Ok(())
     }
 
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+    // (`Starlark.repr(this)`). Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r31_template_variable_info).
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(TEMPLATE_VARIABLE_INFO.key()));
+        let mut repr = String::new();
+        self.collect_repr(&mut repr);
+        demand.provide_value(blaze_starlark::java_object::JavaToString(repr));
         // Java: com/google/devtools/build/lib/packages/NativeInfo.java:58 NativeInfo.isImmutable (true: a depset element)
         demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
         demand.provide_value(StructureMarker { native_info: true });

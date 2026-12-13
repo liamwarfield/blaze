@@ -21,7 +21,7 @@ fn test_command_echo() {
 }
 
 #[test]
-#[ignore = "needs LinuxSandboxCommandLineBuilder (lib/sandbox) and the linux-sandbox binary"]
+#[ignore = "moved: runs as blaze_exec/tests/shell_command_using_linux_sandbox_test.rs test_linux_sandboxed_command_echo (LinuxSandboxCommandLineBuilder lives in blaze_exec, above this crate)"]
 fn test_linux_sandboxed_command_echo() {}
 
 #[test]

@@ -189,15 +189,14 @@ fn test_inputs() {
 }
 
 #[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; output permissions of a \
-            ParameterFileWriteAction are not tested there yet (the FileWriteAction ones are: \
-            tests/analysis_actions_execute_test.rs test_can_write_executable_file)"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs \
+            param_file_write_action_test::test_non_executable_output"]
 fn test_non_executable_output() {}
 
 #[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; output permissions of a \
-            ParameterFileWriteAction are not tested there yet (the FileWriteAction ones are: \
-            tests/analysis_actions_execute_test.rs test_can_write_executable_file)"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs param_file_write_action_test::test_executable_output"]
 fn test_executable_output() {}
 
 #[test]

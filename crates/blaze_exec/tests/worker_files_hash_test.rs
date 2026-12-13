@@ -148,14 +148,17 @@ impl InputMetadataProvider for FakeMetadataProvider {
             .find(|(a, _)| a == input)
             .map(|(_, v)| v.clone())
     }
+    // Java: com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:192 WorkerFilesHashTest.createMetadataProvider
     fn get_fileset(&self, _input: &ActionInputRef) -> Option<Arc<FilesetOutputTree>> {
-        unimplemented!("UnsupportedOperationException")
+        panic!("UnsupportedOperationException")
     }
+    // Java: com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:203 WorkerFilesHashTest.createMetadataProvider
     fn get_runfiles_metadata(&self, _input: &ActionInputRef) -> Option<Arc<RunfilesArtifactValue>> {
-        unimplemented!("UnsupportedOperationException")
+        panic!("UnsupportedOperationException")
     }
+    // Java: com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:214 WorkerFilesHashTest.createMetadataProvider
     fn get_input(&self, _exec_path: &PathFragment) -> Option<ActionInputRef> {
-        unimplemented!("UnsupportedOperationException")
+        panic!("UnsupportedOperationException")
     }
 }
 

@@ -135,7 +135,7 @@ impl Parser {
         };
         // PatternSyntaxException's pattern (a lone surrogate shows as U+FFFD).
         self.normalized_pattern = String::from_utf16_lossy(&units);
-        // Copy pattern to int array for convenience. Use double zero to terminate pattern.
+        // Work on code points; the parser treats positions past the end as 0.
         let cps = super::matcher::decode_code_points(&units);
         self.has_supplementary = cps.iter().any(|&c| is_supplementary(c));
         self.pattern_length = cps.len();
@@ -145,7 +145,7 @@ impl Parser {
         if !self.has(LITERAL) {
             self.remove_qe_quoting();
         }
-        // Allocate all temporary objects here.
+        // scratch buffer for literal sequences
         self.buffer = vec![0; 32];
         let match_root;
         if self.has(LITERAL) {
@@ -183,9 +183,8 @@ impl Parser {
             Kind::Begin | Kind::First { .. } => match_root,
             _ => self.nodes.new_start(match_root, self.has_supplementary),
         };
-        // Optimize the greedy Loop to prevent exponential backtracking, IF there is no group
-        // ref in this pattern. With a non-null localTCNCount, the matcher stores the failed
-        // positions.
+        // Without back references, greedy loops get a slot for remembering failed start
+        // positions (see the loop matcher), which bounds their backtracking.
         if !self.has_group_ref {
             for &node in &self.top_closure_nodes.clone() {
                 if let Kind::Loop { pos_index, .. } = &mut self.nodes.nodes[node].kind {
@@ -374,8 +373,7 @@ impl Parser {
                 newtemp.push(c);
             } else if ascii::is_digit(c) {
                 if begin_quote {
-                    // A unicode escape \[0xu] could be before this quote, and we don't want
-                    // this numeric char to processed as part of the escape.
+                    // Emit the digit as `\x3N` so a preceding escape cannot absorb it.
                     newtemp.push('\\' as i32);
                     newtemp.push('x' as i32);
                     newtemp.push('3' as i32);
@@ -442,11 +440,10 @@ impl Parser {
                     }
                 };
                 let node = if node == end {
-                    // if the node returned from sequence() is "end" we have an empty expr,
-                    // set a null atom into the branch to indicate to go "next" directly.
+                    // empty alternative: no atom, the branch goes straight on
                     None
                 } else {
-                    // the "tail.next" of each atom goes to branchConn
+                    // the alternative's tail joins the branch's common exit
                     self.nodes.set_next(node_tail.expect("a tail"), conn);
                     Some(node)
                 };
@@ -459,7 +456,7 @@ impl Parser {
                     let first = if prev == Some(end) {
                         None
                     } else {
-                        // the "tail.next" of each atom goes to branchConn
+                        // the alternative's tail joins the branch's common exit
                         self.nodes.set_next(first_tail.expect("a tail"), conn);
                         prev
                     };
@@ -488,7 +485,7 @@ impl Parser {
             let node;
             match c {
                 x if x == '(' as i32 => {
-                    // Because group handles its own closure, we need to treat it differently
+                    // group0 applies any quantifier itself
                     let Some(n) = self.group0()? else {
                         continue;
                     };
@@ -496,7 +493,7 @@ impl Parser {
                         None => head = Some(n),
                         Some(t) => self.nodes.set_next(t, n),
                     }
-                    // Double return: Tail was returned in root
+                    // group0 leaves the group's tail in `self.root`
                     tail = self.root;
                     if head.is_none() {
                         head = Some(n);
@@ -569,7 +566,7 @@ impl Parser {
                     });
                 }
                 x if x == '|' as i32 || x == ')' as i32 => break,
-                // Now interpreting dangling ] and } as literals
+                // an unmatched ']' or '}' is literal text
                 x if x == ']' as i32 || x == '}' as i32 => {
                     node = self.atom()?;
                 }
@@ -637,11 +634,11 @@ impl Parser {
                     if e == 'p' as i32 || e == 'P' as i32 {
                         // Property
                         if first > 0 {
-                            // Slice is waiting; handle it first
+                            // flush the pending literal run first
                             self.unread();
                             break;
                         } else {
-                            // No slice; just return the family node
+                            // no pending literals: parse the property
                             let comp = e == 'P' as i32;
                             let mut one_letter = true;
                             let n = self.next(); // Consume { if present
@@ -714,7 +711,7 @@ impl Parser {
             let c = self.peek();
             if ('0' as i32..='9' as i32).contains(&c) {
                 let new_ref_num = ref_num * 10 + (c - '0' as i32);
-                // Add another number if it doesn't make a group that doesn't exist
+                // take the digit only if the group number stays below the group count
                 if (self.capturing_group_count as i32) - 1 < new_ref_num {
                     break;
                 }
@@ -939,13 +936,8 @@ impl Parser {
             't' => return Ok('\t' as i32),
             'u' => return self.u(),
             'v' => {
-                // '\v' was implemented as VT/0x0B in releases < 1.8 (though never
-                // documented). In JDK8 '\v' is specified as a predefined character class for
-                // all vertical whitespace characters. So [-1, root=VertWS node] pair is
-                // returned (instead of a single 0x0B). This breaks the range if '\v' is used
-                // as the start or end value, such as [\v-...] or [...-\v], in which a single
-                // definite value (0x0B) is expected. For compatibility concern '\013'/0x0B is
-                // returned if isrange.
+                // `\v` is the vertical-whitespace class, except as a range end inside a class,
+                // where it stays the single char U+000B (its meaning before JDK 8).
                 if isrange {
                     return Ok(0x0B);
                 }
@@ -997,7 +989,7 @@ impl Parser {
         let mut is_neg = false;
         let mut has_bits = false;
         let mut c = self.next();
-        // Negates if first char in a class, otherwise literal
+        // '^' right after '[' negates; elsewhere it is literal
         if c == '^' as i32 && self.t(self.cursor - 1) == '[' as i32 {
             c = self.next();
             is_neg = true;
@@ -1038,7 +1030,7 @@ impl Parser {
                             c = self.peek();
                         }
                         if has_bits {
-                            // bits used, union has high precedence
+                            // fold the pending bit set into `prev` first
                             match &prev {
                                 None => {
                                     prev = Some(bits.predicate());
@@ -1135,8 +1127,8 @@ impl Parser {
     /// `bitsOrSingle(bits, ch)`.
     // Java (JDK): java/util/regex/Pattern.java Pattern.bitsOrSingle
     fn bits_or_single(&mut self, bits: &BitClass, c: i32) -> Option<CharPredicate> {
-        // Bits can only handle codepoints in [u+0000-u+00ff] range. Use "single" node instead
-        // of bits when dealing with unicode case folding for codepoints listed below.
+        // The bit set covers U+0000..U+00FF. With Unicode case folding, the code points tested
+        // below have a case partner above U+00FF, so they get a single-char node instead.
         if c < 256
             && !(self.has(CASE_INSENSITIVE)
                 && self.has(UNICODE_CASE)
@@ -1179,7 +1171,7 @@ impl Parser {
         if is_supplementary(c) {
             return p::single_s(c);
         }
-        p::single(c) // Match a given BMP character
+        p::single(c) // BMP char
     }
 
     /// `range(bits)`: one item of a class: a char (in `bits`, `None`), a range, an escape or a
@@ -1274,7 +1266,7 @@ impl Parser {
         }
         let ci = self.has(CASE_INSENSITIVE);
         let p = if let Some(eq) = name.find('=') {
-            // property construct \p{name=value}
+            // `\p{key=value}`
             let value = name[eq + 1..].to_string();
             name = java_to_lower_english(&name[..eq]);
             let p = match name.as_str() {
@@ -1296,7 +1288,7 @@ impl Parser {
                 // \p{InBlockName}
                 p::for_unicode_block(block)
             } else if let Some(short_name) = name.strip_prefix("Is") {
-                // \p{IsGeneralCategory} and \p{IsScriptName}
+                // `\p{IsX}`: a binary property, a category or a script named X
                 p::for_unicode_property(short_name, ci)
                     .or_else(|| p::for_property(short_name, ci))
                     .or_else(|| p::for_unicode_script(short_name))
@@ -1315,8 +1307,7 @@ impl Parser {
             }
         };
         if is_complement {
-            // it might be too expensive to detect if a complement of CharProperty can match
-            // "certain" supplementary. So just go with StartS.
+            // A negated property may match supplementary code points; assume it does.
             self.has_supplementary = true;
             return Ok(p.negate());
         }
@@ -1442,7 +1433,7 @@ impl Parser {
                             negated: c != '=' as i32,
                         });
                         tail = head;
-                        // clear all top-closure-nodes inside lookbehind
+                        // loops inside a lookbehind lose their failed-position memory
                         if save_tcn_count < self.top_closure_nodes.len() {
                             self.top_closure_nodes.truncate(save_tcn_count);
                         }
@@ -1491,8 +1482,7 @@ impl Parser {
             return Ok(Some(node)); // Dual return
         }
 
-        // have group closure, clear all inner closure nodes from the top list (no backtracking
-        // stopper optimization for inner
+        // Loops inside a group lose their failed-position memory (a quantifier may follow).
         if save_tcn_count < self.top_closure_nodes.len() {
             self.top_closure_nodes.truncate(save_tcn_count);
         }
@@ -1528,7 +1518,7 @@ impl Parser {
                     self.root = Some(node);
                     return Ok(Some(node));
                 }
-                // Discover if the group is deterministic
+                // study() tells whether the group always matches the same length
                 let mut info = TreeInfo::new();
                 if self.nodes.study(head, &mut info) {
                     // Deterministic

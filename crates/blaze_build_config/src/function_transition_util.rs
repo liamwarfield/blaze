@@ -635,8 +635,8 @@ pub fn starlark_option_to_java(v: &StarlarkOptionValue) -> JavaObject {
 }
 
 /// The elements of a stored Starlark object that is a Java `Iterable` (`for (Object elem :
-/// iterable)`), in their `BuildOptions` form: a `Dict`'s keys, a `RangeList`'s ints. `None` for
-/// an object that is no `Iterable`.
+/// iterable)`), in their `BuildOptions` form: a `Dict`'s keys, a `RangeList`'s ints, an
+/// `OutputGroupInfo`'s group names. `None` for an object that is no `Iterable`.
 ///
 /// The `StarlarkValue` classes at the pin that implement `Iterable` are `StarlarkList`, `Tuple`
 /// and `RangeList` (`Sequence`), `Dict`, `StarlarkSet` and `OutputGroupInfo` (grep of
@@ -658,25 +658,25 @@ pub(crate) fn starlark_object_iterable(java: &JavaObject) -> Option<Vec<Starlark
             object: Some(object),
             ..
         } => match type_name.as_str() {
-            "range" => Some(starlark::values::Heap::temp(|heap| {
+            // RangeList's ints; OutputGroupInfo's group names (OutputGroupInfo implements
+            // StarlarkIterable<String>; the Starlark value's iteration is its port, blaze_analysis
+            // output_group_info.rs `iterate_collect`). An OutputGroupInfo a transition makes has
+            // only empty groups (the EmptyFiles form, whose iterator gives its group names).
+            // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:385 OutputGroupInfo.EmptyFiles.iterator
+            "range" | "OutputGroupInfo" => Some(starlark::values::Heap::temp(|heap| {
                 object
                     .value()
                     .unpack_frozen()
                     .expect("a frozen object")
                     .to_value()
                     .iterate(heap)
-                    .expect("a range is iterable")
+                    .expect("a range or an OutputGroupInfo is iterable")
                     .map(|e| {
                         java_to_starlark_option(&to_java_object_owned(e, Some(object)))
                             .expect("never fails")
                     })
                     .collect()
             })),
-            // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:75 OutputGroupInfo
-            "OutputGroupInfo" => blaze_util::unported!(
-                "OutputGroupInfo.iterator",
-                "an OutputGroupInfo a transition stored for a list setting"
-            ),
             _ => None,
         },
         _ => None,

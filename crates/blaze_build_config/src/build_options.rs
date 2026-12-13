@@ -11,7 +11,7 @@ use blaze_options::{OptionsClass, OptionsParser, OptionsParsingException, Value}
 use blaze_util::Fingerprint;
 use indexmap::{IndexMap, IndexSet};
 
-use crate::fragment_options_class::{FragmentOptionsClass, fragment_options_class_of};
+use crate::fragment_options_class::{FragmentOptionsClass, fragment_options_class};
 
 // Java: com/google/devtools/build/lib/analysis/config/Scope.java:31 Scope.ScopeType
 /// Type of supported scopes.
@@ -1038,18 +1038,14 @@ impl BuildOptionsBuilder {
     /// Adds a new `FragmentOptions` instance to the builder. Overrides previous instances of the
     /// exact same subclass of `FragmentOptions`. The options get preprocessed with
     /// `FragmentOptions.getNormalized`.
+    ///
+    /// Java takes the class from `options.getClass()`. A Rust options struct finds its class
+    /// handle here only in the product registry, so this typed form takes registered classes
+    /// (it panics for another). A test's own options class keeps its handle in a `static`
+    /// (`FragmentOptionsClassInfo::of`) and comes in through [`Self::add_fragment_options_dyn`]
+    /// with it.
     pub fn add_fragment_options<T: OptionsClass>(&mut self, options: &T) -> &mut Self {
-        // PORT: Java takes any FragmentOptions subclass; a class handle exists here only for the
-        // classes of the product registry (`fragment_options_class`), so a test-only options class
-        // cannot be added yet.
-        let Some(class) = fragment_options_class_of(T::class()) else {
-            blaze_util::unported!(
-                "BuildOptions.Builder.addFragmentOptions",
-                "a FragmentOptions class outside the product registry: {:?}",
-                T::class()
-            )
-        };
-        self.add_fragment_options_dyn(class, options)
+        self.add_fragment_options_dyn(fragment_options_class::<T>(), options)
     }
 
     /// `addFragmentOptions` with a class handle.
@@ -1068,13 +1064,12 @@ impl BuildOptionsBuilder {
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:417 BuildOptions.Builder.getFragmentOptions
     pub fn get_fragment_options<T: OptionsClass>(&mut self) -> Option<&mut T> {
-        // `fragmentOptions.get(key)`: null for a class that was not added. A class outside the
-        // product registry cannot have been added (`add_fragment_options` stops at `unported!`),
-        // so it has none.
-        let class = fragment_options_class_of(T::class())?;
+        // `fragmentOptions.get(key)`: null for a class that was not added. The key is found by
+        // `T`'s options class, so a test options class added with its handle is found too.
+        let class = T::class();
         self.fragment_options
             .iter_mut()
-            .find(|(c, _)| *c == class)
+            .find(|(c, _)| std::ptr::eq(c.options_class(), class))
             .map(|(_, o)| o.as_any_mut().downcast_mut::<T>().expect("class matches"))
     }
 

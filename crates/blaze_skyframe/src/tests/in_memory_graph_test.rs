@@ -1,25 +1,19 @@
 //! Port of `InMemoryGraphTest`'s own tests (the `GraphTest` cases it inherits are in
 //! `graph_test.rs`). Two are about the identity of interned keys (`SkyKeyInterner`,
-//! `usePooledInterning`), a JVM memory optimization proposed as not applicable
-//! (`~/.cache/blaze/work/i3/not-applicable.tsv`); the two about removing package nodes check what
-//! remains observable without the label interning: the removal.
+//! `usePooledInterning`), a JVM memory optimization ruled not applicable (category `jvm`,
+//! docs/not-ported.md:82): not ported, named below. The two about removing package nodes check
+//! what remains observable without the label interning: the removal.
 
 use super::*;
 use crate::node_entry::NodeEntry as _;
 
-// Java: src/test/java/com/google/devtools/build/skyframe/InMemoryGraphTest.java:99 InMemoryGraphTest.createIfAbsentBatch_skyKeyWithSkyKeyInterner
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): SkyKey interning (SkyKeyInterner, usePooledInterning) is not ported"]
-fn create_if_absent_batch_sky_key_with_sky_key_interner() {
-    unimplemented!("not ported: InMemoryGraphTest.createIfAbsentBatch_skyKeyWithSkyKeyInterner")
-}
+// Not applicable, not ported: InMemoryGraphTest.createIfAbsentBatch_skyKeyWithSkyKeyInterner
+// (InMemoryGraphTest.java:99); category `jvm`, docs/not-ported.md:82 (no row of its own; audit row
+// docs/reviews/2026-12-04-audit-ignored-tests.md:1971).
 
-// Java: src/test/java/com/google/devtools/build/skyframe/InMemoryGraphTest.java:122 InMemoryGraphTest.cleanupPool_weakInternerReintern
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): SkyKey interning (SkyKeyInterner, usePooledInterning) is not ported"]
-fn cleanup_pool_weak_interner_reintern() {
-    unimplemented!("not ported: InMemoryGraphTest.cleanupPool_weakInternerReintern")
-}
+// Not applicable, not ported: InMemoryGraphTest.cleanupPool_weakInternerReintern
+// (InMemoryGraphTest.java:122); category `jvm`, docs/not-ported.md:82 (no row of its own; audit row
+// docs/reviews/2026-12-04-audit-ignored-tests.md:1972).
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryGraphTest.java:138 InMemoryGraphTest.removePackageNode_notPresentInGraph
 ///

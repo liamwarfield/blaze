@@ -246,6 +246,30 @@ fn double_counter() {
     assert_eq!(counter.get_count(), 10);
 }
 
+// PORT: no Java test. Java keeps the catastrophe and throws it again at every later wait
+// (AbstractQueueVisitor.java:288-290, :264-265): the port throws a copy each time.
+#[test]
+fn a_catastrophe_is_thrown_again_at_every_later_wait() {
+    let executor: Arc<dyn ExecutorService> = Arc::new(SometimesThrowingExecutor {
+        inner: ThreadPoolExecutor::new(3, 3, Duration::ZERO, Box::new(LinkedBlockingQueue::new())),
+        count: AtomicU64::new(0),
+    });
+    let visitor = concrete_queue_visitor_on(executor.clone(), ExceptionHandlingMode::KeepGoing);
+    // The sixth `execute` of the executor fails: the visitor records a catastrophe.
+    for _ in 0..6 {
+        visitor.execute(Box::new(|| {}));
+    }
+    let expected = Some(&JavaError::new("Could not create thread (fakeout)"));
+    for _ in 0..3 {
+        let e = catching(|| visitor.await_quiescence_without_shutdown(false))
+            .expect_err("the catastrophe is thrown");
+        assert_eq!(e.downcast_ref::<JavaError>(), expected);
+    }
+    let e = catching(|| visitor.await_quiescence(false)).expect_err("the catastrophe is thrown");
+    assert_eq!(e.downcast_ref::<JavaError>(), expected);
+    executor.shutdown();
+}
+
 // Java: AbstractQueueVisitorTest.exceptionFromWorkerThread
 #[test]
 fn exception_from_worker_thread() {

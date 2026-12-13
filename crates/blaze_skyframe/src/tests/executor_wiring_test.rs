@@ -1,12 +1,13 @@
 //! The engine on its executor (stage 0a): the invariants of the blocking engine's use of the
 //! executor's pools, one test each (no Java test exercises them; they are the PORT notes at
-//! `Run::wait_for`, `Run::eval_batch`, `Run::wake_if_stuck` and `fork_join_pool`'s
-//! `managed_block`).
+//! `Run::wait_for`, `Run::eval_batch`, `Run::wake_if_stuck`, `Run::compute_in_pool` and
+//! `fork_join_pool`'s `managed_block`).
 
 use super::*;
 use crate::stall_gate::StallGate;
 use blaze_util::concurrent::abstract_queue_visitor::{AbstractQueueVisitor, ExceptionHandlingMode};
 use blaze_util::concurrent::fork_join_pool::ForkJoinPool;
+use blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor;
 use blaze_util::concurrent::named_fork_join_pool::new_named_pool;
 use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 
@@ -32,6 +33,15 @@ impl Key for Leaf {
     type Value = String;
     const FUNCTION: SkyFunctionName = SkyFunctionName("WIRING_TEST_LEAF");
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Act(u32);
+impl Key for Act {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("WIRING_TEST_ACT");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const EXECUTION_PHASE: bool = true;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -351,4 +361,333 @@ fn evaluations_started_at_once_on_cold_pools_all_finish() {
             }
         }
     });
+}
+
+/// The bound of a merged build's actions: Java runs each key on the pool
+/// `NodeEntryVisitor.innerEnqueueEvaluation` chooses (NodeEntryVisitor.java:243-260), and
+/// `QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor` gives the execution-phase keys
+/// a pool of `--jobs` threads (QuiescingExecutorsImpl.java:148-165). Keys of the regular pool
+/// (twice the execution pool's size) ask for execution-phase keys that block, one at a time and
+/// in batches: no more than the execution pool's parallelism run at once, and each runs on a
+/// thread of that pool.
+#[test]
+fn execution_phase_keys_run_at_most_the_execution_pools_parallelism_at_once() {
+    const REGULAR: usize = 4;
+    const JOBS: usize = 2;
+    const ROOTS: u32 = 8;
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", REGULAR),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(new_named_pool("wiring-execution", JOBS)),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let act_threads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (ok, peak, act_threads) = within(120, {
+        let running = running.clone();
+        let peak = peak.clone();
+        let act_threads = act_threads.clone();
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(move |k, env| {
+                    // One at a time, then a batch of two.
+                    let Some(single) = env.get_value(Act(k.0))? else {
+                        return Ok(None);
+                    };
+                    let batch = [Act(100 + 2 * k.0), Act(101 + 2 * k.0)];
+                    let values = env.get_values_typed(&batch)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    let mut all = vec![(*single).clone()];
+                    all.extend(values.into_iter().map(|v| (*v.expect("a value")).clone()));
+                    Ok(Some(all.join(",")))
+                })
+                .typed_function::<Act, _>({
+                    let running = running.clone();
+                    let peak = peak.clone();
+                    let act_threads = act_threads.clone();
+                    move |k, _| {
+                        let now = running.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+                        act_threads.lock().push(
+                            std::thread::current()
+                                .name()
+                                .unwrap_or("<unnamed>")
+                                .to_owned(),
+                        );
+                        // A spawn that holds its thread.
+                        std::thread::sleep(Duration::from_millis(50));
+                        running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(Some(format!("act{}", k.0)))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: REGULAR,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            let roots: Vec<SkyKey> = (0..ROOTS).map(|i| SkyKey::new(Top(i))).collect();
+            let r = ev.evaluate(&roots, &ctx).unwrap();
+            let ok = (0..ROOTS).all(|i| {
+                r.get(&Top(i)).map(|v| (*v).clone())
+                    == Some(format!("act{},act{},act{}", i, 100 + 2 * i, 101 + 2 * i))
+            });
+            (
+                ok,
+                peak.load(std::sync::atomic::Ordering::SeqCst),
+                act_threads.lock().clone(),
+            )
+        }
+    });
+    assert!(ok, "every root has the value");
+    assert_eq!(act_threads.len(), 3 * ROOTS as usize, "each key ran once");
+    assert!(
+        act_threads
+            .iter()
+            .all(|name| name.starts_with("wiring-execution")),
+        "an execution-phase key ran outside the execution pool: {act_threads:?}"
+    );
+    assert!(
+        peak <= JOBS,
+        "{peak} execution-phase keys ran at once, more than {JOBS}"
+    );
+}
+
+/// Engine re-check of 57j, N2: at one execution thread the order of execution-phase keys is
+/// Java's. Java sends every execution-phase key to the execution pool
+/// (NodeEntryVisitor.java:243-259), so a key of the regular pool that asks for one does not
+/// compute it: the pool's one worker does, and the batch that key asks for is forked onto that
+/// worker's own queue, which it pops last in, first out (NamedForkJoinPool.java:35-39
+/// `asyncMode= false`; JDK 25.0.1 src.zip: ForkJoinPool.java:2920-2925). So the four keys of the
+/// batch run from the last to the first, all on the execution pool's thread.
+#[test]
+fn execution_phase_keys_below_a_regular_key_run_in_the_execution_pools_order() {
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", 1),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(new_named_pool("wiring-execution", 1)),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let ran: Arc<Mutex<Vec<(u32, String)>>> = Arc::default();
+    let (value, ran) = within(120, {
+        let ran = ran.clone();
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(|k, env| {
+                    // The completion key of BuildDriverFunction: one execution-phase key alone.
+                    let Some(v) = env.get_value(Act(k.0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some((*v).clone()))
+                })
+                .typed_function::<Act, _>({
+                    let ran = ran.clone();
+                    move |k, env| {
+                        ran.lock().push((
+                            k.0,
+                            std::thread::current()
+                                .name()
+                                .unwrap_or("<unnamed>")
+                                .to_owned(),
+                        ));
+                        if k.0 != 0 {
+                            return Ok(Some(format!("act{}", k.0)));
+                        }
+                        let batch = [Act(1), Act(2), Act(3), Act(4)];
+                        let values = env.get_values_typed(&batch)?;
+                        if env.values_missing() {
+                            return Ok(None);
+                        }
+                        Ok(Some(
+                            values
+                                .into_iter()
+                                .map(|v| (*v.expect("a value")).clone())
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        ))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: 1,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            let r = ev.evaluate(&[SkyKey::new(Top(0))], &ctx).unwrap();
+            (r.get(&Top(0)).map(|v| (*v).clone()), ran.lock().clone())
+        }
+    });
+    assert_eq!(value.as_deref(), Some("act1,act2,act3,act4"));
+    assert!(
+        ran.iter()
+            .all(|(_, name)| name.starts_with("wiring-execution")),
+        "an execution-phase key ran outside the execution pool: {ran:?}"
+    );
+    let order: Vec<u32> = ran.iter().map(|(k, _)| *k).collect();
+    assert_eq!(order, vec![0, 4, 3, 2, 1], "{ran:?}");
+}
+
+/// Review N-11 of the plan's revision 5, for the hand-off of fix5: execution-phase keys that a
+/// key of the regular pool asks for together run on the execution pool first to last at one
+/// thread. Java enqueues each of them from the regular pool's thread (AbstractParallelEvaluator
+/// .java:763 `enqueueChild`, in request order), which is not a worker of the execution pool: the
+/// task goes to a submission queue (JDK 25.0.1 src.zip: ForkJoinPool.java:2614-2626
+/// `poolSubmit`), from which the execution worker takes the oldest first (:1990-2011, `q.base`).
+#[test]
+fn execution_phase_keys_asked_for_together_by_a_regular_key_run_first_to_last() {
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", 1),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(new_named_pool("wiring-execution", 1)),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let ran: Arc<Mutex<Vec<(u32, String)>>> = Arc::default();
+    let (value, ran) = within(120, {
+        let ran = ran.clone();
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(|_, env| {
+                    let batch = [Act(1), Act(2), Act(3), Act(4)];
+                    let values = env.get_values_typed(&batch)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some(
+                        values
+                            .into_iter()
+                            .map(|v| (*v.expect("a value")).clone())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ))
+                })
+                .typed_function::<Act, _>({
+                    let ran = ran.clone();
+                    move |k, _| {
+                        ran.lock().push((
+                            k.0,
+                            std::thread::current()
+                                .name()
+                                .unwrap_or("<unnamed>")
+                                .to_owned(),
+                        ));
+                        Ok(Some(format!("act{}", k.0)))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: 1,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            let r = ev.evaluate(&[SkyKey::new(Top(0))], &ctx).unwrap();
+            (r.get(&Top(0)).map(|v| (*v).clone()), ran.lock().clone())
+        }
+    });
+    assert_eq!(value.as_deref(), Some("act1,act2,act3,act4"));
+    assert!(
+        ran.iter()
+            .all(|(_, name)| name.starts_with("wiring-execution")),
+        "an execution-phase key ran outside the execution pool: {ran:?}"
+    );
+    let order: Vec<u32> = ran.iter().map(|(k, _)| *k).collect();
+    assert_eq!(order, vec![1, 2, 3, 4], "{ran:?}");
+}
+
+/// Review N-11 of the plan's revision 5, the other half: execution-phase keys whose functions ask
+/// for a key of the regular pool keep the execution pool's order at one thread (Java's worker
+/// pops its own queue last in, first out; NamedForkJoinPool.java:35-39 `asyncMode= false`; JDK
+/// 25.0.1 src.zip: ForkJoinPool.java:2920-2925). The regular key is computed by its requester
+/// (`Run::foreign_pool`): a hand-off would park the execution thread, and the worker the pool
+/// starts in its place would take the oldest key of the batch first.
+#[test]
+fn execution_phase_keys_that_ask_for_regular_keys_keep_the_execution_pools_order() {
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", 1),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(new_named_pool("wiring-execution", 1)),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let ran: Arc<Mutex<Vec<(u32, String)>>> = Arc::default();
+    let (value, ran) = within(120, {
+        let ran = ran.clone();
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(|k, env| {
+                    let Some(v) = env.get_value(Act(k.0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some((*v).clone()))
+                })
+                .typed_function::<Leaf, _>(|k, _| Ok(Some(format!("leaf{}", k.0))))
+                .typed_function::<Act, _>({
+                    let ran = ran.clone();
+                    move |k, env| {
+                        ran.lock().push((
+                            k.0,
+                            std::thread::current()
+                                .name()
+                                .unwrap_or("<unnamed>")
+                                .to_owned(),
+                        ));
+                        if k.0 != 0 {
+                            // The source file of an action's input.
+                            let Some(leaf) = env.get_value(Leaf(k.0))? else {
+                                return Ok(None);
+                            };
+                            return Ok(Some(format!("act{}:{}", k.0, leaf)));
+                        }
+                        let batch = [Act(1), Act(2), Act(3), Act(4)];
+                        let values = env.get_values_typed(&batch)?;
+                        if env.values_missing() {
+                            return Ok(None);
+                        }
+                        Ok(Some(
+                            values
+                                .into_iter()
+                                .map(|v| (*v.expect("a value")).clone())
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        ))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: 1,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            let r = ev.evaluate(&[SkyKey::new(Top(0))], &ctx).unwrap();
+            (r.get(&Top(0)).map(|v| (*v).clone()), ran.lock().clone())
+        }
+    });
+    assert_eq!(
+        value.as_deref(),
+        Some("act1:leaf1,act2:leaf2,act3:leaf3,act4:leaf4")
+    );
+    assert!(
+        ran.iter()
+            .all(|(_, name)| name.starts_with("wiring-execution")),
+        "an execution-phase key ran outside the execution pool: {ran:?}"
+    );
+    let order: Vec<u32> = ran.iter().map(|(k, _)| *k).collect();
+    assert_eq!(order, vec![0, 4, 3, 2, 1], "{ran:?}");
 }

@@ -1,9 +1,29 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/rules/filegroup/FilegroupConfiguredTargetTest.java`.
 
+use blaze_analysis::providers::output_group_info::HIDDEN_TOP_LEVEL;
+use blaze_rules::generic::filegroup::illegal_output_group_error;
+use blaze_rules::java::java_semantics::{
+    DIRECT_SOURCE_JARS_OUTPUT_GROUP, SOURCE_JARS_OUTPUT_GROUP,
+};
+
 use crate::testing::{
     BuildViewTestCase, assert_contains_exactly, base_artifact_names, get_data_runfiles,
     get_default_runfiles, get_files_to_build, pretty_artifact_names,
 };
+
+/// `assertThrows(AssertionError.class, () -> getConfiguredTarget(label))`: the fail-fast
+/// handler's message.
+fn assert_fail_fast(t: &mut BuildViewTestCase, label: &str) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        t.get_configured_target(label);
+    }))
+    .expect_err("expected an AssertionError (an error event with the fail-fast handler)");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
 
 // Java: FilegroupConfiguredTargetTest.testGroup
 #[test]
@@ -166,18 +186,96 @@ fn test_glob_matches_rule_outputs_instead_of_file_with_the_same_name() {
 
 // Java: FilegroupConfiguredTargetTest.outputGroupSourceJars_extractsTransitiveSources
 #[test]
-#[ignore = "not ported yet: body (the mock rules_java is in the harness)"]
-fn output_group_source_jars_extracts_transitive_sources() {}
+fn output_group_source_jars_extracts_transitive_sources() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file("pkg/a.java", &[]);
+    t.scratch.file("pkg/b.java", &[]);
+    t.scratch.file("pkg/c.java", &[]);
+    let group_line = format!(
+        "filegroup(name='group', srcs=[':lib_a', ':lib_b'],output_group='{}')",
+        SOURCE_JARS_OUTPUT_GROUP
+    );
+    t.scratch.file(
+        "pkg/BUILD",
+        &[
+            "load('@rules_java//java:defs.bzl', 'java_library')",
+            "java_library(name='lib_a', srcs=['a.java'])",
+            "java_library(name='lib_b', srcs=['b.java'], deps = [':lib_c'])",
+            "java_library(name='lib_c', srcs=['c.java'])",
+            &group_line,
+        ],
+    );
+
+    let group = t
+        .get_configured_target("//pkg:group")
+        .expect("NullPointerException: no configured target //pkg:group");
+
+    assert_contains_exactly(
+        &pretty_artifact_names(get_files_to_build(&group).to_list().iter()),
+        &[
+            "pkg/liblib_a-src.jar",
+            "pkg/liblib_b-src.jar",
+            "pkg/liblib_c-src.jar",
+        ],
+    );
+}
 
 // Java: FilegroupConfiguredTargetTest.outputGroupDirectSourceJars_extractsDirectSources
 #[test]
-#[ignore = "not ported yet: body (the mock rules_java is in the harness)"]
-fn output_group_direct_source_jars_extracts_direct_sources() {}
+fn output_group_direct_source_jars_extracts_direct_sources() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file("pkg/a.java", &[]);
+    t.scratch.file("pkg/b.java", &[]);
+    t.scratch.file("pkg/c.java", &[]);
+    let group_line = format!(
+        "filegroup(name='group', srcs=[':lib_a', ':lib_b'],output_group='{}')",
+        DIRECT_SOURCE_JARS_OUTPUT_GROUP
+    );
+    t.scratch.file(
+        "pkg/BUILD",
+        &[
+            "load('@rules_java//java:defs.bzl', 'java_library')",
+            "java_library(name='lib_a', srcs=['a.java'])",
+            "java_library(name='lib_b', srcs=['b.java'], deps = [':lib_c'])",
+            "java_library(name='lib_c', srcs=['c.java'])",
+            &group_line,
+        ],
+    );
+
+    let group = t
+        .get_configured_target("//pkg:group")
+        .expect("NullPointerException: no configured target //pkg:group");
+
+    assert_contains_exactly(
+        &pretty_artifact_names(get_files_to_build(&group).to_list().iter()),
+        &["pkg/liblib_a-src.jar", "pkg/liblib_b-src.jar"],
+    );
+}
 
 // Java: FilegroupConfiguredTargetTest.testErrorForIllegalOutputGroup
 #[test]
-#[ignore = "not ported yet: body (asserts the AssertionError of the fail-fast handler; the mock rules_cc is in the harness)"]
-fn test_error_for_illegal_output_group() {}
+fn test_error_for_illegal_output_group() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file("pkg/a.cc", &[]);
+    let group_line = format!(
+        "filegroup(name='group', srcs=[':lib_a'], output_group='{}')",
+        HIDDEN_TOP_LEVEL
+    );
+    t.scratch.file(
+        "pkg/BUILD",
+        &[
+            "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+            "cc_library(name='lib_a', srcs=['a.cc'])",
+            &group_line,
+        ],
+    );
+    let message = assert_fail_fast(&mut t, "//pkg:group");
+    let expected = illegal_output_group_error(HIDDEN_TOP_LEVEL);
+    assert!(
+        message.contains(&expected),
+        "expected the AssertionError's message to contain {expected:?}; was {message:?}"
+    );
+}
 
 /// `testDefaultInfo(@TestParameter boolean filegroupRunfilesForData)`.
 fn test_default_info(filegroup_runfiles_for_data: bool) {

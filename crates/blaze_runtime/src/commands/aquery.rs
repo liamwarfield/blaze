@@ -50,7 +50,14 @@ impl BlazeCommand for AqueryCommand {
         // BuildSummaryStatsModule's state for this request: executorInit when the ExecutionTool
         // is constructed, buildComplete in stopRequest.
         let collector = blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector::new();
-        let execution_tool = || construct_execution_tool(env, options, &collector);
+        let execution_tool = || {
+            construct_execution_tool(
+                env,
+                options,
+                &collector,
+                skyframe_executor.get_walkable_graph(),
+            )
+        };
         // BuildRequest.getOptionsDescription(): the command's options.
         if let Some(bep) = env.get_bep() {
             bep.set_build_request_options(options);

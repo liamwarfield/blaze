@@ -139,7 +139,7 @@ pub struct IllegalArgumentException(pub String);
 const RESTRICTED_HEADERS: [&str; 12] = [
     "access-control-request-headers",
     "access-control-request-method",
-    "connection", // close is allowed
+    "connection", // except "Connection: close" (see `is_restricted_header`)
     "content-length",
     "content-transfer-encoding",
     "host",
@@ -151,8 +151,8 @@ const RESTRICTED_HEADERS: [&str; 12] = [
     "via",
 ];
 
-/// Checks the validity of an http message header: a name with a line feed or a colon, or a value
-/// with a line feed that does not start a continuation line (space or tab), is illegal.
+/// Rejects a header that would break the request head: a name with a line feed or a colon, or a
+/// value with a line feed that does not start a continuation line (space or tab).
 // Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.checkMessageHeader (JDK 25.0.2)
 pub fn check_message_header(key: &str, value: &str) -> Result<(), IllegalArgumentException> {
     if key.contains('\n') || key.contains(':') {
@@ -165,7 +165,7 @@ pub fn check_message_header(key: &str, value: &str) -> Result<(), IllegalArgumen
     while let Some(lf) = index {
         let next = lf + 1;
         if next < bytes.len() && (bytes[next] == b' ' || bytes[next] == b'\t') {
-            // ok, check the next occurrence
+            // A continuation line: look for the next line feed.
             index = value[next..].find('\n').map(|i| i + next);
             continue;
         }
@@ -182,7 +182,7 @@ pub fn is_restricted_header(key: &str, value: &str) -> bool {
     // key.toLowerCase(Locale.ROOT)
     let key = key.to_lowercase();
     if RESTRICTED_HEADERS.contains(&key.as_str()) {
-        // Exceptions to restricted headers: allow "Connection: close".
+        // The one value of a restricted header a caller may set is "Connection: close".
         if key == "connection" && value.eq_ignore_ascii_case("close") {
             return false;
         }
@@ -202,8 +202,8 @@ pub struct RequestProperties {
 }
 
 impl RequestProperties {
-    /// Checks the validity of the header and whether it is restricted: `Err` if invalid,
-    /// `Ok(false)` if the header must be ignored.
+    /// Validates the header, then asks whether it is restricted: `Err` if invalid, `Ok(false)` if
+    /// the header must be ignored.
     // Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.isExternalMessageHeaderAllowed
     fn is_external_message_header_allowed(
         key: &str,

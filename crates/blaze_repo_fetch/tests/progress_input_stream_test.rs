@@ -160,7 +160,7 @@ fn buffer_reads_after_interval_emits_progress_once() {
 }
 
 #[test]
-#[ignore = "PORT: Blaze formats progress with an English locale only (Java uses Locale.getDefault())"]
+#[ignore = "not applicable: docs/not-ported.md, 2026-12-13, ProgressInputStream given a locale other than the root locale"]
 fn buffer_reads_after_interval_in_germany_uses_period_as_separator() {}
 
 #[test]

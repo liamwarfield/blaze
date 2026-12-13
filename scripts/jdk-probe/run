@@ -6,6 +6,8 @@
 #     uri7 s|userInfo|host|port|path|query|fragment   the 7-argument constructor ("null" = null)
 #     dec <string>                      URLDecoder.decode(string, "UTF-8")
 #     path <string>                     new URI(string).getPath()
+#     getters <string>                  new URI(string): the decoded getSchemeSpecificPart, getUserInfo,
+#                                       getPath, getQuery, getFragment
 #     blank <string>                    string.isBlank()
 #     props <op>[;<op>...]              HttpURLConnection request properties, op add|K|V, set|K|V or
 #                                       get|K; prints the head written to a loopback socket of the probe

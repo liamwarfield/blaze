@@ -23,8 +23,8 @@ pub type Runnable = Box<dyn FnOnce() + Send + 'static>;
 /// `java.util.concurrent.Executor`.
 // PORT: JDK class Executor, behaviour from its documented contract; not a port of its source
 pub trait Executor: Send + Sync {
-    /// `execute(command)`: runs `command` at some time in the future. Panics with a
-    /// [`RejectedExecutionException`] if the task cannot be accepted.
+    /// `execute(command)`: hands `command` over to be run later, on a thread the executor
+    /// chooses. An executor that refuses it panics with a [`RejectedExecutionException`].
     fn execute(&self, command: Runnable);
 }
 

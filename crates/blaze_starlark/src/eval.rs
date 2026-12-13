@@ -1314,15 +1314,22 @@ pub fn call_frozen_and_freeze(
 /// PORT: Java evaluates on the calling (Skyframe worker) thread; Blaze evaluates on a helper
 /// thread with a larger stack while the caller waits. The helper adopts the caller's interrupt
 /// status, so an interrupt of the caller stops the evaluation (patch 0095's checks read the
-/// adopted flag) and a status the evaluation clears is the caller's.
+/// adopted flag) and a status the evaluation clears is the caller's. It also adopts the caller's
+/// Java thread record (`blaze_util::profiler::thread_metadata::JavaThread`), so what the
+/// evaluation records under `Thread.currentThread()` (its profiler lane and trace metadata, its
+/// debugger thread id and name) is the caller's, as in Java. The caller waits in `join` below
+/// from the spawn until the helper's closure has returned, and both adoption guards are dropped
+/// inside that closure: the caller never runs while the helper acts as it.
 pub fn run_on_evaluation_thread<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     let caller = blaze_shell::ThreadInterrupt::current();
+    let caller_thread = blaze_util::profiler::thread_metadata::JavaThread::current();
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name("starlark-eval".to_owned())
             .stack_size(EVAL_STACK_SIZE)
             .spawn_scoped(s, move || {
                 let _adopted = caller.adopt();
+                let _adopted_thread = caller_thread.adopt();
                 f()
             })
             .expect("spawn evaluation thread")

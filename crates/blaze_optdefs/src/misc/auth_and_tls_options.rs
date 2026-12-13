@@ -387,7 +387,7 @@ fn idn_to_ascii_std3(input: &str) -> Result<String, String> {
         };
         out.push_str(&idn_to_ascii_label(label)?);
         match more {
-            // has more labels, or keep the trailing dot as at present
+            // another label follows, or a final '.' that stays in the output
             Some(m) => {
                 out.push('.');
                 rest = m;
@@ -442,21 +442,21 @@ fn idn_to_ascii_label(label: &str) -> Result<String, String> {
     }
     let mut dest = dest;
     if !is_ascii && !dest.is_ascii() {
-        // step 5: verify the sequence does not begin with the ACE prefix
+        // RFC 3490 section 4.1 ToASCII, step 5: refuse a label already carrying `xn--`.
         if dest
             .get(..4)
             .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
         {
             return Err("The input starts with the ACE Prefix".into());
         }
-        // step 6: encode the sequence with punycode, lower-case it and prepend the ACE prefix
+        // Steps 6 and 7: `xn--` followed by the lower-cased Punycode (RFC 3492) form.
         // new IllegalArgumentException(ParseException): the message is the ParseException's
         // toString.
         let encoded = punycode_encode(&dest)
             .map_err(|message| format!("java.text.ParseException: {message}"))?;
         dest = format!("xn--{}", encoded.to_ascii_lowercase());
     }
-    // step 8: the length must be in the range 1 to 63 (UTF-16 units; ASCII here)
+    // Step 8: at most 63 UTF-16 units (all ASCII by now).
     if dest.encode_utf16().count() > 63 {
         return Err("The label in the input is too long".into());
     }

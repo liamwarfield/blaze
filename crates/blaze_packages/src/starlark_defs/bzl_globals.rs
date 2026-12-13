@@ -241,7 +241,18 @@ impl fmt::Display for StarlarkLateBoundDefault {
 }
 
 #[starlark_value(type = "LateBoundDefault")]
-impl<'v> StarlarkValue<'v> for StarlarkLateBoundDefault {}
+impl<'v> StarlarkValue<'v> for StarlarkLateBoundDefault {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:50 StarlarkLateBoundDefault (Object.toString and hashCode: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r23_configuration_field).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkLateBoundDefault",
+                blaze_util::java_class::identity_hash_code(&*self.late_bound),
+            ),
+        ));
+    }
+}
 
 /// Java `x instanceof StarlarkLateBoundDefault`: its late-bound default.
 pub fn late_bound_default_of(v: Value) -> Option<Arc<LateBoundDefault>> {

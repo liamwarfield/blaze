@@ -375,9 +375,7 @@ pub fn instant_to_string(t: &SystemTime) -> String {
 /// formatter of `ISO_INSTANT`), for `in_sec` seconds and `in_nano` nanoseconds after the epoch.
 // Java (JDK): java/time/format/DateTimeFormatterBuilder.java DateTimeFormatterBuilder.InstantPrinterParser.format
 pub fn format_instant(in_sec: i64, in_nano: u32) -> String {
-    // days in a 400 year cycle = 146097
-    // days in a 10,000 year cycle = 146097 * 25
-    // seconds per day = 86400
+    // Gregorian: 146097 days per 400 years, so 25 times that per 10000 years; 86400 s a day.
     const SECONDS_PER_10000_YEARS: i64 = 146097 * 25 * 86400;
     const SECONDS_0000_TO_1970: i64 = ((146097 * 5) - (30 * 365 + 7)) * 86400;
     let mut buf = String::new();

@@ -518,8 +518,9 @@ fn name(input: &[u8]) -> Option<(Tlv<'_>, &[u8])> {
 /// Reads one DER element from the front of `input`: a low tag number and a definite length in
 /// its shortest form.
 ///
-/// Java (JDK 11): sun/security/util/DerInputStream.java getLength rejects a long form with a
-/// leading zero byte or a value below 128, and more than 4 length bytes.
+/// Java: sun/security/util/DerInputStream.java:237 DerInputStream.getLength (JDK 25.0.1)
+/// rejects a long form with a leading zero byte or a value below 128, and more than 4 length
+/// bytes.
 /// PORT: stricter: Java's X.509 parser also accepts indefinite lengths (BER) and, on JDK 25, a
 /// long form for a short length (`direct_non_minimal_length`); both are rejected here.
 fn read_tlv(input: &[u8]) -> Option<(Tlv<'_>, &[u8])> {
@@ -564,8 +565,8 @@ fn read_tlv(input: &[u8]) -> Option<(Tlv<'_>, &[u8])> {
 /// The value of a DER INTEGER's contents if it fits in an `i64`; `None` for an empty or
 /// non-minimal encoding.
 ///
-/// Java (JDK 11): sun/security/util/DerInputBuffer.java:150-162 rejects an empty INTEGER and a
-/// redundant leading zero.
+/// Java: sun/security/util/DerValue.java:638 DerValue.getBigIntegerInternal (JDK 25.0.1) rejects
+/// an empty INTEGER and, unless BER is allowed, a redundant leading zero.
 /// PORT: stricter: also a redundant leading 0xff; JDK 25 accepts a redundant leading zero in a
 /// certificate's serial number (`direct_serial_leading_zero`), which is rejected here.
 fn small_integer(contents: &[u8]) -> Option<i64> {
@@ -598,9 +599,10 @@ fn bit_string_bits(contents: &[u8]) -> Option<&[u8]> {
 }
 
 /// `X500Name.findMostSpecificAttribute(commonName_oid)` and `DerValue.getAsString()`: the first
-/// commonName of the last RDN that has one (Java (JDK 11): sun/security/x509/X500Name.java:756-766,
-/// RDN.java:324-331; `two_cn_first`, `two_cn_second`, `cn_last_rdn`, `cn_first_rdn`), as a
-/// string; `None` if there is none or its value is not a string.
+/// commonName of the last RDN that has one (Java: sun/security/x509/X500Name.java:766
+/// X500Name.findMostSpecificAttribute and RDN.java:323 RDN.findAttribute, JDK 25.0.1;
+/// `two_cn_first`, `two_cn_second`, `cn_last_rdn`, `cn_first_rdn`), as a string; `None` if there
+/// is none or its value is not a string.
 ///
 /// PORT: stricter: GeneralString and UniversalString values are not read (no match;
 /// `cn_general`, `cn_universal`).
@@ -675,15 +677,16 @@ fn is_sni_host_name(name: &str) -> bool {
 
 /// `HostnameChecker.matchDNS(expectedName, cert, chainsToPublicCA)` for a certificate without a
 /// subjectAltName extension.
-// Java (JDK 11): sun/security/util/HostnameChecker.java:189-236 HostnameChecker.matchDNS
+// Java: sun/security/util/HostnameChecker.java:180 HostnameChecker.matchDNS (JDK 25.0.1)
 fn match_dns(expected_name: &str, subject: &[u8]) -> Result<(), Error> {
     let not_valid = || bad(CertificateError::NotValidForName);
-    // Check that the expected name is a valid domain name (`direct_trailing_dot_host`, `direct_underscore`).
+    // The expected name must be a host name `SNIHostName` accepts (`direct_trailing_dot_host`,
+    // `direct_underscore`).
     if !is_sni_host_name(expected_name) {
         return Err(not_valid());
     }
-    // Java (JDK 11): HostnameChecker.java:100 isIpAddress: an IPv4 literal goes to matchIP,
-    // which needs a subjectAltName.
+    // Java: sun/security/util/HostnameChecker.java:121 HostnameChecker.isIpAddress (JDK 25.0.1):
+    // an IPv4 literal goes to matchIP, which needs a subjectAltName.
     // PORT: stricter: every name whose labels are all digits is taken as one (Java's
     // IPAddressUtil.isIPv4LiteralAddress also checks the ranges; `direct_all_digit_host`).
     if expected_name
@@ -707,11 +710,11 @@ fn match_dns(expected_name: &str, subject: &[u8]) -> Result<(), Error> {
 /// The template must be a valid SNI host name; then the names are compared label by label,
 /// lower-cased (`direct_v1_upper_host`). A template that is not NFKC-normalized is not matched; an
 /// ASCII one always is.
-/// PORT: stricter: a template with a wildcard is not matched (Java's matchAllWildcards and,
-/// for an anchor among the JDK's public CAs, hasIllegalWildcard with the public suffix list are
-/// not ported; Java accepts `*.example.com` for `foo.example.com` under a private CA,
-/// `direct_wildcard`).
-// Java (JDK 11): sun/security/util/HostnameChecker.java:271-310 HostnameChecker.isMatched
+/// PORT: stricter: a template with a wildcard is not matched (Java's leftmost-label wildcard
+/// match, `matchLeftmostWildcard` at HostnameChecker.java:376, and, for an anchor among the
+/// JDK's public CAs, hasIllegalWildcard with the public suffix list are not ported; Java
+/// accepts `*.example.com` for `foo.example.com` under a private CA, `direct_wildcard`).
+// Java: sun/security/util/HostnameChecker.java:266 HostnameChecker.isMatched (JDK 25.0.1)
 fn is_matched(name: &str, template: &str) -> bool {
     if template.contains('*') {
         return false;

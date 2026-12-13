@@ -854,9 +854,20 @@ mod tree_artifact_value_test {
     #[ignore = "needs ArchivedTreeArtifact (not ported)"]
     fn creates_correct_value_with_archived_representation() {}
 
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:126 TreeArtifactValueTest.createsCorrectValueWithResolvedPath
     #[test]
-    #[ignore = "needs TreeArtifactCompositeFileArtifactValue with a resolved path (not ported)"]
-    fn creates_correct_value_with_resolved_path() {}
+    fn creates_correct_value_with_resolved_path() {
+        let target_path = PathFragment::create("/some/target/path");
+
+        // `TreeArtifactValue.newBuilder(parent).setResolvedPath(targetPath).build()`.
+        let tree = TreeArtifactValue::build(Vec::new(), None, Some(target_path.clone()));
+
+        assert_eq!(tree.resolved_path.as_ref(), Some(&target_path));
+        assert_eq!(
+            tree.metadata.as_ref().unwrap().get_resolved_path(),
+            Some(&target_path)
+        );
+    }
 
     #[test]
     fn empty() {

@@ -203,7 +203,7 @@ fn grapheme_case(line: &str) -> Option<String> {
         return Some(format!("\\X found more in [{tc}]"));
     }
 
-    // test \b{g} without \X via Pattern
+    // `\b{g}` alone, stepping through the text
     let pbg = super::regex_test::p("\\b{g}");
     let mut m = pbg.matcher(src.clone());
     m.find();
@@ -267,7 +267,7 @@ fn grapheme_sanity() {
                 .matcher(vec![0xd800, 0xdc00, 0xd801, 0xdc02])
                 .matches()
     );
-    // make sure "\b{n}" still works
+    // `\b` followed by a `{n}` quantifier
     assert!(
         p("\\b{1}hello\\b{1} \\b{1}world\\b{1}")
             .matcher_str("hello world")
@@ -397,7 +397,7 @@ fn syntax_message(regex: &str) -> String {
 // Java (JDK): RegExTest.invalidGroupName
 #[test]
 fn invalid_group_name() {
-    // Invalid start of a group name
+    // first char not an ASCII letter
     for group_name in [
         "", ".", "0", "\u{0040}", "\u{005b}", "\u{0060}", "\u{007b}", "\u{0416}",
     ] {
@@ -409,7 +409,7 @@ fn invalid_group_name() {
             );
         }
     }
-    // Invalid char in a group name
+    // a later char not an ASCII letter or digit
     for group_name in [
         "a.",
         "b\u{0040}",
@@ -456,7 +456,7 @@ fn random_big_integer(num_bits: u32, rnd: &mut JavaRandom) -> u128 {
 #[test]
 fn illegal_repetition_range() {
     let mut generator = JavaRandom::new(0x5EED_0006);
-    // huge integers > (2^31 - 1)
+    // bounds past i32::MAX
     let n = (1u128 << 32).to_string();
     let m = ((1u128 << 31) + random_big_integer(80, &mut generator)).to_string();
     for rep in [
@@ -499,8 +499,7 @@ fn s2x(s: &[u16]) -> String {
 // Java (JDK): RegExTest.lineBreakWithQuantifier
 #[test]
 fn line_break_with_quantifier() {
-    // key:    pattern
-    // value:  lengths of input that must match the pattern
+    // (pattern, input lengths it must match)
     let cases: &[(&str, &[usize])] = &[
         ("\\R?", &[0, 1]),
         ("\\R*", &[0, 1, 2, 3]),
@@ -528,8 +527,7 @@ fn line_break_with_quantifier() {
         ("\\R\\R\\R", &[3]),
     ];
 
-    // key:    length of input
-    // value:  all possible inputs of given length
+    // `inputs[n]`: every string made of n of these line breaks
     let rs: [&str; 8] = [
         "\r\n", "\r", "\n", "\u{000B}", "\u{000C}", "\u{0085}", "\u{2028}", "\u{2029}",
     ];

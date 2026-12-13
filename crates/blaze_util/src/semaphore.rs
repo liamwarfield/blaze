@@ -3,9 +3,9 @@
 //! `getUpdatedSkyFunctionsSemaphore`, shared with `PackageFunction`, `EvalMacroFunction` and
 //! `ConfiguredTargetFunction`), and the others Bazel makes with a permit count and its defaults.
 //!
-//! `new Semaphore(permits)` is non-fair (Java's default, `NonfairSync`): a thread that finds a
-//! permit takes it even while others wait, and a release wakes one waiter, which takes a permit
-//! if one is still there and waits again otherwise. The count may start negative and grows
+//! `new Semaphore(permits)` is non-fair (Java's default, `NonfairSync`): an arriving thread may
+//! jump the queue when the count is positive; `release` wakes a single waiter, which retries
+//! and goes back to sleep if someone else got there first. The count may start negative and grows
 //! without bound on `release` (Java checks only for overflow).
 //!
 //! PORT: Java's `acquire()` throws `InterruptedException` when the thread is interrupted, before
@@ -98,7 +98,8 @@ impl Semaphore {
         *permits -= 1;
     }
 
-    /// `tryAcquire()`: takes a permit if one is available now (barging, even with waiters).
+    /// `tryAcquire()`: true and the count lowered by one if it is positive; never blocks, and
+    /// ignores any queue of waiters.
     // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.tryAcquire
     pub fn try_acquire(&self) -> bool {
         let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());

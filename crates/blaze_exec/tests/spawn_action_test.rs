@@ -337,7 +337,7 @@ fn test_builder_with_jar_executable() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:233 SpawnActionTest.testBuilderWithJarExecutableAndParameterFile2
 #[test]
-#[ignore = "needs useConfiguration(\"--min_param_file_size=0\") and getSpawn with an ActionExecutionContext (the param file as a VirtualActionInput); the builder-level fixture has neither"]
+#[ignore = "ported there: tests/analysis_actions_execute_test.rs spawn_action_test::test_builder_with_jar_executable_and_parameter_file2 (SpawnActionTest.java:233, with the --min_param_file_size=0 owner)"]
 fn test_builder_with_jar_executable_and_parameter_file2() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:280 SpawnActionTest.testBuilderWithExtraExecutableArguments

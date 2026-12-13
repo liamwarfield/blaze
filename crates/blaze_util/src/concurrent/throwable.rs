@@ -81,6 +81,32 @@ impl Throwable {
         std::panic::resume_unwind(self.0)
     }
 
+    /// A copy to throw while this one is kept, for a holder that Java throws more than once (the
+    /// same object each time): `Some` for a [`JavaError`] payload, a
+    /// [`RejectedExecutionException`](super::executor::RejectedExecutionException) (what an
+    /// executor's `execute` throws when it refuses a task) and a panic message (a `String` or a
+    /// `&'static str`), `None` for any other payload.
+    ///
+    /// PORT: no Java counterpart. `resume_unwind` moves the payload out, and a payload of an
+    /// unknown type cannot be copied, so a holder throws a copy where it can; a catcher compares
+    /// payloads by value (`downcast_ref`), so a copy is the same throwable to it.
+    pub fn try_clone(&self) -> Option<Throwable> {
+        if let Some(e) = self.0.downcast_ref::<JavaError>() {
+            Some(Throwable(Box::new(e.clone())))
+        } else if let Some(e) = self
+            .0
+            .downcast_ref::<super::executor::RejectedExecutionException>()
+        {
+            Some(Throwable(Box::new(e.clone())))
+        } else if let Some(s) = self.0.downcast_ref::<String>() {
+            Some(Throwable(Box::new(s.clone())))
+        } else {
+            self.0
+                .downcast_ref::<&'static str>()
+                .map(|s| Throwable(Box::new(*s)))
+        }
+    }
+
     /// `Throwable.toString()` for a [`JavaError`]; the message of any other panic.
     pub fn message(&self) -> String {
         if let Some(e) = self.0.downcast_ref::<JavaError>() {
@@ -114,6 +140,38 @@ mod tests {
         assert!(t.is_error());
         assert_eq!(t.message(), "java.lang.Error: bad!");
         assert_eq!(t.downcast_ref::<JavaError>(), Some(&JavaError::new("bad!")));
+    }
+
+    #[test]
+    fn a_copy_has_the_same_payload() {
+        let t = caught(|| std::panic::panic_any(JavaError::new("bad!")));
+        let copy = t.try_clone().expect("a JavaError is copied");
+        assert_eq!(
+            copy.downcast_ref::<JavaError>(),
+            Some(&JavaError::new("bad!"))
+        );
+        let t = caught(|| panic!("IllegalStateException: {}", 7));
+        assert_eq!(
+            t.try_clone().expect("a String is copied").message(),
+            "IllegalStateException: 7"
+        );
+        let t = caught(|| panic!("no"));
+        assert_eq!(t.try_clone().expect("a &str is copied").message(), "no");
+        let rejected = super::super::executor::RejectedExecutionException {
+            message: "refused".to_string(),
+        };
+        let t = caught(|| std::panic::panic_any(rejected.clone()));
+        let copy = t
+            .try_clone()
+            .expect("a RejectedExecutionException is copied");
+        assert_eq!(
+            copy.downcast_ref::<super::super::executor::RejectedExecutionException>(),
+            Some(&rejected)
+        );
+        #[derive(Debug)]
+        struct Typed;
+        let t = caught(|| std::panic::panic_any(Typed));
+        assert!(t.try_clone().is_none());
     }
 
     #[test]

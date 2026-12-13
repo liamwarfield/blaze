@@ -119,7 +119,7 @@ impl PartialEq for PrecomputedValue {
     }
 }
 
-// PORT: skipped, the value is type-erased, so the text has no value; it appears only in Skyframe dumps: PrecomputedValue.toString
+// PORT: ported elsewhere, in dump.rs: PrecomputedValue.toString
 // PORT: skipped, PrecomputedValue is compared (values_equal), never hashed: PrecomputedValue.hashCode
 impl fmt::Debug for PrecomputedValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

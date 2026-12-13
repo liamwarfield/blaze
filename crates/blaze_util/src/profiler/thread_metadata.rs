@@ -1,7 +1,10 @@
 //! Port of `com/google/devtools/build/lib/profiler/ThreadMetadata.java`.
 
+use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use super::json_writer::JsonWriter;
 use super::trace_data::TraceData;
@@ -13,26 +16,149 @@ pub const CRITICAL_PATH_THREAD_ID: i64 = 0;
 static NEXT_THREAD_ID: AtomicI64 = AtomicI64::new(1);
 
 thread_local! {
-    static THREAD_ID: i64 = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
+    /// This OS thread's own id, 0 until it is first asked for. It has no destructor, so it can be
+    /// read while the thread's other thread-locals are being destroyed.
+    static OWN_THREAD_ID: Cell<i64> = const { Cell::new(0) };
+    /// The Java thread this OS thread acts as: its own record (made on first use), or the record
+    /// it adopted ([`JavaThread::adopt`]).
+    static CURRENT: RefCell<Option<JavaThread>> = const { RefCell::new(None) };
 }
 
-/// `Thread.currentThread().getId()`.
+/// This OS thread's own id.
 ///
 /// PORT: Rust's `ThreadId::as_u64` is unstable; each thread gets the next number of a process-wide
 /// counter the first time it asks (like the JVM, never 0).
+// PORT: no Java counterpart (the JVM numbers its threads).
+fn own_thread_id() -> i64 {
+    OWN_THREAD_ID.with(|id| {
+        if id.get() == 0 {
+            id.set(NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed));
+        }
+        id.get()
+    })
+}
+
+/// What `Thread.currentThread()` stands for to the profiler and the Starlark debugger: one Java
+/// thread's id, its name, and the trace writer's once-per-thread mark.
+///
+/// PORT: Java evaluates Starlark on the calling Skyframe worker thread. Blaze runs an evaluation
+/// on a helper OS thread with a larger stack (blaze_starlark `eval::run_on_evaluation_thread`),
+/// which adopts its caller's record for its whole life, so the evaluation's profiler lane, its
+/// trace metadata and its debugger thread are the worker's, as in Java. Two OS threads never act
+/// as one Java thread at the same time: that helper is the only adopter, and its caller waits in
+/// the helper's `join` (in `run_on_evaluation_thread`) from the spawn until after the helper has
+/// dropped its [`AdoptedJavaThread`] guard, which lives inside the helper's closure.
+// PORT: no Java counterpart (the JVM's `Thread` object).
+#[derive(Clone, Debug)]
+pub struct JavaThread(Arc<JavaThreadRecord>);
+
+#[derive(Debug)]
+struct JavaThreadRecord {
+    /// `Thread.getId()`.
+    id: i64,
+    /// `Thread.getName()`.
+    name: String,
+    /// The id of the last trace writer this Java thread posted its metadata to, 0 for none
+    /// (`JsonTraceFileWriter.metadataPosted`, a `ThreadLocal` of one writer).
+    metadata_posted_to: AtomicU64,
+}
+
+impl JavaThread {
+    /// The record of this OS thread itself.
+    ///
+    /// PORT: a Rust thread without a name (one started by a library without `Builder::name`) has
+    /// the JVM's default name scheme, `Thread-<id>`.
+    fn of_this_thread() -> JavaThread {
+        let id = own_thread_id();
+        let name = match std::thread::current().name() {
+            Some(name) => name.to_string(),
+            None => format!("Thread-{id}"),
+        };
+        JavaThread(Arc::new(JavaThreadRecord {
+            id,
+            name,
+            metadata_posted_to: AtomicU64::new(0),
+        }))
+    }
+
+    /// `Thread.currentThread()`: the record this OS thread acts as.
+    pub fn current() -> JavaThread {
+        with_current(JavaThread::clone)
+    }
+
+    /// Makes this OS thread act as `self` until the returned guard is dropped; then it acts again
+    /// as it did before.
+    pub fn adopt(&self) -> AdoptedJavaThread {
+        let previous = CURRENT.with(|c| c.borrow_mut().replace(self.clone()));
+        AdoptedJavaThread {
+            previous,
+            _not_send: PhantomData,
+        }
+    }
+
+    /// `Thread.getId()`.
+    pub fn id(&self) -> i64 {
+        self.0.id
+    }
+
+    /// `Thread.getName()`.
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+}
+
+/// Puts back the Java thread an OS thread acted as before [`JavaThread::adopt`]. It stays on the
+/// thread that adopted (it is not `Send`).
+pub struct AdoptedJavaThread {
+    previous: Option<JavaThread>,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for AdoptedJavaThread {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        // During the thread's own teardown the slot may be gone already: nothing to put back.
+        let _ = CURRENT.try_with(|current| *current.borrow_mut() = previous);
+    }
+}
+
+/// Runs `f` on the record this OS thread acts as. While the thread's thread-locals are being
+/// destroyed, `f` gets a fresh record of the thread itself (the same id and name, no trace mark).
+fn with_current<R>(f: impl FnOnce(&JavaThread) -> R) -> R {
+    let mut f = Some(f);
+    let result = CURRENT.try_with(|current| {
+        let mut current = current.borrow_mut();
+        let thread = current.get_or_insert_with(JavaThread::of_this_thread);
+        (f.take().expect("runs once"))(thread)
+    });
+    match result {
+        Ok(r) => r,
+        Err(_) => (f.take().expect("did not run"))(&JavaThread::of_this_thread()),
+    }
+}
+
+/// `Thread.currentThread().getId()`.
 pub fn current_thread_id() -> i64 {
-    THREAD_ID.with(|id| *id)
+    with_current(|thread| thread.0.id)
 }
 
 /// `Thread.currentThread().getName()`.
-///
-/// PORT: a Rust thread without a name (one started by a library without `Builder::name`) has the
-/// JVM's default name scheme, `Thread-<id>`.
 pub fn current_thread_name() -> String {
-    match std::thread::current().name() {
-        Some(name) => name.to_string(),
-        None => format!("Thread-{}", current_thread_id()),
-    }
+    with_current(|thread| thread.0.name.clone())
+}
+
+/// `!metadataPosted.get()` followed by `metadataPosted.set(true)` for the writer `writer_id`:
+/// whether the current Java thread had not yet posted its metadata to that writer. Marks it as
+/// posted.
+// Java: com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java:113 JsonTraceFileWriter.enqueue
+pub(crate) fn mark_metadata_posted(writer_id: u64) -> bool {
+    with_current(|thread| {
+        thread
+            .0
+            .metadata_posted_to
+            .swap(writer_id, Ordering::Relaxed)
+            != writer_id
+    })
 }
 
 /// This class is used to insert metadata about threads into the JSON trace profile.
@@ -249,5 +375,38 @@ mod tests {
         assert_eq!(get_sort_index("skyframe-evaluator"), 1_000_000);
         assert_eq!(get_sort_index("collect-local-resources"), 1_000_000);
         assert_eq!(get_readable_name("grpc-command-0"), "Main Thread");
+    }
+
+    /// A thread that adopts another's record has that thread's id and name (and so its lane in
+    /// the profile) until the guard is dropped; then its own again.
+    // PORT: no Java counterpart (JavaThread::adopt).
+    #[test]
+    fn an_adopted_thread_has_the_callers_id_and_name() {
+        let caller_id = current_thread_id();
+        let caller_name = current_thread_name();
+        let caller = JavaThread::current();
+        assert_eq!(
+            (caller.id(), caller.name()),
+            (caller_id, caller_name.as_str())
+        );
+        std::thread::Builder::new()
+            .name("adopting-helper".to_owned())
+            .spawn(move || {
+                let own_id = current_thread_id();
+                assert_ne!(own_id, caller_id);
+                {
+                    let _adopted = caller.adopt();
+                    assert_eq!(current_thread_id(), caller_id);
+                    assert_eq!(current_thread_name(), caller_name);
+                    let metadata = ThreadMetadata::current();
+                    assert_eq!(metadata.get_thread_id(), caller_id);
+                    assert_eq!(metadata.get_readable_name(), caller_name);
+                }
+                assert_eq!(current_thread_id(), own_id);
+                assert_eq!(current_thread_name(), "adopting-helper");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

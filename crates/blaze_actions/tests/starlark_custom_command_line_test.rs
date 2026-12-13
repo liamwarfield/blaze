@@ -286,7 +286,7 @@ fn add() {
 }
 
 #[test]
-#[ignore = "needs serialization codecs (RoundTripping), which are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): StarlarkCustomCommandLineTest.serializationWithFormattedArgumentsWorks (StarlarkCustomCommandLineTest.java:128) needs the Skyframe serialization codecs (RoundTripping)"]
 fn serialization_with_formatted_arguments_works() {}
 
 #[test]
@@ -904,7 +904,7 @@ fn vector_arg_tree_artifact_missing_expansion_fails() {
 }
 
 #[test]
-#[ignore = "fileset expansion is unreachable in Bazel and not ported: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset expansion: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
 fn vector_arg_add_to_fingerprint_expand_fileset_includes_in_digest() {}
 
 #[test]
@@ -938,7 +938,7 @@ fn vector_arg_add_to_fingerprint_expand_tree_artifact_includes_in_digest() {
 }
 
 #[test]
-#[ignore = "fileset expansion is unreachable in Bazel and not ported: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset expansion: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
 fn vector_arg_expand_fileset_missing_expansion_fails() {}
 
 #[test]
@@ -963,7 +963,7 @@ fn vector_arg_arguments_expands_tree_artifact() {
 }
 
 #[test]
-#[ignore = "fileset expansion is unreachable in Bazel and not ported: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset expansion: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
 fn vector_arg_arguments_expands_fileset() {}
 
 #[test]
@@ -1009,7 +1009,7 @@ fn vector_arg_arguments_manually_expanded_tree_artifact_missing_expansion_fails(
 }
 
 #[test]
-#[ignore = "fileset expansion is unreachable in Bazel and not ported: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset expansion: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller)"]
 fn vector_arg_arguments_fileset_missing_expansion_fails() {}
 
 fn fingerprint_of(command_line: &CommandLineRef, cache: &FakeActionInputFileCache) -> String {

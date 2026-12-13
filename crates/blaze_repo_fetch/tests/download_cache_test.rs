@@ -6,7 +6,8 @@ use std::sync::Arc;
 use blaze_repo_fetch::cache::download_cache::{
     self, DEFAULT_CACHE_FILENAME, DownloadCache, KeyType,
 };
-use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
+use blaze_vfs::testing::{FaultInjectingFileSystem, Hooks};
+use blaze_vfs::{DigestHashFunction, FileSystemRef, InMemoryFileSystem, Path, UnixFileSystem};
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -210,6 +211,42 @@ fn test_canonical_id(f: Fixture) {
 const SHA256_HASH: &str = "bfe5ed57e6e323555b379c660aa8d35b70c2f8f07cf03ad6747266495ac13be0";
 const BLAKE3_HASH: &str = "54e00265e2516f168096da17059a6109563d9ba64a0b77cdc4b33e44600c2a39";
 
+/// The `digestHashFunction` parameter that goes with each key type in the parameter list
+/// (SHA256 with `KeyType.SHA256`, BLAKE3 with `KeyType.BLAKE3`).
+// Java: com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:61 DownloadCacheTest.getKeyType
+fn digest_hash_function(key_type: KeyType) -> DigestHashFunction {
+    if key_type == KeyType::SHA256 {
+        DigestHashFunction::Sha256
+    } else if key_type == KeyType::BLAKE3 {
+        DigestHashFunction::Blake3
+    } else {
+        unreachable!("DownloadCacheTest is parameterized over SHA256 and BLAKE3 only")
+    }
+}
+
+// Java: com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:254 DownloadCacheTest.testGetChecksumWithFastDigest
+fn test_get_checksum_with_fast_digest(f: Fixture) {
+    let fast_digest_checksum = "cfe5ed57e6e323555b379c660aa8d35b70c2f8f07cf03ad6747266495ac13be0";
+    // PORT: Java spies on the downloaded file's Path so that `getFastDigest` returns the bytes
+    // below and `getFileSystem` returns an InMemoryFileSystem with the parameter's digest
+    // function. Here the same path is made on a test file system that has that digest function
+    // and answers `get_fast_digest` with those bytes (blaze_vfs::testing).
+    let fast_digest = hex::decode(fast_digest_checksum).unwrap();
+    let delegate: FileSystemRef =
+        Arc::new(InMemoryFileSystem::new(digest_hash_function(f.key_type)));
+    let fs: FileSystemRef = FaultInjectingFileSystem::new(
+        delegate,
+        Hooks {
+            get_fast_digest: Some(Box::new(move |_| Some(Ok(Some(fast_digest.clone()))))),
+            ..Hooks::default()
+        },
+    );
+    let downloaded_file = Path::create_from_str(&f.downloaded_file.get_path_string(), &fs);
+
+    let actual_checksum = download_cache::get_checksum(f.key_type, &downloaded_file).unwrap();
+    assert_eq!(actual_checksum, fast_digest_checksum);
+}
+
 macro_rules! parameterized {
     ($($name:ident),* $(,)?) => {
         mod sha256 {
@@ -234,14 +271,11 @@ parameterized!(
     test_invalid_sha256_throws,
     test_poisoned_cache,
     test_get_checksum,
+    test_get_checksum_with_fast_digest,
     test_assert_file_checksum_pass,
     test_assert_file_checksum_fail,
     test_canonical_id,
 );
-
-#[test]
-#[ignore = "needs a Mockito spy of Path.getFastDigest; Blaze's UnixFileSystem has no fast digest"]
-fn test_get_checksum_with_fast_digest() {}
 
 /// The cache entry Bazel writes for a canonical id: `id-<hash of the id with the key type>`.
 #[test]

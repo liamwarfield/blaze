@@ -182,15 +182,13 @@ fn build_info_owner() -> ArtifactOwner {
 }
 
 #[test]
-#[ignore = "BuildInfoFileWriteAction.execute is in blaze_exec \
-            (src/analysis/actions/build_info_file_write_action.rs), which depends on this crate; \
-            its JUnit tests are not ported there yet"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::execute_writes_to_output_file"]
 fn execute_writes_to_output_file() {}
 
 #[test]
-#[ignore = "BuildInfoFileWriteAction.execute is in blaze_exec \
-            (src/analysis/actions/build_info_file_write_action.rs), which depends on this crate; \
-            its JUnit tests are not ported there yet"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::key_missing_template_partially_expanded"]
 fn key_missing_template_partially_expanded() {}
 
 #[test]
@@ -233,27 +231,23 @@ fn action_inputs_vary_check_compute_key_results() {
 }
 
 #[test]
-#[ignore = "BuildInfoFileWriteAction.execute is in blaze_exec \
-            (src/analysis/actions/build_info_file_write_action.rs), which depends on this crate; \
-            its JUnit tests are not ported there yet"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::wrong_key_read_exception_thrown"]
 fn wrong_key_read_exception_thrown() {}
 
 #[test]
-#[ignore = "BuildInfoFileWriteAction.execute is in blaze_exec \
-            (src/analysis/actions/build_info_file_write_action.rs), which depends on this crate; \
-            its JUnit tests are not ported there yet"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::callback_return_value_invalid_type_exception_thrown"]
 fn callback_return_value_invalid_type_exception_thrown() {}
 
 #[test]
-#[ignore = "BuildInfoFileWriteAction.execute is in blaze_exec \
-            (src/analysis/actions/build_info_file_write_action.rs), which depends on this crate; \
-            its JUnit tests are not ported there yet"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::callback_return_dict_contains_invalid_type_exception_thrown"]
 fn callback_return_dict_contains_invalid_type_exception_thrown() {}
 
 #[test]
-#[ignore = "BuildInfoFileWriteAction.execute is in blaze_exec \
-            (src/analysis/actions/build_info_file_write_action.rs), which depends on this crate; \
-            its JUnit tests are not ported there yet"]
+#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
+            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::callback_fails_exception_thrown"]
 fn callback_fails_exception_thrown() {}
 
 #[test]

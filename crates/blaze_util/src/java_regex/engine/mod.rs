@@ -145,13 +145,12 @@ impl Pattern {
         let match_limited = limit > 0;
         let mut match_list: Vec<Vec<u16>> = Vec::new();
         let mut m = self.matcher(input.to_vec());
-        // Add segments before each match found
+        // One piece per match: the text since the previous match.
         while m.find() {
             let (start, end) = (m.first as usize, m.last as usize);
             if !match_limited || match_count < limit - 1 {
                 if index == 0 && index == start && start == end {
-                    // no empty leading substring included for zero-width match
-                    // at the beginning of the input char sequence.
+                    // An empty match at offset 0 does not give an empty first piece.
                     continue;
                 }
                 match_list.push(input[index..start].to_vec());
@@ -161,21 +160,21 @@ impl Pattern {
                 }
                 match_count += 1;
             } else if match_count == limit - 1 {
-                // last one
+                // limit reached: the rest is one piece
                 match_list.push(input[index..].to_vec());
                 index = end;
                 match_count += 1;
             }
         }
-        // If no match was found, return this
+        // No match: the whole input is the only piece.
         if index == 0 {
             return vec![input.to_vec()];
         }
-        // Add remaining segment
+        // Text after the last match.
         if !match_limited || match_count < limit {
             match_list.push(input[index..].to_vec());
         }
-        // Construct result
+        // limit 0 drops trailing empty pieces.
         let mut result_size = match_list.len();
         if limit == 0 {
             while result_size > 0 && match_list[result_size - 1].is_empty() {
@@ -193,8 +192,7 @@ impl Pattern {
         let mut m = self.matcher(input.to_vec());
         let mut current = 0;
         if input.is_empty() {
-            // If the input is an empty string then the result can only be a stream of the
-            // input.
+            // Empty input: one empty piece.
             out.push(Vec::new());
             return out;
         }
@@ -207,13 +205,12 @@ impl Pattern {
                 empty_element_count = 0;
                 out.push(next_element.to_vec());
             } else if current > 0 {
-                // no empty leading substring for zero-width match at the beginning of the
-                // input
+                // empty pieces count only after offset 0
                 empty_element_count += 1;
             }
         }
-        // Consume last matching element; a terminal sequence of matching empty elements is
-        // ignored.
+        // The tail, if non-empty, is emitted with the empty pieces before it; empty pieces
+        // at the very end are dropped.
         let next_element = &input[current..];
         if !next_element.is_empty() {
             out.extend(std::iter::repeat_n(Vec::new(), empty_element_count));

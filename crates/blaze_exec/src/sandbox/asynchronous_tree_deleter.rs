@@ -53,7 +53,8 @@ impl PoolState {
             std::thread::Builder::new()
                 .name("tree-deleter".to_owned())
                 .spawn(move || {
-                    // The queued tasks run until the pool is shut down and the queue is empty.
+                    // Takes one task after another; ends once the sender is gone and nothing
+                    // is left to take.
                     while let Ok(task) = receiver.recv() {
                         task();
                     }

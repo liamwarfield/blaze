@@ -87,6 +87,11 @@ fn names_java_exception_class(message: &str) -> bool {
 // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:810 Evaluate.prepareCrashMessage
 const SKYFRAME_CRASH_CONTEXT: &str = "Unrecoverable error while evaluating node ";
 
+/// What stands between a throwable's text and its cause's in a crash message, as
+/// `Throwable.printStackTrace` prints a cause: Skyframe wraps a function's panic so (blaze_skyframe
+/// `wrap_crash`), and a ported exception with a cause panics with it.
+const CAUSED_BY: &str = "\nCaused by: ";
+
 /// The frames of `backtrace` (its `Display` text) from the panicking function to the thread's
 /// entry, as Rust's own short backtrace: without the frames of the panic machinery and this hook
 /// before it (`std::panicking`, `core::panicking`, `rust_begin_unwind`) and without the runtime's
@@ -697,12 +702,17 @@ impl BugReport {
 pub struct CrashFailureDetails;
 
 // PORT: skipped, no OOM crash or detector in Rust (see for_throwable): CrashFailureDetails.setOomDetector, CrashFailureDetails.oomDetected
-// PORT: skipped, a panic has no cause chain (see for_throwable): CrashFailureDetails.getRootCauseToleratingCycles
+// PORT: skipped, it only looks for an OutOfMemoryError root cause, and a Rust allocation failure aborts (see for_throwable): CrashFailureDetails.getRootCauseToleratingCycles
 
 impl CrashFailureDetails {
     /// Max message length in a `FailureDetails.Throwable` submessage; anything beyond this is
     /// truncated.
     const MAX_THROWABLE_MESSAGE_LENGTH: usize = 2000;
+
+    /// At most this many `FailureDetails.Throwable` messages will be specified by a `Crash`
+    /// submessage.
+    // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:45 CrashFailureDetails.MAX_CAUSE_CHAIN_SIZE
+    const MAX_CAUSE_CHAIN_SIZE: usize = 5;
 
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:67 CrashFailureDetails.detailedExitCodeForThrowable
     pub fn detailed_exit_code_for_throwable(message: &str) -> DetailedExitCode {
@@ -713,30 +723,59 @@ impl CrashFailureDetails {
     ///
     /// PORT: a Rust allocation failure aborts the process, so there is no out-of-memory crash
     /// (`CRASH_OOM`, exit code 33) to classify and no OOM detector; every crash is
-    /// `CRASH_UNKNOWN` (exit code 37). A panic has no cause chain and no stack trace elements:
-    /// the cause list has one entry. Its class is the Java exception class the message names
-    /// (`Throwable.toString()` of a ported exception, see [`java_throwable_of_panic_message`]),
-    /// else `panic`.
+    /// `CRASH_UNKNOWN` (exit code 37).
+    ///
+    /// PORT: a crash is a panic message, not a throwable object, so the cause chain is read from
+    /// the text: each part between [`CAUSED_BY`] separators is one throwable, the outermost first
+    /// (`addCause`), at most `MAX_CAUSE_CHAIN_SIZE` of them. No structured chain exists before
+    /// the text: blaze_skyframe `wrap_crash` (Java's `new RuntimeException(msg, re)`) and the
+    /// ported exceptions that carry a cause build the message with the separator. A message
+    /// that itself contains the separator is split there as well, giving one cause more than
+    /// Java (test `a_message_containing_the_separator_is_split_there`). Text has no identity, so
+    /// `addCause`'s cycle check has nothing to compare; a chain written as text has no cycle.
+    /// The `stack_trace` entries stay empty: docs/not-ported.md, the 2026-12-13 row (Java stack
+    /// trace elements).
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:72 CrashFailureDetails.forThrowable
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:91 CrashFailureDetails.joinSummarizedCauses
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:97 CrashFailureDetails.summarizeCause
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:102 CrashFailureDetails.addCause
-    // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:117 CrashFailureDetails.getThrowable
     pub fn for_throwable(message: &str) -> FailureDetail {
-        let (throwable_class, message) = java_throwable_of_panic_message(message);
-        let throwable = failure_details::Throwable {
-            throwable_class,
-            message: ascii_truncate(message, Self::MAX_THROWABLE_MESSAGE_LENGTH, "[truncated]"),
-            stack_trace: Vec::new(),
-        };
-        let summarized = format!("({}) {}", throwable.throwable_class, throwable.message);
+        let causes: Vec<failure_details::Throwable> = message
+            .split(CAUSED_BY)
+            .take(Self::MAX_CAUSE_CHAIN_SIZE)
+            .map(Self::get_throwable)
+            .collect();
+        let summarized = causes
+            .iter()
+            .map(|cause| format!("({}) {}", cause.throwable_class, cause.message))
+            .collect::<Vec<_>>()
+            .join(", ");
         FailureDetail {
             message: format!("Crashed: {summarized}"),
             category: Some(Category::Crash(failure_details::Crash {
                 code: failure_details::crash::Code::CrashUnknown as i32,
-                causes: vec![throwable],
+                causes,
                 oom_cause_category: failure_details::crash::OomCauseCategory::None as i32,
             })),
+        }
+    }
+
+    /// One throwable of a crash message's chain: its class is the Java exception class the text
+    /// names (`Throwable.toString()` of a ported exception, see
+    /// [`java_throwable_of_panic_message`]); Skyframe's context is the `java.lang.RuntimeException`
+    /// Java wraps a function's exception in (`AbstractParallelEvaluator.java:548`); any other text
+    /// is `panic`.
+    // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:117 CrashFailureDetails.getThrowable
+    fn get_throwable(text: &str) -> failure_details::Throwable {
+        let (throwable_class, message) = if text.starts_with(SKYFRAME_CRASH_CONTEXT) {
+            ("java.lang.RuntimeException".to_owned(), text)
+        } else {
+            java_throwable_of_panic_message(text)
+        };
+        failure_details::Throwable {
+            throwable_class,
+            message: ascii_truncate(message, Self::MAX_THROWABLE_MESSAGE_LENGTH, "[truncated]"),
+            stack_trace: Vec::new(),
         }
     }
 }
@@ -1342,21 +1381,167 @@ mod tests {
         );
     }
 
+    /// The causes of `message`'s crash failure detail as (class, message), and its message.
+    fn crash_causes(message: &str) -> (Vec<(String, String)>, String) {
+        let detail = CrashFailureDetails::for_throwable(message);
+        let Some(Category::Crash(crash)) = detail.category else {
+            panic!("not a crash: {detail:?}");
+        };
+        assert_eq!(
+            crash.code,
+            failure_details::crash::Code::CrashUnknown as i32
+        );
+        assert_eq!(
+            crash.oom_cause_category,
+            failure_details::crash::OomCauseCategory::None as i32
+        );
+        let causes = crash
+            .causes
+            .into_iter()
+            .map(|cause| {
+                assert!(cause.stack_trace.is_empty());
+                (cause.throwable_class, cause.message)
+            })
+            .collect();
+        (causes, detail.message)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/CrashFailureDetailsTest.java:45 CrashFailureDetailsTest.nestedThrowables
+    // PORT: the stack frame assertions are not applicable (docs/not-ported.md, 2026-12-13 row:
+    // Java stack trace elements); the messages, classes and order are checked. The test's
+    // exception with a cause is a panic whose text names the class, then its cause after the
+    // separator.
     #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no cause chain or stack trace elements (CrashFailureDetails PORT)"]
-    fn nested_throwables() {}
+    fn nested_throwables() {
+        const TEST_EXCEPTION_NAME: &str =
+            "com.google.devtools.build.lib.util.CrashFailureDetailsTest$TestException";
+        let (causes, message) = crash_causes(&format!(
+            "{TEST_EXCEPTION_NAME}: myMessage_A\nCaused by: {TEST_EXCEPTION_NAME}: myMessage_B"
+        ));
+        assert_eq!(
+            message,
+            format!(
+                "Crashed: ({TEST_EXCEPTION_NAME}) myMessage_A, ({TEST_EXCEPTION_NAME}) myMessage_B"
+            )
+        );
+        assert_eq!(
+            causes,
+            vec![
+                (TEST_EXCEPTION_NAME.to_owned(), "myMessage_A".to_owned()),
+                (TEST_EXCEPTION_NAME.to_owned(), "myMessage_B".to_owned()),
+            ]
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/CrashFailureDetailsTest.java:89 CrashFailureDetailsTest.causeLimit
+    #[test]
+    fn cause_limit() {
+        // This test confirms that at most 5 throwables are recorded.
+        let message = ["outer", "inner1", "inner2", "inner3", "inner4", "inner5"]
+            .map(|m| format!("IllegalStateException: {m}"))
+            .join("\nCaused by: ");
+        let (causes, _) = crash_causes(&message);
+        assert_eq!(
+            causes.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>(),
+            ["outer", "inner1", "inner2", "inner3", "inner4"]
+        );
+    }
 
     #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no cause chain (CrashFailureDetails PORT)"]
-    fn cause_limit() {}
-
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no cause chain (CrashFailureDetails PORT)"]
+    #[ignore = "not applicable (jvm): a cause chain read from a crash's text has no throwable identity to revisit, so no cycle (CrashFailureDetails.forThrowable PORT)"]
     fn cause_cycle() {}
 
     #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no stack trace elements (CrashFailureDetails PORT)"]
+    #[ignore = "not applicable (root, 2026-12-13, jvm): the stack_trace entries are Java stack trace elements (docs/not-ported.md, 2026-12-13 row)"]
     fn deep_stack() {}
+
+    // Not a Java test: a Skyframe crash with a cause chain (server-5's crash comparison,
+    // ~/.cache/blaze/work/server-5/crashcmp4/cfg: a transition stores range(3) where a Label is
+    // expected). The message is the one Blaze's panic carries (blaze_skyframe `wrap_crash` around
+    // blaze_build_config fragment.rs's panic), with the oracle's key text; the expected failure
+    // message is the oracle's (cfg/oracle.failure_detail.txt).
+    #[test]
+    fn crash_failure_detail_of_a_skyframe_crash_has_a_cause_per_throwable() {
+        let key = "BuildConfigurationKey[bd8296935b544f6e2fa013b2dfd819663ae5140dd353dd61ce0dbd1bbdb11be6]";
+        let unrecoverable = format!(
+            "Unrecoverable error while evaluating node '{key}' (requested by nodes \
+             'ConfiguredTargetKey{{label=//tp:leaf, config={key}}}')"
+        );
+        let not_a_constructor = "class com.google.devtools.build.lib.rules.java.JavaConfiguration \
+                                 lacks constructor(BuildOptions)";
+        let class_cast = "class net.starlark.java.eval.RangeList cannot be cast to class \
+                          com.google.devtools.build.lib.cmdline.Label \
+                          (net.starlark.java.eval.RangeList and \
+                          com.google.devtools.build.lib.cmdline.Label are in unnamed module of \
+                          loader 'app')";
+        let (causes, message) = crash_causes(&format!(
+            "{unrecoverable}\nCaused by: IllegalStateException: {not_a_constructor}\n\
+             Caused by: java.lang.reflect.InvocationTargetException\n\
+             Caused by: java.lang.ClassCastException: {class_cast}"
+        ));
+        assert_eq!(
+            causes,
+            vec![
+                (
+                    "java.lang.RuntimeException".to_owned(),
+                    unrecoverable.clone()
+                ),
+                (
+                    "java.lang.IllegalStateException".to_owned(),
+                    not_a_constructor.to_owned()
+                ),
+                (
+                    "java.lang.reflect.InvocationTargetException".to_owned(),
+                    String::new()
+                ),
+                (
+                    "java.lang.ClassCastException".to_owned(),
+                    class_cast.to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            message,
+            format!(
+                "Crashed: (java.lang.RuntimeException) {unrecoverable}, \
+                 (java.lang.IllegalStateException) {not_a_constructor}, \
+                 (java.lang.reflect.InvocationTargetException) , \
+                 (java.lang.ClassCastException) {class_cast}"
+            )
+        );
+    }
+
+    // Not a Java test: a crash without a cause has one throwable.
+    #[test]
+    fn crash_failure_detail_of_a_crash_without_a_cause_has_one_throwable() {
+        assert_eq!(
+            crash_causes("IllegalStateException: Profiler already active"),
+            (
+                vec![(
+                    "java.lang.IllegalStateException".to_owned(),
+                    "Profiler already active".to_owned()
+                )],
+                "Crashed: (java.lang.IllegalStateException) Profiler already active".to_owned()
+            )
+        );
+    }
+
+    // Not a Java test: what the text-based chain does with a message that itself contains the
+    // separator (CrashFailureDetails.forThrowable PORT). Java would record one throwable with the
+    // whole message; the port records a second, a `panic` with the text after the separator.
+    #[test]
+    fn a_message_containing_the_separator_is_split_there() {
+        assert_eq!(
+            crash_causes("IllegalStateException: first line\nCaused by: more of the message").0,
+            vec![
+                (
+                    "java.lang.IllegalStateException".to_owned(),
+                    "first line".to_owned()
+                ),
+                ("panic".to_owned(), "more of the message".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, jvm): needs OutOfMemoryError: a Rust allocation failure aborts"]

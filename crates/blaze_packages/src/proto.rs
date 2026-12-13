@@ -286,13 +286,55 @@ pub fn proto_encode_text<'v>(x: Value<'v>, heap: Heap<'v>) -> starlark::Result<S
     Ok(enc.out)
 }
 
-/// The members of the `proto` module (Java: `Proto.INSTANCE`).
+/// The `proto` module value (Java `Proto.INSTANCE`, `@StarlarkBuiltin(name = "proto")`):
+/// `type(proto)` is "proto", its str and repr are StarlarkValue's default
+/// (`<unknown object com.google.devtools.build.lib.packages.Proto>`), and its `toString()`
+/// Object's (Proto overrides neither toString nor hashCode).
+// Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (`PROTO type=proto`, `PROTO str=...`,
+// `PROTO encode_text=...`, r66_proto).
+// Java: com/google/devtools/build/lib/packages/Proto.java:41 Proto
+#[derive(
+    Debug, starlark::any::ProvidesStaticType, starlark::values::NoSerialize, allocative::Allocative,
+)]
+pub struct Proto;
+
+starlark::starlark_simple_value!(Proto);
+
+impl std::fmt::Display for Proto {
+    // Java: net/starlark/java/eval/StarlarkValue.java repr (default):
+    // "<unknown object " + getClass().getName() + ">".
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<unknown object com.google.devtools.build.lib.packages.Proto>")
+    }
+}
+
+#[starlark::values::starlark_value(type = "proto")]
+impl<'v> starlark::values::StarlarkValue<'v> for Proto {
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        static RES: starlark::environment::MethodsStatic =
+            starlark::environment::MethodsStatic::new("proto", proto_methods);
+        Some(RES.methods())
+    }
+
+    // Java's toString: Object.toString (the class and its identity hash).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.packages.Proto",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+}
+
+/// The methods of the `proto` module.
 // Java: com/google/devtools/build/lib/packages/Proto.java:41 Proto
 #[starlark_module]
-pub fn register_proto_members(builder: &mut GlobalsBuilder) {
+fn proto_methods(builder: &mut starlark::environment::MethodsBuilder) {
     /// Returns the struct argument's encoding as a text-format protocol message.
     // Java: com/google/devtools/build/lib/packages/Proto.java:111 Proto.encodeText
     fn encode_text<'v>(
+        #[starlark(this)] _this: Value<'v>,
         #[starlark(require = pos)] x: Value<'v>,
         heap: Heap<'v>,
     ) -> starlark::Result<String> {
@@ -300,13 +342,10 @@ pub fn register_proto_members(builder: &mut GlobalsBuilder) {
     }
 }
 
-/// Registers the `proto` namespace (Java: `env.put("proto", Proto.INSTANCE)`).
-// PORT: like `json` (blaze_starlark::json::register_json), the module object is a starlark-rust
-// namespace; Java's `type(proto)` is "proto" and its repr
-// `<unknown object com.google.devtools.build.lib.packages.Proto>`.
+/// Registers the `proto` module value (Java: `env.put("proto", Proto.INSTANCE)`).
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkGlobalsImpl.java:54 StarlarkGlobalsImpl.addCommonUtilToplevels
 pub fn register_proto(builder: &mut GlobalsBuilder) {
-    builder.namespace("proto", register_proto_members);
+    builder.set("proto", Proto);
 }
 
 #[cfg(test)]

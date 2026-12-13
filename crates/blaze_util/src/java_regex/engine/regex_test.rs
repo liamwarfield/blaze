@@ -260,7 +260,7 @@ fn to_match_result_test2() {
 // Java (JDK): RegExTest.hitEndTest
 #[test]
 fn hit_end_test() {
-    // Basic test of Slice node
+    // literal prefix
     let p1 = p("^squidattack");
     let mut m = p1.matcher_str("squack");
     m.find();
@@ -269,7 +269,7 @@ fn hit_end_test() {
     m.find();
     assert!(m.hit_end(), "Matcher should be at the end of sequence");
 
-    // Test Slice, SliceA and SliceU nodes
+    // the literal under no flag, CASE_INSENSITIVE, and CASE_INSENSITIVE | UNICODE_CASE
     for i in 0..3 {
         let mut flags = 0;
         if i == 1 {
@@ -297,7 +297,7 @@ fn hit_end_test() {
     m.find();
     assert!(m.hit_end(), "Boyer-More node test");
 
-    // 8184706: Matching u+0d at EOL against \R should hit-end
+    // JDK-8184706: `\R` meeting a final "\r" or "\n" sets hit_end
     let p4 = p("...\\R");
     let mut m = p4.matcher_str("cat\n");
     m.find();
@@ -339,8 +339,7 @@ fn word_search_test() {
 // Java (JDK): RegExTest.caretAtEndTest
 #[test]
 fn caret_at_end_test() {
-    // Problem only occurs with multiline patterns containing a beginning-of-line caret "^"
-    // followed by an expression that also matches the empty string.
+    // MULTILINE `^` followed by something that can match empty, at a trailing terminator.
     let pattern = pf("^x?", MULTILINE);
     let mut matcher = pattern.matcher_str("\r");
     matcher.find();
@@ -356,30 +355,22 @@ fn unicode_word_bounds_test() {
 
     let pattern = p("\\b");
     let mut matcher = pattern.matcher_str("");
-    // S=other B=word character N=non spacing mark .=word boundary
-    // SS.BB.SS
+    // Spaces, 'a' and a combining ring (Mn): the first two `\b` offsets of each input.
     let input = format!("{spaces}{word_char}{word_char}{spaces}");
     two_find_indexes(&input, &mut matcher, 2, 4);
-    // SS.BBN.SS
     let input = format!("{spaces}{word_char}{word_char}{nsm}{spaces}");
     two_find_indexes(&input, &mut matcher, 2, 5);
-    // SS.BN.SS
     let input = format!("{spaces}{word_char}{nsm}{spaces}");
     two_find_indexes(&input, &mut matcher, 2, 4);
-    // SS.BNN.SS
     let input = format!("{spaces}{word_char}{nsm}{nsm}{spaces}");
     two_find_indexes(&input, &mut matcher, 2, 5);
-    // SSN.BB.SS
     let input = format!("{spaces}{nsm}{word_char}{word_char}{spaces}");
     two_find_indexes(&input, &mut matcher, 3, 5);
-    // SS.BNB.SS
     let input = format!("{spaces}{word_char}{nsm}{word_char}{spaces}");
     two_find_indexes(&input, &mut matcher, 2, 5);
-    // SSNNSS
     let input = format!("{spaces}{nsm}{nsm}{spaces}");
     matcher.reset_input(w(&input));
     assert!(!matcher.find());
-    // SSN.BBN.SS
     let input = format!("{spaces}{nsm}{word_char}{word_char}{nsm}{spaces}");
     two_find_indexes(&input, &mut matcher, 3, 6);
 }
@@ -414,8 +405,7 @@ fn lookbehind_test() {
         &["foo1", "foo2", "foo3"],
     );
 
-    // boundary at end of the lookbehind sub-regex should work consistently with the boundary
-    // just after the lookbehind sub-regex
+    // `\b` as the last item inside a lookbehind and right after it give the same results
     check_all("(?<=.*\\b)foo", "abcd foo", &["foo"]);
     check_all("(?<=.*)\\bfoo", "abcd foo", &["foo"]);
     check_all("(?<!abc )\\bfoo", "abc foo", &[]);
@@ -533,7 +523,7 @@ fn negated_char_class_test() {
     assert_eq!(result[0], "f");
     assert_eq!(result[1], "r");
 
-    // Test adding to bits, subtracting a node, then adding to bits again
+    // class built as bits, then a non-Latin-1 char, then bits again
     let pattern = p("[^f\u{203A}r]");
     let mut matcher = pattern.matcher_str("a");
     assert!(matcher.find());
@@ -547,7 +537,7 @@ fn negated_char_class_test() {
         assert_eq!(matcher.find(), found, "{input:?}");
     }
 
-    // Test subtracting a node, adding to bits, subtracting again
+    // class built as non-Latin-1 char, bits, non-Latin-1 char
     let pattern = p("[^\u{203A}r\u{203B}]");
     let mut matcher = pattern.matcher_str("a");
     assert!(matcher.find());

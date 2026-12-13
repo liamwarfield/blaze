@@ -2,7 +2,7 @@
 //! the values whose types the binary's .bzl globals take from the analysis and rules crates (the
 //! loading crates' copies are tested in blaze_sky_loading). The expected texts come from the
 //! oracle (bazel 9.3.2), ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt and p1b.txt (two
-//! runs) and p1d.txt; an identity hash differs between JVM runs, so it is masked.
+//! runs), p1d.txt and p1e.txt; an identity hash differs between JVM runs, so it is masked.
 // PORT: no Java test (the expected texts are the oracle's).
 // Java: com/google/devtools/build/lib/packages/Attribute.java:233 Attribute.AllowedValueSet.getErrorReason
 
@@ -226,4 +226,250 @@ fn repository_rule_is_listed_as_class_and_hash() {
         "repository_rule(implementation = _impl)",
         "com.google.devtools.build.lib.bazel.repository.starlark.StarlarkRepositoryModule$StarlarkRepoRule",
     );
+}
+
+// p1e.txt (rows 42-58 of debugger-fix/p1-survey.md): a builtin provider object prints
+// `<provider class>@<getClass().hashCode()>` (BuiltinProvider has no toString).
+// Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:64 BuiltinProvider.hashCode
+#[test]
+fn builtin_provider_objects_are_listed_as_class_and_hash() {
+    for (attr_name, expr, class) in [
+        (
+            "x_r42_Actions",
+            "Actions",
+            "com.google.devtools.build.lib.analysis.ActionsProvider",
+        ),
+        (
+            "x_r43_AnalysisFailureInfo",
+            "AnalysisFailureInfo",
+            "com.google.devtools.build.lib.analysis.test.AnalysisFailureInfo$AnalysisFailureInfoProvider",
+        ),
+        (
+            "x_r44_AnalysisTestResultInfo",
+            "AnalysisTestResultInfo",
+            "com.google.devtools.build.lib.analysis.test.AnalysisTestResultInfo$TestResultInfoProvider",
+        ),
+        (
+            "x_r45_DefaultInfo",
+            "DefaultInfo",
+            "com.google.devtools.build.lib.analysis.DefaultInfo$DefaultInfoProvider",
+        ),
+        (
+            "x_r46_InstrumentedFilesInfo",
+            "InstrumentedFilesInfo",
+            "com.google.devtools.build.lib.analysis.test.InstrumentedFilesInfo$InstrumentedFilesProvider",
+        ),
+        (
+            "x_r47_MaterializedDepsInfo",
+            "MaterializedDepsInfo",
+            "com.google.devtools.build.lib.analysis.MaterializedDepsInfo$Provider",
+        ),
+        (
+            "x_r48_OutputGroupInfo",
+            "OutputGroupInfo",
+            "com.google.devtools.build.lib.analysis.OutputGroupInfo$OutputGroupInfoProvider",
+        ),
+        (
+            "x_r49_PackageSpecificationInfo",
+            "PackageSpecificationInfo",
+            "com.google.devtools.build.lib.analysis.PackageSpecificationProvider$1",
+        ),
+        (
+            "x_r50_RunEnvironmentInfo",
+            "RunEnvironmentInfo",
+            "com.google.devtools.build.lib.analysis.RunEnvironmentInfo$RunEnvironmentInfoProvider",
+        ),
+        (
+            "x_r51_struct_provider",
+            "struct",
+            "com.google.devtools.build.lib.packages.StructProvider",
+        ),
+        (
+            "x_r52_FeatureFlagInfo",
+            "config_common.FeatureFlagInfo",
+            "com.google.devtools.build.lib.rules.config.ConfigFeatureFlagProvider$Constructor",
+        ),
+        (
+            "x_r53_ConstraintSettingInfo",
+            "platform_common.ConstraintSettingInfo",
+            "com.google.devtools.build.lib.analysis.platform.ConstraintSettingInfo$1",
+        ),
+        (
+            "x_r54_ConstraintValueInfo",
+            "platform_common.ConstraintValueInfo",
+            "com.google.devtools.build.lib.analysis.platform.ConstraintValueInfo$1",
+        ),
+        (
+            "x_r55_PlatformInfo",
+            "platform_common.PlatformInfo",
+            "com.google.devtools.build.lib.analysis.platform.PlatformInfo$1",
+        ),
+        (
+            "x_r56_TemplateVariableInfo",
+            "platform_common.TemplateVariableInfo",
+            "com.google.devtools.build.lib.analysis.TemplateVariableInfo$Provider",
+        ),
+        (
+            "x_r57_ToolchainInfo",
+            "platform_common.ToolchainInfo",
+            "com.google.devtools.build.lib.analysis.platform.ToolchainInfo$Provider",
+        ),
+        (
+            "x_r58_ExecutionInfo",
+            "testing.ExecutionInfo",
+            "com.google.devtools.build.lib.analysis.test.ExecutionInfo$ExecutionInfoProvider",
+        ),
+    ] {
+        assert_lists_object(attr_name, expr, class);
+    }
+}
+
+// p1e.txt (r03_provider_init_raw_ctor).
+// Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:362 StarlarkProvider.RawConstructor
+#[test]
+fn provider_init_raw_constructor_is_listed_as_class_and_hash() {
+    let defs = [
+        "def _impl(ctx):",
+        "    pass",
+        "def _init(a):",
+        "    return {'a': a}",
+        "MyInitInfo, _new_my_init_info = provider(fields = ['a'], init = _init)",
+    ];
+    let (listed, _) = listed_value_in(&defs, "x_r03_provider_init_raw_ctor", "_new_my_init_info");
+    let hash = listed
+        .strip_prefix("com.google.devtools.build.lib.packages.StarlarkProvider$RawConstructor@")
+        .unwrap_or_else(|| panic!("{listed:?}"));
+    assert!(
+        !hash.is_empty()
+            && hash.len() <= 8
+            && hash
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "{listed:?}"
+    );
+}
+
+// p1e.txt (r23_configuration_field).
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:50 StarlarkLateBoundDefault
+#[test]
+fn configuration_field_is_listed_as_class_and_hash() {
+    assert_lists_object(
+        "x_r23_configuration_field",
+        "configuration_field(fragment = 'coverage', name = 'output_generator')",
+        "com.google.devtools.build.lib.analysis.starlark.StarlarkLateBoundDefault",
+    );
+}
+
+// p1e.txt (r33_analysis_test_result_info).
+// Java: com/google/devtools/build/lib/analysis/test/AnalysisTestResultInfo.java:25 AnalysisTestResultInfo
+#[test]
+fn analysis_test_result_info_is_listed_as_class_and_hash() {
+    assert_lists_object(
+        "x_r33_analysis_test_result_info",
+        "AnalysisTestResultInfo(success = True, message = 'm')",
+        "com.google.devtools.build.lib.analysis.test.AnalysisTestResultInfo",
+    );
+}
+
+// p1e.txt (r62_coverage_common).
+// Java: com/google/devtools/build/lib/analysis/test/CoverageCommon.java:44 CoverageCommon
+#[test]
+fn coverage_common_is_listed_as_class_and_hash() {
+    assert_lists_object(
+        "x_r62_coverage_common",
+        "coverage_common",
+        "com.google.devtools.build.lib.analysis.test.CoverageCommon",
+    );
+}
+
+// p1e.txt (r72_android_common) (loaded at the default: p1e2-default.txt).
+// Java: com/google/devtools/build/lib/rules/android/AndroidStarlarkCommon.java:51 AndroidStarlarkCommon
+#[test]
+fn android_common_is_listed_as_class_and_hash() {
+    assert_lists_object(
+        "x_r72_android_common",
+        "android_common",
+        "com.google.devtools.build.lib.rules.android.AndroidStarlarkCommon",
+    );
+}
+
+// p1e.txt (r31_template_variable_info).
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+#[test]
+fn template_variable_info_is_listed_as_its_repr() {
+    assert_eq!(
+        listed_value(
+            "x_r31_template_variable_info",
+            "platform_common.TemplateVariableInfo({'K': 'v'})"
+        ),
+        "struct(variables = {\"K\": \"v\"})"
+    );
+}
+
+// p1e.txt (r32_toolchain_info).
+// Java: com/google/devtools/build/lib/packages/StructImpl.java:165 StructImpl.toString
+#[test]
+fn toolchain_info_is_listed_as_its_repr() {
+    assert_eq!(
+        listed_value(
+            "x_r32_toolchain_info",
+            "platform_common.ToolchainInfo(a = 1, b = 'x')"
+        ),
+        "struct(a = 1, b = \"x\")"
+    );
+}
+
+// p1e.txt (r29_test_environment): `testing.TestEnvironment` at load time is a RunEnvironmentInfo.
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+#[test]
+fn test_environment_is_listed_as_its_repr() {
+    assert_eq!(
+        listed_value(
+            "x_r29_test_environment",
+            "testing.TestEnvironment({'K': 'v'}, ['I'])"
+        ),
+        "struct(environment = {\"K\": \"v\"}, inherited_environment = [\"I\"])"
+    );
+}
+
+// p1e.txt (r73_native_rule): a native rule function prints as `<name>(...)`.
+// Java: com/google/devtools/build/lib/packages/RuleFactory.java:347 RuleFactory.BuiltinRuleFunction.toString
+#[test]
+fn native_rule_is_listed_as_name_and_ellipsis() {
+    assert_eq!(
+        listed_value("x_r73_native_rule", "native.genrule"),
+        "genrule(...)"
+    );
+}
+
+// p1e.txt (r66_proto).
+// Java: com/google/devtools/build/lib/packages/Proto.java:41 Proto
+#[test]
+fn proto_is_listed_as_class_and_hash() {
+    assert_lists_object(
+        "x_r66_proto",
+        "proto",
+        "com.google.devtools.build.lib.packages.Proto",
+    );
+}
+
+// p1e.txt: "PROTO type=proto", "PROTO str=<unknown object com.google.devtools.build.lib.packages.Proto>",
+// "PROTO encode_text=\"a: 1\nb: \\\"x\\\"\n\"" (the DEBUG lines of ws/p1e/defs.bzl:72-74).
+// Java: com/google/devtools/build/lib/packages/Proto.java:41 Proto
+// Java: com/google/devtools/build/lib/packages/Proto.java:111 Proto.encodeText
+#[test]
+fn proto_is_a_value_of_type_proto() {
+    let defs = [
+        "def _impl(ctx):",
+        "    pass",
+        "print('PROTO type=%s' % type(proto))",
+        "print('PROTO str=%s' % str(proto))",
+        "print('PROTO encode_text=%r' % proto.encode_text(struct(a = 1, b = 'x')))",
+    ];
+    let (_, t) = listed_value_in(&defs, "x_r66_proto", "proto");
+    t.assert_contains_event("PROTO type=proto");
+    t.assert_contains_event(
+        "PROTO str=<unknown object com.google.devtools.build.lib.packages.Proto>",
+    );
+    t.assert_contains_event(r#"PROTO encode_text="a: 1\nb: \"x\"\n""#);
 }

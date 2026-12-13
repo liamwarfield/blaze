@@ -49,16 +49,23 @@ impl ThreadPoolExecutor {
     /// `name_format`: the threads' names, `%d` being the number of the thread in the pool,
     /// from 0 (`new ThreadFactoryBuilder().setNameFormat(nameFormat)`).
     ///
-    /// Panics with `IllegalArgumentException` as the JDK constructor throws it.
-    // Java: java/util/concurrent/ThreadPoolExecutor.java ThreadPoolExecutor.<init>
+    /// Panics with `IllegalArgumentException` and its message as the JDK constructor throws it
+    /// (the sizes cannot be negative here, nor the keep-alive).
+    // Java: java/util/concurrent/ThreadPoolExecutor.java:1247 ThreadPoolExecutor.<init> (JDK 25.0.1)
     pub fn new(
         core_pool_size: usize,
         maximum_pool_size: usize,
         keep_alive: Duration,
         name_format: &str,
     ) -> ThreadPoolExecutor {
-        if maximum_pool_size == 0 || maximum_pool_size < core_pool_size {
-            panic!("IllegalArgumentException");
+        if maximum_pool_size == 0 {
+            panic!("IllegalArgumentException: maximumPoolSize must be positive");
+        }
+        if maximum_pool_size < core_pool_size {
+            panic!(
+                "IllegalArgumentException: maximumPoolSize must be greater than or equal to \
+                 corePoolSize"
+            );
         }
         ThreadPoolExecutor {
             shared: Arc::new(Shared {
@@ -82,9 +89,13 @@ impl ThreadPoolExecutor {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `allowCoreThreadTimeOut(value)`.
-    // Java: java/util/concurrent/ThreadPoolExecutor.java ThreadPoolExecutor.allowCoreThreadTimeOut
+    /// `allowCoreThreadTimeOut(value)`: `IllegalArgumentException` when core threads would time
+    /// out with a zero keep-alive.
+    // Java: java/util/concurrent/ThreadPoolExecutor.java:1609 ThreadPoolExecutor.allowCoreThreadTimeOut (JDK 25.0.1)
     pub fn allow_core_thread_time_out(&self, value: bool) {
+        if value && self.shared.keep_alive.is_zero() {
+            panic!("IllegalArgumentException: Core threads must have nonzero keep alive times");
+        }
         self.state().allow_core_thread_time_out = value;
         self.shared.work.notify_all();
     }
@@ -99,7 +110,7 @@ impl ThreadPoolExecutor {
         self.state().maximum_pool_size
     }
 
-    /// `getPoolSize()`: the number of threads in the pool.
+    /// `getPoolSize()`: how many worker threads are alive.
     // Java: java/util/concurrent/ThreadPoolExecutor.java ThreadPoolExecutor.getPoolSize
     pub fn get_pool_size(&self) -> usize {
         self.state().workers
@@ -108,18 +119,20 @@ impl ThreadPoolExecutor {
     /// `setCorePoolSize(corePoolSize)`: `IllegalArgumentException` when it exceeds the maximum.
     /// Growing starts threads for the queued tasks; shrinking lets the extra threads exit when
     /// idle.
-    // Java: java/util/concurrent/ThreadPoolExecutor.java ThreadPoolExecutor.setCorePoolSize
+    // Java: java/util/concurrent/ThreadPoolExecutor.java:1503 ThreadPoolExecutor.setCorePoolSize (JDK 25.0.1)
     pub fn set_core_pool_size(&self, core_pool_size: usize) {
         let mut state = self.state();
         if state.maximum_pool_size < core_pool_size {
-            panic!("IllegalArgumentException");
+            panic!(
+                "IllegalArgumentException: corePoolSize must be less than or equal to \
+                 maximumPoolSize"
+            );
         }
         let old = state.core_pool_size;
         state.core_pool_size = core_pool_size;
         if core_pool_size > old {
-            // We don't really know how many new threads are "needed"; as a heuristic,
-            // prestart enough new workers (up to new core size) to handle the current number
-            // of tasks in queue, but stop if queue becomes empty while doing so.
+            // How many threads to add is a guess: one per queued task, up to the new core
+            // size, and none once the queue is empty.
             let mut k = (core_pool_size - old).min(state.queue.len());
             while k > 0 && !state.queue.is_empty() && state.workers < core_pool_size {
                 self.add_worker(&mut *state, None);
@@ -133,11 +146,17 @@ impl ThreadPoolExecutor {
 
     /// `setMaximumPoolSize(maximumPoolSize)`: `IllegalArgumentException` when it is not positive
     /// or below the core size.
-    // Java: java/util/concurrent/ThreadPoolExecutor.java ThreadPoolExecutor.setMaximumPoolSize
+    // Java: java/util/concurrent/ThreadPoolExecutor.java:1631 ThreadPoolExecutor.setMaximumPoolSize (JDK 25.0.1)
     pub fn set_maximum_pool_size(&self, maximum_pool_size: usize) {
         let mut state = self.state();
-        if maximum_pool_size == 0 || maximum_pool_size < state.core_pool_size {
-            panic!("IllegalArgumentException");
+        if maximum_pool_size == 0 {
+            panic!("IllegalArgumentException: maximumPoolSize must be positive");
+        }
+        if maximum_pool_size < state.core_pool_size {
+            panic!(
+                "IllegalArgumentException: maximumPoolSize must be greater than or equal to \
+                 corePoolSize"
+            );
         }
         state.maximum_pool_size = maximum_pool_size;
         drop(state);
@@ -285,10 +304,39 @@ mod tests {
         pool.shutdown();
     }
 
+    // PORT: not tests of Bazel's; the JDK 25.0.1 messages of the argument checks.
     #[test]
-    #[should_panic(expected = "IllegalArgumentException")]
+    #[should_panic(
+        expected = "IllegalArgumentException: corePoolSize must be less than or equal to \
+                    maximumPoolSize"
+    )]
     fn core_size_above_maximum_is_refused() {
         let pool = ThreadPoolExecutor::new(1, 1, Duration::from_secs(60), "t-%d");
         pool.set_core_pool_size(2);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "IllegalArgumentException: maximumPoolSize must be greater than or equal to \
+                    corePoolSize"
+    )]
+    fn maximum_below_core_size_is_refused() {
+        let pool = ThreadPoolExecutor::new(2, 2, Duration::from_secs(60), "t-%d");
+        pool.set_maximum_pool_size(1);
+    }
+
+    #[test]
+    #[should_panic(expected = "IllegalArgumentException: maximumPoolSize must be positive")]
+    fn zero_maximum_is_refused() {
+        ThreadPoolExecutor::new(0, 0, Duration::from_secs(60), "t-%d");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "IllegalArgumentException: Core threads must have nonzero keep alive times"
+    )]
+    fn core_time_out_needs_a_keep_alive() {
+        let pool = ThreadPoolExecutor::new(1, 1, Duration::ZERO, "t-%d");
+        pool.allow_core_thread_time_out(true);
     }
 }

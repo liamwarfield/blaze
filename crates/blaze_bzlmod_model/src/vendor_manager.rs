@@ -129,9 +129,10 @@ fn io_reason(e: &io::Error) -> String {
     }
 }
 
-/// `URI.getHost()`: the host of a server-based authority (`[userinfo@]host[:port]`), `None` when
-/// the authority is absent or not server-based.
-// Java (JDK): java/net/URI.java URI.Parser.parseServer
+/// `URI.getHost()`: the host of an authority in the server form of RFC 2396 section 3.2.2 (an
+/// optional user info before '@', the host, an optional port after ':'), `None` when there is
+/// no authority or it is a registry name.
+// Java (JDK): java/net/URI.java:3362 URI.Parser.parseServer (JDK 25.0.1 source)
 pub fn uri_host(url: &JavaUri) -> Option<String> {
     let authority = url.get_raw_authority()?;
     let rest = match authority.find('@') {

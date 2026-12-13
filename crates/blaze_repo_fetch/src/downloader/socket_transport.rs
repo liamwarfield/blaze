@@ -1,8 +1,8 @@
 //! The default [`HttpTransport`]: one HTTP/1.1 GET over a TCP or TLS (rustls, webpki roots)
 //! connection, with the body framing of the JDK's `HttpURLConnection`.
 //!
-//! PORT: Java uses `java.net.HttpURLConnection` (`sun.net.www.protocol.http`), which is not part
-//! of Bazel's sources. This module stands in for it and keeps what `HttpConnector`,
+//! PORT: Java uses `java.net.HttpURLConnection` (the JDK's http protocol handler), which is not
+//! part of Bazel's sources. This module stands in for it and keeps what `HttpConnector`,
 //! `RetryingInputStream` and `CheckContentLengthInputStream` rely on:
 //!
 //! - a body with `Content-Length` that the server cuts short ends normally (`MeteredStream`
@@ -12,7 +12,8 @@
 //!   bytes are never taken for a complete response. (The `ureq` 2 transport this replaces
 //!   returned end of stream for a body cut inside a chunk; review 2026-11-18 round 2, N1.)
 //!
-//! Each request uses its own connection (no keep-alive pool).
+//! Each request uses its own connection (no keep-alive pool), except the type 3 message of an
+//! NTLM exchange, which goes on the connection of its type 1 as in the JDK.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -25,6 +26,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use super::http_connector::{HttpTransport, UrlConnection};
 use super::jdk_http_auth::{
     AuthenticationInfo, JDK_USER_AGENT, JvmNetState, MAX_REDIRECTS, PROXY_AUTHORIZATION,
+    filter_ntlm_responses,
 };
 use super::proxy_helper::{ProxyInfo, ProxyType};
 use super::streams::InputStream;
@@ -404,10 +406,10 @@ impl<R: Read + Send> BodyStream<R> {
             match *state {
                 // STATE_AWAITING_CHUNK_HEADER
                 ChunkState::AwaitingChunkHeader => {
-                    // Find \n to indicate end of chunk header.
+                    // The chunk-size line, up to its LF.
                     let header = Self::read_chunk_line(reader, Some(MAX_CHUNK_HEADER_SIZE))?;
-                    // Extract the chunk size from the header (ignoring extensions): the
-                    // leading hex digits, parsed with Integer.parseInt(header, 0, i, 16).
+                    // Its leading hex digits are the size (read as a base-16 int); a chunk
+                    // extension after them is not looked at.
                     let digits = header.iter().take_while(|b| b.is_ascii_hexdigit()).count();
                     let size = std::str::from_utf8(&header[..digits])
                         .ok()
@@ -548,14 +550,380 @@ fn proxy_address(proxy: &ProxyInfo) -> Result<(&str, u16), IoException> {
     Ok((proxy_host, proxy_port))
 }
 
+// The SOCKS protocol's numbers: versions, methods and the CONNECT command (RFC 1928 sections 3
+// and 4, RFC 1929 section 2), address types (RFC 1928 section 5), reply codes (RFC 1928
+// section 6); SOCKS4 (the SOCKS 4 protocol document, "SOCKS: A protocol for TCP proxy across
+// firewalls").
+// Java: java/net/SocksConsts.java:32 SocksConsts (JDK 25.0.1)
+const SOCKS_PROTO_VERS4: u8 = 4;
+const SOCKS_PROTO_VERS: u8 = 5;
+const SOCKS_NO_AUTH: u8 = 0;
+const SOCKS_USER_PASSW: u8 = 2;
+/// RFC 1928 section 3, X'FF' (the JDK compares the byte as signed -1).
+const SOCKS_NO_METHODS: u8 = 0xff;
+const SOCKS_CONNECT: u8 = 1;
+const SOCKS_IPV4: u8 = 1;
+const SOCKS_DOMAIN_NAME: u8 = 3;
+const SOCKS_IPV6: u8 = 4;
+const SOCKS_REQUEST_OK: u8 = 0;
+const SOCKS_GENERAL_FAILURE: u8 = 1;
+const SOCKS_NOT_ALLOWED: u8 = 2;
+const SOCKS_NET_UNREACHABLE: u8 = 3;
+const SOCKS_HOST_UNREACHABLE: u8 = 4;
+const SOCKS_CONN_REFUSED: u8 = 5;
+const SOCKS_TTL_EXPIRED: u8 = 6;
+const SOCKS_CMD_NOT_SUPPORTED: u8 = 7;
+const SOCKS_ADDR_TYPE_NOT_SUP: u8 = 8;
+
+fn socket_exception(message: &str) -> IoException {
+    IoException::of(IoExceptionKind::SocketException, message)
+}
+
+/// `SocksSocketImpl.remainingMillis`: the time left before `deadline` (`None`: no deadline),
+/// as a socket timeout (`None`: wait without a limit); `SocketTimeoutException` (no message) once
+/// it has passed.
+// Java: java/net/SocksSocketImpl.java:85 SocksSocketImpl.remainingMillis (JDK 25.0.1)
+fn socks_remaining(deadline: Option<std::time::Instant>) -> Result<Option<Duration>, IoException> {
+    match deadline {
+        None => Ok(None),
+        Some(d) => {
+            let now = std::time::Instant::now();
+            // `(int) remaining` of a positive millisecond count.
+            if d > now && (d - now).as_millis() > 0 {
+                Ok(Some(d - now))
+            } else {
+                Err(IoException::without_message(
+                    IoExceptionKind::SocketTimeoutException,
+                ))
+            }
+        }
+    }
+}
+
+/// `SocksSocketImpl.readSocksReply`: fills `data` from the SOCKS server, each read limited by
+/// the time left before `deadline`.
+// Java: java/net/SocksSocketImpl.java:96 SocksSocketImpl.readSocksReply (JDK 25.0.1)
+fn read_socks_reply(
+    sock: &mut TcpStream,
+    data: &mut [u8],
+    deadline: Option<std::time::Instant>,
+) -> Result<usize, IoException> {
+    let len = data.len();
+    let mut received = 0;
+    while received < len {
+        let remaining = socks_remaining(deadline)?;
+        sock.set_read_timeout(remaining)
+            .map_err(|e| map_io_error(&e, true))?;
+        let count = match sock.read(&mut data[received..]) {
+            Ok(n) => n,
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                return Err(IoException::of(
+                    IoExceptionKind::SocketTimeoutException,
+                    "Connect timed out",
+                ));
+            }
+            Err(e) => return Err(map_io_error(&e, false)),
+        };
+        if count == 0 {
+            return Err(socket_exception("Malformed reply from SOCKS server"));
+        }
+        received += count;
+    }
+    // The socket's own timeout comes back in [`connect_socks`].
+    Ok(received)
+}
+
+fn socks_write(sock: &mut TcpStream, bytes: &[u8]) -> Result<(), IoException> {
+    sock.write_all(bytes)
+        .and_then(|()| sock.flush())
+        .map_err(|e| map_io_error(&e, false))
+}
+
+/// `String.getBytes(ISO_8859_1)` of an internal (Unicode) string: `?` for a char above U+00FF.
+fn socks_latin1(s: &str) -> Vec<u8> {
+    latin1_encode_lossy(s).into_owned()
+}
+
+/// `SocksSocketImpl.authenticate`: the answer to the method the SOCKS5 server chose. No
+/// authentication needs nothing; username/password asks the default `Authenticator` and, when it
+/// gives nothing, sends `user.name` with an empty password. `false` for any other method or a
+/// refused username/password.
+// Java: java/net/SocksSocketImpl.java:120 SocksSocketImpl.authenticate (JDK 25.0.1)
+fn socks_authenticate(
+    state: &JvmNetState,
+    method: u8,
+    sock: &mut TcpStream,
+    deadline: Option<std::time::Instant>,
+) -> Result<bool, IoException> {
+    // Method 00: nothing further to exchange.
+    if method == SOCKS_NO_AUTH {
+        return Ok(true);
+    }
+    if method == SOCKS_USER_PASSW {
+        // The JDK asks the default `Authenticator` for the SOCKS server's host and port, with
+        // the scheme "SOCKS5" and the prompt "SOCKS authentication", as a server request
+        // (RequestorType.SERVER). The only default
+        // `Authenticator` in Bazel is ProxyHelper's, which answers RequestorType.PROXY alone and
+        // has no previous one to delegate to (ProxyHelper.java:330, :336), so the answer is null:
+        // the user name is `user.name` and no password is sent.
+        // Java: com/google/devtools/build/lib/bazel/repository/downloader/ProxyHelper.java:330 ProxyHelper.createProxyInfo
+        let user_name = state.user_name_property();
+        let user = socks_latin1(&user_name);
+        let mut out = vec![1u8];
+        // ULEN (RFC 1929 section 2): the JDK writes the name's length in UTF-16 units, of which
+        // one byte goes out.
+        out.push(user_name.chars().map(char::len_utf16).sum::<usize>() as u8);
+        out.extend_from_slice(&user);
+        // PLEN 0: no password (RFC 1929 section 2).
+        out.push(0);
+        socks_write(sock, &out)?;
+        let mut data = [0u8; 2];
+        let i = read_socks_reply(sock, &mut data, deadline)?;
+        if i != 2 || data[1] != 0 {
+            // A refused username/password ends the connection (RFC 1929 section 2).
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// `SocksSocketImpl.connectV4`: a SOCKS4 CONNECT to the IPv4 `endpoint` with `user.name` as
+/// the USERID.
+// Java: java/net/SocksSocketImpl.java:169 SocksSocketImpl.connectV4 (JDK 25.0.1)
+fn socks_connect_v4(
+    state: &JvmNetState,
+    sock: &mut TcpStream,
+    endpoint: std::net::SocketAddr,
+    deadline: Option<std::time::Instant>,
+) -> Result<(), IoException> {
+    let std::net::SocketAddr::V4(endpoint) = endpoint else {
+        return Err(socket_exception("SOCKS V4 requires IPv4 only addresses"));
+    };
+    let mut out = vec![SOCKS_PROTO_VERS4, SOCKS_CONNECT];
+    out.extend_from_slice(&endpoint.port().to_be_bytes());
+    out.extend_from_slice(&endpoint.ip().octets());
+    out.extend_from_slice(&socks_latin1(&state.user_name_property()));
+    out.push(0);
+    socks_write(sock, &out)?;
+    let mut data = [0u8; 8];
+    let n = read_socks_reply(sock, &mut data, deadline)?;
+    if n != 8 {
+        return Err(socket_exception(&format!(
+            "Reply from SOCKS server has bad length: {n}"
+        )));
+    }
+    if data[0] != 0 && data[0] != 4 {
+        return Err(socket_exception("Reply from SOCKS server has bad version"));
+    }
+    let ex = match data[1] {
+        // CD 90: request granted (SOCKS 4).
+        90 => None,
+        91 => Some("SOCKS request rejected"),
+        92 => Some("SOCKS server couldn't reach destination"),
+        93 => Some("SOCKS authentication failed"),
+        _ => Some("Reply from SOCKS server contains bad status"),
+    };
+    if let Some(message) = ex {
+        let _ = sock.shutdown(std::net::Shutdown::Both);
+        return Err(socket_exception(message));
+    }
+    Ok(())
+}
+
+/// Connects to `host:port` through the SOCKS proxy of `proxy` (`new Socket(proxy)`, then
+/// `connect(new InetSocketAddress(host, port), connectTimeout)`): SOCKS5 with the methods "no
+/// authentication" and "username/password", or SOCKS4 when `socksProxyVersion` is 4 or the
+/// server does not answer as a SOCKS5 server. The target is resolved here, as
+/// `InetSocketAddress` does, and sent as an address. Bazel's `socks://`, `socks4://` and
+/// `socks5://` all give a plain `Proxy.Type.SOCKS` (ProxyHelper.java:266), so the scheme does not
+/// choose the version.
+// Java: java/net/SocksSocketImpl.java:231 SocksSocketImpl.connect (JDK 25.0.1)
+// Java: sun/net/NetworkClient.java:161 NetworkClient.doConnect (JDK 25.0.1)
+fn connect_socks(
+    state: &JvmNetState,
+    proxy: &ProxyInfo,
+    host: &str,
+    port: u16,
+    connect_timeout_ms: i32,
+    read_timeout_ms: i32,
+) -> Result<TcpStream, IoException> {
+    // `new InetSocketAddress(host, port)`: `InetAddress.getByName(host)`, IPv4 first; an
+    // unresolved address when the name does not resolve.
+    let host = connect_host(host);
+    let endpoint = (host, port).to_socket_addrs().ok().and_then(|addrs| {
+        let addrs: Vec<_> = addrs.collect();
+        addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
+            .copied()
+    });
+    let deadline = (connect_timeout_ms > 0)
+        .then(|| std::time::Instant::now() + Duration::from_millis(connect_timeout_ms as u64));
+
+    // The socket was made with the proxy (`server != null`): connect to the SOCKS server, any
+    // failure a SocketException with its message.
+    let (proxy_host, proxy_port) = proxy_address(proxy)?;
+    let remaining_ms = match socks_remaining(deadline)? {
+        None => 0,
+        Some(d) => d.as_millis().min(i32::MAX as u128) as i32,
+    };
+    let mut sock =
+        connect_tcp(proxy_host, proxy_port, remaining_ms, read_timeout_ms).map_err(|e| {
+            IoException {
+                kind: IoExceptionKind::SocketException,
+                ..e
+            }
+        })?;
+
+    let use_v4 = state.socks_proxy_version() == 4;
+    let result = (|| {
+        if use_v4 {
+            // A SOCKS4 request carries an IPv4 address only, so a name that did not resolve
+            // cannot be sent.
+            // PORT: not applicable (root, 2026-12-13, class C; docs/not-ported.md row "JDK networking paths selected only by a JVM system property"): SOCKS4 is chosen only
+            // by the JVM system property `socksProxyVersion=4`, which Blaze's server does not
+            // take, and Bazel never sets it. A loud failure if a test sets the property. The
+            // ruling falls if -D forwarding into JvmNetState is added.
+            let Some(endpoint) = endpoint else {
+                panic!(
+                    "blaze: not applicable: SOCKS4 (socksProxyVersion=4) to the unresolved \
+                     address {host}:{port}"
+                );
+            };
+            return socks_connect_v4(state, &mut sock, endpoint, deadline);
+        }
+
+        // The SOCKS5 greeting (RFC 1928 section 3): two methods, none and username/password.
+        socks_write(
+            &mut sock,
+            &[SOCKS_PROTO_VERS, 2, SOCKS_NO_AUTH, SOCKS_USER_PASSW],
+        )?;
+        let mut data = [0u8; 2];
+        let i = read_socks_reply(&mut sock, &mut data, deadline)?;
+        if i != 2 || data[0] != SOCKS_PROTO_VERS {
+            // Not a SOCKS5 answer: the JDK falls back to a SOCKS4 request on the same socket.
+            let Some(endpoint) = endpoint else {
+                blaze_util::unported!(
+                    "SocksSocketImpl.connect",
+                    "SOCKS4 to the unresolved address {host}:{port} (UnknownHostException text \
+                     not recorded)"
+                );
+            };
+            return socks_connect_v4(state, &mut sock, endpoint, deadline);
+        }
+        if data[1] == SOCKS_NO_METHODS {
+            return Err(socket_exception("SOCKS : No acceptable methods"));
+        }
+        if !socks_authenticate(state, data[1], &mut sock, deadline)? {
+            return Err(socket_exception("SOCKS : authentication failed"));
+        }
+        let mut out = vec![SOCKS_PROTO_VERS, SOCKS_CONNECT, 0];
+        // ATYP by the endpoint (RFC 1928 section 4): IPv4, IPv6, or a name that did not resolve.
+        match endpoint {
+            None => blaze_util::unported!(
+                "SocksSocketImpl.connect",
+                "SOCKS5 DOMAIN_NAME request for the unresolved address {host}:{port} (not \
+                 recorded: the oracle's lookup of such a name would leave the machine)"
+            ),
+            Some(std::net::SocketAddr::V6(a)) => {
+                out.push(SOCKS_IPV6);
+                out.extend_from_slice(&a.ip().octets());
+                out.extend_from_slice(&a.port().to_be_bytes());
+            }
+            Some(std::net::SocketAddr::V4(a)) => {
+                out.push(SOCKS_IPV4);
+                out.extend_from_slice(&a.ip().octets());
+                out.extend_from_slice(&a.port().to_be_bytes());
+            }
+        }
+        socks_write(&mut sock, &out)?;
+        let mut data = [0u8; 4];
+        let i = read_socks_reply(&mut sock, &mut data, deadline)?;
+        if i != 4 {
+            return Err(socket_exception("Reply from SOCKS server has bad length"));
+        }
+        let badly_formatted = || socket_exception("Reply from SOCKS server badly formatted");
+        let ex = match data[1] {
+            // REP 00 (RFC 1928 section 6): then BND.ADDR and BND.PORT, read and dropped.
+            SOCKS_REQUEST_OK => match data[3] {
+                SOCKS_IPV4 => {
+                    let mut addr = [0u8; 4];
+                    if read_socks_reply(&mut sock, &mut addr, deadline)? != 4 {
+                        return Err(badly_formatted());
+                    }
+                    let mut port = [0u8; 2];
+                    if read_socks_reply(&mut sock, &mut port, deadline)? != 2 {
+                        return Err(badly_formatted());
+                    }
+                    None
+                }
+                SOCKS_DOMAIN_NAME => {
+                    let mut len_byte = [0u8; 1];
+                    if read_socks_reply(&mut sock, &mut len_byte, deadline)? != 1 {
+                        return Err(badly_formatted());
+                    }
+                    let len = len_byte[0] as usize;
+                    let mut host = vec![0u8; len];
+                    if read_socks_reply(&mut sock, &mut host, deadline)? != len {
+                        return Err(badly_formatted());
+                    }
+                    let mut port = [0u8; 2];
+                    if read_socks_reply(&mut sock, &mut port, deadline)? != 2 {
+                        return Err(badly_formatted());
+                    }
+                    None
+                }
+                SOCKS_IPV6 => {
+                    let mut addr = [0u8; 16];
+                    if read_socks_reply(&mut sock, &mut addr, deadline)? != 16 {
+                        return Err(badly_formatted());
+                    }
+                    let mut port = [0u8; 2];
+                    if read_socks_reply(&mut sock, &mut port, deadline)? != 2 {
+                        return Err(badly_formatted());
+                    }
+                    None
+                }
+                _ => Some("Reply from SOCKS server contains wrong code"),
+            },
+            SOCKS_GENERAL_FAILURE => Some("SOCKS server general failure"),
+            SOCKS_NOT_ALLOWED => Some("SOCKS: Connection not allowed by ruleset"),
+            SOCKS_NET_UNREACHABLE => Some("SOCKS: Network unreachable"),
+            SOCKS_HOST_UNREACHABLE => Some("SOCKS: Host unreachable"),
+            SOCKS_CONN_REFUSED => Some("SOCKS: Connection refused"),
+            SOCKS_TTL_EXPIRED => Some("SOCKS: TTL expired"),
+            SOCKS_CMD_NOT_SUPPORTED => Some("SOCKS: Command not supported"),
+            SOCKS_ADDR_TYPE_NOT_SUP => Some("SOCKS: address type not supported"),
+            // Any other reply code is taken as a success.
+            _ => None,
+        };
+        if let Some(message) = ex {
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+            return Err(socket_exception(message));
+        }
+        Ok(())
+    })();
+    result?;
+    // The read timeout of the connection (NetworkClient.doConnect sets it after the connect).
+    sock.set_read_timeout(Some(timeout(read_timeout_ms)))
+        .map_err(|e| map_io_error(&e, true))?;
+    Ok(sock)
+}
+
 /// Opens a tunnel to `host:port` through an HTTP proxy (`CONNECT`).
 ///
 /// No credentials go with the first `CONNECT` unless an earlier answer to this proxy succeeded
 /// (the JDK's authentication cache). A 407 is answered, on a new connection, with what
 /// [`JvmNetState::get_http_proxy_authentication`] gives for a tunnel; when it gives nothing, or
-/// after `MAX_REDIRECTS` requests, the tunnel fails with the proxy's status line. Recorded with
-/// the oracle: `tests/data/proxy/https-*`.
-// Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.doTunneling (JDK 25.0.2)
+/// after `MAX_REDIRECTS` answers, the tunnel fails with the proxy's status line. The type 3
+/// message of an NTLM exchange goes on the connection of its type 1. Recorded with the oracle:
+/// `tests/data/proxy/https-*`.
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:1856 HttpURLConnection.doTunneling0 (JDK 25.0.1)
 #[allow(clippy::too_many_arguments)]
 fn connect_tunnel(
     state: &JvmNetState,
@@ -570,9 +938,16 @@ fn connect_tunnel(
     // `connectRequestURI(url)` and `HTTP_CONNECT`: what a Digest answer is computed for.
     let connect_request_uri = format!("{host}:{port}");
     let mut proxy_authentication: Option<AuthenticationInfo> = None;
-    let mut status_line = String::new();
-    for _ in 0..MAX_REDIRECTS {
-        let stream = connect_tcp(proxy_host, proxy_port, connect_timeout_ms, read_timeout_ms)?;
+    let mut status_line: String;
+    let mut retry_tunnel = 0;
+    let mut ntlm = NtlmExchange::default();
+    // The connection kept for the next request (`reset()`), if any.
+    let mut reuse: Option<TcpStream> = None;
+    loop {
+        let stream = match reuse.take() {
+            Some(stream) => stream,
+            None => connect_tcp(proxy_host, proxy_port, connect_timeout_ms, read_timeout_ms)?,
+        };
         // sendCONNECTRequest: the request line, then `setIfNotSet` of User-Agent, Host (with
         // the port only when it is not the scheme's default), Accept and Proxy-Connection, then
         // the proxy authentication: the answer to the last 407, else the cached one
@@ -603,37 +978,124 @@ fn connect_tunnel(
             .write_all(&latin1_encode_lossy(&request))
             .map_err(|e| map_io_error(&e, false))?;
         // A buffer of one byte: nothing of the tunnelled stream is consumed with the head.
-        let head = read_response_head(&mut BufReader::with_capacity(1, &stream))?;
+        let mut reader = BufReader::with_capacity(1, &stream);
+        let head = read_response_head(&mut reader)?;
         status_line = head.status_line.clone();
-        match head.code {
-            200 => {
-                // Cache proxy authentication info.
-                if let Some(a) = &proxy_authentication {
-                    state.add_to_cache(a);
-                }
-                return Ok(stream);
-            }
-            407 => {
+        if head.code == 407 {
+            let challenges = filter_ntlm_responses(head.header_values("proxy-authenticate"));
+            ntlm.failed_negotiate_check(&challenges, &mut proxy_authentication);
+            if !ntlm.second_stage {
                 proxy_authentication = state.reset_proxy_authentication(
                     proxy_authentication.as_ref(),
-                    &head.header_values("proxy-authenticate"),
+                    &challenges,
                     proxy_host,
                     proxy.port,
                     true,
                     &connect_request_uri,
                     "CONNECT",
-                );
-                if proxy_authentication.is_none() {
+                )?;
+                if let Some(a) = &proxy_authentication {
+                    ntlm.second_stage = a.is_ntlm();
+                    retry_tunnel += 1;
+                    // The next try goes on a new connection; this one is dropped.
+                    if retry_tunnel < MAX_REDIRECTS {
+                        continue;
+                    }
                     break;
                 }
-                // The next try goes on a new connection; this one is dropped.
+            } else {
+                let kept = drain_for_reuse(reader, &head).is_some();
+                if kept {
+                    reuse = Some(stream);
+                }
+                let a = proxy_authentication
+                    .as_ref()
+                    .expect("the NTLM second stage follows an NTLM answer");
+                proxy_authentication = Some(
+                    state
+                        .ntlm_second_stage(a, challenges.first().map(String::as_str))
+                        .ok_or_else(|| IoException::new("Authentication failure"))?,
+                );
+                ntlm.second_stage = false;
+                if retry_tunnel < MAX_REDIRECTS {
+                    continue;
+                }
+                break;
             }
-            _ => break,
         }
+        // The answer that got through goes to the authentication cache.
+        if let Some(a) = &proxy_authentication {
+            state.add_to_cache(a);
+        }
+        if head.code == 200 {
+            return Ok(stream);
+        }
+        break;
     }
     Err(IoException::new(format!(
         "Unable to tunnel through proxy. Proxy returns \"{status_line}\""
     )))
+}
+
+/// The state of an HTTP connection object that the NTLM exchange uses across its requests.
+#[derive(Default)]
+struct NtlmExchange {
+    /// `doingNTLMp2ndStage`: the last 407 was answered with an NTLM type 1 message (or a
+    /// Negotiate/Kerberos token, which Blaze never sends), so the next 407 carries the
+    /// proxy's challenge for the same connection.
+    second_stage: bool,
+    /// `inNegotiateProxy`: a 407 of this exchange offered bare `Negotiate` or `Kerberos`.
+    in_negotiate_proxy: bool,
+}
+
+impl NtlmExchange {
+    /// The "Failed Negotiate" check of each 407: the first bare `Negotiate` or `Kerberos` value
+    /// marks the exchange; one in a later 407 means an exchange failed, and the answer in hand
+    /// and the NTLM second stage are dropped so that the challenges are answered anew. (The
+    /// check also stops Negotiate from being chosen again, which Blaze never chooses.)
+    // Java: sun/net/www/protocol/http/HttpURLConnection.java:1433 HttpURLConnection.getInputStream0 (JDK 25.0.1)
+    // Java: sun/net/www/protocol/http/HttpURLConnection.java:1905 HttpURLConnection.doTunneling0 (JDK 25.0.1)
+    fn failed_negotiate_check(
+        &mut self,
+        challenges: &[String],
+        proxy_authentication: &mut Option<AuthenticationInfo>,
+    ) {
+        let negotiate = challenges.iter().any(|v| {
+            let v = v.trim();
+            v.eq_ignore_ascii_case("Negotiate") || v.eq_ignore_ascii_case("Kerberos")
+        });
+        if negotiate {
+            if !self.in_negotiate_proxy {
+                self.in_negotiate_proxy = true;
+            } else {
+                self.second_stage = false;
+                *proxy_authentication = None;
+            }
+        }
+    }
+}
+
+/// `reset()` before the next request of an NTLM exchange on the same connection: the rest of
+/// the 407's body is read (a chunked body or `Content-Length` bytes; nothing without either),
+/// and the connection is kept for the next request, or `None` (closed) when that read fails.
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:2625 HttpURLConnection.reset (JDK 25.0.1)
+fn drain_for_reuse<R: Read + Send>(
+    reader: BufReader<R>,
+    head: &ResponseHead,
+) -> Option<BufReader<R>> {
+    let framing = body_framing(head);
+    if !matches!(framing, BodyFraming::Fixed(_) | BodyFraming::Chunked(_)) {
+        return Some(reader);
+    }
+    let mut body = BodyStream::new(reader, framing);
+    let mut buf = [0u8; 128];
+    loop {
+        match body.read(&mut buf) {
+            Ok(0) => return body.into_reader(),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The last line of defence for what is written into the request head: `HttpConnector` applies
@@ -862,12 +1324,14 @@ fn open_connection(
                 connect_timeout_ms,
                 read_timeout_ms,
             )?,
-            // PORT: java.net.SocksSocketImpl is not ported.
-            ProxyType::SOCKS => blaze_util::unported!(
-                "SocksSocketImpl.connect",
-                "SOCKS proxy {}",
-                proxy.address().unwrap_or_default()
-            ),
+            ProxyType::SOCKS => connect_socks(
+                state,
+                proxy,
+                host,
+                port,
+                connect_timeout_ms,
+                read_timeout_ms,
+            )?,
         };
         let request = request_head(url, host, default_port, headers, false, None)?;
         let (reader, head) = send_request(host, https, tcp, &request, tls)?;
@@ -885,6 +1349,10 @@ fn open_connection(
     // Where the JDK's own header went in this connection object's request head, once it has one.
     let mut jdk_header_position: Option<JdkProxyAuthorization> = None;
     let mut requests = 0;
+    let mut redirects = 0;
+    let mut ntlm = NtlmExchange::default();
+    // The connection kept for the next request (`reset()`), if any.
+    let mut reuse: Option<BufReader<Connection>> = None;
     loop {
         requests += 1;
         let authorization = match &proxy_authentication {
@@ -910,24 +1378,61 @@ fn open_connection(
                 .as_ref()
                 .map(|a| (a.header_value(), jdk_header_position.unwrap())),
         )?;
-        let tcp = connect_tcp(proxy_host, proxy_port, connect_timeout_ms, read_timeout_ms)?;
-        let (reader, head) = send_request(host, false, tcp, &request, None)?;
+        let (reader, head) = match reuse.take() {
+            Some(reader) => send_on(reader, &request)?,
+            None => {
+                let tcp = connect_tcp(proxy_host, proxy_port, connect_timeout_ms, read_timeout_ms)?;
+                send_request(host, false, tcp, &request, None)?
+            }
+        };
         if head.code == 407 {
-            proxy_authentication = state.reset_proxy_authentication(
-                proxy_authentication.as_ref(),
-                &head.header_values("proxy-authenticate"),
-                proxy_host,
-                proxy.port,
-                false,
-                &request_uri,
-                "GET",
-            );
-            if proxy_authentication.is_some() && requests < MAX_REDIRECTS {
-                // The next try goes on a new connection; this one is dropped.
+            let challenges = filter_ntlm_responses(head.header_values("proxy-authenticate"));
+            ntlm.failed_negotiate_check(&challenges, &mut proxy_authentication);
+            if !ntlm.second_stage {
+                proxy_authentication = match state.reset_proxy_authentication(
+                    proxy_authentication.as_ref(),
+                    &challenges,
+                    proxy_host,
+                    proxy.port,
+                    false,
+                    &request_uri,
+                    "GET",
+                ) {
+                    Ok(a) => a,
+                    // PORT: the IOException leaves getInputStream0 with this 407 parsed, and
+                    // `getResponseCode` (which HttpConnector calls first) gives its status: the
+                    // 407 is the response, as when no answer is found.
+                    // Java: java/net/HttpURLConnection.java HttpURLConnection.getResponseCode (JDK 25.0.1)
+                    Err(_) => return Ok(url_connection(url, reader, head)),
+                };
+                if let Some(a) = &proxy_authentication {
+                    ntlm.second_stage = a.is_ntlm();
+                    redirects += 1;
+                    // The next try goes on a new connection; this one is dropped. At the limit
+                    // the JDK throws "Server redirected too many times", and `getResponseCode`
+                    // gives the status of this 407.
+                    if redirects < MAX_REDIRECTS {
+                        continue;
+                    }
+                }
+            } else {
+                // The type 3 message goes on this connection (`reset()`); `responses` is
+                // emptied, so a failure here leaves no status: the IOException is the result.
+                reuse = drain_for_reuse(reader, &head);
+                let a = proxy_authentication
+                    .as_ref()
+                    .expect("the NTLM second stage follows an NTLM answer");
+                proxy_authentication = Some(
+                    state
+                        .ntlm_second_stage(a, challenges.first().map(String::as_str))
+                        .ok_or_else(|| IoException::new("Authentication failure"))?,
+                );
+                ntlm.second_stage = false;
+                // `redirects` is below the limit: it grows only on the way into this stage.
                 continue;
             }
         } else if let Some(a) = &proxy_authentication {
-            // Cache proxy authentication info.
+            // The answer that got through goes to the authentication cache.
             state.add_to_cache(a);
         }
         return Ok(url_connection(url, reader, head));
@@ -942,7 +1447,7 @@ fn send_request(
     request: &str,
     tls: Option<Arc<ClientConfig>>,
 ) -> Result<(BufReader<Connection>, ResponseHead), IoException> {
-    let mut connection = if https {
+    let connection = if https {
         let config = match tls {
             Some(config) => config,
             None => tls_config()?,
@@ -955,16 +1460,23 @@ fn send_request(
     } else {
         Connection::Plain(tcp)
     };
+    send_on(BufReader::new(connection), request)
+}
 
+/// Sends `request` on the connection of `reader` and reads the final response head.
+fn send_on(
+    mut reader: BufReader<Connection>,
+    request: &str,
+) -> Result<(BufReader<Connection>, ResponseHead), IoException> {
     // sun.net.www.http.HttpClient writes the request through a `PrintStream` with
     // `NetworkClient.encoding`, the default charset (ISO-8859-1): header values are internal
     // strings and leave as their bytes.
+    let connection = reader.get_mut();
     connection
         .write_all(&latin1_encode_lossy(request))
         .and_then(|()| connection.flush())
         .map_err(|e| map_io_error(&e, false))?;
 
-    let mut reader = BufReader::new(connection);
     let head = loop {
         let head = read_response_head(&mut reader)?;
         if head.code == 101 {
@@ -1065,6 +1577,7 @@ mod tests {
                     "origin.example:443",
                     "CONNECT",
                 )
+                .unwrap()
                 .unwrap()
                 .header_value()
                 .to_string()

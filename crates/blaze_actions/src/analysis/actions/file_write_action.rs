@@ -498,38 +498,39 @@ fn gzip_read_header(input: &[u8]) -> io::Result<usize> {
         *pos += n;
         Ok(())
     };
-    // Check header magic
+    // Two bytes, little-endian: the gzip magic number.
     if read_u_short(&mut pos, &mut read_u_byte)? != GZIP_MAGIC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Not in GZIP format",
         ));
     }
-    // Check compression method
+    // CM byte: only 8 (deflate) is accepted.
     if read_u_byte(&mut pos)? != 8 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Unsupported compression method",
         ));
     }
-    // Read flags
+    // FLG byte, which says what optional parts follow.
     let flg = read_u_byte(&mut pos)?;
-    // Skip MTIME, XFL, and OS fields
+    // Six bytes that are not used: modification time (4), extra flags (1), OS (1).
     skip_bytes(&mut pos, 6)?;
-    // Skip optional extra field
+    // FEXTRA: a two-byte length, then that many bytes, passed over.
     if flg & FEXTRA == FEXTRA {
         let m = read_u_short(&mut pos, &mut read_u_byte)?;
         skip_bytes(&mut pos, m as usize)?;
     }
-    // Skip optional file name
+    // FNAME: bytes passed over through a zero byte.
     if flg & FNAME == FNAME {
         while read_u_byte(&mut pos)? != 0 {}
     }
-    // Skip optional file comment
+    // FCOMMENT: passed over the same way.
     if flg & FCOMMENT == FCOMMENT {
         while read_u_byte(&mut pos)? != 0 {}
     }
-    // Check optional header CRC (the CRC32 of the header bytes read so far)
+    // FHCRC: two bytes that must equal the low 16 bits of the CRC-32 of all header bytes
+    // before them.
     if flg & FHCRC == FHCRC {
         let v = zlib::crc32(&input[..pos]) & 0xffff;
         if read_u_short(&mut pos, &mut read_u_byte)? != v {

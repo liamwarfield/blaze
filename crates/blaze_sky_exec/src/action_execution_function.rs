@@ -35,6 +35,7 @@ use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::{PathFragment, Root};
 use indexmap::IndexSet;
 
+use crate::action_execution_permit::ActionExecutionPermit;
 use crate::action_execution_value::ActionExecutionValue;
 use crate::analysis_seam::AnalysisSeam;
 use crate::artifact_function::{
@@ -548,13 +549,13 @@ impl ActionExecutionFunction {
             discovered_inputs: None,
         };
 
+        // The permit is given back on every way out of the block, after `handleLostInputs` as in
+        // Java (the `finally` at ActionExecutionFunction.java:366-368), and for every wait inside
+        // it (crate::action_execution_permit).
         // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:340 ActionExecutionFunction.computeInternal
-        self.skyframe_action_executor
-            .acquire_action_execution_semaphore();
+        let permit = ActionExecutionPermit::acquire(&self.skyframe_action_executor);
+        permit.install_fetch_informees(env);
         let action_start_time = Instant::now();
-        // The `finally` of Java's `try` (ActionExecutionFunction.java:366-368): released on every
-        // way out of the block, after `handleLostInputs` as in Java.
-        let release = ReleaseActionExecutionSemaphore(&self.skyframe_action_executor);
         let result = match self.check_cache_and_execute_if_needed(
             action,
             &mut state,
@@ -562,6 +563,7 @@ impl ActionExecutionFunction {
             action_lookup_data,
             previous_execution,
             action_start_time,
+            &permit,
         ) {
             Ok(result) => result,
             // In this case we do not report the error to the action reporter because we have
@@ -601,7 +603,7 @@ impl ActionExecutionFunction {
                     .map(ActionExecutionFunctionValue::Reset));
             }
         };
-        drop(release);
+        drop(permit);
 
         if env.values_missing() {
             // This usually happens only for input-discovering actions.
@@ -769,6 +771,7 @@ impl ActionExecutionFunction {
         action_lookup_data: &ActionLookupData,
         previous_execution: bool,
         action_start_time: Instant,
+        permit: &ActionExecutionPermit,
     ) -> Result<Option<ActionExecutionValue>, ExecutionFailure> {
         let executor = &*self.skyframe_action_executor;
         let client_env = executor.get_client_env().clone();
@@ -796,6 +799,7 @@ impl ActionExecutionFunction {
                 &mut |_, _, _, _, _| Ok(()),
                 // state.discoveredInputs != null
                 state.discovered_inputs.is_some(),
+                permit,
             );
         }
 
@@ -933,6 +937,7 @@ impl ActionExecutionFunction {
             },
             // state.discoveredInputs != null (before the postprocessing sets it)
             has_discovered_inputs,
+            permit,
         )
     }
 
@@ -1797,17 +1802,6 @@ impl<'a> ActionExecutionFunctionExceptionHandler<'a> {
         self.skyframe_action_executor
             .print_error(ex.get_message(), self.action, None);
         ex
-    }
-}
-
-/// `skyframeActionExecutor.releaseActionExecutionSemaphore()` in the `finally` of
-/// `computeInternal`'s execution `try`.
-// Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:367 ActionExecutionFunction.computeInternal
-struct ReleaseActionExecutionSemaphore<'a>(&'a SkyframeActionExecutor);
-
-impl Drop for ReleaseActionExecutionSemaphore<'_> {
-    fn drop(&mut self) {
-        self.0.release_action_execution_semaphore();
     }
 }
 

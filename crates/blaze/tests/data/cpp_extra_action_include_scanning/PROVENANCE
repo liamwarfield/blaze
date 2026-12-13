@@ -1,0 +1,17 @@
+MODULE.bazel.lock in this directory: made by the oracle (Bazel 9.3.2) for the workspace of cpp_extra_action_include_scanning_test.rs
+(MODULE.bazel `bazel_dep(name = "rules_cc", version = "0.2.17")`; p/ as in the test), unchanged and whole: lockFileVersion 28,
+184 registryFileHashes, and the module extensions rules_kotlin_extensions, rules_python config and uv with their repository
+specs (public download URLs and sha256s). No host path, login or hostname in it (checked 2026-12-13 by grep). 49778 bytes.
+made 2026-12-13 (file time 13:45:05-07:00) by: ~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64 --nohome_rc --nosystem_rc
+  --output_user_root=~/.cache/blaze/work/config-cluster/xa-probe/ur-oracle --max_idle_secs=60 build --jobs=4 --color=no --curses=no
+  --repository_cache=~/.cache/blaze/repo-cache --spawn_strategy=sandboxed --experimental_action_listener=//p:al
+  --lockfile_mode=update [--experimental_unsupported_and_brittle_include_scanning --features=cc_include_scanning] //p:lib
+in ~/.cache/blaze/work/config-cluster/xa-probe/ws-oracle (config-cluster xa-probe/run.sh oracle <binary> online), network allowed
+(root, 2026-12-13).
+
+Expectations of the test (CASES): the oracle offline on this lockfile, the same flags with --lockfile_mode=error
+--repository_disable_download, no network (systemd-run PrivateNetwork=yes), 2026-12-13T14:02:15-07:00
+(xa-probe/run.sh oracle <binary> offline oracle), read from:
+  ~/.cache/blaze/work/config-cluster/xa-probe/expect/oracle-offline-scan.txt    "p/a.h\n--\n"   (build: exit 0)
+  ~/.cache/blaze/work/config-cluster/xa-probe/expect/oracle-offline-noscan.txt  "p/a.h\np/b.h\n--\n"   (build: exit 0)
+(stderr of the two builds beside them, oracle-offline-<case>.err).

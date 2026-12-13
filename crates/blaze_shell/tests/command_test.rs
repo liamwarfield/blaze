@@ -41,7 +41,7 @@ fn shared_buffer() -> (Arc<Mutex<Vec<u8>>>, OutputStream) {
 }
 
 #[test]
-#[ignore = "null arguments are unrepresentable in Rust; the empty-command-line check is covered by test_empty_command_line"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): null arguments are unrepresentable in Rust; the empty-command-line check is covered by test_empty_command_line"]
 fn test_illegal_args() {}
 
 #[test]

@@ -31,8 +31,7 @@ fn back_ref_cases(prefix: &str) {
     chk(&r("(abc)(def)\\3"), &w("abcdefabc"), false);
 
     for i in 1..10 {
-        // Make sure backref 1-9 are always accepted
-        // and fail to match if the target group does not exit
+        // \1 to \9 compile without such a group and then never match
         chk(&r(&format!("abcdef\\{i}")), &w("abcdef"), false);
     }
 
@@ -83,20 +82,20 @@ fn anchor_test() {
         m.find();
         assert_eq!(m.group(0).unwrap().unwrap(), ts("blah2"));
 
-        // Test behavior of $ with \r\n at end of input
+        // `$` before a final "\r\n"
         let p2 = p(".+$");
         let mut m = p2.matcher(ts("blah1\r\n"));
         assert!(m.find());
         assert_eq!(m.group(0).unwrap().unwrap(), ts("blah1"));
         assert!(!m.find());
 
-        // Test behavior of $ with \r\n at end of input in multiline
+        // the same under MULTILINE
         let p3 = pf(".+$", MULTILINE);
         let mut m = p3.matcher(ts("blah1\r\n"));
         assert!(m.find());
         assert!(!m.find());
 
-        // Test for $ recognition of \u0085 for bug 4527731
+        // U+0085 (NEL) ends a line for `$` (JDK-4527731)
         let mut m = p3.matcher(ts("blah1\u{0085}"));
         assert!(m.find());
     }

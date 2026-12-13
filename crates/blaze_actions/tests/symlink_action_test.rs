@@ -206,7 +206,7 @@ fn test_symlink_to_output_tree() {}
 fn test_symlink_to_absolute_path() {}
 
 #[test]
-#[ignore = "serialization codecs are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): SymlinkActionTest.testCodec (SymlinkActionTest.java:196) needs the Skyframe serialization framework (SerializationTester)"]
 fn test_codec() {}
 
 // The analysis-time halves of the tests above (`runSymlinkAction` before `execute`).

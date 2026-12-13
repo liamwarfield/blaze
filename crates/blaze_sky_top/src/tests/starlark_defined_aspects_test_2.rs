@@ -473,12 +473,54 @@ dep_rule(name = 'charlie')
 /// `StarlarkDefinedAspectsTest.exposeNativeAspectToStarlark`: a rule class provider with
 /// `TestAspects.STARLARK_NATIVE_ASPECT_WITH_PROVIDER`,
 /// `PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER`, `BASE_RULE` and `HONEST_RULE`.
-///
-/// PORT: `TestRuleClassProvider` and `TestAspects` are not ported, and the harness has no
-/// `useRuleClassProvider` (module documentation).
 // Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10278 StarlarkDefinedAspectsTest.exposeNativeAspectToStarlark
-fn expose_native_aspect_to_starlark() {
-    blaze_util::unported!("StarlarkDefinedAspectsTest.exposeNativeAspectToStarlark");
+fn expose_native_aspect_to_starlark(t: &mut AnalysisTestCase) {
+    use crate::testing::test_aspects::{
+        BASE_RULE, HONEST_RULE, PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER,
+        STARLARK_NATIVE_ASPECT_WITH_PROVIDER,
+    };
+    use crate::testing::test_rule_class_provider::{
+        ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+    };
+    use blaze_packages::starlark_defs::aspect::StarlarkNativeAspect;
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.add_bzl_toplevel(
+        "starlark_native_aspect",
+        StarlarkNativeAspect::env_entry(STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone()),
+    );
+    builder.add_bzl_toplevel(
+        "parametrized_native_aspect",
+        StarlarkNativeAspect::env_entry(PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone()),
+    );
+    builder.add_native_aspect_class(STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone());
+    builder.add_native_aspect_class(PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone());
+    builder.add_rule_definition(BASE_RULE.clone());
+    builder.add_rule_definition(HONEST_RULE.clone());
+    t.use_rule_class_provider(builder.build());
+}
+
+/// A top-level aspect named by a .bzl global that is a native aspect value is not an aspect
+/// there: `loadAspectFromBzl` accepts only a `StarlarkDefinedAspect` (AspectFunction.java:800-803;
+/// the expected text is the :803 message, as in `top_level_aspect_is_not_an_aspect`).
+// PORT: no Java counterpart (root's condition, 2026-12-13)
+// Java: com/google/devtools/build/lib/skyframe/AspectFunction.java:800 AspectFunction.loadAspectFromBzl
+#[test]
+fn top_level_aspect_that_is_a_native_aspect_value_is_not_an_aspect() {
+    let mut t = new_test();
+    expose_native_aspect_to_starlark(&mut t);
+    t.scratch
+        .file("test/aspect.bzl", &["MyAspect = starlark_native_aspect"]);
+    t.scratch.file("test/BUILD", &["honest(name = 'xxx')"]);
+
+    t.remove_fail_fast_handler();
+    update_expecting_failure(
+        &mut t,
+        &["test/aspect.bzl%MyAspect"],
+        &["//test:xxx"],
+        "ViewCreationFailedException",
+    );
+    t.assert_contains_event("MyAspect from //test:aspect.bzl is not an aspect");
 }
 
 /// Java's recurring
@@ -2700,10 +2742,9 @@ rule_3(
 
 // Java: StarlarkDefinedAspectsTest.testAspectRequiresAspect_requireNativeAspect
 #[test]
-#[ignore = "blocked: needs TestRuleClassProvider's test rules and TestAspects native aspects exposed to .bzl files (exposeNativeAspectToStarlark: starlark_native_aspect, honest); native aspects as Starlark values (StarlarkNativeAspect) are not ported (blaze_packages starlark_defs/aspect.rs:847); owner the server thread"]
 fn test_aspect_requires_aspect_require_native_aspect() {
     let mut t = new_test();
-    expose_native_aspect_to_starlark();
+    expose_native_aspect_to_starlark(&mut t);
     t.scratch.file(
         "test/defs.bzl",
         &[r"prov_a = provider()

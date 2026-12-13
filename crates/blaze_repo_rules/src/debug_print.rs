@@ -156,11 +156,10 @@ fn repo_rule_to_string(r: &crate::repository::repo_rule::RepoRule) -> String {
 /// `ByteString.toString()`: `<ByteString@<identity hash> size=<n> contents="<escaped>">`, the
 /// contents escaped by `TextFormatEscaper.escapeBytes` and, above 50 bytes, cut to 47 and
 /// followed by `...`. The identity hash is Java's per object and per run; Blaze derives it from
-/// the bytes' address (see `blaze_sky_loading::debug_print`'s `identity_hash_code`).
+/// the bytes' address (PORT: java-identity-hash, `blaze_util::java_class::identity_hash_code`).
 // Java: com/google/protobuf/ByteString.java ByteString.toString
 fn byte_string_to_string(bytes: &[u8]) -> String {
-    let address = bytes.as_ptr() as usize as u64;
-    let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+    let identity_hash = blaze_util::java_class::identity_hash_code(bytes) as u32;
     let contents = if bytes.len() <= 50 {
         blaze_protos::text_format::escape_bytes(bytes)
     } else {

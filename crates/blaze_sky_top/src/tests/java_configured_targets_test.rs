@@ -1,13 +1,87 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java`,
 //! and an oracle test of the other branch of `BaseRuleClasses.EmptyRuleConfiguredTargetFactory`.
 //!
-//! PORT: the Java class is parameterized over three target platforms (linux-default,
-//! windows-default, darwin-x86) through its `useConfiguration` override
-//! (`JavaTestUtil.setupPlatform`); the harness has no such setup, so each test runs once in the
-//! default configuration. The two ported tests assert a rule error that does not depend on the
-//! platform.
+//! The Java class is parameterized over three target platforms (linux-default, windows-default,
+//! darwin-x86); the parameter is read only by its `useConfiguration` override
+//! (`JavaTestUtil.setupPlatform`). A test that does not call `useConfiguration` runs once here
+//! (the three Java runs are the same). A test that calls it is one Rust test per value, named
+//! after the Java method with the value's name as a suffix (`_linux`, `_windows`, `_darwin`).
 
-use crate::testing::BuildViewTestCase;
+use blaze_actions::Artifact;
+use blaze_actions::actions::action::CommandAction;
+use blaze_actions::analysis::actions::spawn_action::SpawnAction;
+
+use crate::testing::java_test_util::{get_jvm_flags_for_java_binary_executable, setup_platform};
+use crate::testing::{BuildViewTestCase, get_executable};
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:39 JavaConfiguredTargetsTest.PLATFORMS_PACKAGE_PATH
+const PLATFORMS_PACKAGE_PATH: &str = "my/java/platforms";
+
+/// `TestConstants.TOOLS_REPOSITORY` (`RepositoryName.BAZEL_TOOLS`, printed with its `@`).
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestConstants.java:119 TestConstants.TOOLS_REPOSITORY
+const TOOLS_REPOSITORY: &str = "@bazel_tools";
+
+/// One value of the class's `@Parameters` (`targetPlatform`, `targetOs`, `targetCpu`).
+struct TargetPlatform {
+    platform: &'static str,
+    os: &'static str,
+    cpu: &'static str,
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:50 JavaConfiguredTargetsTest.platformParameters
+const LINUX: TargetPlatform = TargetPlatform {
+    platform: "linux-default",
+    os: "linux",
+    cpu: "x86_64",
+};
+const WINDOWS: TargetPlatform = TargetPlatform {
+    platform: "windows-default",
+    os: "windows",
+    cpu: "x86_64",
+};
+const DARWIN: TargetPlatform = TargetPlatform {
+    platform: "darwin-x86",
+    os: "macos",
+    cpu: "x86_64",
+};
+
+/// The class's `useConfiguration` override: the target platform set up, then given as
+/// `--platforms` and `--extra_execution_platforms` after the given flags.
+// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:59 JavaConfiguredTargetsTest.useConfiguration
+fn use_configuration(t: &mut BuildViewTestCase, target: &TargetPlatform, args: &[&str]) {
+    setup_platform(
+        &t.mock_tools_config,
+        &t.scratch,
+        PLATFORMS_PACKAGE_PATH,
+        target.platform,
+        target.os,
+        target.cpu,
+    );
+    let platforms = format!("--platforms=//{PLATFORMS_PACKAGE_PATH}:{}", target.platform);
+    let extra_execution_platforms = format!(
+        "--extra_execution_platforms=//{PLATFORMS_PACKAGE_PATH}:{}",
+        target.platform
+    );
+    let mut all: Vec<&str> = args.to_vec();
+    all.push(&platforms);
+    all.push(&extra_execution_platforms);
+    t.use_configuration(&all);
+}
+
+/// `getGeneratingSpawnActionArgs(artifact)`: the arguments of `(SpawnAction)
+/// getGeneratingAction(artifact)`.
+// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1058 BuildViewTestCase.getGeneratingSpawnActionArgs
+fn get_generating_spawn_action_args(t: &mut BuildViewTestCase, artifact: &Artifact) -> Vec<String> {
+    let action = t
+        .get_generating_action(artifact)
+        .unwrap_or_else(|| panic!("NullPointerException: no generating action for {artifact:?}"));
+    action
+        .as_any()
+        .downcast_ref::<SpawnAction>()
+        .expect("ClassCastException: not a SpawnAction")
+        .get_arguments()
+        .unwrap_or_else(|e| panic!("{e}"))
+}
 
 /// `assertThrows(AssertionError.class, () -> getConfiguredTarget(label))`: the fail-fast
 /// handler's message.
@@ -25,18 +99,110 @@ fn assert_fail_fast(t: &mut BuildViewTestCase, label: &str) -> String {
 
 // Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:81 JavaConfiguredTargetsTest.testResourceStripPrefix
 #[test]
-#[ignore = "not ported yet: java_binary analysis through @rules_java (getGeneratingSpawnActionArgs of the resource jar)"]
-fn test_resource_strip_prefix() {}
+fn test_resource_strip_prefix() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "a/BUILD",
+        &[r#"load("@rules_java//java:defs.bzl", "java_binary")
+java_binary(
+    name = "bin",
+    srcs = ["Foo.java"],
+    main_class = "Foo",
+    resource_strip_prefix = "a/path/to/strip",
+    resources = ["path/to/strip/bar.props"],
+)
+"#],
+    );
+
+    let target = t.get_configured_target("//a:bin");
+
+    assert!(target.is_some(), "expected a configured target for //a:bin");
+    let target = target.unwrap();
+    let bin_jar = t.get_bin_artifact("bin.jar", &target);
+    let resource_jar_args = get_generating_spawn_action_args(&mut t, &bin_jar).join(" ");
+    assert!(
+        resource_jar_args.contains("--resources a/path/to/strip/bar.props:bar.props"),
+        "{resource_jar_args}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:104 JavaConfiguredTargetsTest.javaTestSetsSecurityManagerPropertyOnVersion17
+fn java_test_sets_security_manager_property_on_version17(target: &TargetPlatform) {
+    let mut t = BuildViewTestCase::new();
+    let toolchain_type_line =
+        format!("    toolchain_type = '{TOOLS_REPOSITORY}//tools/jdk:runtime_toolchain_type',");
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            "load('@rules_java//java:defs.bzl', 'java_test', 'java_runtime')",
+            "java_runtime(",
+            "    name = 'jvm',",
+            "    java = 'java_home/bin/java',",
+            "    version = 17,",
+            ")",
+            "toolchain(",
+            "    name = 'java_runtime_toolchain',",
+            "    toolchain = ':jvm',",
+            &toolchain_type_line,
+            ")",
+            "java_test(",
+            "    name = 'test',",
+            "    srcs = ['FooTest.java'],",
+            "    test_class = 'FooTest',",
+            ")",
+        ],
+    );
+    use_configuration(
+        &mut t,
+        target,
+        &["--extra_toolchains=//a:java_runtime_toolchain"],
+    );
+    let ct = t
+        .get_configured_target("//a:test")
+        .expect("NullPointerException: no configured target //a:test");
+    let rule_context = t.get_rule_context(&ct);
+    let executable = get_executable(&ct).expect("NullPointerException: no executable");
+    let action = t
+        .get_generating_action(&executable)
+        .expect("NullPointerException: no generating action for the executable");
+    let jvm_flags = get_jvm_flags_for_java_binary_executable(&rule_context, &action);
+    assert!(
+        jvm_flags.contains("-Djava.security.manager=allow"),
+        "{jvm_flags}"
+    );
+}
+
 #[test]
-#[ignore = "not ported yet: JavaTestUtil.getJvmFlagsForJavaBinaryExecutable (java_test launcher flags)"]
-fn java_test_sets_security_manager_property_on_version17() {}
+fn java_test_sets_security_manager_property_on_version17_linux() {
+    java_test_sets_security_manager_property_on_version17(&LINUX);
+}
+
+#[test]
+fn java_test_sets_security_manager_property_on_version17_windows() {
+    java_test_sets_security_manager_property_on_version17(&WINDOWS);
+}
+
+#[test]
+fn java_test_sets_security_manager_property_on_version17_darwin() {
+    java_test_sets_security_manager_property_on_version17(&DARWIN);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:133 JavaConfiguredTargetsTest.javaTestInvalidTestClassAtRootPackage
 #[test]
-#[ignore = "not ported yet: java_test analysis through @rules_java (the test class check)"]
-fn java_test_invalid_test_class_at_root_package() {}
+fn java_test_invalid_test_class_at_root_package() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "BUILD",
+        &[r#"load("@rules_java//java:defs.bzl", "java_test")
+java_test(name = 'some_test', srcs = ['SomeTest.java'])
+"#],
+    );
+    t.invalidate_packages();
+
+    let error = assert_fail_fast(&mut t, "//:some_test");
+
+    assert!(error.contains("cannot determine test class"), "{error}");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:149 JavaConfiguredTargetsTest.nativeJavaRuleReportsMissingLoad
 #[test]

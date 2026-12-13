@@ -780,3 +780,184 @@ fn chunked_response_cut_inside_a_chunk_is_an_error_and_is_not_cached() {
     assert_eq!(server.requests().len(), 1);
     assert!(!cache.path().join(CAS_DIR).join("sha256").exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// IndexRegistryTest (the case that needs DownloadManager's netrc credentials)
+// ---------------------------------------------------------------------------------------------
+
+/// `TestHttpServer` (bzlmod): serves `bytes` at `path`, asking for `Authorization: auth_token`
+/// on it; any other path is 404, as `HttpServer` answers a request with no context. Its URL is
+/// `http://[::1]:<port>` (`TestHttpServer.getUrl`).
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/TestHttpServer.java:29 TestHttpServer
+struct AuthHttpServer {
+    port: u16,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl AuthHttpServer {
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/TestHttpServer.java:54 TestHttpServer.serve
+    fn start(auth_token: &str, path: &str, bytes: &[u8]) -> AuthHttpServer {
+        let listener = TcpListener::bind("[::1]:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let auth_token = auth_token.to_string();
+        let path = path.to_string();
+        let bytes = bytes.to_vec();
+        let handle = std::thread::spawn(move || {
+            loop {
+                let (mut socket, _) = listener.accept().unwrap();
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let head = read_http_request(&mut socket);
+                let request_path = head
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split(' ').nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let authorization = head.lines().find_map(|l| {
+                    let (name, value) = l.split_once(':')?;
+                    name.eq_ignore_ascii_case("Authorization")
+                        .then(|| value.trim().to_string())
+                });
+                let response = if request_path != path {
+                    not_found_response()
+                } else if authorization.as_deref() != Some(auth_token.as_str()) {
+                    // `exchange.sendResponseHeaders(401, -1)`: no body.
+                    lines(&[
+                        "HTTP/1.1 401 Unauthorized",
+                        "Connection: close",
+                        "Content-Length: 0",
+                        "",
+                        "",
+                    ])
+                } else {
+                    let mut r = lines(&[
+                        "HTTP/1.1 200 OK",
+                        "Connection: close",
+                        &format!("Content-Length: {}", bytes.len()),
+                        "",
+                        "",
+                    ]);
+                    r.extend_from_slice(&bytes);
+                    r
+                };
+                let _ = socket.write_all(&response);
+                let _ = socket.flush();
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        AuthHttpServer {
+            port,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/TestHttpServer.java:84 TestHttpServer.getUrl
+    fn get_url(&self) -> String {
+        format!("http://[::1]:{}", self.port)
+    }
+}
+
+impl Drop for AuthHttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = TcpStream::connect(("::1", self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// `IndexRegistryTest.setUp`: `new DownloadManager(new DownloadCache(), httpDownloader,
+/// httpDownloader, reporter)` over `new HttpDownloader()`, with the given netrc credentials.
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistryTest.java:84 IndexRegistryTest.setUp
+fn index_registry_download_manager(
+    reporter: Arc<RecordingHandler>,
+    netrc_creds: Option<Arc<dyn blaze_repo_fetch::authandtls::Credentials>>,
+) -> DownloadManagerRegistryFetcher {
+    use blaze_repo_fetch::cache::DownloadCache;
+    use blaze_repo_fetch::downloader::{DownloadManager, Downloader};
+    let http_downloader = Arc::new(HttpDownloader::default_downloader());
+    let mut download_manager = DownloadManager::new(
+        DownloadCache::new(),
+        http_downloader.clone() as Arc<dyn Downloader>,
+        http_downloader,
+        reporter,
+    );
+    download_manager.set_netrc_creds(netrc_creds);
+    DownloadManagerRegistryFetcher::new(Arc::new(download_manager))
+}
+
+// Moved here from crates/blaze_bzlmod_model/tests/index_registry_test.rs: it needs the
+// download manager of blaze_repo_fetch, which blaze_bzlmod_model does not depend on.
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistryTest.java:115 IndexRegistryTest.testHttpUrlWithNetrcCreds
+#[test]
+fn test_http_url_with_netrc_creds() {
+    use blaze_bzlmod_model::{
+        LockfileMode, ModuleFile, ModuleKey, RegistryFactory, RegistryFactoryImpl, Version,
+    };
+    use blaze_repo_fetch::authandtls::{NetrcCredentials, basic_http_authentication_encode};
+    use indexmap::IndexSet;
+
+    let create_module_key =
+        |name: &str, version: &str| ModuleKey::new(name, Version::parse(version).unwrap());
+    let auth_token = basic_http_authentication_encode("rinne", "rinnepass");
+    let reporter = Arc::new(RecordingHandler::default());
+    let registry_factory = RegistryFactoryImpl::new(Box::new(IndexMap::new));
+
+    let server = AuthHttpServer::start(&auth_token, "/myreg/modules/foo/1.0/MODULE.bazel", b"lol");
+    let netrc = blaze_repo_fetch::authandtls::netrc_parser::parse_and_close(
+        "machine [::1] login rinne password rinnepass\n".as_bytes(),
+    )
+    .unwrap();
+    let registry = registry_factory
+        .create_registry(
+            &format!("{}/myreg", server.get_url()),
+            LockfileMode::Update,
+            &IndexMap::new(),
+            &IndexMap::new(),
+            None,
+            &IndexSet::new(),
+        )
+        .unwrap();
+
+    // PORT: Java calls `downloadManager.setNetrcCreds` on the one download manager between the
+    // two fetches; the registry seam here holds its download manager behind an `Arc`, so the
+    // fetches after that call go through a second download manager made the same way with the
+    // credentials set. The download cache has no path in either (`new DownloadCache()`), so
+    // nothing passes from one to the other.
+    let without_creds = index_registry_download_manager(reporter.clone(), None);
+    let e = registry
+        .get_module_file(&create_module_key("foo", "1.0"), &*reporter, &without_creds)
+        .unwrap_err();
+    assert_eq!(
+        e.get_message(),
+        format!(
+            "Failed to fetch registry file {}: GET returned 401 Unauthorized",
+            format!("{}/myreg/modules/foo/1.0/MODULE.bazel", server.get_url())
+        )
+    );
+
+    let with_creds = index_registry_download_manager(
+        reporter.clone(),
+        Some(Arc::new(NetrcCredentials::new(netrc))),
+    );
+    assert_eq!(
+        registry
+            .get_module_file(&create_module_key("foo", "1.0"), &*reporter, &with_creds)
+            .unwrap(),
+        ModuleFile::create(
+            "lol".as_bytes(),
+            format!("{}/myreg/modules/foo/1.0/MODULE.bazel", server.get_url())
+        )
+    );
+    assert!(matches!(
+        registry.get_module_file(&create_module_key("bar", "1.0"), &*reporter, &with_creds),
+        Err(RegistryException::NotFound(_))
+    ));
+}

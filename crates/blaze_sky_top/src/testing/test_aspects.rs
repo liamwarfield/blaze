@@ -581,6 +581,13 @@ native_aspect_class!(
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:338 TestAspects.SimpleStarlarkNativeAspect
 pub struct SimpleStarlarkNativeAspect;
 
+/// Java `SimpleStarlarkNativeAspect extends StarlarkNativeAspect` (no override).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:338 TestAspects.SimpleStarlarkNativeAspect
+impl blaze_packages::starlark_defs::aspect::StarlarkNativeAspectClass
+    for SimpleStarlarkNativeAspect
+{
+}
+
 native_aspect_class!(
     SimpleStarlarkNativeAspect,
     "SimpleStarlarkNativeAspect",
@@ -885,6 +892,13 @@ native_aspect_class!(
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:660 TestAspects.StarlarkNativeAspectWithProvider
 pub struct StarlarkNativeAspectWithProvider;
 
+/// Java `StarlarkNativeAspectWithProvider extends StarlarkNativeAspect` (no override).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:660 TestAspects.StarlarkNativeAspectWithProvider
+impl blaze_packages::starlark_defs::aspect::StarlarkNativeAspectClass
+    for StarlarkNativeAspectWithProvider
+{
+}
+
 native_aspect_class!(
     StarlarkNativeAspectWithProvider,
     "StarlarkNativeAspectWithProvider",
@@ -928,6 +942,24 @@ impl ParametrizedAspectWithProvider {
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:731 TestAspects.ParametrizedAspectWithProvider.getParamAttributes
     pub fn get_param_attributes(&self) -> Vec<String> {
         vec!["aspect_attr".to_owned()]
+    }
+}
+
+/// Java `ParametrizedAspectWithProvider extends StarlarkNativeAspect`: it overrides both methods.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:689 TestAspects.ParametrizedAspectWithProvider
+impl blaze_packages::starlark_defs::aspect::StarlarkNativeAspectClass
+    for ParametrizedAspectWithProvider
+{
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:719 TestAspects.ParametrizedAspectWithProvider.getDefaultParametersExtractor
+    fn get_default_parameters_extractor(&self) -> AspectParametersExtractor {
+        ParametrizedAspectWithProvider::get_default_parameters_extractor(self)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:731 TestAspects.ParametrizedAspectWithProvider.getParamAttributes
+    fn get_param_attributes(&self) -> indexmap::IndexSet<String> {
+        ParametrizedAspectWithProvider::get_param_attributes(self)
+            .into_iter()
+            .collect()
     }
 }
 

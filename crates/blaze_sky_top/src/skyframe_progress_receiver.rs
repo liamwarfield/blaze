@@ -216,6 +216,13 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
             );
         }
     }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3640 SkyframeProgressReceiver.changePruned
+    fn change_pruned(&self, sky_key: &SkyKey) {
+        if let Some(execution_progress_receiver) = self.execution_progress_receiver() {
+            execution_progress_receiver.change_pruned(sky_key);
+        }
+    }
 }
 
 /// The process's `AnalysisProgressReceiver` as the UI reads it
@@ -228,5 +235,49 @@ impl blaze_buildtool::runtime::ui_state_tracker::AnalysisProgress for AnalysisPr
     // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiver.java:67 AnalysisProgressReceiver.getProgressString
     fn get_progress_string(&self) -> String {
         self.0.get_progress_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use blaze_skyframe::{EvaluationProgressReceiver, SkyKey};
+    use parking_lot::Mutex;
+
+    use super::SkyframeProgressReceiver;
+
+    /// An execution progress receiver that records the keys it is told were change pruned.
+    #[derive(Default)]
+    struct RecordingReceiver {
+        change_pruned: Mutex<Vec<SkyKey>>,
+    }
+
+    impl EvaluationProgressReceiver for RecordingReceiver {
+        fn change_pruned(&self, sky_key: &SkyKey) {
+            self.change_pruned.lock().push(sky_key.clone());
+        }
+    }
+
+    fn key(name: &str) -> SkyKey {
+        SkyKey::new(blaze_skyframe::precomputed::ClientEnvironmentKey::key(name))
+    }
+
+    /// `changePruned` reaches the execution progress receiver once one is set
+    /// (SkyframeExecutor.java:3640-3644), and nothing before.
+    #[test]
+    fn change_pruned_is_forwarded_to_the_execution_progress_receiver() {
+        let receiver = SkyframeProgressReceiver::default();
+        // No execution progress receiver (`executionProgressReceiver == null`): nothing to tell.
+        receiver.change_pruned(&key("BEFORE"));
+
+        let execution = Arc::new(RecordingReceiver::default());
+        receiver.set_execution_progress_receiver(Some(execution.clone()));
+        receiver.change_pruned(&key("PRUNED"));
+        assert_eq!(*execution.change_pruned.lock(), vec![key("PRUNED")]);
+
+        receiver.set_execution_progress_receiver(None);
+        receiver.change_pruned(&key("AFTER"));
+        assert_eq!(*execution.change_pruned.lock(), vec![key("PRUNED")]);
     }
 }

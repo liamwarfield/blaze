@@ -146,8 +146,7 @@ impl JavaProcessBuilder {
         match self.start_impl() {
             Ok(p) => Ok(p),
             Err(detail) => {
-                // It's much easier for us to create a high-quality error message than the
-                // low-level C code which found the problem.
+                // The message names the program and directory here, where both are known.
                 Err(io::Error::other(format!(
                     "Cannot run program \"{}\"{}: {}",
                     prog,
@@ -697,9 +696,8 @@ impl JavaProcess {
 
     // Java: java/lang/ProcessImpl.java destroy(boolean) (JDK 21, Linux)
     fn destroy_impl(&self, force: bool) {
-        // There is a risk that pid will be recycled, causing us to kill the wrong process! So we
-        // only terminate processes that appear to still be running. Reaping happens under the
-        // same lock, so the pid cannot be recycled meanwhile.
+        // Signal only a child not yet reaped: once reaped, its pid may belong to another
+        // process. The reap takes the same lock, so the pid stays ours while we hold it.
         let mut state = self.state.lock();
         if !state.has_exited(self.pid) {
             // SAFETY: plain syscall on a pid we have not reaped.

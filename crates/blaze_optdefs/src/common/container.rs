@@ -261,11 +261,12 @@ fn match_mountinfo(line: &str) -> Option<(&str, &str, &str)> {
         std::sync::LazyLock::new(|| {
             blaze_util::java_regex::Pattern::compile(
                 concat!(
-                    "^[^\\s]+\\s+[^\\s]+\\s+[^\\s]+\\s+", // (1), (2), (3)
-                    "([^\\s]+)\\s+([^\\s]+)\\s+", // (4), (5) - group 1, 2: root, mount point
-                    "[^-]+-\\s+",                 // (6), (7), (8)
-                    "([^\\s]+)\\s+",              // (9) - group 3: filesystem type
-                    ".*$"                         // (10), (11)
+                    // Field numbers as in proc(5), mountinfo.
+                    "^[^\\s]+\\s+[^\\s]+\\s+[^\\s]+\\s+", // fields 1 to 3
+                    "([^\\s]+)\\s+([^\\s]+)\\s+",         // fields 4, 5 as groups 1, 2
+                    "[^-]+-\\s+",                         // fields 6 to 8, up to the '-'
+                    "([^\\s]+)\\s+",                      // field 9 as group 3
+                    ".*$"                                 // fields 10, 11
                 ),
                 0,
             )
@@ -317,7 +318,7 @@ fn amend_cgroup_infos(
             }
         } else if fs_type == "cgroup2" {
             if is_cgroups_v2 {
-                // will be false for hybrid
+                // a hybrid layout has `is_cgroups_v2` unset
                 for info in infos.values_mut() {
                     set_mount_points(info, mount_path, mount_root);
                 }
@@ -493,8 +494,8 @@ fn v1_set_path(
     Some(path)
 }
 
-/// `CgroupSubsystemController.getStringValue(controller, param)`: the first line of the file,
-/// `None` on an error or for an empty file.
+/// `CgroupSubsystemController.getStringValue(controller, param)`: line one of `param`, or `None`
+/// if reading fails or nothing is there.
 // Java (JDK): java.base/linux/classes/jdk/internal/platform/CgroupSubsystemController.java CgroupSubsystemController.getStringValue
 fn get_string_value(fs: &Fs, controller_path: Option<&str>, param: &str) -> Option<String> {
     let path = java_paths_get(controller_path?, param);
@@ -563,7 +564,7 @@ fn v1_get_memory_limit(fs: &Fs, memory: Option<&V1MemoryController>) -> i64 {
             panic!("java.lang.NullPointerException: CgroupV1Subsystem.memory is null")
         });
         if memory.hierarchical {
-            // memory.limit_in_bytes returned unlimited, attempt hierarchical memory limit
+            // No limit set here; take the inherited one from memory.stat.
             retval =
                 get_long_value_matching_line(fs, path, "memory.stat", "hierarchical_memory_limit");
         }
@@ -887,7 +888,7 @@ fn hs_create(fs: &Fs, cgroups_v2_enabled: bool, host: &HostInfo) -> Option<HsSub
         unified: None,
     };
     for (i, info) in cg_infos.iter().enumerate() {
-        // pids controller might have incomplete data
+        // Skip controllers whose info is not filled in (pids may be such).
         if !info.data_complete {
             continue;
         }
@@ -1215,7 +1216,7 @@ fn cpu_quota(fs: &Fs, cpu: &Controller) -> i32 {
         }
     } else {
         match cpu.read_number(fs, "/cpu.cfs_quota_us") {
-            // cast to int since the read value might be negative
+            // -1 (no quota) is a valid read; narrowed to i32
             Some(v) => v as i32,
             None => OSCONTAINER_ERROR as i32,
         }
@@ -1315,7 +1316,7 @@ fn adjust_memory_controller(fs: &Fs, mem: &mut Controller, host: &HostInfo) {
             limit_cg_path = Some(cg_path.clone());
         }
     }
-    // need to check limit at mount point
+    // The mount point itself is the last place to look.
     mem.set_subsystem_path(fs, "/");
     let limit = read_memory_limit_in_bytes(fs, mem, phys_mem);
     if limit >= 0 && limit < lowest_limit {
@@ -1358,7 +1359,7 @@ fn adjust_cpu_controller(fs: &Fs, cpu: &mut Controller, host: &HostInfo) {
         }
         last_walked = cg_path;
     }
-    // need to check limit at mount point
+    // The mount point itself is the last place to look.
     cpu.set_subsystem_path(fs, "/");
     let cpus = processor_count(fs, cpu, host_cpus);
     if cpus != host_cpus && cpus < lowest_limit {

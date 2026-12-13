@@ -355,31 +355,31 @@ fn get_total_child_bytes_sums_regular_file_children() {
 }
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_empty_injects_nothing() {}
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_injects_empty_tree_artifact() {}
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_injects_single_tree_artifact() {}
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_injects_multiple_tree_artifacts() {}
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_tree_artifact_with_archived_representation() {}
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_empty_tree_artifact_with_archived_representation() {}
 
 #[test]
-#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_tree_artifacts_with_and_without_archived_representation() {}
 
 /// The remote half of `RemoteActionFileSystem.readdir` for a tree artifact whose files were not
@@ -453,7 +453,7 @@ fn creates_correct_empty_value_with_archived_representation() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:178 TreeArtifactValueTest.cannotCreateBuilderForNonTreeArtifact
 #[test]
-#[ignore = "not applicable (decisions.md 2026-12-04 01:36, fileset sites): the only SpecialArtifact \
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset sites: the only SpecialArtifact \
             that is not a tree artifact is a FILESET one, and nothing at the pin makes one"]
 fn cannot_create_builder_for_non_tree_artifact() {}
 

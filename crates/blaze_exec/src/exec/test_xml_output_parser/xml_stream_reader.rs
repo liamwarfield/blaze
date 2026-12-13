@@ -147,14 +147,15 @@ fn utf8_reader_error(bytes: &[u8], p: usize) -> String {
     let at = |i: usize| bytes.get(p + i).copied();
     let continuation = |b: u8| b & 0xC0 == 0x80;
     if b0 & 0xE0 == 0xC0 && b0 & 0x1E != 0 {
-        // [110y yyyy] [10xx xxxx]
+        // Two-byte form (RFC 3629 section 3): a lead byte 0xC2..0xDF, then one continuation byte.
         return match at(1) {
             None => expected(2, 2),
             Some(_) => invalid(2, 2),
         };
     }
     if b0 & 0xF0 == 0xE0 {
-        // [1110 zzzz] [10yy yyyy] [10xx xxxx]
+        // Three-byte form (RFC 3629 section 3): a lead byte 0xE0..0xEF, then two continuation
+        // bytes; overlong forms and the surrogate range U+D800..U+DFFF are refused.
         let Some(b1) = at(1) else {
             return expected(2, 3);
         };
@@ -167,7 +168,9 @@ fn utf8_reader_error(bytes: &[u8], p: usize) -> String {
         };
     }
     if b0 & 0xF8 == 0xF0 {
-        // [1111 0uuu] [10uu zzzz] [10yy yyyy] [10xx xxxx]
+        // Four-byte form (RFC 3629 section 3): a lead byte 0xF0..0xF7, then three continuation
+        // bytes; the plane number is the lead's low three bits and the next byte's two high
+        // payload bits.
         let Some(b1) = at(1) else {
             return expected(2, 4);
         };

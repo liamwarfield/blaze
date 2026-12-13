@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Order of actions at one execution thread, oracle and Blaze (engine re-check of 57j, N2; the judge
+of fix4).
+
+usage: scripts/skyframe/action-order-probe help
+       scripts/skyframe/action-order-probe run --blaze B [--oracle O] [--side oracle|blaze|both]
+                                               [--repeat N] [--only CASE[,CASE]] [--keep]
+                                               [--extra FLAG]... [--dump]
+
+The workspace: genrule //:top with srcs [:g1, :g2, :g3, :g4]; each gN a genrule whose command
+prints "run gN" to stderr and writes its output. Variant "fail" makes g2 and g4 exit 1.
+
+Cases (every build: --jobs=1 -s, no --keep_going; `--extra FLAG` adds a build flag, repeatable):
+  order/clean       build //:top, N runs, `clean` before each
+  order/fail        the same with g2 and g4 failing
+
+Java: in the merged evaluation every execution-phase key goes to the execution pool
+(NodeEntryVisitor.java:243-259); at --jobs=1 it has one worker, which pops its own forks last in,
+first out, so the order of the gN actions is fixed. The order read here is the order of the
+"SUBCOMMAND: # genrule rule target //:gN [action ..." lines (`-s` prints one as each action starts), and the order of the
+actions' own "run gN" stderr lines (shown when each ends); the failure read is the list of //:gN
+labels in ERROR lines, in order.
+
+Each side has one workspace and one output user root under
+~/.cache/blaze/work/i3/0a/action-order/<side>/, one server for all runs of a case
+(--max_idle_secs=60, shut down after the case). Full outputs go to
+<side>/<case>.<run>.txt; the profile of each case's last run is copied to
+<side>/<case>.profile.gz and its "action processing" events are counted per thread-name prefix
+(scripts/skyframe/profile-lanes). `--dump` also saves `dump --skyframe=deps` after each case's
+last run as <side>/<case>.deps.txt. With --side both the last lines judge: for each case, EQUAL if
+every Blaze run has the oracle's two orders and failure labels and the oracle has one of each, else
+DIFFERENT with the orders seen. Workspace and output roots are deleted at the end unless --keep.
+Modules resolve through the repository cache and the default registry (decisions.md:4376-4378);
+run it under `systemd-run --user --collect -P -p MemoryMax=12G -p MemorySwapMax=0 ...` with no
+root guard or suite unit active.
+"""
+
+import collections
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, ".cache/blaze/work/i3/0a/action-order")
+ORACLE = os.path.join(HOME, ".cache/blaze/oracle/bazel-9.3.2-linux-x86_64")
+REPO_CACHE = os.path.join(HOME, ".cache/blaze/repo-cache")
+LANES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile-lanes")
+GENS = ["g1", "g2", "g3", "g4"]
+
+COMMON = ["--color=no", "--curses=no", "--repository_cache=" + REPO_CACHE]
+BUILD = ["build", "--jobs=1", "-s", "//:top"]
+
+# name -> variant
+CASES = [("order/clean", "clean"), ("order/fail", "fail")]
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def make_workspace(ws, variant):
+    write(os.path.join(ws, "MODULE.bazel"), "")
+    text = ""
+    for g in GENS:
+        fails = variant == "fail" and g in ("g2", "g4")
+        cmd = 'echo "run %s" >&2; ' % g + ("exit 1" if fails else "echo %s > $@" % g)
+        text += 'genrule(name = "%s", outs = ["%s.txt"], cmd = %r)\n' % (g, g, cmd)
+    text += ('genrule(name = "top", srcs = [%s], outs = ["top.txt"], cmd = "cat $(SRCS) > $@")\n'
+             % ", ".join('":%s"' % g for g in GENS))
+    write(os.path.join(ws, "BUILD"), text)
+
+
+SUB_RE = re.compile(r"^SUBCOMMAND: # .*?//:(g\d) \[action ")
+RAN_RE = re.compile(r"^run (g\d)\s*$")
+ERR_RE = re.compile(r"//:(g\d)\b")
+
+
+def summarize(text):
+    order, ran, failed, errors = [], [], [], []
+    for line in text.splitlines():
+        m = SUB_RE.match(line)
+        if m:
+            order.append(m.group(1))
+        elif RAN_RE.match(line):
+            ran.append(RAN_RE.match(line).group(1))
+        elif line.startswith("ERROR"):
+            errors.append(line.strip())
+            for g in ERR_RE.findall(line):
+                if g not in failed:
+                    failed.append(g)
+    return order, ran, failed, errors
+
+
+def output_base(out_root):
+    for d in glob.glob(os.path.join(out_root, "*")):
+        if os.path.basename(d) not in ("install", "cache") and os.path.isdir(d):
+            if os.path.exists(os.path.join(d, "command.profile.gz")):
+                return d
+    return None
+
+
+def run_side(side, binary, repeat, only, keep, extra=(), dump=False):
+    base = os.path.join(ROOT, side)
+    ws = os.path.join(base, "ws")
+    out_root = os.path.join(base, "out")
+    os.makedirs(base, exist_ok=True)
+    env = dict(os.environ)
+    if side == "blaze":
+        env["BLAZE_SERVER_MODE"] = "daemon"
+    startup = [binary, "--output_user_root=" + out_root, "--max_idle_secs=60", "--nohome_rc",
+               "--nosystem_rc"]
+    seen = {}
+    try:
+        for name, variant in CASES:
+            if only and name not in only:
+                continue
+            if os.path.isdir(ws):
+                shutil.rmtree(ws)
+            make_workspace(ws, variant)
+            runs = []
+            try:
+                for run in range(1, repeat + 1):
+                    subprocess.run(startup + ["clean"] + COMMON[:2], cwd=ws, env=env,
+                                   capture_output=True, timeout=300)
+                    try:
+                        p = subprocess.run(startup + BUILD + COMMON + list(extra), cwd=ws, env=env,
+                                           capture_output=True, timeout=900)
+                        code = p.returncode
+                        text = p.stderr.decode(errors="replace") + p.stdout.decode(errors="replace")
+                    except subprocess.TimeoutExpired:
+                        code, text = "timeout", ""
+                    write(os.path.join(base, name.replace("/", ".") + ".%d.txt" % run), text)
+                    order, ran, failed, errors = summarize(text)
+                    runs.append((tuple(order), tuple(ran), tuple(failed)))
+                    print("%s %s run %d exit=%s" % (side, name, run, code))
+                    print("  order: %s" % (", ".join(order) or "-"))
+                    print("  stderr order: %s" % (", ".join(ran) or "-"))
+                    if failed:
+                        print("  failed: %s" % ", ".join(failed))
+                    for e in errors:
+                        print("  %s" % e.replace(ws, "<ws>"))
+                    sys.stdout.flush()
+                if dump:
+                    d = subprocess.run(startup + ["dump", "--skyframe=deps"], cwd=ws, env=env,
+                                       capture_output=True, timeout=600)
+                    with open(os.path.join(base, name.replace("/", ".") + ".deps.txt"), "wb") as f:
+                        f.write(d.stdout + d.stderr)
+                ob = output_base(out_root)
+                if ob:
+                    prof = os.path.join(base, name.replace("/", ".") + ".profile.gz")
+                    shutil.copyfile(os.path.join(ob, "command.profile.gz"), prof)
+                    lanes = subprocess.run([sys.executable, LANES, prof, "--cat",
+                                            "action processing"], capture_output=True, text=True)
+                    print("  profile lanes (action processing), last run:")
+                    for line in lanes.stdout.splitlines():
+                        print("    " + line)
+            finally:
+                subprocess.run(startup + ["shutdown"], cwd=ws, env=env, capture_output=True,
+                               timeout=120)
+            seen[name] = runs
+    finally:
+        if not keep:
+            for d in (ws, out_root):
+                if os.path.isdir(d):
+                    subprocess.run(["chmod", "-R", "u+w", d], capture_output=True)
+                    shutil.rmtree(d, ignore_errors=True)
+    return seen
+
+
+def judge(oracle, blaze):
+    for name in oracle:
+        if name not in blaze:
+            continue
+        o = collections.Counter(oracle[name])
+        b = collections.Counter(blaze[name])
+        equal = len(o) == 1 and set(b) == set(o)
+        print("judge %s: %s" % (name, "EQUAL" if equal else "DIFFERENT"))
+        for label, c in (("oracle", o), ("blaze", b)):
+            for (order, ran, failed), n in c.most_common():
+                print("  %s %dx: order %s; stderr order %s%s" % (
+                    label, n, ", ".join(order) or "-", ", ".join(ran) or "-",
+                    "; failed " + ", ".join(failed) if failed else ""))
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("help", "--help", "-h"):
+        print(__doc__)
+        return 0
+    if argv[1] != "run":
+        print(__doc__)
+        return 2
+    blaze, oracle, side, repeat, only, keep = None, ORACLE, "both", 10, None, False
+    extra = []
+    dump = False
+    i = 2
+    while i < len(argv):
+        a = argv[i]
+        if a == "--keep":
+            keep = True
+            i += 1
+            continue
+        if a == "--dump":
+            dump = True
+            i += 1
+            continue
+        if i + 1 >= len(argv):
+            print("missing value for " + a, file=sys.stderr)
+            return 2
+        v = argv[i + 1]
+        if a == "--blaze":
+            blaze = v
+        elif a == "--oracle":
+            oracle = v
+        elif a == "--side":
+            side = v
+        elif a == "--repeat":
+            repeat = int(v)
+        elif a == "--only":
+            only = set(v.split(","))
+        elif a == "--extra":
+            extra.append(v)
+        else:
+            print("unknown option " + a, file=sys.stderr)
+            return 2
+        i += 2
+    if side in ("blaze", "both") and not blaze:
+        print("--blaze is required", file=sys.stderr)
+        return 2
+    o = run_side("oracle", oracle, repeat, only, keep, extra, dump) if side in ("oracle", "both") else {}
+    b = run_side("blaze", blaze, repeat, only, keep, extra, dump) if side in ("blaze", "both") else {}
+    if side == "both":
+        judge(o, b)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

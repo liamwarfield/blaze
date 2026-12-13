@@ -330,9 +330,8 @@ fn test_cgroupv1_cpu_controller_only() {
         res.infos.get("cpu").is_some(),
         "Cpu controller expected non-null"
     );
-    // cgroup v1 tests only as this isn't possible with unified hierarchy where all
-    // controllers have the same mount point. getMemoryAndSwapLimit and friends: unlimited, no
-    // NPE; the memory limit is the one Blaze reads.
+    // v1 only: under v2 every controller shares one mount point, so this layout cannot occur.
+    // The swap getters give unlimited without a panic; Blaze reads the memory limit.
     let Some(MemorySubsystem::V1(memory)) = create_from_result(&t.fs, res) else {
         panic!("expected a cgroup v1 subsystem");
     };
@@ -406,7 +405,7 @@ fn do_multiple_mounts_test(t: &Setup, info: &str) {
         Some("/sys/fs/cgroup/cpuset")
     );
     assert_eq!(cpu_set_info.mount_root.as_deref(), Some("/"));
-    // Ensure controllers at /sys/fs/cgroup will be used
+    // Every controller resolves under /sys/fs/cgroup.
     for name in ["memory", "cpu", "cpuacct", "blkio", "pids"] {
         let cinfo = &res.infos[name];
         assert!(
@@ -552,8 +551,7 @@ fn test_zero_hierarchy_cgroups_v2() {
     assert_eq!(cpu_info.mount_point.as_deref(), Some("/sys/fs/cgroup"));
 }
 
-/// On some systems the memory controller might not show up in /proc/cgroups which may provoke
-/// a NPE on instantiation. See bug 8287073.
+/// A /proc/cgroups without a memory line still yields a subsystem (JDK-8287073).
 // Java: TestCgroupSubsystemFactory.testZeroHierarchyCgroupsV2Minimal
 #[test]
 fn test_zero_hierarchy_cgroups_v2_minimal() {
@@ -748,8 +746,7 @@ fn read_number_tests() {
     let controller = test_controller(Some(dir.to_str().unwrap()));
     fill_file(&dir, Some("8888"));
     assert_eq!(controller.read_number(&fs, &base_with_slash), Some(8888));
-    // Some interface files might have negative values, ensure we can read them and manually
-    // cast them as needed.
+    // A negative number reads back as the same value.
     fill_file(&dir, Some("-1"));
     assert_eq!(
         controller
@@ -763,7 +760,7 @@ fn read_number_tests() {
         None,
         "Empty file should have failed"
     );
-    // Some interface files have numbers as well as the string 'max', which means unlimited.
+    // `max` reads as -1 (no limit).
     fill_file(&dir, Some("max\n"));
     assert_eq!(
         controller.read_number_handle_max(&fs, &base_with_slash),
@@ -798,10 +795,10 @@ fn read_string_tests() {
     // values with a space
     assert_eq!(read(Some("abc def")).as_deref(), Some("abc def"));
     assert_eq!(read(Some("  \na")).as_deref(), Some("  "));
-    // only the first line are being returned
+    // line one only
     assert_eq!(read(Some("test\nabc")).as_deref(), Some("test"));
     assert_eq!(read(None), None, "Empty file should have failed");
-    // File contents larger than 1K: we only read in the first 1K - 1 bytes.
+    // A long file is cut to 1023 bytes.
     let too_large: String = (0..2 * 1024 - 1)
         .map(|i| (b'A' + (i % 26) as u8) as char)
         .collect();

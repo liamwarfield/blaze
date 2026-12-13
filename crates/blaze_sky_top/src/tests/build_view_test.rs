@@ -649,7 +649,7 @@ foo_library(name='inner', srcs=['script.sh'])
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/BuildViewTest.java:559 BuildViewTest.testOutputFilterSeeWarning
 #[test]
-#[ignore = "Java @Ignore at the pin (BuildViewTest.java:558)"]
+#[ignore = "not applicable (root, 2026-12-13, java-ignored): Java @Ignore at the pin (BuildViewTest.java:558): b/182560362 Starlark java_library can't output warnings"]
 fn test_output_filter_see_warning() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/BuildViewTest.java:566 BuildViewTest.testOutputFilter

@@ -952,8 +952,7 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             self.advance(); // consume operator
             let rhs = self.parse_expr(right_bp)?;
             let r = rhs.span.end();
-            lhs =
-                Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
+            lhs = fold_binary_op(lhs, op, rhs, l.get() as usize, r.get() as usize); // BLAZE PATCH 0103
             if Self::is_comparison(op) {
                 self.reject_chained_comparison(Some(op))?; // BLAZE PATCH 0054
             }
@@ -1925,6 +1924,21 @@ fn java_expected(what: &str) -> String {
 }
 
 /// BLAZE PATCH 0054: Java `TokenKind.toString` of a binary operator.
+/// BLAZE PATCH 0103: a binary operation as Java's parser makes it: `string literal + string
+/// literal` is folded into one string literal from x's start to y's end (so `"a" + "b" + "c"`
+/// folds left to right); any other operation stays an operation.
+// Java: net/starlark/java/syntax/Parser.java:1045 Parser.optimizeBinOpExpression
+fn fold_binary_op(lhs: AstExpr, op: BinOp, rhs: AstExpr, l: usize, r: usize) -> AstExpr { // BLAZE PATCH 0103
+    match (op, lhs, rhs) { // BLAZE PATCH 0103
+        ( // BLAZE PATCH 0103
+            BinOp::Add, // BLAZE PATCH 0103
+            Spanned { node: Expr::Literal(AstLiteral::String(x)), .. }, // BLAZE PATCH 0103
+            Spanned { node: Expr::Literal(AstLiteral::String(y)), .. }, // BLAZE PATCH 0103
+        ) => Expr::Literal(AstLiteral::String((x.node + &y.node).ast(l, r))).ast(l, r), // BLAZE PATCH 0103
+        (op, lhs, rhs) => Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l, r), // BLAZE PATCH 0103
+    } // BLAZE PATCH 0103
+} // BLAZE PATCH 0103
+
 fn java_binop(op: BinOp) -> &'static str {
     match op {
         BinOp::Equal => "==",

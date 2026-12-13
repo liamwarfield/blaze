@@ -1,14 +1,22 @@
 //! Port of RepositoryDelegatorTest (src/test/java/com/google/devtools/build/lib/bazel/repository/
 //! RepositoryDelegatorTest.java): REPOSITORY_DIRECTORY through `RepositoryFetchFunction`.
 //!
-//! The Java fixture registers every Bzlmod, loading and repository SkyFunction; the tests that
-//! reach REPO_DEFINITION need that setup and are ignored until a shared fixture exists. The
-//! visibility tests return before any dependency other than STARLARK_SEMANTICS.
+//! The Java fixture registers every Bzlmod, loading and repository SkyFunction. The visibility
+//! tests return before any dependency other than STARLARK_SEMANTICS and run on
+//! [`setup_delegator`], the part of Java's `setupDelegator` they need.
+//!
+//! PORT: Java's base class is `FoundationTestCase`; the tests that reach REPO_DEFINITION run on
+//! `blaze_sky_top::testing::BuildViewTestCase`, whose executor registers the same Bzlmod, loading
+//! and repository functions over a scratch workspace. Java's `rootPath` (workspace, output base
+//! and install base at once) is the harness's workspace for the files the tests write; each
+//! evaluation goes to the executor with its own `StoredEventHandler`, keep_going false and 8
+//! threads, as Java's `EvaluationContext`.
 
 use std::sync::Arc;
 
 use blaze_cmdline::RepositoryName;
 use blaze_cmdline::repository_name::MAIN;
+use blaze_events::StoredEventHandler;
 use blaze_repo_fetch::cache::local_repo_contents_cache::LocalRepoContentsCache;
 use blaze_repo_rules::repository::repository_fetch_function::RepositoryFetchFunction;
 use blaze_repo_rules::services::RepoServices;
@@ -16,6 +24,7 @@ use blaze_sky_loading::directories::LoadingDirectories;
 use blaze_sky_loading::precomputed::STARLARK_SEMANTICS;
 use blaze_sky_loading::repos::RepositoryDirectoryKey;
 use blaze_sky_loading::repos::RepositoryDirectoryValue;
+use blaze_sky_top::testing::BuildViewTestCase;
 use blaze_skyframe::EvaluationContext;
 use blaze_skyframe::Evaluator;
 use blaze_skyframe::EvaluatorBuilder;
@@ -80,18 +89,123 @@ fn evaluate_directory(fixture: &Fixture, key: RepositoryDirectoryKey) -> Reposit
     (*result.get(&key).unwrap()).clone()
 }
 
+/// `evaluator.evaluate(ImmutableList.of(key), evaluationContext)` with `setKeepGoing(false)`,
+/// `setParallelism(8)` and `setEventHandler(eventHandler)`, on the harness's executor.
+fn evaluate_on_harness(
+    t: &mut BuildViewTestCase,
+    key: &RepositoryDirectoryKey,
+    event_handler: &Arc<StoredEventHandler>,
+) -> blaze_skyframe::EvaluationResult {
+    t.skyframe_executor()
+        .evaluate(
+            &[SkyKey::new(key.clone())],
+            /* keep_going= */ false,
+            /* num_threads= */ 8,
+            event_handler.clone(),
+        )
+        .unwrap_or_else(|_| panic!("InterruptedException"))
+}
+
+// Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:250 RepositoryDelegatorTest.testOverride
 #[test]
-#[ignore = "needs the Bzlmod SkyFunctions (REPO_DEFINITION requests the root module file)"]
+#[ignore = "needs RepoDefinitionFunction.REPOSITORY_OVERRIDES set on the evaluator (Java's differencer); BuildViewTestCase (blaze_sky_top testing) has no InjectedPrecomputedValue for it and setup_delegator registers only REPOSITORY_DIRECTORY"]
 fn test_override() {}
 
+// Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:274 RepositoryDelegatorTest.testFetchRepositoryException_eventHandled
 #[test]
-#[ignore = "needs the Bzlmod, loading and repository SkyFunctions and a fixture workspace"]
-fn test_fetch_repository_exception_event_handled() {}
+fn test_fetch_repository_exception_event_handled() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "rule.bzl",
+        &[
+            "def _impl(ctx):",
+            "    pass",
+            "sample = rule(",
+            "    implementation = _impl,",
+            "    toolchains = ['//:toolchain_type'],",
+            ")",
+        ],
+    );
+    t.scratch.overwrite_file(
+        "BUILD",
+        &[
+            "load('rule.bzl', 'sample')",
+            "toolchain_type(name = 'toolchain_type')",
+            "sample(name = 'sample')",
+        ],
+    );
+    t.scratch.file(
+        "repo_rule.bzl",
+        &[
+            "def _impl(repo_ctx):",
+            "# Error: no file written",
+            "    pass",
+            "broken_repo = repository_rule(implementation = _impl)",
+        ],
+    );
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &[
+            "broken_repo = use_repo_rule('//:repo_rule.bzl', 'broken_repo')",
+            "broken_repo(name = 'broken')",
+        ],
+    );
+    t.invalidate_packages();
 
+    let event_handler = Arc::new(StoredEventHandler::new());
+    let key =
+        RepositoryDirectoryKey::key(RepositoryName::create_unvalidated("+broken_repo+broken"));
+    // Make it be evaluated every time, as we are testing evaluation.
+    // (The harness's executor is new after invalidate_packages: the key was never evaluated.)
+    let result = evaluate_on_harness(&mut t, &key, &event_handler);
+
+    assert!(result.has_error());
+    let exception = result
+        .get_first_error()
+        .expect("an error")
+        .get_exception()
+        .expect("an exception");
+    let already_reported = exception
+        .downcast_ref::<blaze_sky_loading::exceptions::AlreadyReportedException>()
+        .unwrap_or_else(|| panic!("not an AlreadyReportedException: {exception:?}"));
+    assert_eq!(
+        already_reported.java_class(),
+        "com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException$AlreadyReportedRepositoryAccessException"
+    );
+    assert!(event_handler.has_errors());
+    assert_eq!(
+        event_handler.get_events().len(),
+        1,
+        "{:?}",
+        event_handler.get_events()
+    );
+}
+
+// Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:321 RepositoryDelegatorTest.loadRepositoryNotDefined
 #[test]
-#[ignore = "needs the Bzlmod SkyFunctions (REPO_DEFINITION requests the root module file)"]
-fn load_repository_not_defined() {}
+fn load_repository_not_defined() {
+    let mut t = BuildViewTestCase::new();
+    // WORKSPACE is empty
+    t.scratch.overwrite_file("MODULE.bazel", &[""]);
+    t.invalidate_packages();
 
+    let event_handler = Arc::new(StoredEventHandler::new());
+    let key = RepositoryDirectoryKey::key(RepositoryName::create_unvalidated("foo"));
+    // Make it be evaluated every time, as we are testing evaluation.
+    // (The harness's executor is new after invalidate_packages: the key was never evaluated.)
+    let result = evaluate_on_harness(&mut t, &key, &event_handler);
+    assert!(!result.has_error(), "{:?}", result.get_first_error());
+    let repository_directory_value = (*result.get(&key).unwrap()).clone();
+    let RepositoryDirectoryValue::Failure { error_msg } = repository_directory_value else {
+        panic!("expected a Failure, got {repository_directory_value:?}");
+    };
+    assert!(
+        error_msg.contains("Repository '@@foo' is not defined"),
+        "{error_msg}"
+    );
+}
+
+// Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:345 RepositoryDelegatorTest.loadInvisibleRepository
 #[test]
 fn load_invisible_repository() {
     let fixture = setup_delegator();
@@ -109,6 +223,7 @@ fn load_invisible_repository() {
     );
 }
 
+// Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:368 RepositoryDelegatorTest.loadInvisibleRepositoryFromMain
 #[test]
 fn load_invisible_repository_from_main() {
     let fixture = setup_delegator();

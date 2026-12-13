@@ -443,7 +443,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
             let sr = self.nodes[s].right;
             let pp = self.nodes[p].parent;
             if s == pr {
-                // p was s's direct parent
+                // s is p's right child: swap the two in place
                 self.nodes[p].parent = Some(s);
                 self.nodes[s].right = Some(p);
             } else {
@@ -750,10 +750,10 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
             };
             (new_cap, new_thr)
         } else if old_thr > 0 {
-            // initial capacity was placed in threshold
+            // a constructor stored the requested capacity in `threshold`
             (old_thr, 0)
         } else {
-            // zero initial threshold signifies using defaults
+            // nothing requested: default capacity and load factor
             (DEFAULT_INITIAL_CAPACITY, DEFAULT_INITIAL_CAPACITY * 3 / 4)
         };
         if new_thr == 0 {

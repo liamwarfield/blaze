@@ -19,11 +19,12 @@ use blaze_options::Options;
 use blaze_protos::tools::protos::{ExecLogEntry, SpawnExec, exec_log_entry};
 use blaze_vfs::DigestHashFunction;
 use spawn_log_test_base as base;
+use spawn_log_test_base::actions_test_util as atu;
 use spawn_log_test_base::{
     Fixture, InputsMode, OutputsMode, PRODUCT_NAME, SIBLING_REPOSITORY_LAYOUT, SpawnLogContextTest,
-    WORKSPACE_NAME, create_artifact, create_tree_artifact_with_generating_action,
-    default_spawn_builder, default_spawn_exec, default_spawn_result, default_timeout, file,
-    write_file,
+    WORKSPACE_NAME, create_artifact, create_runfiles_tree,
+    create_tree_artifact_with_generating_action, default_spawn_builder, default_spawn_exec,
+    default_spawn_result, default_timeout, file, input, write_artifact, write_file,
 };
 
 struct CompactSpawnLogContextTest;
@@ -73,6 +74,10 @@ impl SpawnLogContextTest for CompactSpawnLogContextTest {
         reconstructor.close().unwrap();
 
         assert_eq!(actual, expected);
+    }
+
+    fn is_compact(&self) -> bool {
+        true
     }
 }
 
@@ -223,9 +228,86 @@ fn test_symlink_action() {
     }
 }
 
+// Java: com/google/devtools/build/lib/exec/CompactSpawnLogContextTest.java:167 CompactSpawnLogContextTest.testRunfilesTreeReusedForTool
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_tree_reused_for_tool() {}
+fn test_runfiles_tree_reused_for_tool() {
+    for sibling in SIBLING_REPOSITORY_LAYOUT {
+        let f = Fixture::new(sibling);
+        let tool = atu::create_artifact(&f.actions_root_dir, "data.txt");
+        write_artifact(&tool, "abc");
+        let tool_runfiles = atu::create_runfiles_artifact(&f.actions_output_dir, "tool.runfiles");
+
+        let runfiles_root = f
+            .actions_output_dir
+            .get_exec_path()
+            .get_relative_str("foo.runfiles");
+        let runfiles_tree = create_runfiles_tree(&runfiles_root, &[&tool]);
+
+        let first_input = atu::create_artifact(&f.actions_root_dir, "first_input");
+        write_artifact(&first_input, "def");
+        let second_input = atu::create_artifact(&f.actions_root_dir, "second_input");
+        write_artifact(&second_input, "ghi");
+
+        let first_spawn = default_spawn_builder()
+            .with_tools(&[&input(&tool_runfiles)])
+            .with_inputs(&[&input(&first_input), &input(&tool_runfiles)])
+            .build();
+        let second_spawn = default_spawn_builder()
+            .with_tools(&[&input(&tool_runfiles)])
+            .with_inputs(&[&input(&second_input), &input(&tool_runfiles)])
+            .build();
+
+        let context = f.create_spawn_log_context(T);
+
+        f.log_spawn(
+            &*context,
+            &first_spawn,
+            &f.runfiles_metadata(&runfiles_tree, &[&tool_runfiles, &first_input]),
+            f.runfiles_input_map(&runfiles_tree, &[&first_input]),
+            &f.fs,
+            default_timeout(),
+            &default_spawn_result(),
+        );
+        f.log_spawn(
+            &*context,
+            &second_spawn,
+            &f.runfiles_metadata(&runfiles_tree, &[&tool_runfiles, &second_input]),
+            f.runfiles_input_map(&runfiles_tree, &[&second_input]),
+            &f.fs,
+            default_timeout(),
+            &default_spawn_result(),
+        );
+
+        let entries = close_and_read_compact_log(&f, &*context);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| matches!(e.r#type, Some(exec_log_entry::Type::RunfilesTree(_))))
+                .count(),
+            1
+        );
+
+        let mut first = default_spawn_exec();
+        first.inputs.push(file(
+            &format!("{PRODUCT_NAME}-out/k8-fastbuild/bin/foo.runfiles/{WORKSPACE_NAME}/data.txt"),
+            Some(f.get_digest("abc")),
+            true,
+        ));
+        first
+            .inputs
+            .push(file("first_input", Some(f.get_digest("def")), false));
+        let mut second = default_spawn_exec();
+        second.inputs.push(file(
+            &format!("{PRODUCT_NAME}-out/k8-fastbuild/bin/foo.runfiles/{WORKSPACE_NAME}/data.txt"),
+            Some(f.get_digest("abc")),
+            true,
+        ));
+        second
+            .inputs
+            .push(file("second_input", Some(f.get_digest("ghi")), false));
+        T.close_and_assert_log(&f, context, vec![first, second]);
+    }
+}
 
 #[test]
 fn test_unmaterialized_empty_tree_input() {
@@ -354,68 +436,83 @@ fn test_unresolved_symlink_input() {
 }
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_file_input() {}
+fn test_runfiles_file_input() {
+    base::test_runfiles_file_input(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_tool_in_runfiles_tree() {}
+fn test_tool_in_runfiles_tree() {
+    base::test_tool_in_runfiles_tree(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_directory_input() {}
+fn test_runfiles_directory_input() {
+    base::test_runfiles_directory_input(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
+#[ignore = "needs PythonUtils.GetInitPyFiles (BazelPyBuiltins.GET_INIT_PY_FILES, SpawnLogContextTestBase.java:2189), ported in blaze_rules python/python_utils.rs:33, which blaze_exec's tests cannot reach (no dev-dependency on blaze_rules)"]
 fn test_runfiles_empty_input() {}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_mixed_roots() {}
+fn test_runfiles_mixed_roots() {
+    base::test_runfiles_mixed_roots(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_external_only() {}
+fn test_runfiles_external_only() {
+    base::test_runfiles_external_only(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_files_collide() {}
+fn test_runfiles_files_collide() {
+    base::test_runfiles_files_collide(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_files_and_symlinks_collide() {}
+fn test_runfiles_files_and_symlinks_collide() {
+    base::test_runfiles_files_and_symlinks_collide(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_file_and_root_symlink_collide() {}
+fn test_runfiles_file_and_root_symlink_collide() {
+    base::test_runfiles_file_and_root_symlink_collide(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_cross_type_collision() {}
+fn test_runfiles_cross_type_collision() {
+    base::test_runfiles_cross_type_collision(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_post_order_collision() {}
+fn test_runfiles_post_order_collision() {
+    base::test_runfiles_post_order_collision(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_artifact_post_order_collision_with_duplicate() {}
+fn test_runfiles_artifact_post_order_collision_with_duplicate() {
+    base::test_runfiles_artifact_post_order_collision_with_duplicate(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_symlink_post_order_collision_with_semantic_duplicate() {}
+fn test_runfiles_symlink_post_order_collision_with_semantic_duplicate() {
+    base::test_runfiles_symlink_post_order_collision_with_semantic_duplicate(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_symlink_post_order_collision_with_equal_duplicate() {}
+fn test_runfiles_symlink_post_order_collision_with_equal_duplicate() {
+    base::test_runfiles_symlink_post_order_collision_with_equal_duplicate(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfiles_symlink_targets() {}
+fn test_runfiles_symlink_targets() {
+    base::test_runfiles_symlink_targets(T);
+}
 
 #[test]
-#[ignore = "needs Runfiles, RunfilesSupport.RunfilesTreeImpl and SpawnInputExpander"]
-fn test_runfile_symlink_file_with_directory_contents() {}
+fn test_runfile_symlink_file_with_directory_contents() {
+    base::test_runfile_symlink_file_with_directory_contents(T);
+}
 
 #[test]
 fn test_fileset_input() {

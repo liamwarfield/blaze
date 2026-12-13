@@ -8,8 +8,9 @@
 //! within a bucket insertion order, which `HashMap.resize` keeps when it splits a bucket, and the
 //! tree bins of `blaze_util::java_hash_map`.
 
-/// Java `String.hashCode()`: `s[0]*31^(n-1) + ... + s[n-1]` over UTF-16 code units, wrapping.
-// Java: java.base/java/lang/String.java String.hashCode
+/// Java `String.hashCode()`: the UTF-16 code units folded left to right as `h = 31 * h + unit`
+/// from `h = 0`, in wrapping `i32` arithmetic (the formula is documented at String.java:2412).
+// Java (JDK): java/lang/String.java:2421 String.hashCode (JDK 25.0.1 source)
 pub fn java_string_hash_code(s: &str) -> i32 {
     let mut h: i32 = 0;
     for c in s.encode_utf16() {

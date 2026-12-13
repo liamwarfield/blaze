@@ -85,11 +85,13 @@ impl<'v> StarlarkValue<'v> for StubObject {
                 // `method.callField(x, semantics, mu)`.
                 return Some(match field {
                     StubField::None => Value::new_none(),
-                    StubField::Unported(java_method) => blaze_util::unported!(
-                        *java_method,
-                        "the value of the struct field {}.{}",
-                        self.type_name,
-                        attribute
+                    // PORT: test seam (class B): stub objects are built only by
+                    // RuleSetObjects::stand_ins (registered.rs, cfg(test or feature "testing"));
+                    // the binary uses blaze_rules bazel_environment.rs:56 rule_set_objects.
+                    StubField::Unported(java_method) => unreachable!(
+                        "the builtins stub test seam: the struct field {}.{} ({}) belongs to \
+                         analysis",
+                        self.type_name, attribute, java_method
                     ),
                 });
             }
@@ -166,7 +168,13 @@ impl<'v> StarlarkValue<'v> for StubMethod {
         _args: &Arguments<'v, '_>,
         _eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
-        blaze_util::unported!(format!("{}.{}", self.owner, self.name))
+        // PORT: test seam (class B): a StubMethod comes from the stand-ins only (stubs,
+        // cc_internal.rs, java_common.rs; RuleSetObjects::stand_ins); the binary uses
+        // blaze_rules bazel_environment.rs:56 rule_set_objects.
+        unreachable!(
+            "the builtins stub test seam: {}.{} is an analysis-time method",
+            self.owner, self.name
+        )
     }
 }
 

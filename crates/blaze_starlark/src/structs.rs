@@ -221,6 +221,20 @@ impl<'v> StarlarkValue<'v> for StructProvider {
             printable_name: "struct".to_owned(),
             exported: true,
         });
+        // Java's toString: Object.toString with BuiltinProvider.hashCode, getClass().hashCode():
+        // the identity hash of the Class object.
+        // PORT: java-identity-hash. Java's value differs from JVM run to JVM run too (an identity
+        // hash: probe-pa/p1a.txt and p1b.txt print other identity hashes differently in two
+        // runs); the address of the class name stands in for the Class's identity.
+        // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:64 BuiltinProvider.hashCode
+        // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r51_struct_provider).
+        const CLASS: &str = "com.google.devtools.build.lib.packages.StructProvider";
+        demand.provide_value(crate::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                CLASS,
+                blaze_util::java_class::identity_hash_code(CLASS),
+            ),
+        ));
     }
 }
 
