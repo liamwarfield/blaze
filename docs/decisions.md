@@ -2546,3 +2546,18 @@ Each entry: date, decision, why, who decided.
   hand-merged files. Disk: 91 GB free at the resume; seven finished agents' run
   directories of November, cited by no live document, deleted (111 GB); the four largest
   owners asked to prune their own. Root.
+- 2026-12-12, 17:05. **Correction** to the entry of 16:50: `crates/blaze/tests/override_unknown_repository_test.rs`
+  was not deleted by the other agent. The configuration thread parked it itself at the
+  pause because it had not been compiled (its STATE.md says so). It is back, identical to
+  the snapshot, and passes (1 of 1, run with `--ignored`; Blaze prints the oracle's two
+  lines, exit code 1). Configuration thread's scoped step is in (scope 1: `for_bazel`
+  takes the rule class provider; route R: `StarlarkBuiltinsFunction` requests
+  `ModuleFileKey` and `BazelDepGraphKey` itself and the two trait methods are gone; one
+  fragment factory per registration of the configuration function); ten crates checked
+  clean with all targets; focused tests: `blaze_build_config` lib 41 passed, 11 ignored;
+  four suites of `blaze_sky_loading` 100 passed, 16 ignored;
+  `blaze_sky_loading`'s `skyframe_executor.rs` and `repos.rs` have no site left. One test
+  stays ignored (`test_config_fragments_are_shareable_across_configurations`): the test
+  harness builds a new executor per configuration where Java keeps one; the
+  configuration thread ports Java's harness there (one file,
+  `blaze_sky_top/src/testing/configuration_test_case.rs`). Root.
