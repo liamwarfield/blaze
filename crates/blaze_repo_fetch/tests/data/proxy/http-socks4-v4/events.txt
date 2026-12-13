@@ -1,0 +1,6 @@
+accept c1
+connect c1 v4 cmd 1 127.0.0.1:80 userid 'socksuser'
+reply c1 v4 90
+request 01-c1 GET /f HTTP/1.1
+response 01-c1 HTTP/1.1 200 OK
+close c1 by client

@@ -25,7 +25,9 @@ the NN-th <response> of the list; the last one repeats. A <response> is one of:
                 Other methods: "HTTP/1.1 200 OK" with the 6-byte body "hello\\n".
   407:<schemes> "HTTP/1.1 407 Proxy Authentication Required" with one Proxy-Authenticate header
                 per scheme; <schemes> is a '+'-separated list of the names basic, basicutf8, digest,
-                digest256, negotiate, ntlm (for example 407:digest+basic). Content-Length: 0, the connection
+                digest256, digestnononce, negotiate, ntlm, ntlm2, ntlm2big, ntlm2oem, ntlmbad (for example
+                407:digest+basic); an empty list ("407:") sends no Proxy-Authenticate header.
+                Content-Length: 0, the connection
                 stays open (Connection/Proxy-Connection: keep-alive) for the client's next try.
   407close:<schemes>  the same with "Connection: close"; the proxy closes after the answer.
 
@@ -34,19 +36,56 @@ The Proxy-Authenticate values are:
   basicutf8  Basic realm="blaze-proxy", charset="UTF-8"
   digest     Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=MD5
   digest256  Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=SHA-256
+  digestnononce  Digest realm="blaze-proxy", qop="auth", algorithm=SHA-256 (no nonce)
   negotiate  Negotiate
   ntlm       NTLM
+  ntlm2      NTLM <a fixed NTLM CHALLENGE_MESSAGE (type 2, MS-NLMP 2.2.1.2), base64>: flags
+             0x00818205 (UNICODE, REQUEST_TARGET, NTLM, ALWAYS_SIGN, TARGET_TYPE_DOMAIN,
+             TARGET_INFO), server challenge 0123456789abcdef, target name "BLAZE" (UTF-16LE),
+             target info MsvAvNbDomainName "BLAZE" then MsvAvEOL; no version field
+  ntlm2oem   NTLM <the same without Unicode and target info>: flags 0x00000206 (OEM,
+             REQUEST_TARGET, NTLM), target name "BLAZE" (ASCII), empty target info
+  ntlm2big   NTLM <ntlm2 with the target info buffer's offset 0x7ffffffc (length 14 kept):
+             its end, 0x8000000a, passes 2^31>
+  ntlmbad    NTLM %%%% (a token that is not base64: '%' is outside its alphabet)
 
 <log-dir>/events.txt gets one line per event (accept, request, response, close) in order.
 """
+
+def ntlm_type2(unicode, info_offset=None):
+    """A CHALLENGE_MESSAGE (MS-NLMP 2.2.1.2) with fixed contents, as "NTLM <base64>";
+    info_offset replaces the target info buffer's offset."""
+    import base64
+    import struct
+    name = "BLAZE".encode("utf-16-le" if unicode else "ascii")
+    if unicode:
+        flags = 0x00818205
+        info = struct.pack("<HH", 2, len(name)) + name + struct.pack("<HH", 0, 0)
+    else:
+        flags = 0x00000206
+        info = b""
+    payload = 48
+    msg = (b"NTLMSSP\0" + struct.pack("<I", 2)
+           + struct.pack("<HHI", len(name), len(name), payload)
+           + struct.pack("<I", flags)
+           + bytes.fromhex("0123456789abcdef") + bytes(8)
+           + struct.pack("<HHI", len(info), len(info),
+                         payload + len(name) if info_offset is None else info_offset))
+    return "NTLM " + base64.b64encode(msg + name + info).decode("ascii")
+
 
 SCHEMES = {
     "basic": 'Basic realm="blaze-proxy"',
     "digest": 'Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=MD5',
     "basicutf8": 'Basic realm="blaze-proxy", charset="UTF-8"',
     "digest256": 'Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=SHA-256',
+    "digestnononce": 'Digest realm="blaze-proxy", qop="auth", algorithm=SHA-256',
     "negotiate": "Negotiate",
     "ntlm": "NTLM",
+    "ntlm2": ntlm_type2(True),
+    "ntlm2oem": ntlm_type2(False),
+    "ntlmbad": "NTLM %%%%",
+    "ntlm2big": ntlm_type2(True, 0x7FFFFFFC),
 }
 
 lock = threading.Lock()
@@ -81,7 +120,7 @@ def answer(spec, method):
     if kind not in ("407", "407close"):
         raise SystemExit("unknown response: " + spec)
     lines = [b"HTTP/1.1 407 Proxy Authentication Required"]
-    for s in schemes.split("+"):
+    for s in schemes.split("+") if schemes else []:
         lines.append(b"Proxy-Authenticate: " + SCHEMES[s].encode("ascii"))
     lines.append(b"Content-Length: 0")
     if kind == "407close":

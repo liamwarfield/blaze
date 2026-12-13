@@ -1,0 +1,288 @@
+accept c1
+greeting c1 v5 methods 0002
+method c1 02
+auth c1 v1 user 'socksuser' pass ''
+auth-reply c1 01
+close c1 by proxy
+accept c2
+greeting c2 v5 methods 0002
+method c2 02
+auth c2 v1 user 'socksuser' pass ''
+auth-reply c2 01
+close c2 by proxy
+accept c3
+greeting c3 v5 methods 0002
+method c3 02
+auth c3 v1 user 'socksuser' pass ''
+auth-reply c3 01
+close c3 by proxy
+accept c4
+greeting c4 v5 methods 0002
+method c4 02
+auth c4 v1 user 'socksuser' pass ''
+auth-reply c4 01
+close c4 by proxy
+accept c5
+greeting c5 v5 methods 0002
+method c5 02
+auth c5 v1 user 'socksuser' pass ''
+auth-reply c5 01
+close c5 by proxy
+accept c6
+greeting c6 v5 methods 0002
+method c6 02
+auth c6 v1 user 'socksuser' pass ''
+auth-reply c6 01
+close c6 by proxy
+accept c7
+greeting c7 v5 methods 0002
+method c7 02
+auth c7 v1 user 'socksuser' pass ''
+auth-reply c7 01
+close c7 by proxy
+accept c8
+greeting c8 v5 methods 0002
+method c8 02
+auth c8 v1 user 'socksuser' pass ''
+auth-reply c8 01
+close c8 by proxy
+accept c9
+greeting c9 v5 methods 0002
+method c9 02
+auth c9 v1 user 'socksuser' pass ''
+auth-reply c9 01
+close c9 by proxy
+accept c10
+greeting c10 v5 methods 0002
+method c10 02
+auth c10 v1 user 'socksuser' pass ''
+auth-reply c10 01
+close c10 by proxy
+accept c11
+greeting c11 v5 methods 0002
+method c11 02
+auth c11 v1 user 'socksuser' pass ''
+auth-reply c11 01
+close c11 by proxy
+accept c12
+greeting c12 v5 methods 0002
+method c12 02
+auth c12 v1 user 'socksuser' pass ''
+auth-reply c12 01
+close c12 by proxy
+accept c13
+greeting c13 v5 methods 0002
+method c13 02
+auth c13 v1 user 'socksuser' pass ''
+auth-reply c13 01
+close c13 by proxy
+accept c14
+greeting c14 v5 methods 0002
+method c14 02
+auth c14 v1 user 'socksuser' pass ''
+auth-reply c14 01
+close c14 by proxy
+accept c15
+greeting c15 v5 methods 0002
+method c15 02
+auth c15 v1 user 'socksuser' pass ''
+auth-reply c15 01
+close c15 by proxy
+accept c16
+greeting c16 v5 methods 0002
+method c16 02
+auth c16 v1 user 'socksuser' pass ''
+auth-reply c16 01
+close c16 by proxy
+accept c17
+greeting c17 v5 methods 0002
+method c17 02
+auth c17 v1 user 'socksuser' pass ''
+auth-reply c17 01
+close c17 by proxy
+accept c18
+greeting c18 v5 methods 0002
+method c18 02
+auth c18 v1 user 'socksuser' pass ''
+auth-reply c18 01
+close c18 by proxy
+accept c19
+greeting c19 v5 methods 0002
+method c19 02
+auth c19 v1 user 'socksuser' pass ''
+auth-reply c19 01
+close c19 by proxy
+accept c20
+greeting c20 v5 methods 0002
+method c20 02
+auth c20 v1 user 'socksuser' pass ''
+auth-reply c20 01
+close c20 by proxy
+accept c21
+greeting c21 v5 methods 0002
+method c21 02
+auth c21 v1 user 'socksuser' pass ''
+auth-reply c21 01
+close c21 by proxy
+accept c22
+greeting c22 v5 methods 0002
+method c22 02
+auth c22 v1 user 'socksuser' pass ''
+auth-reply c22 01
+close c22 by proxy
+accept c23
+greeting c23 v5 methods 0002
+method c23 02
+auth c23 v1 user 'socksuser' pass ''
+auth-reply c23 01
+close c23 by proxy
+accept c24
+greeting c24 v5 methods 0002
+method c24 02
+auth c24 v1 user 'socksuser' pass ''
+auth-reply c24 01
+close c24 by proxy
+accept c25
+greeting c25 v5 methods 0002
+method c25 02
+auth c25 v1 user 'socksuser' pass ''
+auth-reply c25 01
+close c25 by proxy
+accept c26
+greeting c26 v5 methods 0002
+method c26 02
+auth c26 v1 user 'socksuser' pass ''
+auth-reply c26 01
+close c26 by proxy
+accept c27
+greeting c27 v5 methods 0002
+method c27 02
+auth c27 v1 user 'socksuser' pass ''
+auth-reply c27 01
+close c27 by proxy
+accept c28
+greeting c28 v5 methods 0002
+method c28 02
+auth c28 v1 user 'socksuser' pass ''
+auth-reply c28 01
+close c28 by proxy
+accept c29
+greeting c29 v5 methods 0002
+method c29 02
+auth c29 v1 user 'socksuser' pass ''
+auth-reply c29 01
+close c29 by proxy
+accept c30
+greeting c30 v5 methods 0002
+method c30 02
+auth c30 v1 user 'socksuser' pass ''
+auth-reply c30 01
+close c30 by proxy
+accept c31
+greeting c31 v5 methods 0002
+method c31 02
+auth c31 v1 user 'socksuser' pass ''
+auth-reply c31 01
+close c31 by proxy
+accept c32
+greeting c32 v5 methods 0002
+method c32 02
+auth c32 v1 user 'socksuser' pass ''
+auth-reply c32 01
+close c32 by proxy
+accept c33
+greeting c33 v5 methods 0002
+method c33 02
+auth c33 v1 user 'socksuser' pass ''
+auth-reply c33 01
+close c33 by proxy
+accept c34
+greeting c34 v5 methods 0002
+method c34 02
+auth c34 v1 user 'socksuser' pass ''
+auth-reply c34 01
+close c34 by proxy
+accept c35
+greeting c35 v5 methods 0002
+method c35 02
+auth c35 v1 user 'socksuser' pass ''
+auth-reply c35 01
+close c35 by proxy
+accept c36
+greeting c36 v5 methods 0002
+method c36 02
+auth c36 v1 user 'socksuser' pass ''
+auth-reply c36 01
+close c36 by proxy
+accept c37
+greeting c37 v5 methods 0002
+method c37 02
+auth c37 v1 user 'socksuser' pass ''
+auth-reply c37 01
+close c37 by proxy
+accept c38
+greeting c38 v5 methods 0002
+method c38 02
+auth c38 v1 user 'socksuser' pass ''
+auth-reply c38 01
+close c38 by proxy
+accept c39
+greeting c39 v5 methods 0002
+method c39 02
+auth c39 v1 user 'socksuser' pass ''
+auth-reply c39 01
+close c39 by proxy
+accept c40
+greeting c40 v5 methods 0002
+method c40 02
+auth c40 v1 user 'socksuser' pass ''
+auth-reply c40 01
+accept c41
+greeting c41 v5 methods 0002
+method c41 02
+close c40 by proxy
+auth c41 v1 user 'socksuser' pass ''
+auth-reply c41 01
+close c41 by proxy
+accept c42
+greeting c42 v5 methods 0002
+method c42 02
+auth c42 v1 user 'socksuser' pass ''
+auth-reply c42 01
+close c42 by proxy
+accept c43
+greeting c43 v5 methods 0002
+method c43 02
+auth c43 v1 user 'socksuser' pass ''
+auth-reply c43 01
+close c43 by proxy
+accept c44
+greeting c44 v5 methods 0002
+method c44 02
+auth c44 v1 user 'socksuser' pass ''
+auth-reply c44 01
+close c44 by proxy
+accept c45
+greeting c45 v5 methods 0002
+method c45 02
+auth c45 v1 user 'socksuser' pass ''
+auth-reply c45 01
+close c45 by proxy
+accept c46
+greeting c46 v5 methods 0002
+method c46 02
+auth c46 v1 user 'socksuser' pass ''
+auth-reply c46 01
+close c46 by proxy
+accept c47
+greeting c47 v5 methods 0002
+method c47 02
+auth c47 v1 user 'socksuser' pass ''
+auth-reply c47 01
+close c47 by proxy
+accept c48
+greeting c48 v5 methods 0002
+method c48 02
+auth c48 v1 user 'socksuser' pass ''
+auth-reply c48 01
+close c48 by proxy

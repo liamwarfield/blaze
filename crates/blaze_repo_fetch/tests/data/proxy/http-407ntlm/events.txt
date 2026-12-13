@@ -61,8 +61,8 @@ request 20-c11 GET http://origin.example/f HTTP/1.1
 response 20-c11 HTTP/1.1 407 Proxy Authentication Required
 request 21-c11 GET http://origin.example/f HTTP/1.1
 response 21-c11 HTTP/1.1 407 Proxy Authentication Required
-close c11 by client
 accept c12
+close c11 by client
 request 22-c12 GET http://origin.example/f HTTP/1.1
 response 22-c12 HTTP/1.1 407 Proxy Authentication Required
 request 23-c12 GET http://origin.example/f HTTP/1.1
@@ -91,8 +91,8 @@ request 30-c16 GET http://origin.example/f HTTP/1.1
 response 30-c16 HTTP/1.1 407 Proxy Authentication Required
 request 31-c16 GET http://origin.example/f HTTP/1.1
 response 31-c16 HTTP/1.1 407 Proxy Authentication Required
-close c16 by client
 accept c17
+close c16 by client
 request 32-c17 GET http://origin.example/f HTTP/1.1
 response 32-c17 HTTP/1.1 407 Proxy Authentication Required
 request 33-c17 GET http://origin.example/f HTTP/1.1
@@ -103,10 +103,10 @@ request 34-c18 GET http://origin.example/f HTTP/1.1
 response 34-c18 HTTP/1.1 407 Proxy Authentication Required
 request 35-c18 GET http://origin.example/f HTTP/1.1
 response 35-c18 HTTP/1.1 407 Proxy Authentication Required
-close c18 by client
 accept c19
 request 36-c19 GET http://origin.example/f HTTP/1.1
 response 36-c19 HTTP/1.1 407 Proxy Authentication Required
+close c18 by client
 request 37-c19 GET http://origin.example/f HTTP/1.1
 response 37-c19 HTTP/1.1 407 Proxy Authentication Required
 close c19 by client

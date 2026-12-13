@@ -4,6 +4,7 @@
 #
 # usage: scripts/proxy/run <oracle|BLAZE-BINARY> <out-dir> <url> <proxy-var>=<proxy-url>
 #                          [<proxy-var>=<proxy-url>...] <responses> [<extra startup option>...]
+#        scripts/proxy/run netcheck <name>
 #        scripts/proxy/run selftest
 #        scripts/proxy/run help
 #
@@ -34,6 +35,22 @@
 # through scripts/lib/compare_common.py, whose supervisor records how the binary really ended
 # (systemd-run itself returns 0 after a death by SIGPIPE or SIGTERM).
 # Environment: HOME, PATH=/usr/bin:/bin, the proxy variable(s).
+# PROXY_RUN_HOSTNAME=<name> (optional, [a-z][a-z0-9-]*): the proxied run's binary sees <name> as
+# the host name (gethostname), for recordings that would otherwise carry this machine's name (the
+# JDK's NTLM type 3 message). The binary then runs under `unshare --map-root-user --uts`, which
+# sets the name, and a nested `unshare --user --map-user=<uid> --map-group=<gid>`, so it runs as
+# the same user; it stays in the unit (same cgroup and slice). The name resolves through
+# nss-myhostname, without a lookup leaving the machine.
+# PROXY_RUN_PRIVATE_NET=1 (optional): the binary and the fake proxy run together in a network
+# namespace of their own whose only interface is loopback (`unshare --map-root-user --uts --net
+# --mount`, unprivileged, inside the same unit and slice; then the nested `unshare --user` as
+# above). The resolver's sockets (/run/systemd/resolve, /run/dbus, /run/avahi-daemon) are hidden
+# under empty tmpfs mounts there, so a host name that does not resolve (take one under .invalid,
+# RFC 2606) fails inside the namespace and no lookup leaves it. The fake proxy listens on port
+# 1080 of that loopback. Combines with PROXY_RUN_HOSTNAME.
+# netcheck <name>: sets up the same namespace and prints its interfaces and addresses, the hidden
+# resolver directories, and the answers of `getent ahosts <name>` and of getaddrinfo for <name>;
+# the proof that a lookup of <name> stays inside.
 # `oracle` must be the pinned oracle (sha256 in UPSTREAM.json), or the run is refused (exit 2).
 # Results in <out-dir>: the proxy log (NN-cC.req, NN-cC.tunnel, events.txt), stderr, exit-code
 # (the number after a normal exit; otherwise `signal SIGPIPE`, `oom-kill (...)`, `timeout`),
@@ -61,6 +78,34 @@ launch() {
   local t; t=$(cat "$out/termination")
   if [[ $t =~ ^exit\ ([0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$t"; fi
 }
+
+# Run as root of the private namespace: loopback up, the resolver's sockets hidden.
+privnet_setup='set -e
+/usr/sbin/ip link set lo up
+for d in /run/systemd/resolve /run/dbus /run/avahi-daemon; do
+  if [ -d "$d" ]; then /usr/bin/mount -t tmpfs -o size=1m,mode=755 tmpfs "$d"; fi
+done
+'
+
+if [[ ${1:-} == netcheck ]]; then
+  name=${2:?usage: scripts/proxy/run netcheck <name>}
+  if [[ ! $name =~ ^[a-z0-9.-]+$ ]]; then echo "netcheck: not a plain host name: $name" >&2; exit 2; fi
+  exec /usr/bin/systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=1G \
+    /usr/bin/unshare --map-root-user --net --mount /bin/sh -c "$privnet_setup"'
+echo "interfaces:"; /usr/sbin/ip -o link show | sed "s/^/  /"
+echo "addresses:"; /usr/sbin/ip -o addr show | sed "s/^/  /"
+for d in /run/systemd/resolve /run/dbus /run/avahi-daemon; do
+  if [ -d "$d" ]; then echo "$d: $(ls -A "$d" | wc -l) entries"; fi
+done
+echo "getent ahosts $0:"; rc=0; /usr/bin/getent ahosts "$0" || rc=$?; echo "  getent exit $rc"
+/usr/bin/python3 -I -c "import socket, sys
+try:
+    print(\"getaddrinfo:\", socket.getaddrinfo(sys.argv[1], 80))
+except OSError as e:
+    print(\"getaddrinfo error:\", e)" "$0"
+if [ $rc -eq 0 ]; then echo "netcheck: $0 resolved inside the namespace" >&2; exit 1; fi
+echo "netcheck: $0 does not resolve inside the namespace"' "$name"
+fi
 
 if [[ ${1:-} == selftest ]]; then
   # The real command line of this script against fake binaries under a fake HOME
@@ -98,6 +143,33 @@ try:
     st.check("the oracle given as the Blaze binary is refused", rc == 2, "exit %s" % rc)
     rc, _, log = fh.run_tool(me, ["oracle", out] + args, pin="0" * 64)
     st.check("an oracle that is not the pin is refused", rc == 2, "exit %s" % rc)
+    os.environ["PROXY_RUN_HOSTNAME"] = "blazehost"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTNAME"]
+    code = open(os.path.join(out, "exit-code")).read().strip() if os.path.exists(
+        os.path.join(out, "exit-code")) else None
+    st.check("a run under PROXY_RUN_HOSTNAME records exit 0", rc == 0 and code == "0",
+             "exit %s, exit-code %s" % (rc, code))
+    os.environ["PROXY_RUN_HOSTNAME"] = "Bad Name"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTNAME"]
+    st.check("a PROXY_RUN_HOSTNAME that is not a plain name is refused", rc == 2, "exit %s" % rc)
+    os.environ["PROXY_RUN_PRIVATE_NET"] = "1"
+    os.environ["PROXY_RUN_HOSTNAME"] = "blazehost"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_PRIVATE_NET"]
+    del os.environ["PROXY_RUN_HOSTNAME"]
+    code = open(os.path.join(out, "exit-code")).read().strip() if os.path.exists(
+        os.path.join(out, "exit-code")) else None
+    port = open(os.path.join(out, "proxy.port")).read().strip() if os.path.exists(
+        os.path.join(out, "proxy.port")) else None
+    st.check("a run under PROXY_RUN_PRIVATE_NET records exit 0, proxy on port 1080",
+             rc == 0 and code == "0" and port == "1080",
+             "exit %s, exit-code %s, port %s" % (rc, code, port))
+    os.environ["PROXY_RUN_PRIVATE_NET"] = "yes"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_PRIVATE_NET"]
+    st.check("a PROXY_RUN_PRIVATE_NET other than 1 is refused", rc == 2, "exit %s" % rc)
     st.check("no process started outside the launcher", not fh.tripped())
 finally:
     if not st.failures:
@@ -107,14 +179,20 @@ finally:
 sys.exit(st.finish())
 PYEOF
 fi
-if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
 bin=$1; out=$2; url=$3; shift 3
 pvars=()
 while [[ $# -gt 0 && $1 =~ ^(HTTPS_PROXY|HTTP_PROXY|https_proxy|http_proxy)= ]]; do
   pvars+=("$1"); shift
 done
-if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
+if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
 responses=$1; shift; extra=("$@")
+if [[ -n ${PROXY_RUN_HOSTNAME:-} && ! $PROXY_RUN_HOSTNAME =~ ^[a-z][a-z0-9-]*$ ]]; then
+  echo "PROXY_RUN_HOSTNAME must match [a-z][a-z0-9-]*: $PROXY_RUN_HOSTNAME" >&2; exit 2
+fi
+if [[ -n ${PROXY_RUN_PRIVATE_NET:-} && $PROXY_RUN_PRIVATE_NET != 1 ]]; then
+  echo "PROXY_RUN_PRIVATE_NET must be 1 or unset: $PROXY_RUN_PRIVATE_NET" >&2; exit 2
+fi
 if [[ $bin == oracle ]]; then
   bin=~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
   /usr/bin/python3 -I "$cc" check-oracle "$bin" >/dev/null || exit 2
@@ -149,18 +227,43 @@ rm -rf "$rc"/content_addressable/sha256/5891b5b522d5df086d0ff0b110fbd9d21bb4fc71
 rm -rf "$ur"/*/external/+dl+r "$ur"/*/external/@+dl+r.marker
 log=$out/proxy
 if [[ $responses == socks:* ]]; then
-  "$here/fake-socks" 0 "$log" "${responses#socks:}" > "$out/proxy.port" &
+  ptool=("$here/fake-socks" "${responses#socks:}")
 else
-  "$here/fake-proxy" 0 "$log" "$responses" > "$out/proxy.port" &
+  ptool=("$here/fake-proxy" "$responses")
 fi
-ppid_=$!
-trap 'kill $ppid_ 2>/dev/null || true' EXIT
-for _ in $(seq 50); do [[ -s $out/proxy.port ]] && break; read -rt 0.1 <> <(:) || true; done
-port=$(head -1 "$out/proxy.port")
+if [[ ${PROXY_RUN_PRIVATE_NET:-} == 1 ]]; then
+  port=1080 # the wrapper below starts the fake proxy inside the namespace
+else
+  "${ptool[0]}" 0 "$log" "${ptool[1]}" > "$out/proxy.port" &
+  ppid_=$!
+  trap 'kill $ppid_ 2>/dev/null || true' EXIT
+  for _ in $(seq 50); do [[ -s $out/proxy.port ]] && break; read -rt 0.1 <> <(:) || true; done
+  port=$(head -1 "$out/proxy.port")
+fi
 penvs=()
 for p in "${pvars[@]}"; do penvs+=(--env "${p//PORT/$port}"); done
 echo "$bin $(sha256sum "$bin" | cut -d' ' -f1)" > "$out/binary.txt"
+wrap=()
+if [[ ${PROXY_RUN_PRIVATE_NET:-} == 1 ]]; then
+  echo "private network namespace (loopback only), proxy port $port" >> "$out/binary.txt"
+  if [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then echo "hostname $PROXY_RUN_HOSTNAME" >> "$out/binary.txt"; fi
+  # $0 host name or empty, $1 proxy tool, $2 port, $3 log dir, $4 its spec, $5 port file; then
+  # the binary and its arguments. The fake proxy dies with the unit.
+  wrap=(/usr/bin/unshare --map-root-user --uts --net --mount /bin/sh -c "$privnet_setup"'
+if [ -n "$0" ]; then /usr/bin/hostname "$0"; fi
+"$1" "$2" "$3" "$4" > "$5" &
+i=0; while [ ! -s "$5" ] && [ $i -lt 50 ]; do /usr/bin/sleep 0.1; i=$((i+1)); done
+if [ ! -s "$5" ]; then echo "proxy/run: the fake proxy did not start" >&2; exit 2; fi
+shift 5
+exec /usr/bin/unshare --user --map-user='"$(id -u)"' --map-group='"$(id -g)"' -- "$@"' \
+    "${PROXY_RUN_HOSTNAME:-}" "${ptool[0]}" "$port" "$log" "${ptool[1]}" "$out/proxy.port")
+elif [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then
+  echo "hostname $PROXY_RUN_HOSTNAME" >> "$out/binary.txt"
+  wrap=(/usr/bin/unshare --map-root-user --uts /bin/sh -c \
+    'hostname "$0" && exec /usr/bin/unshare --user --map-user='"$(id -u)"' --map-group='"$(id -g)"' -- "$@"' \
+    "$PROXY_RUN_HOSTNAME")
+fi
 code=$(launch "$out" "$ws" "${penvs[@]}" \
-  "$bin" "${common[@]}" "${extra[@]}" query @r//:all --repository_cache="$rc" --color=no --curses=no)
+  "${wrap[@]}" "$bin" "${common[@]}" "${extra[@]}" query @r//:all --repository_cache="$rc" --color=no --curses=no)
 echo "$code" > "$out/exit-code"
 echo "$out exit=$code"

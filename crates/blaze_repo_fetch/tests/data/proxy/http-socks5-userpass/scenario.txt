@@ -1,0 +1,1 @@
+http://localhost/f HTTP_PROXY=socks5://user:pass@127.0.0.1:PORT socks:v5userpass

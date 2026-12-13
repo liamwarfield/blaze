@@ -1,0 +1,48 @@
+accept c1
+greeting c1 v5 methods 0002
+method c1 00
+connect c1 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c1 v5 00
+close c1 by proxy after 422 tunnel bytes
+accept c2
+greeting c2 v5 methods 0002
+method c2 00
+connect c2 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c2 v5 00
+close c2 by proxy after 422 tunnel bytes
+accept c3
+greeting c3 v5 methods 0002
+method c3 00
+connect c3 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c3 v5 00
+close c3 by proxy after 422 tunnel bytes
+accept c4
+greeting c4 v5 methods 0002
+method c4 00
+connect c4 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c4 v5 00
+close c4 by proxy after 422 tunnel bytes
+accept c5
+greeting c5 v5 methods 0002
+method c5 00
+connect c5 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c5 v5 00
+close c5 by proxy after 422 tunnel bytes
+accept c6
+greeting c6 v5 methods 0002
+method c6 00
+connect c6 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c6 v5 00
+close c6 by proxy after 422 tunnel bytes
+accept c7
+greeting c7 v5 methods 0002
+method c7 00
+connect c7 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c7 v5 00
+close c7 by proxy after 422 tunnel bytes
+accept c8
+greeting c8 v5 methods 0002
+method c8 00
+connect c8 v5 cmd 1 atyp 1 127.0.0.1:443
+reply c8 v5 00
+close c8 by proxy after 422 tunnel bytes

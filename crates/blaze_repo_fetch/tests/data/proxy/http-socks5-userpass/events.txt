@@ -1,0 +1,10 @@
+accept c1
+greeting c1 v5 methods 0002
+method c1 02
+auth c1 v1 user 'socksuser' pass ''
+auth-reply c1 00
+connect c1 v5 cmd 1 atyp 1 127.0.0.1:80
+reply c1 v5 00
+request 01-c1 GET /f HTTP/1.1
+response 01-c1 HTTP/1.1 200 OK
+close c1 by client

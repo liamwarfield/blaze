@@ -1,0 +1,8 @@
+GET http://origin.example/f HTTP/1.1
+Proxy-Authorization: NTLM TlRMTVNTUAADAAAAGAAYAFoAAABCAEIAcgAAAAAAAABAAAAACAAIAEAAAAASABIASAAAAAAAAAC0AAAAAYIIAHUAcwBlAHIAYgBsAGEAegBlAGgAbwBzAHQAUJhC2MuzSOU+5v3otqq7kKPupba2zyeZY7LbiTeIHcqCRn/bXdTk/wEBAAAAAAAAULne3T2L3QGj7qW2ts8nmQAAAAACAAoAQgBMAEEAWgBFAAAAAAAAAAAA
+Accept-Encoding: gzip
+User-Agent: Bazel/release 9.3.2
+Host: origin.example
+Accept: */*
+Proxy-Connection: keep-alive
+

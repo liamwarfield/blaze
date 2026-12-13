@@ -1,0 +1,2 @@
+--host_jvm_args=-Duser.name=socksuser
+--host_jvm_args=-DsocksProxyVersion=4

@@ -1,0 +1,7 @@
+WARNING: Download from http://localhost/f failed: class java.net.SocketException SOCKS : No acceptable methods
+WARNING: Download from http://localhost/f failed: class java.net.SocketException SOCKS : No acceptable methods
+WARNING: Download from http://localhost/f failed: class java.net.SocketException SOCKS : No acceptable methods
+WARNING: Download from http://localhost/f failed: class java.net.SocketException SOCKS : No acceptable methods
+WARNING: Download from http://localhost/f failed: class java.net.SocketException SOCKS : No acceptable methods
+WARNING: Download from http://localhost/f failed: class java.net.SocketException SOCKS : No acceptable methods
+Error in download: java.io.IOException: Error downloading [http://localhost/f] to <output_base>/external/+dl+r/f0: SOCKS : No acceptable methods

@@ -1,0 +1,7 @@
+GET /f HTTP/1.1
+Accept-Encoding: gzip
+User-Agent: Bazel/release 9.3.2
+Host: origin.invalid
+Accept: */*
+Connection: keep-alive
+

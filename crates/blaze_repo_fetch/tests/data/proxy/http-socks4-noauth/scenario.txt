@@ -1,0 +1,1 @@
+http://localhost/f HTTP_PROXY=socks4://127.0.0.1:PORT socks:v5noauth

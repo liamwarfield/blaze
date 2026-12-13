@@ -1644,6 +1644,17 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   `CheapCallStack::is_full`: such a push is not shown to the hook, and the caller keeps its
   `java_frame_call`.
 - `len` and `type`: patch 0087.
+- 2026-12-13, the module's top level: `Evaluator::eval_module` (`eval.rs`) pushed and popped the
+  top-level frame without the hook, so the hook saw no push before a module's first call and no
+  pop at its end; Blaze's CPU profiler created a module evaluation's state at its first call and
+  never ended it (a stale entry in its thread-local map, the thread's previous association not
+  restored). Java runs the top level as a call (`Starlark.execFileProgram` ->
+  `positionalOnlyCall`, Starlark.java:1164; `fastcall` pushes and pops it, Starlark.java:807-820),
+  so `StarlarkThread.push` resets the tick counter and the last pop restores the association.
+  Fix: `eval_module` calls the hook with `BeforePush` right before its top-level push and
+  `BeforePop` right before its pop, also when the evaluation failed. Tests:
+  `patch_0085_call_stack_hook` (the top-level events, failing top level),
+  `patch_0087_len_and_type_push_with_a_hook`.
 - Test: `patch_0085_call_stack_hook`, `patch_0085_boxed_hook_reads_the_call_stack`.
 
 ## 0086 — argument-check order of builtins that are types
@@ -2117,3 +2128,30 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   value, false for any other value. Nothing else changes.
 - Test: `patch_0102_is_def` (a `def`, a `lambda`, live and after freezing; a builtin function, a
   bound method and an int are not).
+
+## 0103 — `string literal + string literal` is one literal
+
+- Gap: Java's parser folds `"a" + "b"` into one `StringLiteral` while parsing
+  (net/starlark/java/syntax/Parser.java:1045 `optimizeBinOpExpression`: `+` only, both operands
+  string literals, from x's start offset to y's end offset; the result is a literal again, so
+  `"a" + "b" + "c"` folds left to right, and a parenthesized literal is the literal itself).
+  Every Java check written as `instanceof StringLiteral` sees a literal there: a BUILD file's glob
+  patterns (`PackageFactory` glob extraction), a macro call's `name` for the rules'
+  `generator_name` (`PackageFactory.java:641 recordGeneratorName`), a docstring-like statement
+  before `load` (`Resolver.checkLoadAfterStatement`), `include()` in MODULE.bazel. The parser here
+  built `Expr::Op`, so those saw an operation. Oracle (probe-pa/fold-oracle.txt against
+  fold-blaze.txt, blaze-f16ce89): a macro `m2(name = "a" + "b")` whose rule is `name + "_x"` got
+  `generator_name = "ab_x"` (the rule's own name, `RuleFactory.getGeneratorName`'s fallback)
+  where Bazel prints "ab"; a .bzl file starting with `"doc" + "string"` before its `load` failed
+  with "load statements must appear before any other statement" where Bazel loads it; and
+  `glob(['a' + 'b'])` lost the pattern "ab" (PackageFactoryTest.testGlobPatternExtractor).
+- Fix: `starlark_syntax/src/syntax/parser_rd.rs`: the binary-operator loop builds its node with
+  `fold_binary_op`, which returns `Expr::Literal(AstLiteral::String(x + y))` spanning x's start to
+  y's end for `+` of two string literals, and `Expr::Op` otherwise. The value is the same as
+  before (the operation evaluated to the concatenation); bytes literals are not folded (Java has
+  none).
+- Tests: `patch_0103_string_literal_plus_string_literal_is_one_literal` (the folded node, its span
+  and value; left-to-right and parenthesized folds; a non-literal operand or another operator
+  stays an operation); blaze_starlark `syntax_test.rs` `test_glob_pattern_extractor`
+  (PackageFactoryTest), `folded_name_is_a_generator_name`,
+  `folded_docstring_before_load_is_allowed`, `scl_non_ascii_in_a_folded_literal`.

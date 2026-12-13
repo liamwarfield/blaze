@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Checks proxy recordings for this machine's private names before they enter the repository.
+
+See `check-private help`.
+"""
+
+import base64
+import os
+import pwd
+import re
+import shutil
+import socket
+import sys
+import tempfile
+
+USAGE = """\
+usage: scripts/proxy/check-private <dir>...
+       scripts/proxy/check-private selftest
+       scripts/proxy/check-private help
+
+Reads every file under each <dir> (recordings of scripts/proxy/run, before they are placed
+under crates/blaze_repo_fetch/tests/data/proxy) and looks for this machine's host name (the
+whole name and its first label), the login name (of the user running this tool, and $USER) and
+the home directory path. Each file is searched as it is and, for every base64 token after
+"NTLM " or "Basic " in it (a Proxy-Authorization value), in the decoded bytes too. Every text
+is searched ignoring case, read as ISO-8859-1 (ASCII and the OEM form of NTLM strings) and as
+UTF-16LE at both byte offsets (the Unicode form of NTLM strings). Names shorter than 3
+characters are not searched.
+
+Findings print `<file>: <what> (<where>)`, naming the kind of name (host name, login name, home
+path) but never its value, and the exit status is 1. A clean run prints the number of files
+read and exits 0; 2 on a usage error.
+"""
+
+
+def private_names():
+    names = []
+    host = socket.gethostname()
+    names.append(("host name", host))
+    if "." in host:
+        names.append(("host name", host.split(".")[0]))
+    names.append(("login name", pwd.getpwuid(os.getuid()).pw_name))
+    if os.environ.get("USER"):
+        names.append(("login name", os.environ["USER"]))
+    names.append(("home path", os.path.expanduser("~")))
+    seen, out = set(), []
+    for kind, value in names:
+        if len(value) >= 3 and value.lower() not in seen:
+            seen.add(value.lower())
+            out.append((kind, value))
+    return out
+
+
+TOKEN = re.compile(rb"(?:NTLM|Basic) ([A-Za-z0-9+/]{4,}={0,2})")
+
+
+def texts(data):
+    """(where, lower-case text) for every reading of `data`."""
+    out = [("as ISO-8859-1", data.decode("latin-1").lower())]
+    for off in (0, 1):
+        out.append(("as UTF-16LE at offset %d" % off,
+                    data[off:].decode("utf-16-le", errors="replace").lower()))
+    return out
+
+
+def scan_bytes(data, names):
+    findings = []
+    blobs = [("file", data)]
+    for m in TOKEN.finditer(data):
+        try:
+            blobs.append(("decoded token", base64.b64decode(m.group(1), validate=True)))
+        except ValueError:
+            pass
+    for label, blob in blobs:
+        for where, text in texts(blob):
+            for kind, value in names:
+                if value.lower() in text:
+                    findings.append((kind, "%s, %s" % (label, where)))
+    return findings
+
+
+def scan(dirs, names):
+    files, findings = 0, []
+    for d in dirs:
+        for root, _, fs in os.walk(d):
+            for f in sorted(fs):
+                path = os.path.join(root, f)
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                files += 1
+                for kind, where in scan_bytes(data, names):
+                    findings.append((path, kind, where))
+    return files, findings
+
+
+def selftest():
+    fails = 0
+
+    def check(name, ok):
+        nonlocal fails
+        fails += 0 if ok else 1
+        print("  %-4s %s" % ("ok" if ok else "FAIL", name))
+
+    base = os.path.join(os.path.expanduser("~"), ".cache", "blaze", "work", "compare-common")
+    os.makedirs(base, exist_ok=True)
+    d = tempfile.mkdtemp(prefix="selftest-proxy-check-private-", dir=base)
+    try:
+        names = [("host name", "secrethost"), ("login name", "secretuser")]
+        ntlm = b"NTLMSSP\0" + "SecretHost".encode("utf-16-le")
+        with open(os.path.join(d, "01-c1.req"), "wb") as f:
+            f.write(b"GET / HTTP/1.1\r\nProxy-Authorization: NTLM "
+                    + base64.b64encode(ntlm) + b"\r\n\r\n")
+        _, found = scan([d], names)
+        check("a UTF-16LE host name inside an NTLM token is found",
+              any(k == "host name" and "decoded token" in w for _, k, w in found))
+        with open(os.path.join(d, "01-c1.req"), "wb") as f:
+            f.write(b"x" + "secretuser".encode("utf-16-le"))
+        _, found = scan([d], names)
+        check("a UTF-16LE name at an odd offset is found",
+              any(k == "login name" and "offset 1" in w for _, k, w in found))
+        with open(os.path.join(d, "01-c1.req"), "wb") as f:
+            f.write(b"GET / HTTP/1.1\r\nProxy-Authorization: Basic "
+                    + base64.b64encode(b"SECRETUSER:pass") + b"\r\n\r\n")
+        _, found = scan([d], names)
+        check("an upper-case OEM name inside a Basic token is found",
+              any(k == "login name" and "decoded token" in w for _, k, w in found))
+        with open(os.path.join(d, "01-c1.req"), "wb") as f:
+            f.write(b"GET / HTTP/1.1\r\nProxy-Authorization: NTLM "
+                    + base64.b64encode(b"NTLMSSP\0" + "blazehost".encode("utf-16-le"))
+                    + b"\r\n\r\n")
+        files, found = scan([d], names)
+        check("a clean file gives no finding", files == 1 and not found)
+        check("this machine's names are known (host name, login name, home path)",
+              {k for k, _ in private_names()} >= {"host name", "login name", "home path"})
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("proxy/check-private selftest: %s" % ("PASS" if not fails else "FAIL"))
+    return 1 if fails else 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("help", "--help", "-h"):
+        print(USAGE, end="")
+        return 0 if argv else 2
+    if argv == ["selftest"]:
+        return selftest()
+    for d in argv:
+        if not os.path.isdir(d):
+            print(USAGE, end="", file=sys.stderr)
+            return 2
+    files, findings = scan(argv, private_names())
+    for path, kind, where in findings:
+        print("%s: %s (%s)" % (path, kind, where))
+    if findings:
+        return 1
+    print("clean: %d files, no host name, login name or home path" % files)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

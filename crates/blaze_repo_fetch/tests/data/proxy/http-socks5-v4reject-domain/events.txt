@@ -1,0 +1,4 @@
+accept c1
+greeting c1 v5 methods 0002
+reply c1 v4 91
+close c1 by client

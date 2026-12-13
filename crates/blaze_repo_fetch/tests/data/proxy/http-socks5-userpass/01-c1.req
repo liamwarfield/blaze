@@ -1,0 +1,8 @@
+GET /f HTTP/1.1
+Proxy-Authorization: Basic dXNlcjpwYXNz
+Accept-Encoding: gzip
+User-Agent: Bazel/release 9.3.2
+Host: localhost
+Accept: */*
+Connection: keep-alive
+

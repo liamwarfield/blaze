@@ -28,6 +28,9 @@ the spec alone. A <spec> is one of:
                    refused) and closes
   v4ok             SOCKS4: grants a SOCKS4 (or 4a) CONNECT with CD 90; a SOCKS5 greeting is
                    logged and the connection closed
+  v4reject         SOCKS4: answers a SOCKS5 greeting (or a SOCKS4 request) with the 8-byte
+                   SOCKS4 reply CD 91 (request rejected), 00 5B and six zero bytes, then waits
+                   for the client to close (5 s at most)
 
 A granted CONNECT is answered (SOCKS5) with BND.ADDR 0.0.0.0:0 (ATYP 01), or (SOCKS4) with the
 request's own port and address. Then, through the tunnel: a TLS record (first byte 0x16) is
@@ -42,7 +45,7 @@ greeting (the offered methods), method, auth (username and password as ISO-8859-
 (the request: version, address type, address and port), reply, request, response, close.
 """
 
-SPECS = ("v5noauth", "v5userpass", "v5userpass-fail", "v5none", "v5refused", "v4ok")
+SPECS = ("v5noauth", "v5userpass", "v5userpass-fail", "v5none", "v5refused", "v4ok", "v4reject")
 
 lock = threading.Lock()
 counter = {"request": 0, "conn": 0}
@@ -158,6 +161,21 @@ def connect_v5(c):
     return f"v{ver} cmd {cmd} atyp {atyp} {host}:{int.from_bytes(port, 'big')}"
 
 
+def reject_v4(c, log_dir, conn):
+    """v4reject: the SOCKS4 rejection reply, then the client's close (or 5 s)."""
+    c.sock.sendall(b"\x00\x5b" + bytes(6))
+    event(log_dir, f"reply c{conn} v4 91")
+    c.sock.settimeout(5.0)
+    try:
+        while c.read(1) is not None:
+            pass
+        closed = f"close c{conn} by client"
+    except socket.timeout:
+        closed = f"close c{conn} by proxy after 5 s"
+    save(log_dir, f"c{conn}.socks", c.socks)
+    event(log_dir, closed)
+
+
 def serve(sock, log_dir, specs):
     with lock:
         counter["conn"] += 1
@@ -186,6 +204,9 @@ def serve(sock, log_dir, specs):
                 return
             event(log_dir, f"connect c{conn} v4 cmd {cmd} {host}:{int.from_bytes(port, 'big')} "
                   f"userid {user.decode('latin-1')!r}")
+            if spec == "v4reject":
+                reject_v4(c, log_dir, conn)
+                return
             if spec != "v4ok":
                 event(log_dir, f"close c{conn} by proxy (SOCKS4 request under {spec})")
                 return
@@ -206,6 +227,9 @@ def serve(sock, log_dir, specs):
         if spec == "v4ok":
             save(log_dir, f"c{conn}.socks", c.socks)
             event(log_dir, f"close c{conn} by proxy (SOCKS5 greeting under v4ok)")
+            return
+        if spec == "v4reject":
+            reject_v4(c, log_dir, conn)
             return
         if spec == "v5none":
             sock.sendall(b"\x05\xff")

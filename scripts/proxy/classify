@@ -15,13 +15,15 @@ Reads the oracle recordings (DATA_DIR, default crates/blaze_repo_fetch/tests/dat
 directory per scenario, written by scripts/proxy/run) and the Rust test that consumes them
 (TEST_FILE, default crates/blaze_repo_fetch/tests/proxy_authentication_test.rs; each #[test]
 calls run("<scenario>", opens, direct_first, N), or run_opens("<scenario>", &[opens per URL],
-direct_first, N), and then asserts on the outcomes, one by one (&o[i]) or in a loop over o or
-o[..n]), and prints
+direct_first, N), or for a SOCKS proxy run_socks("<scenario>", opens, connections, N), and then
+asserts on the outcomes, one by one (&o[i]) or in a loop over o or o[..n]), and prints
 what each scenario's test compares, in one of these classes:
 
   full match       the test compares Blaze's requests with every request the oracle's run sent
                    (N equals the number of `request` lines in events.txt) and asserts the
-                   outcome of each connection
+                   outcome of each connection; for SOCKS also the number of connections (the
+                   `accept` lines) and the bytes each kept connection sent before its tunnel
+                   (cC.socks)
   prefix match     the test compares only the first N requests (N is smaller than the oracle's
                    total: the oracle's run makes more connection attempts than the test opens,
                    or Blaze stops earlier); the rest of the oracle's requests are not compared
@@ -46,9 +48,11 @@ TEST_RE = re.compile(r"#\[test\]\s*fn\s+(\w+)\s*\(\)\s*\{(.*?)\n\}", re.S)
 RUN_RE = re.compile(r'run\("([^"]+)",\s*(\d+),\s*(true|false),\s*(\d+)\)')
 RUN_OPENS_RE = re.compile(
     r'run_opens\(\s*"([^"]+)",\s*&\[([\d,\s]+)\],\s*(true|false),\s*(\d+),?\s*\)')
+RUN_SOCKS_RE = re.compile(r'run_socks\(\s*"([^"]+)",\s*(\d+),\s*(\d+),\s*(\d+),?\s*\)')
 ASSERT_RE = re.compile(r"(assert_\w+)\(&o\[(\d+)\]")
 # for x in &o { assert_f(x); } and for x in &o[..n] { assert_f(x); }
-LOOP_RE = re.compile(r"for\s+(\w+)\s+in\s+&o(?:\[\.\.(\d+)\])?\s*\{\s*(assert_\w+)\(\1\)")
+LOOP_RE = re.compile(
+    r"for\s+(\w+)\s+in\s+&o(?:\[\.\.(\d+)\])?\s*\{\s*(assert_\w+)\(\1(?:,[^)]*)?\)")
 
 FULL, PREFIX, LOUD, UNUSED = "full match", "prefix match", "loud not-ported", "not consumed"
 
@@ -57,9 +61,15 @@ def parse_tests(text):
     """{scenario: {"test", "opens", "compared", "asserts": [(fn, index)]}}; duplicates listed."""
     out, dup = {}, []
     for name, body in TEST_RE.findall(text):
+        connections = None
         m = RUN_RE.search(body)
+        socks = RUN_SOCKS_RE.search(body)
         if m:
             opens = int(m.group(2))
+        elif socks:
+            m = socks
+            opens = int(m.group(2))
+            connections = int(m.group(3))
         else:
             m = RUN_OPENS_RE.search(body)
             if not m:
@@ -72,8 +82,10 @@ def parse_tests(text):
         for _, n, a in LOOP_RE.findall(body):
             # A loop over all outcomes (no bound) counts as one assertion per open.
             asserts += [(a, i) for i in range(int(n) if n else opens)]
-        out[scen] = {"test": name, "opens": opens, "direct_first": m.group(3) == "true",
-                     "compared": int(m.group(4)), "asserts": asserts}
+        out[scen] = {"test": name, "opens": opens,
+                     "direct_first": connections is None and m.group(3) == "true",
+                     "compared": int(m.group(4)), "asserts": asserts,
+                     "connections": connections}
     return out, dup
 
 
@@ -89,6 +101,8 @@ def recording(d):
     events = read(os.path.join(d, "events.txt")).splitlines()
     return {
         "oracle_requests": sum(1 for l in events if l.startswith("request ")),
+        "oracle_connections": sum(1 for l in events if l.startswith("accept ")),
+        "kept_socks": sum(1 for f in os.listdir(d) if f.endswith(".socks")),
         "kept_requests": sum(1 for f in os.listdir(d) if f.endswith(".req")),
         "exit_code": read(os.path.join(d, "exit-code")).strip() or None,
         "stderr_lines": len(read(os.path.join(d, "stderr.txt")).splitlines()),
@@ -112,10 +126,18 @@ def classify(data_dir, test_file):
             cls = LOUD
             detail = "asserts unported!; compares %d of the oracle's %d requests" % (
                 t["compared"], rec["oracle_requests"])
+        elif t["connections"] is not None and t["connections"] != rec["oracle_connections"]:
+            cls = PREFIX
+            detail = "SOCKS: expects %d connections, the oracle's run made %d" % (
+                t["connections"], rec["oracle_connections"])
         elif t["compared"] >= rec["oracle_requests"]:
             cls = FULL
             detail = "compares all %d requests; asserts %s" % (
                 rec["oracle_requests"], ", ".join(sorted({a for a, _ in t["asserts"]})))
+            if t["connections"] is not None:
+                detail += "; SOCKS: all %d connections counted, the bytes before the tunnel " \
+                          "of the first %d compared" % (rec["oracle_connections"],
+                                                        rec["kept_socks"])
         else:
             cls = PREFIX
             detail = "compares the first %d of the oracle's %d requests (%d kept); asserts %s" % (
@@ -181,10 +203,13 @@ def selftest():
 
     try:
         data = os.path.join(d, "data")
-        for scen, n in (("full", 2), ("prefix", 20), ("loud", 3), ("unused", 1), ("mirror", 4)):
+        for scen, n in (("full", 2), ("prefix", 20), ("loud", 3), ("unused", 1), ("mirror", 4),
+                        ("socks", 0), ("socks-short", 0)):
             os.makedirs(os.path.join(data, scen))
             with open(os.path.join(data, scen, "events.txt"), "w") as f:
                 f.write("".join("request %02d-c1 GET x\n" % i for i in range(n)))
+                if scen.startswith("socks"):
+                    f.write("".join("accept c%d\n" % i for i in range(1, 49)))
             with open(os.path.join(data, scen, "exit-code"), "w") as f:
                 f.write("7\n")
         test = os.path.join(d, "t.rs")
@@ -197,7 +222,12 @@ def selftest():
                     '    assert_unported(&o[0], "X");\n}\n'
                     '#[test]\nfn mirror() {\n    let o = run_opens("mirror", &[2, 1], false, 4);\n'
                     '    for x in &o[..2] {\n        assert_tls_after_tunnel(x);\n    }\n'
-                    '    assert_response(&o[2], 200);\n}\n')
+                    '    assert_response(&o[2], 200);\n}\n'
+                    '#[test]\nfn socks() {\n    let o = run_socks("socks", 48, 48, 0);\n'
+                    '    for x in &o {\n        assert_error(x, "SOCKS : failed");\n    }\n}\n'
+                    '#[test]\nfn socks_short() {\n'
+                    '    let o = run_socks("socks-short", 8, 8, 0);\n'
+                    '    for x in &o {\n        assert_error(x, "SOCKS : failed");\n    }\n}\n')
         rows, _ = classify(data, test)
         cls = {r["scenario"]: r["cls"] for r in rows}
         check("all requests compared is a full match", cls.get("full") == FULL)
@@ -205,11 +235,16 @@ def selftest():
         check("an unported! assertion is loud not-ported", cls.get("loud") == LOUD)
         check("a recording without a test is not consumed", cls.get("unused") == UNUSED)
         check("a run_opens test is read (full match)", cls.get("mirror") == FULL)
+        check("a run_socks test with every connection is a full match", cls.get("socks") == FULL)
+        check("a run_socks test with fewer connections than the oracle is a prefix match",
+              cls.get("socks-short") == PREFIX)
         tests, _ = parse_tests(open(test).read())
         check("a loop over o[..2] counts two assertions",
               tests["mirror"]["asserts"] == [("assert_response", 2),
                                              ("assert_tls_after_tunnel", 0),
                                              ("assert_tls_after_tunnel", 1)])
+        check("a loop calling an assertion with more arguments counts one per open",
+              len(tests["socks"]["asserts"]) == 48)
         with open(os.devnull, "w") as null:
             old = sys.stdout
             sys.stdout = null
