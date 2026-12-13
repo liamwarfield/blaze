@@ -288,8 +288,43 @@ fn build_file_change_pruned_at_macro_instance() {}
 
 // Java: EvalMacroFunctionTest.maxComputationSteps_enforced
 #[test]
-#[ignore = "starlark-rust does not count Java's computation steps (StarlarkThread.getExecutedSteps); --max_computation_steps fails loudly (PackageFactory.afterDoneLoadingPackagePiece)"]
-fn max_computation_steps_enforced() {}
+fn max_computation_steps_enforced() {
+    let mut t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "pkg/my_macro.bzl",
+        &[
+            "def _impl(name, visibility):",
+            "    # exceed max_computation_steps",
+            "    for i in range(1000):",
+            "        pass",
+            "    native.filegroup(name = name, visibility = visibility)",
+            "",
+            "my_macro = macro(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "pkg/BUILD",
+        &[
+            "load(\":my_macro.bzl\", \"my_macro\")",
+            "my_macro(name = \"foo\")",
+        ],
+    );
+    t.set_build_language_options(&["--max_computation_steps=100"]); // sufficient for BUILD but not my_macro
+    let message = get_exception_message_for_package_piece::<
+        blaze_packages::package::NoSuchPackagePieceException,
+    >(&t, "pkg", &["foo"]);
+    // containsMatch("symbolic macro evaluation took 1\\d{3} computation steps, but
+    // --max_computation_steps=100")
+    let prefix = "symbolic macro evaluation took 1";
+    let suffix = " computation steps, but --max_computation_steps=100";
+    let matched = message.match_indices(prefix).any(|(i, _)| {
+        let rest = &message[i + prefix.len()..];
+        rest.len() >= 3
+            && rest.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+            && rest[3..].starts_with(suffix)
+    });
+    assert!(matched, "{message}");
+}
 
 // Java: EvalMacroFunctionTest.noBuildFile_failsCleanly
 #[test]

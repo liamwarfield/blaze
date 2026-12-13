@@ -150,9 +150,7 @@ mod tests {
         PythonConfiguration::new(&options)
     }
 
-    #[test]
-    #[ignore = "needs analysis (AnalysisTestUtil.execOptions)"]
-    fn get_exec_copies_most_values() {}
+    // Java: PythonConfigurationTest.getExec_copiesMostValues runs in blaze_sky_top/src/tests/python_configuration_test.rs
 
     #[test]
     fn build_python_zip_follows_flag() {

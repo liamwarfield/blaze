@@ -2154,3 +2154,229 @@ fn dirty_parent_of_a_dep_rewound_while_it_waited_goes_on() {
     assert_eq!(calls, 3);
     assert_eq!(values, ["w:k2", "d:k3", "p:k3"]);
 }
+
+/// Review N-5 of 2026-12-12 (docs/reviews/2026-12-12-performance-engine-recheck2.md): "x" requests
+/// "l", which is in a cycle with "x" and ends undone without signalling, and then "k", which is
+/// committed (signalling "x"), rewound by "p" and released before anybody claims it again, so "x"
+/// reads it `Rewound` and is asked to run again. Java re-enqueues a parent only when every dep it
+/// registered with has signalled it (ParallelEvaluatorContext.java:124-127): "l" never does, so
+/// "x" stays in flight and the cycle detector reports the cycle. "x" must not run again.
+#[test]
+fn rewound_dep_beside_a_dep_in_a_cycle_does_not_run_the_node_again() {
+    let (values, x_error, x_calls, k_calls) = within_a_minute(|| {
+        let builders = Arc::new(Builders::default());
+        let x_registered = Arc::new(AtomicBool::new(false));
+        let committed = Arc::new(AtomicBool::new(false));
+        let p_rerun = Arc::new(AtomicBool::new(false));
+        let x_returned = Arc::new(AtomicBool::new(false));
+        let k_started = Arc::new(AtomicBool::new(false));
+        let k_calls = Arc::new(AtomicUsize::new(0));
+        let x_calls = Arc::new(AtomicUsize::new(0));
+        {
+            let (x_registered, k_started) = (x_registered.clone(), k_started.clone());
+            counting_k(&builders, k_calls.clone(), move |call| {
+                if call == 1 {
+                    k_started.store(true, Ordering::SeqCst);
+                    await_flag(&x_registered, "x's registration with k");
+                    // Let "x" reach its wait.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            });
+        }
+        plain_reader(&builders, "w");
+        builders.set("l", |env| {
+            let Some(v) = env.get_value_dyn(&r("x"))? else {
+                return Ok(None);
+            };
+            Ok(Some(Arc::new(format!("l:{}", string_of(&v))) as SkyValue))
+        });
+        {
+            let (k_started, x_returned, x_calls) =
+                (k_started.clone(), x_returned.clone(), x_calls.clone());
+            builders.set("x", move |env| {
+                if x_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    await_flag(&k_started, "k's first call");
+                }
+                let l = env.get_value_dyn(&r("l"))?;
+                let k = env.get_value_dyn(&r("k"))?;
+                if env.values_missing() {
+                    x_returned.store(true, Ordering::SeqCst);
+                    return Ok(None);
+                }
+                Ok(Some(Arc::new(format!(
+                    "x:{},{}",
+                    string_of(&l.expect("l")),
+                    string_of(&k.expect("k"))
+                )) as SkyValue))
+            });
+        }
+        {
+            // p's second run claims "k" only once "x" has returned (or after two seconds, on an
+            // engine where it never does).
+            let x_returned = x_returned.clone();
+            rewinding_p(
+                &builders,
+                "k1",
+                committed.clone(),
+                p_rerun.clone(),
+                Arc::new(move || {
+                    await_flag_for(&x_returned, 2000);
+                }),
+            );
+        }
+        let ev = evaluator(builders, Arc::new(RecordingReceiver::default()));
+        {
+            let (committed, p_rerun) = (committed.clone(), p_rerun.clone());
+            let first = Arc::new(AtomicBool::new(true));
+            *ev.before_publish_for_testing.lock() = Some(Arc::new(move |_ev, key| {
+                if *key == r("k") && first.swap(false, Ordering::SeqCst) {
+                    committed.store(true, Ordering::SeqCst);
+                    // p has rewound "k" (it runs again after its `Reset`).
+                    await_flag(&p_rerun, "p's rewind");
+                }
+            }));
+        }
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let x_registered = x_registered.clone();
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if *key == r("k")
+                    && event_type == EventType::AddReverseDep
+                    && order == Order::After
+                    && matches!(context, ListenerContext::Key(k) if *k == r("x"))
+                {
+                    x_registered.store(true, Ordering::SeqCst);
+                }
+            }
+        }));
+        let roots = [r("w"), r("x"), r("p")];
+        let result = eval(&ev, true, 4, &roots);
+        let values: Vec<String> = [r("w"), r("p")]
+            .iter()
+            .map(|key| result_of(&result, key))
+            .collect();
+        let x_error = result
+            .get_error(&r("x"))
+            .map(|e| format!("{:?}", e.get_cycle_info()));
+        (
+            values,
+            x_error,
+            x_calls.load(Ordering::SeqCst),
+            k_calls.load(Ordering::SeqCst),
+        )
+    });
+    assert_eq!(values, ["w:k1", "p:k2"]);
+    assert_eq!(k_calls, 2);
+    assert_eq!(x_calls, 1, "x runs once: l never signals it");
+    let x_error = x_error.expect("x's error");
+    assert!(
+        x_error.contains("x") && x_error.contains("l"),
+        "x's error is the cycle x -> l -> x: {x_error}"
+    );
+}
+
+/// Review O-2 of 2026-12-12 (docs/reviews/2026-12-12-performance-engine-recheck2.md; the steps of
+/// docs/reviews/2026-12-12-engine-diff-57b.md, section 2): "x" registers with "k" while "w"'s
+/// thread (A) computes it, and waits. A commits k1 and is held before its signal to "x". "p"
+/// reads k1, rewinds "k", and its second run claims "k" on another thread (C), which computes
+/// k2, commits and publishes. "x" must not go on before A's signal reaches it: Java's parent
+/// runs only when it is signalled (ParallelEvaluatorContext.java:120-127), and then reads k2.
+#[test]
+fn waiter_of_a_superseded_claim_waits_for_its_signal() {
+    let (values, k_calls, hold_timed_out) = within_a_minute(|| {
+        let builders = Arc::new(Builders::default());
+        let k_started = Arc::new(AtomicBool::new(false));
+        let x_registered = Arc::new(AtomicBool::new(false));
+        let signal_held = Arc::new(AtomicBool::new(false));
+        let second_published = Arc::new(AtomicBool::new(false));
+        let hold_timed_out = Arc::new(AtomicBool::new(false));
+        let first_claimer: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
+        let k_calls = Arc::new(AtomicUsize::new(0));
+        {
+            let (k_started, x_registered, first_claimer) = (
+                k_started.clone(),
+                x_registered.clone(),
+                first_claimer.clone(),
+            );
+            counting_k(&builders, k_calls.clone(), move |call| {
+                if call == 1 {
+                    *first_claimer.lock() = Some(std::thread::current().id());
+                    k_started.store(true, Ordering::SeqCst);
+                    // "x" is a reverse dep of "k" at A's commit.
+                    await_flag(&x_registered, "x's registration with k");
+                }
+            });
+        }
+        plain_reader(&builders, "w");
+        {
+            let k_started = k_started.clone();
+            builders.set("x", move |env| {
+                await_flag(&k_started, "k's first call");
+                let Some(v) = env.get_value_dyn(&r("k"))? else {
+                    return Ok(None);
+                };
+                Ok(Some(Arc::new(format!("x:{}", string_of(&v))) as SkyValue))
+            });
+        }
+        rewinding_p(
+            &builders,
+            "k1",
+            signal_held.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|| {}),
+        );
+        let ev = evaluator(builders, Arc::new(RecordingReceiver::default()));
+        {
+            let (second_published, first_claimer) =
+                (second_published.clone(), first_claimer.clone());
+            *ev.after_publish_for_testing.lock() = Some(Arc::new(move |_ev, key| {
+                if *key == r("k") && *first_claimer.lock() != Some(std::thread::current().id()) {
+                    second_published.store(true, Ordering::SeqCst);
+                }
+            }));
+        }
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let (x_registered, signal_held, second_published, hold_timed_out) = (
+                x_registered.clone(),
+                signal_held.clone(),
+                second_published.clone(),
+                hold_timed_out.clone(),
+            );
+            let held = Arc::new(AtomicBool::new(false));
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if *key == r("k")
+                    && event_type == EventType::AddReverseDep
+                    && order == Order::After
+                    && matches!(context, ListenerContext::Key(k) if *k == r("x"))
+                {
+                    x_registered.store(true, Ordering::SeqCst);
+                }
+                if *key == r("x")
+                    && event_type == EventType::Signal
+                    && order == Order::Before
+                    && matches!(context, ListenerContext::Key(k) if *k == r("k"))
+                    && !held.swap(true, Ordering::SeqCst)
+                {
+                    // A is between `set_value(k)` and `signal_dep(x)`, and has not published.
+                    signal_held.store(true, Ordering::SeqCst);
+                    if !await_flag_for(&second_published, 5000) {
+                        hold_timed_out.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }));
+        let roots = [r("w"), r("x"), r("p")];
+        let result = eval(&ev, true, 4, &roots);
+        let values: Vec<String> = roots.iter().map(|key| result_of(&result, key)).collect();
+        (
+            values,
+            k_calls.load(Ordering::SeqCst),
+            hold_timed_out.load(Ordering::SeqCst),
+        )
+    });
+    assert!(
+        !hold_timed_out,
+        "the second claim of k did not publish while the first claim's signal to x was held"
+    );
+    assert_eq!(k_calls, 2);
+    assert_eq!(values, ["w:k1", "x:k2", "p:k2"]);
+}

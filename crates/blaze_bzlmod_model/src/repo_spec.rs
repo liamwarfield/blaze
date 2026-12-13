@@ -29,12 +29,26 @@ pub enum AttributeValue {
     /// `deserializeObject` reads an array as a `StarlarkList`).
     Tuple(Vec<AttributeValue>),
     Dict(Vec<(AttributeValue, AttributeValue)>),
+    /// A Starlark `range` of a tag (Java `RangeList`, which `AttributeValues.create(kwargs)` keeps
+    /// as it is). It is a Java `Iterable`: `AttributeValuesAdapter.serializeObject` writes its
+    /// ints as an array and a list type check takes its elements (oracle:
+    /// `ext.t(il = range(3))` gives `il=[0, 1, 2]`, ~/.cache/blaze/work/server-5/tagtypes-oracle.txt).
+    // Java: net/starlark/java/eval/RangeList.java:54 RangeList
+    Range {
+        start: i32,
+        stop: i32,
+        step: i32,
+    },
+    /// A Starlark `set` of a tag (Java `StarlarkSet`, an `Iterable` kept as it is), its elements
+    /// in order (oracle: `ext.t(il = set([1, 2]))` gives `il=[1, 2]`).
+    // Java: net/starlark/java/eval/StarlarkSet.java:152 StarlarkSet
+    Set(Vec<AttributeValue>),
     /// Any other Starlark value, which Java's `AttributeValues.create(kwargs)` keeps as it is
-    /// until a tag's type check rejects it (`TypeCheckedTag.create`): a float, a range, a
-    /// function, an int beyond 64 bits, ... Held as its `Starlark.repr` and `Starlark.type`, the
+    /// until a tag's type check rejects it (`TypeCheckedTag.create`): a float, a function, an
+    /// extension or repo rule proxy, an int beyond 64 bits, ... Held as its `Starlark.repr` and `Starlark.type`, the
     /// two things the type check's error message (and `Starlark.repr` of the tag) show of it.
     // PORT: Java compares such values with their own `equals` (by value for floats, ints and
-    // ranges, by identity for functions); Blaze compares the repr and type name.
+    // ints, by identity for functions); Blaze compares the repr and type name.
     Other {
         repr: String,
         type_name: String,
@@ -61,6 +75,106 @@ fn dict_hash<K: Hash, V: Hash, H: Hasher>(entries: &[(K, V)], state: &mut H) {
     sum.hash(state);
 }
 
+/// The ints of `range(start, stop, step)` (`RangeList`'s size and `get`, in 64-bit arithmetic).
+// Java: net/starlark/java/eval/RangeList.java:61 RangeList.<init>
+// Java: net/starlark/java/eval/RangeList.java:115 RangeList.get
+pub fn range_ints(start: i32, stop: i32, step: i32) -> impl Iterator<Item = i32> {
+    let (low, high, abs_step) = if step > 0 {
+        (start as i64, stop as i64, step as i64)
+    } else {
+        (stop as i64, start as i64, -(step as i64))
+    };
+    let size = if low >= high {
+        0
+    } else {
+        (high - low - 1) / abs_step + 1
+    };
+    (0..size).map(move |i| (start as i64 + i * step as i64) as i32)
+}
+
+/// The Java class of a tag value that `AttributeValues.create(kwargs)` keeps as it is and
+/// `AttributeValuesAdapter` cannot write, by its Starlark type name; `None` for a type whose Java
+/// class is not ported. The names are the classes Bazel prints (oracle,
+/// ~/.cache/blaze/work/server-5/tagtypes-oracle-primed.txt and tagtypes-oracle-keys.txt).
+pub fn other_value_java_class(type_name: &str) -> Option<&'static str> {
+    Some(match type_name {
+        // Java: net/starlark/java/eval/StarlarkFloat.java:28 StarlarkFloat
+        "float" => "net.starlark.java.eval.StarlarkFloat",
+        // A built-in function or a bound method (`"a".upper`).
+        // Java: net/starlark/java/eval/BuiltinFunction.java:41 BuiltinFunction
+        "builtin_function_or_method" => "net.starlark.java.eval.BuiltinFunction",
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:549 ModuleFileGlobals.ModuleExtensionProxy
+        "module_extension_proxy" => {
+            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$ModuleExtensionProxy"
+        }
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:579 ModuleFileGlobals.ModuleExtensionProxy.TagCallable
+        "TagCallable" => {
+            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$ModuleExtensionProxy$TagCallable"
+        }
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:833 ModuleFileGlobals.RepoRuleProxy
+        "repo_rule_proxy" => {
+            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$RepoRuleProxy"
+        }
+        // An int beyond 64 bits.
+        // Java: net/starlark/java/eval/StarlarkInt.java:277 StarlarkInt.Big
+        "int" => "net.starlark.java.eval.StarlarkInt$Big",
+        _ => return None,
+    })
+}
+
+/// The JVM's message for a failed cast of a value of `class` to `String` (`(String) obj`). Bazel's
+/// own classes are in the unnamed module of the application loader; `java.*` classes are in
+/// `java.base` (oracle texts, ~/.cache/blaze/work/server-5/tagtypes-oracle-keys.txt).
+fn class_cast_to_string_message(class: &str) -> String {
+    if class.starts_with("java.") {
+        format!(
+            "class {class} cannot be cast to class java.lang.String ({class} and \
+             java.lang.String are in module java.base of loader 'bootstrap')"
+        )
+    } else {
+        format!(
+            "class {class} cannot be cast to class java.lang.String ({class} is in unnamed \
+             module of loader 'app'; java.lang.String is in module java.base of loader \
+             'bootstrap')"
+        )
+    }
+}
+
+/// The Java class of a dict key that is neither a string nor a label (`obj.getClass()`).
+fn dict_key_java_class(key: &AttributeValue) -> &'static str {
+    match key {
+        // Java: net/starlark/java/eval/NoneType.java:28 NoneType
+        AttributeValue::None => "net.starlark.java.eval.NoneType",
+        AttributeValue::Bool(_) => "java.lang.Boolean",
+        // StarlarkInt.of(long): an Int32 when the value fits an int, else an Int64.
+        // Java: net/starlark/java/eval/StarlarkInt.java:69 StarlarkInt.of
+        AttributeValue::Int(i) if i32::try_from(*i).is_ok() => {
+            "net.starlark.java.eval.StarlarkInt$Int32"
+        }
+        AttributeValue::Int(_) => "net.starlark.java.eval.StarlarkInt$Int64",
+        // Java: net/starlark/java/eval/Tuple.java:58 Tuple.wrap (a SingletonTuple for one element)
+        AttributeValue::Tuple(items) if items.len() == 1 => "net.starlark.java.eval.SingletonTuple",
+        AttributeValue::Tuple(_) => "net.starlark.java.eval.RegularTuple",
+        AttributeValue::Other { repr, type_name } => match other_value_java_class(type_name) {
+            Some(class) => class,
+            None => blaze_util::unported!(
+                "AttributeValuesAdapter.serializeObjToString",
+                "the Java class of the dict key {repr} ({type_name})"
+            ),
+        },
+        // Strings and labels are written; lists, dicts, sets and ranges are unhashable, so a
+        // Starlark dict does not have them as keys (oracle: `{range(2): "a"}` fails in
+        // MODULE.bazel with "unhashable type: 'range'").
+        // Java: net/starlark/java/eval/Starlark.java:174 Starlark.checkHashable
+        AttributeValue::String(_)
+        | AttributeValue::Label(_)
+        | AttributeValue::List(_)
+        | AttributeValue::Dict(_)
+        | AttributeValue::Range { .. }
+        | AttributeValue::Set(_) => unreachable!("a dict key {key:?} of a tag value"),
+    }
+}
+
 impl PartialEq for AttributeValue {
     fn eq(&self, other: &Self) -> bool {
         use AttributeValue::*;
@@ -74,6 +188,23 @@ impl PartialEq for AttributeValue {
             // Tuple.equals: only another Tuple (a list of the same items is not equal).
             (Tuple(a), Tuple(b)) => a == b,
             (Dict(a), Dict(b)) => dict_eq(a, b),
+            // RangeList.equals: the same sequence.
+            // Java: net/starlark/java/eval/RangeList.java:139 RangeList.equals
+            (
+                Range {
+                    start: s1,
+                    stop: e1,
+                    step: p1,
+                },
+                Range {
+                    start: s2,
+                    stop: e2,
+                    step: p2,
+                },
+            ) => range_ints(*s1, *e1, *p1).eq(range_ints(*s2, *e2, *p2)),
+            // StarlarkSet.equals: Set.equals (the same elements in any order).
+            // Java: net/starlark/java/eval/StarlarkSet.java:230 StarlarkSet.equals
+            (Set(a), Set(b)) => a.len() == b.len() && a.iter().all(|x| b.contains(x)),
             (
                 Other {
                     repr: a,
@@ -103,6 +234,22 @@ impl Hash for AttributeValue {
             AttributeValue::List(l) => l.hash(state),
             AttributeValue::Tuple(t) => t.hash(state),
             AttributeValue::Dict(d) => dict_hash(d, state),
+            AttributeValue::Range { start, stop, step } => {
+                for i in range_ints(*start, *stop, *step) {
+                    i.hash(state);
+                }
+            }
+            // Order-independent, like Set.hashCode (a sum of the element hashes).
+            AttributeValue::Set(items) => {
+                let mut sum: u64 = 0;
+                for x in items {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    x.hash(&mut h);
+                    sum = sum.wrapping_add(h.finish());
+                }
+                items.len().hash(state);
+                sum.hash(state);
+            }
             AttributeValue::Other { repr, type_name } => {
                 repr.hash(state);
                 type_name.hash(state);
@@ -167,7 +314,7 @@ pub struct AttributeValues {
 impl AttributeValues {
     /// Creates attribute values; a repeated name keeps its first position and its last value
     /// (Starlark `Dict.Builder`).
-    // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValues.java:32 AttributeValues.create
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValues.java:34 AttributeValues.create
     pub fn create<K: Into<String>>(
         attribs: impl IntoIterator<Item = (K, AttributeValue)>,
     ) -> AttributeValues {
@@ -269,24 +416,33 @@ impl AttributeValuesAdapter {
             AttributeValue::List(items) | AttributeValue::Tuple(items) => {
                 JsonValue::Array(items.iter().map(Self::serialize_object).collect())
             }
+            // RangeList and StarlarkSet are Iterables.
+            AttributeValue::Range { start, stop, step } => JsonValue::Array(
+                range_ints(*start, *stop, *step)
+                    .map(|i| JsonValue::Number(i.to_string()))
+                    .collect(),
+            ),
+            AttributeValue::Set(items) => {
+                JsonValue::Array(items.iter().map(Self::serialize_object).collect())
+            }
             // A StarlarkInt beyond 64 bits fails toInt like one beyond 32 bits.
             AttributeValue::Other { repr, type_name } if type_name == "int" => panic!(
                 "IllegalArgumentException: Unable to parse StarlarkInt to Integer: \
                  got {repr} for serialization into the lockfile, want value in signed 32-bit range"
             ),
-            // `"Unsupported type: " + obj.getClass()`: the usages of an extension (its tags'
-            // raw values) are serialized before the tags are type-checked, so a float tag value
-            // reaches it (oracle, review 2026-12-03-ports-52a case `ext.tag(s = 1.5)`).
-            AttributeValue::Other { type_name, .. } if type_name == "float" => panic!(
-                "IllegalArgumentException: Unsupported type: class \
-                 net.starlark.java.eval.StarlarkFloat"
-            ),
-            // Java throws "Unsupported type: <class>" (or, for a range, serializes its ints);
-            // the Java class of the other value types is not ported.
-            AttributeValue::Other { repr, type_name } => blaze_util::unported!(
-                "AttributeValuesAdapter.serializeObject",
-                "the Java class of the {type_name} value {repr}"
-            ),
+            // `"Unsupported type: " + obj.getClass()`. The usages of an extension (its tags' raw
+            // values) are hashed before the tags are type-checked when the lockfile already has
+            // an entry for the extension (SingleExtensionEvalFunction.java:360), so a float, a
+            // function or a proxy reaches it there: Bazel crashes, exit 37 (oracle,
+            // ~/.cache/blaze/work/server-5/tagtypes-oracle-primed.txt).
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:105 AttributeValuesAdapter.serializeObject
+            AttributeValue::Other { repr, type_name } => match other_value_java_class(type_name) {
+                Some(class) => panic!("IllegalArgumentException: Unsupported type: class {class}"),
+                None => blaze_util::unported!(
+                    "AttributeValuesAdapter.serializeObject",
+                    "the Java class of the {type_name} value {repr}"
+                ),
+            },
         }
     }
 
@@ -343,7 +499,12 @@ impl AttributeValuesAdapter {
                     internal_to_unicode(string).into_owned()
                 }
             }
-            other => panic!("ClassCastException: {other:?} cannot be cast to java.lang.String"),
+            // `(String) obj` for a dict key of another kind (oracle, tagtypes-oracle-keys.txt).
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:158 AttributeValuesAdapter.serializeObjToString
+            other => panic!(
+                "ClassCastException: {}",
+                class_cast_to_string_message(dict_key_java_class(other))
+            ),
         }
     }
 

@@ -925,7 +925,5 @@ mod tests {
 
     // PythonStarlarkApiTest / PyBinaryConfiguredTargetTest exercise py_builtins through rule
     // analysis.
-    #[test]
-    #[ignore = "needs analysis test harness (BuildViewTestCase)"]
-    fn library_sandwich() {}
+    // Java: PythonStarlarkApiTest.librarySandwich runs in blaze_sky_top/src/tests/python_starlark_api_test.rs
 }

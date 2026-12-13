@@ -106,6 +106,20 @@ mod java_char;
 #[allow(dead_code)]
 mod normalization_table;
 
+/// `Character.isJavaIdentifierStart(int)` over the JDK 25.0.2 tables; false for a value that is
+/// not a code point (Java: above `MAX_CODE_POINT`).
+// Java (JDK): java/lang/Character.java Character.isJavaIdentifierStart(int)
+pub fn is_java_identifier_start(cp: u32) -> bool {
+    i32::try_from(cp).is_ok_and(java_char::is_java_identifier_start)
+}
+
+/// `Character.isJavaIdentifierPart(int)` over the JDK 25.0.2 tables; false for a value that is
+/// not a code point (Java: above `MAX_CODE_POINT`).
+// Java (JDK): java/lang/Character.java Character.isJavaIdentifierPart(int)
+pub fn is_java_identifier_part(cp: u32) -> bool {
+    i32::try_from(cp).is_ok_and(java_char::is_java_identifier_part)
+}
+
 // Java: java/util/regex/Pattern.java Pattern.UNIX_LINES and the other flag constants.
 /// `Pattern.UNIX_LINES` (`(?d)`).
 pub const UNIX_LINES: i32 = 0x01;
@@ -3084,6 +3098,27 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
+    // Character.isJavaIdentifierStart/Part as the oracle's embedded JDK 25.0.2 answers them
+    // (sweep-2 jid-probe, 2026-12-12): '$' and '_' start and continue an identifier, a digit only
+    // continues one, U+0100 does both, U+00B7 (MIDDLE DOT, Po) and U+00A0 (NO-BREAK SPACE) do
+    // neither, and U+110000 is not a code point (u32::MAX is Java's -1).
+    #[test]
+    fn java_identifier_start_and_part_are_reachable_and_follow_the_jdk() {
+        for (cp, start, part) in [
+            ('$' as u32, true, true),
+            ('_' as u32, true, true),
+            ('7' as u32, false, true),
+            (0xB7, false, false),
+            (0x100, true, true),
+            (0xA0, false, false),
+            (0x11_0000, false, false),
+            (u32::MAX, false, false),
+        ] {
+            assert_eq!(super::is_java_identifier_start(cp), start, "{cp:#x}");
+            assert_eq!(super::is_java_identifier_part(cp), part, "{cp:#x}");
+        }
+    }
+
     use super::Pattern;
 
     /// A copy of a compiled pattern shares the compiled program (as Java shares an immutable

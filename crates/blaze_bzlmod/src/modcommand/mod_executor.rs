@@ -937,6 +937,12 @@ fn starlark_repr(v: &blaze_bzlmod_model::AttributeValue) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        AttributeValue::Range { start, stop, step } => {
+            blaze_bzlmod_model::java_to_string::range_repr(*start, *stop, *step)
+        }
+        AttributeValue::Set(items) => {
+            blaze_bzlmod_model::java_to_string::set_repr(items.iter().map(starlark_repr))
+        }
         AttributeValue::Other { repr, .. } => repr.clone(),
     }
 }

@@ -27,6 +27,7 @@ use blaze_analysis::constraints::top_level_constraint_semantics::{
     TargetLookup, TargetLookupException, TopLevelConstraintSemantics,
 };
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
+use blaze_build_config::build_configuration_value::TopLevelConfigRequestedEvent;
 use blaze_build_config::build_options::BuildOptions;
 use blaze_build_config::fragment::InvalidConfigurationException;
 use blaze_cmdline::repository_name::MAIN;
@@ -250,6 +251,7 @@ pub struct BuildViewUpdateOptions {
 // Java: com/google/devtools/build/lib/analysis/BuildView.java:941 BuildView.memoizedGetCoverageArtifactsHelper
 pub type CoverageArtifactsHelper = Arc<
     dyn Fn(
+            &SkyframeExecutor,
             &[ConfiguredTarget],
             Option<&[ConfiguredTarget]>,
             &Arc<dyn ExtendedEventHandler>,
@@ -270,6 +272,30 @@ pub struct TopLevelConfigurationEvent {
 }
 
 impl blaze_events::Postable for TopLevelConfigurationEvent {}
+
+/// The top-level options trimmed of `TestConfiguration.TestOptions` (by
+/// `TestTrimmingTransition.INSTANCE`).
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:981 BuildView.getTopLevelConfigurationTrimmedOfTestOptions
+pub fn get_top_level_configuration_trimmed_of_test_options(
+    build_options: &BuildOptions,
+    event_handler: &dyn ExtendedEventHandler,
+    skyframe_executor: &SkyframeExecutor,
+) -> Result<BuildOptions, BuildViewError> {
+    // PORT: Java's patch reads no semantics; Blaze's `ConfigurationTransition.patch` takes the
+    // thread's for its Starlark transitions.
+    let semantics = Arc::new(skyframe_executor.get_effective_starlark_semantics().clone());
+    blaze_analysis::config::transitions::patch_test_trimming_instance(
+        build_options,
+        event_handler,
+        &semantics,
+    )
+    // InterruptedException out of getPatchedOptions.
+    .map_err(
+        |blaze_build_config::starlark_transition::TransitionInterrupted| {
+            BuildViewError::Interrupted
+        },
+    )
+}
 
 /// `new TargetConfiguredEvent(target, configuration)` as `BuildDriverFunction
 /// .announceTopLevelConfiguredTargetAnalyzed` posts it (the merged analysis and execution path):
@@ -466,6 +492,18 @@ pub fn update_with_execution(
             skyfocus.state.forced_rerun = build_config_changed;
         }
     }
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:321 BuildView.update
+    let top_level_configuration_trimmed_of_test_options =
+        get_top_level_configuration_trimmed_of_test_options(
+            top_level_config.get_options(),
+            event_handler.as_ref(),
+            skyframe_executor,
+        )?;
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:323 BuildView.update
+    event_handler.post(Arc::new(TopLevelConfigRequestedEvent::new(
+        top_level_config.clone(),
+        top_level_configuration_trimmed_of_test_options,
+    )));
     drop(create_configurations);
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:327 BuildView.update
     if let Some(execution) = execution {
@@ -473,8 +511,7 @@ pub fn update_with_execution(
             .hooks
             .build_configuration_created(&top_level_config);
     }
-    // PORT: getTopLevelConfigurationTrimmedOfTestOptions only feeds TopLevelConfigRequestedEvent
-    // (the `config` command's collector) and remote analysis caching, neither ported.
+    // PORT: Java :329-:336 (remote analysis caching's use of the trimmed options) is not ported.
     // MakeEnvironmentEvent is not posted: no module subscribes to it (blaze_analysis lib.rs).
     // skyframeBuildView.setConfiguration(topLevelConfig, targetOptions,
     // shouldDiscardAnalysisCache).
@@ -984,6 +1021,7 @@ fn create_result(
     // Coverage
     if let Some(coverage_artifacts) = &view_options.coverage_artifacts {
         artifacts_to_build.extend(coverage_artifacts(
+            skyframe_executor,
             &configured_targets,
             all_targets_to_test.as_deref(),
             event_handler,

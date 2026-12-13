@@ -12,5 +12,6 @@ sha1.workspace = true
 blake3.workspace = true
 libc = { workspace = true }
 indexmap.workspace = true
+parking_lot.workspace = true
 # string_encoding: internal strings <-> platform strings at the system-call boundary.
 blaze_util = { path = "../blaze_util" }

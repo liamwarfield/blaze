@@ -111,6 +111,7 @@ fn java_compile_progress_message(
 
 /// Interns identical `JavaCompileAction` environments (base configuration env + UTF-8 overlay),
 /// avoiding cloning the full `ActionEnvironment` map for every `JavaCompileAction`.
+// PORT: no Java counterpart (performance, 43a077f9).
 pub(crate) fn intern_java_action_environment(
     configuration: &blaze_build_config::build_configuration_value::BuildConfigurationValue,
     utf8_environment: &IndexMap<String, String>,

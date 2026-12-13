@@ -266,8 +266,13 @@ fn batch_stat_job(
 ) {
     // fileToKeyAndValue: each file with its key and the value it last had (Java reads it back
     // with actionValue.getExistingFileArtifactValue(artifact)).
-    let mut file_to_key_and_value: indexmap::IndexMap<Artifact, (&SkyKey, FileArtifactValue)> =
-        indexmap::IndexMap::new();
+    // (key, action value, the file's value in it): Java's `Map.Entry<SkyKey,
+    // ActionExecutionValue>` and the `lastKnownData` it reads from the value.
+    #[allow(clippy::type_complexity)]
+    let mut file_to_key_and_value: indexmap::IndexMap<
+        Artifact,
+        (&SkyKey, &ActionExecutionValue, FileArtifactValue),
+    > = indexmap::IndexMap::new();
     let mut tree_artifacts_to_key_and_value: indexmap::IndexMap<
         Artifact,
         (&SkyKey, &ActionExecutionValue),
@@ -281,7 +286,7 @@ fn batch_stat_job(
         };
         for (artifact, value) in action_value.get_all_file_values() {
             if !artifact.is_runfiles_tree() && should_check_file(known, artifact) {
-                file_to_key_and_value.insert(artifact.clone(), (*key, value.clone()));
+                file_to_key_and_value.insert(artifact.clone(), (*key, action_value, value.clone()));
             }
         }
         for (tree_artifact, tree) in action_value.get_all_tree_artifact_values() {
@@ -289,13 +294,17 @@ fn batch_stat_job(
                 // A tree's children are TreeFileArtifacts (blaze_actions artifacts).
                 let child = as_blaze_artifact(child).expect("TreeFileArtifact");
                 if should_check_file(known, child) {
-                    file_to_key_and_value.insert(child.clone(), (*key, child_value.clone()));
+                    file_to_key_and_value
+                        .insert(child.clone(), (*key, action_value, child_value.clone()));
                 }
             }
             if let Some((archived, archived_value)) = &tree.archived_representation {
                 let archived = as_blaze_artifact(archived).expect("ArchivedTreeArtifact");
                 if should_check_file(known, archived) {
-                    file_to_key_and_value.insert(archived.clone(), (*key, archived_value.clone()));
+                    file_to_key_and_value.insert(
+                        archived.clone(),
+                        (*key, action_value, archived_value.clone()),
+                    );
                 }
             }
             if should_check_tree_artifact(context.sorted_known_modified_output_files, tree_artifact)
@@ -334,7 +343,7 @@ fn batch_stat_job(
     );
     for (i, artifact) in artifacts.iter().enumerate() {
         let stat = stats[i].as_ref();
-        let (key, last_known_data) = &file_to_key_and_value[*artifact];
+        let (key, action_value, last_known_data) = &file_to_key_and_value[*artifact];
         match crate::skyframe_action_executor::file_artifact_value_from_output_service_stat(
             artifact,
             stat,
@@ -352,7 +361,15 @@ fn batch_stat_job(
                     dirty_keys.lock().unwrap().insert((*key).clone());
                 }
             }
-            Err(_) => {
+            Err(e) => {
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+                    "lambda$batchStatJob$0",
+                    &error_for_message(artifact, stat, key, action_value, last_known_data),
+                    Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                        &e,
+                    )),
+                );
                 // This is an unexpected failure getting a digest or symlink target.
                 context
                     .modified_outputs_receiver
@@ -376,6 +393,27 @@ fn batch_stat_job(
             dirty_keys.lock().unwrap().insert((*key).clone());
         }
     }
+}
+
+/// `"Error for %s (%s %s %s)"` of `batchStatJob`: the artifact, the stat (the output service's
+/// record, `null` for a missing path), the `Map.Entry<SkyKey, ActionExecutionValue>` (`key=value`)
+/// and the last known `FileArtifactValue`, each by its `toString()`.
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:409 FilesystemValueChecker.batchStatJob
+fn error_for_message(
+    artifact: &Artifact,
+    stat: Option<&blaze_exec::exec::module_output_service::OutputServiceFileStatus>,
+    key: &SkyKey,
+    action_value: &ActionExecutionValue,
+    last_known_data: &FileArtifactValue,
+) -> String {
+    format!(
+        "Error for {artifact} ({} {key:?}={} {})",
+        stat.map_or_else(|| "null".to_owned(), |s| s.java_to_string()),
+        crate::debug_print::action_execution_value_to_string(action_value),
+        blaze_exec::actions::cache::metadata_digest_utils::file_artifact_value_to_string(
+            last_known_data
+        ),
+    )
 }
 
 /// The exec paths of the files present now under a tree artifact's directory, against the local
@@ -1390,6 +1428,58 @@ mod tests {
         )]
         .into();
         assert_eq!(everything(&values, &CheckTtl), vec![action_key]);
+    }
+
+    /// Blaze-only test (review finding F1.3): the warning of a `batchStatJob` whose value could not
+    /// be computed, one stat of each kind the output service's batch statter returns. The stat
+    /// texts follow Java's record `toString` (`Name[field=value]`) and the `Digest` proto's
+    /// `toString` (text format: `hash: "<hex>"`, `size_bytes: <n>`, each line ending in a
+    /// newline); the artifact, the `key=value` entry and the last known value are printed by
+    /// their own ported `toString`s, tested where they are ported.
+    // Java: src/main/java/com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:409 FilesystemValueChecker.batchStatJob
+    #[test]
+    fn error_for_message_prints_each_stat_record() {
+        use blaze_exec::exec::module_output_service::OutputServiceFileStatus;
+        let t = Fixture::new();
+        let out = t.create_derived_artifact("foo");
+        write(&out.get_path(), "foo");
+        let key = t.action_key(0);
+        let value = action_value(&[&out]);
+        let action_value = value.downcast_ref::<ActionExecutionValue>().unwrap();
+        let last_known = action_value.get_all_file_values()[&out].clone();
+        let tail = format!(
+            " {key:?}={} {})",
+            crate::debug_print::action_execution_value_to_string(action_value),
+            blaze_exec::actions::cache::metadata_digest_utils::file_artifact_value_to_string(
+                &last_known
+            )
+        );
+        let cases = [
+            (
+                Some(OutputServiceFileStatus::File {
+                    digest: vec![0xab, 0xcd],
+                    size: 6,
+                }),
+                "BazelOutputServiceFile[digest=hash: \"abcd\"\nsize_bytes: 6\n]",
+            ),
+            (
+                Some(OutputServiceFileStatus::Symlink {
+                    target: "../t".to_owned(),
+                }),
+                "BazelOutputServiceSymlink[target=../t]",
+            ),
+            (
+                Some(OutputServiceFileStatus::Directory),
+                "BazelOutputServiceDirectory[]",
+            ),
+            (None, "null"),
+        ];
+        for (stat, stat_text) in cases {
+            assert_eq!(
+                error_for_message(&out, stat.as_ref(), &key, action_value, &last_known),
+                format!("Error for {out} ({stat_text}{tail}")
+            );
+        }
     }
 
     /// Records the artifacts reported as modified (Java's `modifiedOutputsCaptor`).

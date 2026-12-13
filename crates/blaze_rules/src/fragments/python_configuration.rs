@@ -141,8 +141,5 @@ mod tests {
         assert_eq!(value.fragment().get_python_path(), "/usr/bin/python3");
     }
 
-    // Java: PythonConfigurationTest.getExec_copiesMostValues
-    #[test]
-    #[ignore = "needs analysis (AnalysisTestUtil.execOptions)"]
-    fn get_exec_copies_most_values() {}
+    // Java: PythonConfigurationTest.getExec_copiesMostValues runs in blaze_sky_top/src/tests/python_configuration_test.rs
 }

@@ -507,13 +507,12 @@ fn attr_value_to_string(value: &AttrValue) -> String {
         AttrValue::Int(i) => i.to_string(),
         AttrValue::WideInt(i) => i.to_string(),
         AttrValue::Bool(b) => b.to_string(),
-        // Unreachable: the parameter is a public string, int or bool attribute (checked by the
-        // caller), whose default is a direct value (computed defaults are rejected for aspect
-        // attributes, StarlarkRuleClassFunctions.java:1435, and late-bound ones are implicit).
-        other => blaze_util::unported!(
-            "StarlarkDefinedAspect.getDefaultParametersExtractor",
-            "toString() of {:?}",
-            other
+        // The parameter is a public string, int or bool attribute (checked by the caller), whose
+        // default is a direct value: computed defaults are rejected for aspect attributes and
+        // late-bound ones are implicit.
+        other => unreachable!(
+            "toString() of the aspect parameter default {other:?}: aspect attributes reject \
+             computed defaults (StarlarkRuleClassFunctions.java:1435)"
         ),
     }
 }

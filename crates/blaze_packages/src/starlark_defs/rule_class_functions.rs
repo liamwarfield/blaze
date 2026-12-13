@@ -626,8 +626,16 @@ pub fn get_test_base_rule(env: &dyn RuleDefinitionEnvironment) -> Arc<RuleClass>
                 .build(),
         );
 
-    if env.get_network_allowlist_for_tests().is_some() {
-        blaze_util::unported!("Allowlist.getAttributeFromAllowlistName(\"external_network\")");
+    // env.getNetworkAllowlistForTests().ifPresent(label ->
+    //     builder.add(Allowlist.getAttributeFromAllowlistName("external_network").value(label)))
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:371 StarlarkRuleClassFunctions.getTestBaseRule
+    if let Some(label) = env.get_network_allowlist_for_tests() {
+        let mut allowlist_attr =
+            crate::native_rules::config_rule_classes::get_attribute_from_allowlist_name(
+                "external_network",
+            );
+        allowlist_attr.value(Some(AttrValue::Label(label)));
+        builder.add(&allowlist_attr);
     }
 
     Arc::new(builder.build())

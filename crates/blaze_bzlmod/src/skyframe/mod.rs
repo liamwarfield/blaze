@@ -63,7 +63,7 @@ use blaze_bzlmod_model::ExternalDepsException;
 use blaze_skyframe::{ComputeError, EvaluatorBuilder, SkyFunctionException, Transience};
 
 pub use config::{
-    BAZEL_VERSION, BuiltinRepositoryDirectoryLookup, BzlmodConfig, BzlmodConfigError,
+    BAZEL_VERSION, BzlmodConfig, BzlmodConfigError,
     RepositoryDirectoryLookup, builtin_modules,
 };
 pub use extension_placeholder::{
@@ -75,7 +75,11 @@ pub use keys::{
     SingleExtensionEvalKey, SingleExtensionKey, SingleExtensionValue, YankedVersionsKey,
 };
 pub use lock_file::{ENABLED_IN_MODES, after_command};
-pub use module_file_function::{BuiltinPackageLookup, PackageLookup, PackageLookupResult};
+pub use module_file_function::{PackageLookup, PackageLookupResult};
+#[cfg(any(test, feature = "testing"))]
+pub use module_file_function::BuiltinPackageLookup;
+#[cfg(any(test, feature = "testing"))]
+pub use config::BuiltinRepositoryDirectoryLookup;
 pub use precomputed::{
     ClientEnvironmentKey, EnvironmentVariableValue, Precomputed, PrecomputedKey, PrecomputedValue,
 };

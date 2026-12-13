@@ -282,6 +282,8 @@ pub fn find_and_store_artifact_conflicts(
         use rayon::prelude::*;
         use std::sync::atomic::{AtomicBool, Ordering};
 
+        // PORT: no Java counterpart (performance, c44eaf05): the sharded parallel registration
+        // described above.
         const SHARDS: usize = 128;
         let per_shard = (total_outputs / SHARDS).saturating_add(16);
         let shards: Vec<Mutex<blaze_util::FastHashMap<OwnerlessArtifactWrapper, (u32, u32)>>> = (0
@@ -451,6 +453,8 @@ fn find_artifact_prefix_conflicts_owned(
     })
 }
 
+// PORT: no Java counterpart (performance, baab60e9): the body of `find_artifact_prefix_conflicts`
+// with the generating-action lookup as a parameter.
 fn find_artifact_prefix_conflicts_with_lookup(
     mut artifact_array: Vec<Artifact>,
     get_generating_action: impl Fn(&Artifact) -> Option<ActionRef>,

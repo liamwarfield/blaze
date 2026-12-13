@@ -12,6 +12,7 @@ pub mod attribute_map;
 pub mod attribute_provider;
 pub mod attribute_value_source;
 pub mod computed_default;
+pub mod default_values;
 pub mod dependency_filter;
 pub mod implicit_outputs_function;
 pub mod nonconfigurable_attribute_mapper;

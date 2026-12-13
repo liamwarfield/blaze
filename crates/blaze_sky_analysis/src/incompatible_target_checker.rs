@@ -274,8 +274,7 @@ fn create_incompatible_rule_configured_target(
             /* is_created_in_symbolic_macro= */ false,
             provider_builder.build(),
             Arc::new(config_conditions.as_providers().clone()),
-            // PORT: Blaze's RuleConfiguredTarget keeps the rule class name of the RuleClassId.
-            rule_class_id.name,
+            &rule_class_id,
         );
     Arc::new(ConfiguredTargetValue::new(
         ConfiguredTarget::Rule(Arc::new(configured_target)),

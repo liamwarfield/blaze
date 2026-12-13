@@ -75,17 +75,11 @@ fn test_attr_equality() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testAttrDoc runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleImplementation
-#[test]
-#[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
-fn test_rule_implementation() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleImplementation runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleDoc runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testStarlarkLabelAndName
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_starlark_label_and_name() {}
+// Java: StarlarkRuleClassFunctionsTest.testStarlarkLabelAndName runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleAddAttribute runs in blaze_packages/src/starlark_defs/tests.rs
 
@@ -116,22 +110,13 @@ fn test_label_same_instance() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testIntDefaultValue runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testIntAttributeValueMustBeInt32
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_int_attribute_value_must_be_int32() {}
+// Java: StarlarkRuleClassFunctionsTest.testIntAttributeValueMustBeInt32 runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testIntegerConcatTruncates
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_integer_concat_truncates() {}
+// Java: StarlarkRuleClassFunctionsTest.testIntegerConcatTruncates runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleInheritsBaseRuleAttributes runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testJsonFileEncoding
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_json_file_encoding() {}
+// Java: StarlarkRuleClassFunctionsTest.testJsonFileEncoding runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testLabelGetRelative
 #[test]
@@ -260,10 +245,7 @@ mod struct_mutability {
 
 // Java: StarlarkRuleClassFunctionsTest.providerWithFieldsOptional runs in blaze_packages/src/starlark_defs/provider.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testMandatoryConfigParameterForExecutableLabels
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_mandatory_config_parameter_for_executable_labels() {}
+// Java: StarlarkRuleClassFunctionsTest.testMandatoryConfigParameterForExecutableLabels runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleAddToolchain_duplicate runs in blaze_packages/src/starlark_defs/tests.rs
 
@@ -271,58 +253,31 @@ fn test_mandatory_config_parameter_for_executable_labels() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleOrderedRequirements runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleFunctionReturnsNone
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_rule_function_returns_none() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleFunctionReturnsNone runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.ruleDefinitionEnvironmentDigest_unaffectedByTargetAttrValueChange
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn rule_definition_environment_digest_unaffected_by_target_attr_value_change() {}
+// Java: StarlarkRuleClassFunctionsTest.ruleDefinitionEnvironmentDigest_unaffectedByTargetAttrValueChange runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.ruleDefinitionEnvironmentDigest_accountsForFunctionWhenCreatingRuleWithAMacro
-#[test]
-#[ignore = "needs an analysis test harness (Java getConfiguredTarget / createRuleContext on a BuildViewTestCase); the macro involved is a legacy macro"]
-fn rule_definition_environment_digest_accounts_for_function_when_creating_rule_with_a_macro() {}
+// Java: StarlarkRuleClassFunctionsTest.ruleDefinitionEnvironmentDigest_accountsForFunctionWhenCreatingRuleWithAMacro runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.ruleDefinitionEnvironmentDigest_accountsForAttrsWhenCreatingRuleWithMacro
-#[test]
-#[ignore = "needs an analysis test harness (Java getConfiguredTarget / createRuleContext on a BuildViewTestCase); the macro involved is a legacy macro"]
-fn rule_definition_environment_digest_accounts_for_attrs_when_creating_rule_with_macro() {}
+// Java: StarlarkRuleClassFunctionsTest.ruleDefinitionEnvironmentDigest_accountsForAttrsWhenCreatingRuleWithMacro runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requiredNativeAspect_getsParamsFromBaseRules
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn test_attr_with_aspect_requiring_aspects_required_native_aspect_gets_params_from_base_rules() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requiredNativeAspect_getsParamsFromBaseRules runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: initializer_basic is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
 // Moved: initializer_string_list_dict is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.stringKeyedLabelDictWithSplitConfiguration
-#[test]
-#[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
-fn string_keyed_label_dict_with_split_configuration() {}
+// Java: StarlarkRuleClassFunctionsTest.stringKeyedLabelDictWithSplitConfiguration runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: string_keyed_label_dict is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.initializer_labelKeyedStringDict
-#[test]
-#[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
-fn initializer_label_keyed_string_dict() {}
+// Java: StarlarkRuleClassFunctionsTest.initializer_labelKeyedStringDict runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: label_list_dict is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.labelListDictWithSplitConfiguration
-#[test]
-#[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
-fn label_list_dict_with_split_configuration() {}
+// Java: StarlarkRuleClassFunctionsTest.labelListDictWithSplitConfiguration runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.initializer_labelListDict
-#[test]
-#[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
-fn initializer_label_list_dict() {}
+// Java: StarlarkRuleClassFunctionsTest.initializer_labelListDict runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: initializer_legacy_any_type is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -341,10 +296,7 @@ fn extend_rule_allowlist() {}
 
 // Moved: extend_rule_basic_use is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_withInitializers
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn extend_rule_with_initializers() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_withInitializers runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: extend_rule_super_not_called is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -358,10 +310,7 @@ fn extend_rule_with_initializers() {}
 
 // Moved: ctx_super_called_from_aspect is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_attributeAdditionalAspects
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn extend_rule_attribute_additional_aspects() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_attributeAdditionalAspects runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: test_aspect_with_invalid_toolchains_aspects_fails is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -386,17 +335,11 @@ fn extend_rule_attribute_collision() {}
 
 // Moved: extend_rule_test_matches is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_controlledParameters_fail
-#[test]
-#[ignore = "needs analysis (BuildViewTestCase.update with a Java-registered implementation)"]
-fn extend_rule_controlled_parameters_fail() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_controlledParameters_fail runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: extend_rule_fragments_merged is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_notExtendable
-#[test]
-#[ignore = "needs analysis (BuildViewTestCase.update with a Java-registered implementation)"]
-fn extend_rule_not_extendable() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_notExtendable runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: extend_rule_extendable_allowed is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -406,20 +349,11 @@ fn extend_rule_not_extendable() {}
 
 // Moved: extend_rule_extendable_default is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_toolchains_merged
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn extend_rule_toolchains_merged() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_toolchains_merged runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_advertisedProviders_merged
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn extend_rule_advertised_providers_merged() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_advertisedProviders_merged runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_execCompatibleWith_merged
-#[test]
-#[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
-fn extend_rule_exec_compatible_with_merged() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_execCompatibleWith_merged runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: extend_rule_exec_groups_merged is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -437,10 +371,7 @@ fn extend_rule_exec_compatible_with_merged() {}
 
 // Moved: test_analysis_test_duplicate_name_same_package is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAnalysisTestDuplicateName_differentAttrs_differentPackage
-#[test]
-#[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
-fn test_analysis_test_duplicate_name_different_attrs_different_package() {}
+// Java: StarlarkRuleClassFunctionsTest.testAnalysisTestDuplicateName_differentAttrs_differentPackage runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Moved: test_analysis_test_bad_name is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 

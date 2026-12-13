@@ -268,8 +268,6 @@ const DEFAULT_PREFIX_STRING: &str = "java.log";
 const DEFAULT_BASE_FILE_NAME_PATTERN: &str = ".%h.%u.log.java.";
 /// `SimpleLogHandler.class.getName()`: the prefix of its configuration properties.
 const SIMPLE_LOG_HANDLER_CLASS: &str = "com.google.devtools.build.lib.util.SimpleLogHandler";
-/// The formatter the handler supports (its default, and the one Bazel's client configures).
-const SINGLE_LINE_FORMATTER_CLASS: &str = "com.google.devtools.build.lib.util.SingleLineFormatter";
 
 /// Builder class for [`SimpleLogHandler`]. All setters are optional; unset values fall back to
 /// the JVM logging configuration, then to the defaults.
@@ -414,9 +412,10 @@ impl SimpleLogHandler {
             get_log_manager_property(&format!("{SIMPLE_LOG_HANDLER_CLASS}.formatter"))
         {
             let formatter = formatter.trim();
-            if !formatter.is_empty() && formatter != SINGLE_LINE_FORMATTER_CLASS {
-                blaze_util::unported!("SimpleLogHandler.getConfiguredFormatterProperty");
-            }
+            // PORT: not applicable (root, 2026-12-12, jdk-internal): Java instantiates the named
+            // java.util.logging.Formatter class by reflection; Blaze has no Java classes to load
+            // and keeps its SingleLineFormatter: SimpleLogHandler.getConfiguredFormatterProperty
+            let _ = formatter;
         }
         SimpleLogHandler {
             level,
@@ -1098,7 +1097,9 @@ pub fn read_configuration(bytes: &[u8]) {
             // new SimpleLogHandler(): every value from the configuration.
             handler = Some(SimpleLogHandler::builder().build());
         } else {
-            blaze_util::unported!("LogManager.readConfiguration");
+            // PORT: not applicable (root, 2026-12-12, jdk-internal): Java instantiates any other
+            // handler class named in the configuration by reflection; Blaze has no Java classes to
+            // load and installs no handler for it: LogManager.readConfiguration
         }
     }
     *SERVER_LOG_HANDLER.lock() = handler;
@@ -1289,11 +1290,11 @@ pub fn log_with_cause(
         // least WARNING, the exception attached) through the same handler. With the log still
         // unopened, that publish throws the same exception, which write prints to stderr.
         handler.open_output_if_needed();
-        if handler.get_current_log_file_path().is_some() {
-            // The error record's message is "LOGGING ERROR: " + the exception's message + '\n' +
-            // Flogger's description of the log site and arguments (AbstractLogRecord.safeAppend).
-            blaze_util::unported!("AbstractLogRecord.safeAppend");
-        }
+        // PORT: not applicable (root, 2026-12-12, jdk-internal): when the log was opened by the
+        // failed publish, Java logs an error record whose message is "LOGGING ERROR: " + the
+        // exception's message + Flogger's description of the log site and arguments
+        // (AbstractLogRecord.safeAppend, Java object toString); Blaze writes no such record and
+        // prints only the two stderr lines below: AbstractLogRecord.safeAppend
         eprintln!("logging error: {npe}");
         // e.printStackTrace(System.err), without the frames.
         eprintln!("java.lang.NullPointerException: {npe}");

@@ -24,9 +24,9 @@ blaze_util = { path = "../blaze_util" }
 indexmap.workspace = true
 parking_lot.workspace = true
 tempfile.workspace = true
+blaze_vfs = { path = "../blaze_vfs" }
 
 [dev-dependencies]
 blaze_buildtool = { path = "../blaze_buildtool" }
-blaze_vfs = { path = "../blaze_vfs" }
 blaze_cmdline = { path = "../blaze_cmdline" }
 serde_json.workspace = true

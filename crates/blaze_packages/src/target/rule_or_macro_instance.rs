@@ -36,6 +36,7 @@ pub type ImplicitTestsRef = Arc<parking_lot::RwLock<Vec<Label>>>;
 /// Compact inline bitset for per-attribute flags (`explicit` and `omitted`): avoids heap
 /// allocation for rules/macros with <= 128 attributes (the vast majority of rule classes), while
 /// keeping 8-byte alignment (avoiding 16-byte `u128` padding in `AttributeContainer` and `Rule`).
+// PORT: no Java counterpart (performance, 43a077f9)
 #[derive(Debug, Clone)]
 enum SmallBitSet {
     Inline([u64; 2]),
@@ -72,6 +73,7 @@ impl SmallBitSet {
 /// Compact frozen representation of one `(attr_index, AttrValue)` entry (24 bytes vs 64 bytes
 /// for `(u16, AttrValue)`), shrinking `AttributeContainer`'s frozen attribute table by ~62% and
 /// trimming `Vec`/`String` over-capacity on frozen rules.
+// PORT: no Java counterpart (performance, baab60e9)
 #[derive(Debug)]
 enum FrozenAttr {
     Int(u16, i32),
@@ -192,6 +194,7 @@ impl AttributeContainer {
         self.frozen_state.get().is_some()
     }
 
+    // PORT: no Java counterpart (performance, 43a077f9)
     pub(crate) fn set_attr(&mut self, attr_index: usize, value: Option<AttrValue>) {
         let key = attr_index as u16;
         let slot = self.mutable_stored.get_mut();
@@ -263,6 +266,7 @@ impl AttributeContainer {
     }
 
     /// Returns the stored `SelectorList` at `attr_index`, if any, without cloning other values.
+    // PORT: no Java counterpart (performance, baab60e9)
     pub fn get_selector_list_if_stored(
         &self,
         attr_index: usize,

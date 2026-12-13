@@ -698,11 +698,11 @@ pub fn prepare_repository_functions_with(
         setup.client_env.clone(),
         setup.nonstrict_repo_env.clone(),
         fetcher,
+        Arc::new(RepositoryDirectoryFunctionLookup),
+        Arc::new(PackageLookupFunctionLookup),
     )
     .map_err(|e| RepositorySetupError::new(e.message.clone(), e.code))?;
     let mut bzlmod_config = bzlmod_config;
-    bzlmod_config.repository_directory_lookup = Arc::new(RepositoryDirectoryFunctionLookup);
-    bzlmod_config.package_lookup = Arc::new(PackageLookupFunctionLookup);
     bzlmod_config.file_value_lookup = Arc::new(FileValueFunctionLookup { fs: fs.clone() });
 
     // `--override_repository` (Java BazelRepositoryModule.beforeCommand overrideMap).

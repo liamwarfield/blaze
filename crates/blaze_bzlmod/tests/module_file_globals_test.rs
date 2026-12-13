@@ -1631,3 +1631,43 @@ fn single_version_override_sequences_are_copied_during_the_call() {
     );
     assert_eq!(result.overrides, expected_overrides);
 }
+
+/// A range or a set passed to a tag is kept as such (Java `AttributeValues.create(kwargs)` keeps
+/// the RangeList and the StarlarkSet), with its elements: the lockfile writes them as arrays and
+/// a list type check takes them (oracle: `ext.t(il = range(3))` gives `il=[0, 1, 2]`,
+/// ~/.cache/blaze/work/server-5/tagtypes-oracle.txt). Its repr is Java's. No Java test.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValues.java:34 AttributeValues.create
+#[test]
+fn tag_range_and_set_values_are_kept() {
+    let h = ModuleFileHarness::new();
+    let result = h
+        .eval_root(
+            &lines(&[
+                "module(name='aaa')",
+                "ext = use_extension('//:defs.bzl','ext')",
+                "ext.tag(r = range(3), r2 = range(1, 10, 4), r3 = range(-2, 3), s = set([2, 1]), e = set())",
+            ]),
+            &[],
+        )
+        .unwrap();
+    let tags = &result.module.extension_usages[0].tags;
+    let r = |start, stop, step| AttributeValue::Range { start, stop, step };
+    assert_eq!(
+        tags[0].attribute_values,
+        AttributeValues::create([
+            ("r", r(0, 3, 1)),
+            ("r2", r(1, 10, 4)),
+            ("r3", r(-2, 3, 1)),
+            (
+                "s",
+                AttributeValue::Set(vec![AttributeValue::Int(2), AttributeValue::Int(1)])
+            ),
+            ("e", AttributeValue::Set(vec![])),
+        ])
+    );
+    assert_eq!(
+        blaze_bzlmod_model::java_to_string::attribute_values(&tags[0].attribute_values),
+        "AttributeValues{attributes={\"r\": range(0, 3), \"r2\": range(1, 10, 4), \
+         \"r3\": range(-2, 3), \"s\": set([2, 1]), \"e\": set()}}"
+    );
+}

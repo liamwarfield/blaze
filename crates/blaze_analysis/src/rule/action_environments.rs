@@ -30,6 +30,8 @@ pub fn to_actions_env(env: &ConfigActionEnvironment) -> ActionEnvironment {
 ///
 /// There are typically only a handful of distinct configuration environments per build, whereas
 /// hundreds of thousands of `SpawnAction` and `CppCompileAction` instances request them.
+// PORT: no Java counterpart (performance, baab60e9): an interner of the configurations' action
+// environments.
 pub fn to_actions_env_arc(env: &ConfigActionEnvironment) -> Arc<ActionEnvironment> {
     static INTERNED: LazyLock<RwLock<Vec<(ConfigActionEnvironment, Arc<ActionEnvironment>)>>> =
         LazyLock::new(|| RwLock::new(Vec::new()));

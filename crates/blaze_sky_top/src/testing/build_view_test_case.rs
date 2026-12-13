@@ -1842,23 +1842,19 @@ impl BuildViewTestCase {
         else {
             return None;
         };
-        // PORT: only configured targets own actions until aspects are ported.
-        let key = SkyKey::new(
-            owner
-                .0
-                .as_any()
-                .downcast_ref::<ConfiguredTargetKey>()
-                .unwrap_or_else(|| unported_owner(&owner))
-                .clone(),
-        );
+        let key = action_lookup_sky_key(&owner);
         let graph = self.state().executor.get_walkable_graph();
         let value = graph.get_value(&key)?;
-        let value = value.downcast::<ConfiguredTargetValue>().ok()?;
-        value
-            .get_actions()
-            .iter()
+        // The owner's ActionLookupValue: a ConfiguredTargetValue or, for an aspect's artifact,
+        // the AspectValue.
+        let actions: Vec<blaze_actions::ActionRef> =
+            match value.clone().downcast::<ConfiguredTargetValue>() {
+                Ok(value) => value.get_actions().to_vec(),
+                Err(_) => value.downcast::<AspectValue>().ok()?.get_actions().to_vec(),
+            };
+        actions
+            .into_iter()
             .find(|a| a.get_outputs().iter().any(|o| o == artifact))
-            .cloned()
     }
 
     /// `getGeneratingActionForLabel(label)`: the action generating the single file of `label`.
@@ -1888,6 +1884,52 @@ impl BuildViewTestCase {
         self.get_derived_artifact(&root_relative_path, &root, owner)
     }
 
+    /// `getSourceArtifact(rootRelativePath, root)`: the artifact factory's source artifact (owner
+    /// `ArtifactOwner.NULL_OWNER`).
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1436 BuildViewTestCase.getSourceArtifact
+    pub fn get_source_artifact_in_root(
+        &mut self,
+        root_relative_path: &PathFragment,
+        root: &blaze_vfs::Root,
+    ) -> Artifact {
+        let services = self
+            .state()
+            .executor
+            .get_analysis_services()
+            .expect("BuildView.getArtifactFactory");
+        services
+            .artifact_factory
+            .get_source_artifact(root_relative_path, root)
+    }
+
+    /// `getSourceArtifact(name, owner)`: the source artifact `name` under the workspace root
+    /// (`Root.fromPath(rootDirectory)`) with the given owner.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1440 BuildViewTestCase.getSourceArtifact
+    pub fn get_source_artifact_with_owner(
+        &mut self,
+        name: &str,
+        owner: blaze_actions::actions::action_lookup::ArtifactOwner,
+    ) -> Artifact {
+        let root = blaze_vfs::Root::from_path(self.root_directory.clone());
+        let services = self
+            .state()
+            .executor
+            .get_analysis_services()
+            .expect("BuildView.getArtifactFactory");
+        services.artifact_factory.get_source_artifact_with_owner(
+            &PathFragment::create(name),
+            &root,
+            owner,
+        )
+    }
+
+    /// `getSourceArtifact(name)`: the source artifact `name` under the workspace root.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1445 BuildViewTestCase.getSourceArtifact
+    pub fn get_source_artifact(&mut self, name: &str) -> Artifact {
+        let root = blaze_vfs::Root::from_path(self.root_directory.clone());
+        self.get_source_artifact_in_root(&PathFragment::create(name), &root)
+    }
+
     /// `getDerivedArtifact(rootRelativePath, root, owner)` for a configured target's key: the
     /// output of one of the owner's actions with that path and root.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1455 BuildViewTestCase.getDerivedArtifact
@@ -1897,16 +1939,7 @@ impl BuildViewTestCase {
         root: &blaze_actions::actions::artifact_root::ArtifactRoot,
         owner: &ConfiguredTarget,
     ) -> Artifact {
-        let key = SkyKey::new(
-            owner
-                .unwrap_if_merged()
-                .get_lookup_key()
-                .0
-                .as_any()
-                .downcast_ref::<ConfiguredTargetKey>()
-                .unwrap_or_else(|| unported_owner(owner.get_lookup_key()))
-                .clone(),
-        );
+        let key = action_lookup_sky_key(owner.unwrap_if_merged().get_lookup_key());
         let graph = self.state().executor.get_walkable_graph();
         if let Some(value) = graph.get_value(&key)
             && let Ok(value) = value.downcast::<ConfiguredTargetValue>()
@@ -2215,15 +2248,7 @@ impl BuildViewTestCase {
         }
         let generating_action_key = artifact.get_generating_action_key();
         let lookup_key = generating_action_key.get_action_lookup_key();
-        // PORT: only configured targets own actions here, as in [`Self::get_generating_action`].
-        let key = SkyKey::new(
-            lookup_key
-                .0
-                .as_any()
-                .downcast_ref::<ConfiguredTargetKey>()
-                .unwrap_or_else(|| unported_owner(lookup_key))
-                .clone(),
-        );
+        let key = action_lookup_sky_key(lookup_key);
         let result = self.evaluate(&[key], /* keep_going= */ false);
         if result.has_error() {
             return None;
@@ -2462,10 +2487,19 @@ pub fn exec_options(
     .unwrap_or_else(|_| panic!("InterruptedException"))
 }
 
-fn unported_owner(owner: &blaze_actions::ActionLookupKeyRef) -> &'static ConfiguredTargetKey {
+/// The `SkyKey` of an artifact owner's `ActionLookupKey`: a configured target or an aspect (the
+/// owners of the artifacts tests ask about).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2711 SkyframeExecutor.getGeneratingAction
+fn action_lookup_sky_key(owner: &blaze_actions::ActionLookupKeyRef) -> SkyKey {
+    if let Some(key) = owner.0.as_any().downcast_ref::<ConfiguredTargetKey>() {
+        return SkyKey::new(key.clone());
+    }
+    if let Some(key) = owner.0.as_any().downcast_ref::<AspectKey>() {
+        return SkyKey::new(key.clone());
+    }
     blaze_util::unported!(
         "BuildViewTestCase.getGeneratingAction",
-        "artifact owned by {owner:?}"
+        "artifact owned by {owner:?}, neither a configured target nor an aspect"
     )
 }
 

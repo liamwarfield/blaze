@@ -1,31 +1,24 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/skyframe/config/ParsedFlagsValueTest.java`.
 //!
-//! PORT: the Java test registers a test-only `DummyTestOptions` fragment. Blaze's fragment
-//! options classes are a fixed static registry, so the tests use options of `CoreOptions` with the
-//! same shape: `--platform_suffix` (string) for `--str_option`, `--stamp` (boolean) for
-//! `--bool_option`, `--features` (allowMultiple) for `--accumulating_option`, and `CppOptions`
-//! (`--copt`) for `BuildOptionsTest.SecondDummyTestOptions`. The two tests that need options
-//! Bazel's fragments do not have (a comma-separated list option that does not accumulate, an
-//! option with `implicitRequirements`) use the Java test's own `DummyTestOptions`, declared
-//! below.
-
-use std::collections::BTreeMap;
+//! The Java test's options classes are declared below: its own `DummyTestOptions`
+//! (`BUILD_CONFIG_OPTIONS`) and `BuildOptionsTest.SecondDummyTestOptions` (a copy of that class,
+//! which the Java test borrows from BuildOptionsTest).
 
 use blaze_build_config::build_options::{BuildOptions, ScopeType, StarlarkOptionValue};
-use blaze_build_config::fragment_options_class::{CORE_OPTIONS, CPP_OPTIONS, FragmentOptionsClass};
+use blaze_build_config::fragment_options_class::FragmentOptionsClass;
 use blaze_build_config::parsed_flags::{NativeAndStarlarkFlags, ParsedFlagsValue};
 use blaze_cmdline::Label;
-use blaze_optdefs::fragment::core_options::CoreOptions;
 
+/// `BUILD_CONFIG_OPTIONS`: the Java test's own `DummyTestOptions`.
 fn build_config_options() -> Vec<FragmentOptionsClass> {
-    vec![&CORE_OPTIONS]
+    dummy_options()
 }
 
 fn str_value(s: &str) -> StarlarkOptionValue {
     StarlarkOptionValue::from_option_value(&blaze_options::Value::new(s.to_string()))
 }
 
-fn map(entries: &[(&str, &str)]) -> BTreeMap<String, StarlarkOptionValue> {
+fn map<M: FromIterator<(String, StarlarkOptionValue)>>(entries: &[(&str, &str)]) -> M {
     entries
         .iter()
         .map(|(k, v)| (k.to_string(), str_value(v)))
@@ -58,74 +51,6 @@ fn starlark(options: &BuildOptions, flag: &str) -> Option<String> {
 }
 
 #[test]
-fn parse() {
-    let flags = flags(
-        &["--platform_suffix=bar", "--nostamp"],
-        &[("//custom:flag", "hello")],
-        &[("//custom:flag", "default")],
-    );
-
-    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
-
-    let result = parsed_flags.parsing_result();
-    let core = result.get_options::<CoreOptions>().unwrap();
-    assert_eq!(core.platform_suffix.as_deref(), Some("bar"));
-    assert!(!core.stamp_binaries);
-    assert_eq!(
-        result
-            .get_starlark_options()
-            .get("//custom:flag")
-            .map(|v| StarlarkOptionValue::from_option_value(v).java_to_string()),
-        Some("hello".to_string())
-    );
-}
-
-#[test]
-fn merge_with() {
-    let original = BuildOptions::of_args(
-        &build_config_options(),
-        &["--platform_suffix=foo", "--stamp"],
-    )
-    .unwrap();
-
-    let flags = flags(
-        &["--platform_suffix=bar", "--nostamp"],
-        &[("//custom:flag", "hello")],
-        &[("//custom:flag", "default")],
-    );
-    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
-
-    let modified = parsed_flags.merge_with(&original).get_options().clone();
-
-    // Ensure the original wasn't modified.
-    assert_ne!(original.get::<CoreOptions>(), modified.get::<CoreOptions>());
-
-    // Check the modified values.
-    let core = modified.get::<CoreOptions>().unwrap();
-    assert_eq!(core.platform_suffix.as_deref(), Some("bar"));
-    assert!(!core.stamp_binaries);
-    assert_eq!(
-        starlark(&modified, "//custom:flag").as_deref(),
-        Some("hello")
-    );
-}
-
-#[test]
-fn merge_with_unknown_native_fragment() {
-    // Only use the basic flags.
-    let original = BuildOptions::of_args(&build_config_options(), &[]).unwrap();
-
-    // Add another fragment with different flags.
-    let mut flags = flags(&["--copt=bar"], &[], &[]);
-    flags.options_classes = vec![&CORE_OPTIONS, &CPP_OPTIONS];
-    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
-
-    // The native flags that are unknown to the original options should not be present.
-    let modified = parsed_flags.merge_with(&original).get_options().clone();
-    assert!(!modified.contains(&CPP_OPTIONS));
-}
-
-#[test]
 #[should_panic]
 fn merge_with_illegal_starlark_label() {
     let original = BuildOptions::of_args(&build_config_options(), &[]).unwrap();
@@ -136,21 +61,6 @@ fn merge_with_illegal_starlark_label() {
     // BuildOptions, unlike OptionsParser, uses a Label for the key, so this is the only code path
     // that validates that a starlark flag is actually a Label.
     let _ = parsed_flags_value.merge_with(&original);
-}
-
-#[test]
-fn merge_with_accumulating() {
-    let original = BuildOptions::of_args(&build_config_options(), &[]).unwrap();
-
-    let flags = flags(&["--features=foo", "--features=bar"], &[], &[]);
-    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
-
-    let modified = parsed_flags.merge_with(&original).get_options().clone();
-
-    assert_eq!(
-        modified.get::<CoreOptions>().unwrap().default_features,
-        vec!["foo".to_string(), "bar".to_string()]
-    );
 }
 
 fn original_with(entries: &[(&str, &str, Option<ScopeType>)]) -> BuildOptions {
@@ -467,4 +377,195 @@ fn merge_with_implicit_option() {
 
     assert_eq!(dummy(&modified).dummy_option, "direct");
     assert_eq!(dummy(&modified).implicit_option, "set_implicitly");
+}
+
+// Java: ParsedFlagsValueTest.parse
+#[test]
+fn parse() {
+    let flags = flags(
+        &["--str_option=bar", "--nobool_option"],
+        &[("//custom:flag", "hello")],
+        &[("//custom:flag", "default")],
+    );
+
+    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
+
+    let result = parsed_flags.parsing_result();
+    let dummy_test_options = result
+        .get_options_dyn(DUMMY_TEST_OPTIONS.options_class())
+        .expect("DummyTestOptions");
+    let dummy_test_options = dummy_test_options
+        .as_any()
+        .downcast_ref::<DummyTestOptions>()
+        .unwrap();
+    assert_eq!(dummy_test_options.str_option, "bar");
+    assert!(!dummy_test_options.bool_option);
+    assert_eq!(
+        result
+            .get_starlark_options()
+            .get("//custom:flag")
+            .map(|v| StarlarkOptionValue::from_option_value(v).java_to_string()),
+        Some("hello".to_string())
+    );
+}
+
+// Java: ParsedFlagsValueTest.mergeWith
+#[test]
+fn merge_with() {
+    let original = BuildOptions::of_args(
+        &build_config_options(),
+        &["--str_option=foo", "--bool_option"],
+    )
+    .unwrap();
+
+    let flags = flags(
+        &["--str_option=bar", "--nobool_option"],
+        &[("//custom:flag", "hello")],
+        &[("//custom:flag", "default")],
+    );
+    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
+
+    let modified = parsed_flags.merge_with(&original).get_options().clone();
+
+    // Ensure the original wasn't modified.
+    assert_ne!(dummy(&original), dummy(&modified));
+
+    // Check the modified values.
+    assert_eq!(dummy(&modified).str_option, "bar");
+    assert!(!dummy(&modified).bool_option);
+    assert_eq!(
+        starlark(&modified, "//custom:flag").as_deref(),
+        Some("hello")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/config/BuildOptionsTest.java:116 (test) BuildOptionsTest.SecondDummyTestOptions
+blaze_options::options! {
+    /// `BuildOptionsTest.SecondDummyTestOptions` (the Java test uses BuildOptionsTest's class).
+    pub struct SecondDummyTestOptions {
+        #[option(
+            name = "second_str_option",
+            documentation_category = UNDOCUMENTED,
+            effect_tags = [NO_OP],
+            default_value = "defVal",
+        )]
+        pub str_option: String,
+    }
+}
+
+impl blaze_optdefs::fragment::FragmentOptions for SecondDummyTestOptions {}
+
+static SECOND_DUMMY_TEST_OPTIONS:
+    blaze_build_config::fragment_options_class::FragmentOptionsClassInfo =
+    blaze_build_config::fragment_options_class::FragmentOptionsClassInfo::of::<
+        SecondDummyTestOptions,
+    >("com.google.devtools.build.lib.analysis.config.BuildOptionsTest$SecondDummyTestOptions");
+
+// Java: ParsedFlagsValueTest.mergeWith_unknownNativeFragment
+#[test]
+fn merge_with_unknown_native_fragment() {
+    // Only use the basic flags.
+    let original = BuildOptions::of_args(&build_config_options(), &[]).unwrap();
+
+    // Add another fragment with different flags.
+    let mut flags = flags(&["--second_str_option=bar"], &[], &[]);
+    flags.options_classes = vec![&DUMMY_TEST_OPTIONS, &SECOND_DUMMY_TEST_OPTIONS];
+    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
+
+    // The native flags that are unknown to the original options should not be present.
+    let modified = parsed_flags.merge_with(&original).get_options().clone();
+    assert!(!modified.contains(&SECOND_DUMMY_TEST_OPTIONS));
+}
+
+// Java: ParsedFlagsValueTest.mergeWith_accumulating
+#[test]
+fn merge_with_accumulating() {
+    let original = BuildOptions::of_args(&build_config_options(), &[]).unwrap();
+
+    let flags = flags(
+        &["--accumulating_option=foo", "--accumulating_option=bar"],
+        &[],
+        &[],
+    );
+    let parsed_flags = ParsedFlagsValue::parse_and_create(flags).unwrap();
+
+    let modified = parsed_flags.merge_with(&original).get_options().clone();
+
+    assert_eq!(
+        dummy(&modified).accumulating_option,
+        vec!["foo".to_string(), "bar".to_string()]
+    );
+}
+
+/// `ParsedFlagsValue.toString` and the AutoValue `NativeAndStarlarkFlags.toString` (no Java test
+/// covers them). Expected text: the oracle's `dump --skyframe=value`, the PARSED_FLAGS value of a
+/// platform with `flags = ["--compilation_mode=dbg", "--//pfv:sg=y", "--//pfv:sf=x"]`
+/// (`ws-oracle/pfv`); the identity hash after `OptionsParser@` is a stand-in (any hex digits).
+#[test]
+fn to_string_is_javas_form() {
+    use blaze_cmdline::RepositoryMapping;
+    use blaze_cmdline::repository_name::{MAIN, RepositoryName};
+    let flags = NativeAndStarlarkFlags {
+        native_flags: vec!["--compilation_mode=dbg".to_owned()],
+        starlark_flags: map(&[("//pfv:sf", "x"), ("//pfv:sg", "y")]),
+        scopes_attributes: [("//pfv:sf", "DEFAULT"), ("//pfv:sg", "DEFAULT")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        // Insertion order: the order the parser met the flags.
+        starlark_flag_defaults: map(&[("//pfv:sg", "e"), ("//pfv:sf", "d")]),
+        options_classes:
+            blaze_build_config::fragment_options_class::all_known_fragment_options_classes(),
+        repo_mapping: Some(RepositoryMapping::create(
+            [
+                ("", MAIN.clone()),
+                ("rules_cc", RepositoryName::create_unvalidated("rules_cc+")),
+                (
+                    "rules_java",
+                    RepositoryName::create_unvalidated("rules_java+"),
+                ),
+                (
+                    "bazel_tools",
+                    RepositoryName::create_unvalidated("bazel_tools"),
+                ),
+            ],
+            MAIN.clone(),
+        )),
+    };
+    let value = ParsedFlagsValue::parse_and_create(flags).expect("parses");
+    let text = format!("{value:?}");
+    let expected_prefix = concat!(
+        "ParsedFlagsValue{flags=NativeAndStarlarkFlags{nativeFlags=[--compilation_mode=dbg], ",
+        "starlarkFlags={//pfv:sf=x, //pfv:sg=y}, scopesAttributes={//pfv:sf=DEFAULT, ",
+        "//pfv:sg=DEFAULT}, starlarkFlagDefaults={//pfv:sg=e, //pfv:sf=d}, ",
+        "optionsClasses=[class com.google.devtools.build.lib.analysis.PlatformOptions, ",
+        "class com.google.devtools.build.lib.analysis.ShellConfiguration$Options, ",
+        "class com.google.devtools.build.lib.analysis.config.CoreOptions, ",
+        "class com.google.devtools.build.lib.analysis.test.CoverageConfiguration$CoverageOptions, ",
+        "class com.google.devtools.build.lib.analysis.test.TestConfiguration$TestOptions, ",
+        "class com.google.devtools.build.lib.bazel.rules.BazelRuleClassProvider$StrictActionEnvOptions, ",
+        "class com.google.devtools.build.lib.bazel.rules.python.BazelPythonConfiguration$Options, ",
+        "class com.google.devtools.build.lib.rules.android.AndroidConfiguration$Options, ",
+        "class com.google.devtools.build.lib.rules.android.BazelAndroidConfiguration$Options, ",
+        "class com.google.devtools.build.lib.rules.apple.AppleCommandLineOptions, ",
+        "class com.google.devtools.build.lib.rules.config.ConfigFeatureFlagOptions, ",
+        "class com.google.devtools.build.lib.rules.cpp.CppOptions, ",
+        "class com.google.devtools.build.lib.rules.java.JavaOptions, ",
+        "class com.google.devtools.build.lib.rules.objc.J2ObjcCommandLineOptions, ",
+        "class com.google.devtools.build.lib.rules.objc.ObjcCommandLineOptions, ",
+        "class com.google.devtools.build.lib.rules.proto.ProtoConfiguration$Options, ",
+        "class com.google.devtools.build.lib.rules.python.PythonOptions], ",
+        "repoMapping=RepositoryMapping{entries={=@@, rules_cc=@@rules_cc+, ",
+        "rules_java=@@rules_java+, bazel_tools=@@bazel_tools}, contextRepo=@@}}, ",
+        "parsingResult=com.google.devtools.common.options.",
+        "OptionsParser@",
+    );
+    let hash = text
+        .strip_prefix(expected_prefix)
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("not Java's form: {text}"));
+    assert!(
+        !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()),
+        "{text}"
+    );
 }

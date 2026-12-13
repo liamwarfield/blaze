@@ -913,13 +913,13 @@ fn run_build_with_bep(
         bep: bep.cloned(),
         remote: remote.cloned(),
         // Java: com/google/devtools/build/lib/bazel/coverage/BazelCoverageReportModule.java:78 BazelCoverageReportModule.getCoverageReportFactory
-        coverage_report_action_factory:
+        coverage_report_action_factory: Arc::new(
             blaze_analysis::bazel::coverage::bazel_coverage_report_module::get_coverage_report_factory(
                 options.get_options::<
                     blaze_optdefs::misc::bazel_coverage_report_module::BazelCoverageReportModuleOptions,
                 >(),
             ),
-        non_merged_coverage_artifacts: std::cell::RefCell::new(None),
+        ),
         event_bus: env.get_event_bus().clone(),
         incremental_package_roots: RefCell::new(None),
         tracks_state_for_incrementality: env.tracks_state_for_incrementality(),
@@ -927,6 +927,49 @@ fn run_build_with_bep(
         top_level_target_analysis_watcher: parking_lot::Mutex::new(None),
         execution_progress_receiver_setup,
     };
+    // AnalysisPhaseRunner.runAnalysisPhase builds the BuildView with the runtime's coverage
+    // report action factory; its update (no merged analysis and execution) adds the coverage
+    // report artifacts to `artifactsToBuild`, memoized for the command (the BuildView's
+    // `memoizedCoverageArtifacts`). With merged analysis and execution the factory is read by
+    // ExecutionTool's coverage hook instead (`get_coverage_report_artifacts`).
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:391 AnalysisPhaseRunner.runAnalysisPhase
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:941 BuildView.memoizedGetCoverageArtifactsHelper
+    if !request.with_merged_analysis_and_execution_source_of_truth() {
+        let factory = execution_phase.coverage_report_action_factory.clone();
+        let bep = execution_phase.bep.clone();
+        let memoized_coverage_artifacts: Arc<
+            std::sync::Mutex<Option<Vec<blaze_actions::Artifact>>>,
+        > = Arc::default();
+        request.coverage_artifacts = Some(Arc::new(
+            move |skyframe_executor: &SkyframeExecutor,
+                  configured_targets: &[ConfiguredTarget],
+                  all_targets_to_test: Option<&[ConfiguredTarget]>,
+                  event_handler: &Arc<dyn blaze_events::ExtendedEventHandler>| {
+                let mut memoized = memoized_coverage_artifacts.lock().unwrap();
+                if let Some(artifacts) = memoized.as_ref() {
+                    return artifacts.clone();
+                }
+                // Java: com/google/devtools/build/lib/analysis/BuildView.java:953 BuildView.constructCoverageArtifacts
+                let (coverage_report_artifacts, actions_wrapper) =
+                    blaze_sky_top::build_view::construct_coverage_artifacts(
+                        skyframe_executor,
+                        Some(&*factory),
+                        configured_targets,
+                        all_targets_to_test.unwrap_or(&[]),
+                        &**event_handler,
+                    );
+                // eventBus.register(new CoverageReportCollector(wrapper))
+                // Java: com/google/devtools/build/lib/bazel/coverage/BazelCoverageReportModule.java:114 BazelCoverageReportModule.getCoverageReportFactory
+                if let (Some(bep), Some(wrapper)) = (&bep, &actions_wrapper) {
+                    bep.register_coverage_report_collector(
+                        blaze_analysis::bazel::coverage::bazel_coverage_report_module::coverage_report_build_tool_log_files(wrapper),
+                    );
+                }
+                *memoized = Some(coverage_report_artifacts.clone());
+                coverage_report_artifacts
+            },
+        ));
+    }
     let post_processor = ExecutionToolConstruction {
         execution_phase: &execution_phase,
         spawn_log: &spawn_log,
@@ -1569,14 +1612,6 @@ impl AnalysisPostProcessor for ExecutionToolConstruction<'_> {
         // replaces them); with it, ExecutionTool's finalizations set them.
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:540 BuildTool.buildTargetsWithoutMergedAnalysisExecution
         if !request.with_merged_analysis_and_execution_source_of_truth() {
-            // BuildView.update → createResult: `artifactsToBuild.addAll(
-            // memoizedGetCoverageArtifactsHelper(configuredTargets, allTargetsToTest, ...))`.
-            // A build that collects no coverage gets no wrapper and no artifacts.
-            // Java: com/google/devtools/build/lib/analysis/BuildView.java:657 BuildView.createResult
-            self.execution_phase
-                .memoized_non_merged_coverage_artifacts(skyframe_executor, analysis_result);
-        }
-        if !request.with_merged_analysis_and_execution_source_of_truth() {
             let mut build_result = self.execution_phase.build_result.borrow_mut();
             build_result.set_build_configuration(analysis_result.get_configuration().clone());
             build_result.set_actual_targets(Some(configured_target_views(
@@ -1972,12 +2007,9 @@ struct RuntimeExecutionPhase {
     /// `env.getRuntime().getCoverageReportActionFactory(request)`: the factory of
     /// `BazelCoverageReportModule`, the only module that has one.
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:283 BlazeRuntime.getCoverageReportActionFactory
-    coverage_report_action_factory:
+    coverage_report_action_factory: Arc<
         blaze_analysis::bazel::coverage::bazel_coverage_report_module::BazelCoverageReportActionFactory,
-    /// `BuildView.memoizedCoverageArtifacts` of the path without merged analysis and execution:
-    /// computed when the analysis returned (`BuildView.update` adds them to `artifactsToBuild`).
-    // Java: com/google/devtools/build/lib/analysis/BuildView.java:941 BuildView.memoizedGetCoverageArtifactsHelper
-    non_merged_coverage_artifacts: std::cell::RefCell<Option<Vec<blaze_actions::Artifact>>>,
+    >,
     /// The command's event bus, on which the Skymeld package roots are registered.
     event_bus: Arc<crate::command_environment::CommandEventBus>,
     /// `ExecutionTool.prepareForExecution`'s `IncrementalPackageRoots` (merged analysis and
@@ -2104,38 +2136,6 @@ impl RuntimeExecutionPhase {
         }
         *self.incremental_package_roots.borrow_mut() = Some(incremental_package_roots);
         Ok(())
-    }
-
-    /// `BuildView.memoizedGetCoverageArtifactsHelper(configuredTargets, allTargetsToTest,
-    /// eventHandler, eventBus)` of `BuildView.update` (no merged analysis and execution): the
-    /// coverage report actions are created (and their errors reported) when the analysis
-    /// returns; `BazelCoverageReportModule`'s factory registers the `CoverageReportCollector`.
-    // Java: com/google/devtools/build/lib/analysis/BuildView.java:941 BuildView.memoizedGetCoverageArtifactsHelper
-    // Java: com/google/devtools/build/lib/analysis/BuildView.java:953 BuildView.constructCoverageArtifacts
-    fn memoized_non_merged_coverage_artifacts(
-        &self,
-        skyframe_executor: &SkyframeExecutor,
-        analysis_result: &AnalysisResult,
-    ) {
-        if self.non_merged_coverage_artifacts.borrow().is_some() {
-            return;
-        }
-        let (coverage_report_artifacts, actions_wrapper) =
-            blaze_sky_top::build_view::construct_coverage_artifacts(
-                skyframe_executor,
-                Some(&self.coverage_report_action_factory),
-                analysis_result.get_targets_to_build(),
-                analysis_result.get_targets_to_test().unwrap_or(&[]),
-                self.reporter.as_ref(),
-            );
-        // eventBus.register(new CoverageReportCollector(wrapper))
-        // Java: com/google/devtools/build/lib/bazel/coverage/BazelCoverageReportModule.java:114 BazelCoverageReportModule.getCoverageReportFactory
-        if let (Some(bep), Some(wrapper)) = (&self.bep, &actions_wrapper) {
-            bep.register_coverage_report_collector(
-                blaze_analysis::bazel::coverage::bazel_coverage_report_module::coverage_report_build_tool_log_files(wrapper),
-            );
-        }
-        *self.non_merged_coverage_artifacts.borrow_mut() = Some(coverage_report_artifacts);
     }
 }
 
@@ -2634,17 +2634,30 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // RemoteModule.afterAnalysis: the outputs of the top-level targets are downloaded under
         // --remote_download_outputs=toplevel.
         // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:153 AnalysisPhaseRunner.execute
+        // SkyframeBuilder.buildArtifacts: the artifacts of `analysisResult.getArtifactsToBuild()`
+        // owned by COVERAGE_REPORT_KEY are built after the exclusive tests ("otherwise the tests
+        // get run as part of the build"), the others with the targets.
+        // Java: com/google/devtools/build/lib/buildtool/SkyframeBuilder.java:160 SkyframeBuilder.buildArtifacts
+        let coverage_report_key = blaze_actions::ArtifactOwner::ActionLookupKey(
+            blaze_analysis::coverage_report_value::CoverageReportKey::action_lookup_key(),
+        );
+        let (coverage_report_artifacts, artifacts_to_build): (
+            Vec<blaze_actions::Artifact>,
+            Vec<blaze_actions::Artifact>,
+        ) = analysis_result
+            .get_artifacts_to_build()
+            .iter()
+            .cloned()
+            .partition(|artifact| artifact.get_artifact_owner() == coverage_report_key);
         if let Some(remote) = &self.remote {
             remote.after_analysis(
                 analysis_result,
                 &output_groups,
                 /* merged= */ false,
-                // analysisResult.getArtifactsToBuild(): read only for coverage.
-                &self
-                    .non_merged_coverage_artifacts
-                    .borrow()
-                    .clone()
-                    .unwrap_or_default(),
+                // analysisResult.getArtifactsToBuild(): RemoteOutputChecker's
+                // maybeAddCoverageArtifacts keeps those owned by COVERAGE_REPORT_KEY.
+                // Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:178 RemoteOutputChecker.maybeAddCoverageArtifacts
+                &coverage_report_artifacts,
             );
         }
         let keys = build_driver_keys(
@@ -2839,7 +2852,9 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         let evaluated = evaluate_build_driver_keys(
             skyframe_executor.get_evaluator(),
             &keys_to_execute,
-            &state.seam.get_workspace_status_artifacts(),
+            // Sets.difference(artifacts, coverageReportArtifacts): the extra action artifacts
+            // and the build-info artifacts of createResult.
+            &artifacts_to_build,
             &state.config,
             reporter.clone(),
         );
@@ -2903,16 +2918,9 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         if !interrupted
             && ((!evaluation.has_error() && !has_exclusive_tests_error) || request.keep_going)
         {
-            // BuildView.update computed them (with the collector) when the analysis returned,
-            // and they are built with the targets.
-            // PORT: Java builds them in the same evaluation as the top-level targets
-            // (ExecutionTool.executeBuild, artifactsToBuild); they are evaluated here, after the
-            // tests.
-            let coverage_report_artifacts: Vec<blaze_actions::Artifact> = self
-                .non_merged_coverage_artifacts
-                .borrow()
-                .clone()
-                .unwrap_or_default();
+            // SkyframeBuilder.buildArtifacts: "Build coverage report", the artifacts of
+            // artifactsToBuild owned by COVERAGE_REPORT_KEY, after the exclusive tests.
+            // Java: com/google/devtools/build/lib/buildtool/SkyframeBuilder.java:236 SkyframeBuilder.buildArtifacts
             match blaze_buildtool::buildtool::execution_tool::evaluate_artifacts(
                 skyframe_executor.get_evaluator(),
                 &coverage_report_artifacts,
@@ -3570,7 +3578,7 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
         let (coverage_report_artifacts, actions_wrapper) =
             blaze_sky_top::build_view::construct_coverage_artifacts(
                 skyframe_executor,
-                Some(&self.coverage_report_action_factory),
+                Some(&*self.coverage_report_action_factory),
                 analyzed_targets,
                 analyzed_tests,
                 self.reporter.as_ref(),

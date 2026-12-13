@@ -43,6 +43,10 @@ pub struct Hooks {
     /// `read_symbolic_link(path)`, also asked by `read_symbolic_link_unchecked` and
     /// `resolve_one_link`.
     pub read_symbolic_link: Option<PathHook<io::Result<PathFragment>>>,
+    /// `is_readable(path)`: the role of a Java test file system that overrides `isReadable`
+    /// (FileFunctionTest.testFilesystemInconsistencies_GetFastDigestAndIsReadableFailure throws
+    /// `IOException("isReadable failed")` for one base name).
+    pub is_readable: Option<PathHook<io::Result<bool>>>,
 }
 
 /// A [`FileSystem`] that delegates to `delegate` except where a [`Hooks`] entry answers.
@@ -298,6 +302,14 @@ impl FileSystem for FaultInjectingFileSystem {
     }
 
     fn is_readable(&self, path: &PathFragment) -> io::Result<bool> {
+        if let Some(r) = self
+            .hooks
+            .is_readable
+            .as_ref()
+            .and_then(|h| h(path.get_path_string()))
+        {
+            return r;
+        }
         self.delegate.is_readable(path)
     }
 

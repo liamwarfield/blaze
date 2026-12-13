@@ -1682,6 +1682,20 @@ pub(crate) struct Run<'e> {
     /// The failure that stopped the evaluation: Java's first `SchedulerException.ofError`, which
     /// `waitForCompletion` rethrows. Lock order: this, then a node's lock.
     failure: Mutex<Option<SchedulerError>>,
+    /// PORT: blocking engine (review NEW-1 of 2026-12-12). For each node marked clean with an
+    /// error in this evaluation without keep_going, the reverse deps it did not signal: Java
+    /// returns or throws before `signalParentsAndEnqueueIfReady` on that path
+    /// (AbstractParallelEvaluator.java:365-370), and so does [`Run::maybe_handle_dirty_node`]. A
+    /// requester that registered with such a node at its request and takes that registration
+    /// back ([`Run::remove_undone_newly_requested_deps`]) has no signal of it to take back. A
+    /// requester that registers after the mark finds the node done and is signalled at its
+    /// registration, and is not in the set (the mark and the registration both hold the node's
+    /// lock, and the set is the mark's own list of reverse deps). Filled before the node's outcome
+    /// is published; the take-back reads it after it has waited for that outcome. Java needs no
+    /// such record: its requester registers only after its function returns, and takes back
+    /// nothing but its own sets (SkyFunctionEnvironment.java:854). Lock order: a node's lock,
+    /// then this.
+    unsignalled_rdeps: Mutex<HashMap<SkyKey, HashSet<SkyKey>>>,
 }
 
 /// Java: `SchedulerException.ofError(errorInfo, failedValue, rdepsToBubbleUpTo)`.
@@ -1734,6 +1748,7 @@ impl<'e> Run<'e> {
             undone_deps_of_committed: Mutex::new(vec![]),
             crash: Mutex::new(None),
             failure: Mutex::new(None),
+            unsignalled_rdeps: Mutex::new(HashMap::new()),
         }
     }
 
@@ -2626,10 +2641,16 @@ impl<'e> Run<'e> {
 
     fn compute_claimed(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
+        let generation;
         {
             let mut w = self.ev.waits.lock();
             // The claiming thread may have handed the key to this thread (depth guard).
-            node.lock().set_owner(Some(me));
+            let mut state = node.lock();
+            state.set_owner(Some(me));
+            // Read under the claim: nothing claims the node again before it is committed and
+            // rewound (review O-2 of 2026-12-12).
+            generation = state.claim_generation();
+            drop(state);
             let stack = w.stacks.entry(me).or_default();
             let idx = stack.len();
             stack.push(key.clone());
@@ -2663,7 +2684,7 @@ impl<'e> Run<'e> {
         }
         // `outcome` is still what this thread returns to its requester: Java signalled the
         // parents of the commit with it before any rewind.
-        node.publish_outcome_of_claim(me, outcome.clone());
+        node.publish_outcome_of_claim(me, generation, outcome.clone());
         #[cfg(test)]
         if let Some(hook) = self.ev.after_publish_for_testing.lock().clone() {
             hook(self.ev, key);
@@ -2850,7 +2871,7 @@ impl<'e> Run<'e> {
             // it: the evaluation goes on, and an ending outcome would end the dep in it.
             if env.has_deferred() {
                 let (mut st, _values_missing, _listener) = env.into_parts();
-                self.remove_undone_newly_requested_deps(key, node, &mut st, true, true);
+                self.remove_undone_newly_requested_deps(key, node, &mut st, true);
             } else {
                 drop(env);
             }
@@ -2867,9 +2888,11 @@ impl<'e> Run<'e> {
         }
 
         if node.lock().restart_requested() {
-            // A dep registered while the function ran was found undone (rewound); the thread that
-            // registered it evaluated it, and it signalled this node. The run is discarded and the
-            // function runs again (Java: the node is not committed, and is re-enqueued when the
+            // A dep registered while the function ran was found undone (rewound): the thread that
+            // registered it evaluated it, and it signalled this node; or the function read a dep
+            // `Rewound`, which signalled it before it was rewound, and nothing evaluated it again
+            // (the next run's prefetch finds it undone and resets the node; review S4-a of
+            // 2026-12-12). The run is discarded and the function runs again (Java: the node is not committed, and is re-enqueued when the
             // dep signals it). The deps requested since the function last blocked are registered
             // first, as Java registers a function's new deps before it finds an undone one.
             let (mut st, _values_missing, _listener) = env.into_parts();
@@ -2892,9 +2915,25 @@ impl<'e> Run<'e> {
             self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
             let mut state = node.lock();
             state.set_restart_requested(false);
-            if !deferred.is_empty() && state.entry.has_unsignaled_deps() {
-                // A deferred dep ended undone (the evaluation stops): it never signals, and the
-                // node stays in flight, as in the `Reset` case above.
+            if state.entry.has_unsignaled_deps() {
+                // A dep the node registered with ended undone and never signals it, so the node
+                // does not run again: Java re-enqueues a node only when every dep it registered
+                // with has signalled it (ParallelEvaluatorContext.java:124-127), and the node
+                // stays in flight.
+                if deferred.is_empty() {
+                    // A dep the function requested ended in a cycle (or the evaluation stops)
+                    // beside the rewound one (review N-5 of 2026-12-12): the node ends as a node
+                    // whose function returned null with such a dep (`resolve`), and the cycle
+                    // detector reports it.
+                    let kind = if st.aborted_dep || !st.in_cycle_dep {
+                        DoneKind::Aborted
+                    } else {
+                        DoneKind::InCycle
+                    };
+                    return Some(Arc::new(DoneEntry::awaiting_deps(kind)));
+                }
+                // A deferred dep ended undone (the evaluation stops), as in the `Reset` case
+                // above.
                 return Some(Arc::new(DoneEntry::undone(DoneKind::Aborted)));
             }
             return None;
@@ -3364,6 +3403,10 @@ impl<'e> Run<'e> {
                     let r = state.entry.mark_clean();
                     state.refresh_snapshot();
                     let error = state.entry.get_error_info().cloned();
+                    if self.ctx.keep_going || error.is_none() {
+                        // The parents are signalled below (review OPEN-1 of 2026-12-12).
+                        state.note_signalling_commit();
+                    }
                     (r, error, state.entry.get_version())
                 };
                 notify_graph_listener!(self.ev.graph, sky_key, MarkClean, After, Context::Entry);
@@ -3383,6 +3426,12 @@ impl<'e> Run<'e> {
                 );
                 let snapshot = node.snapshot().expect("marked clean");
                 if !self.ctx.keep_going && error.is_some() {
+                    // Both returns below signal no parent, as in Java. Recorded before the
+                    // outcome is published, for the take-back of a parent that registered with
+                    // this node at its request (review NEW-1 of 2026-12-12).
+                    self.unsignalled_rdeps
+                        .lock()
+                        .insert(sky_key.clone(), r_deps_to_signal.iter().cloned().collect());
                     if !self.prevent_new_evaluations() {
                         return DirtyOutcome::AlreadyProcessed(snapshot);
                     }
@@ -3631,8 +3680,10 @@ impl<'e> Run<'e> {
         if !state.claimed_not_started() {
             return false;
         }
-        state.set_claimed_not_started(false);
+        // Claimed while still marked unstarted: the claim continues the registering thread's,
+        // which never publishes, and supersedes nothing (`NodeState::claim`).
         state.claim();
+        state.set_claimed_not_started(false);
         true
     }
 
@@ -3718,14 +3769,22 @@ impl<'e> Run<'e> {
     /// taken back as if it had never been made: the dep leaves the node's temporary direct deps,
     /// the node leaves the dep's reverse deps (for a dep of the last build, `commitAndGetParents`
     /// does that, as in Java), and a signal the dep gave the node no longer counts. Per dep:
-    /// - a claim nobody started (a deferred dep) is released without evaluation: it never
-    ///   signals;
+    /// - a claim nobody started (a deferred dep): it never signalled the node; only the node's
+    ///   registration is taken back (see below);
     /// - a dep another thread evaluates and has not committed: the reverse dep is taken back under
     ///   the dep's lock, so its commit, which reads its reverse deps under that lock, does not
     ///   signal the node (for a dep of the last build, the `CHECK` the registration added is
     ///   taken back instead, and the reverse dep of the last build stays);
     /// - a dep that is done (committed, now or before the registration): its outcome is waited
-    ///   for, which is published after its signals, and its one signal is taken back.
+    ///   for, which is published after its signals, and its one signal is taken back; except a
+    ///   dep marked clean with an error in this evaluation without keep_going while the node was
+    ///   registered with it: that path signals no parent (AbstractParallelEvaluator.java:365-370;
+    ///   [`Run::unsignalled_rdeps`]), so there is no signal to take back (review NEW-1 of
+    ///   2026-12-12);
+    /// - a dep that is not done now but signalled the node before it was rewound (read
+    ///   `Rewound`, done at the registration, or committed under the claim the node registered
+    ///   under, [`DeferredDep::generation`]): that claim's signals are waited for, and its one
+    ///   signal is taken back (review OPEN-1 of 2026-12-12).
     ///
     /// Returns the deps taken back (for [`Run::never_evaluated`], if the node commits).
     ///
@@ -3734,7 +3793,7 @@ impl<'e> Run<'e> {
     /// null with a child error before they were enqueued (AbstractParallelEvaluator.java:625-684),
     /// or returned a `Reset` (AbstractParallelEvaluator.java:569-579).
     ///
-    /// With `keep_unstarted_claims`, a claim nobody started is not released: only the node's
+    /// A claim nobody started is not released: only the node's
     /// registration is taken back (its reverse dep, or for a dep of the last build the `CHECK`
     /// it added), and the claim stays for the next request of the dep, which evaluates it
     /// (`take_unstarted_claim`): the node's next run, after a `Reset` or a rewound dep, or
@@ -3750,33 +3809,77 @@ impl<'e> Run<'e> {
         node: &Arc<Node>,
         st: &mut EnvState,
         only_deferred: bool,
-        keep_unstarted_claims: bool,
     ) -> HashSet<SkyKey> {
-        let undone: Vec<SkyKey> = {
+        let undone: Vec<(SkyKey, DoneKind)> = {
             let requested = st.requested.lock();
             st.deps
                 .get_all_elements_as_iterable()
-                .filter(|k| {
-                    requested.get(*k).is_some_and(|e| {
-                        e.is_undone_view() && (!only_deferred || e.kind == DoneKind::Pending)
-                    })
+                .filter_map(|k| {
+                    requested
+                        .get(k)
+                        .filter(|e| {
+                            e.is_undone_view() && (!only_deferred || e.kind == DoneKind::Pending)
+                        })
+                        .map(|e| (k.clone(), e.kind))
                 })
-                .cloned()
                 .collect()
         };
         if undone.is_empty() {
             return HashSet::new();
         }
+        // How the node registered with each dep it deferred and did not complete: whether the dep
+        // was done then (and signalled the node then), and under which claim of the dep
+        // (`NodeState::claim_generation`). A dep with a `Pending` entry is one of these.
+        let registrations: HashMap<&SkyKey, (bool, u32)> = st
+            .deferred
+            .iter()
+            .map(|d| (&d.key, (d.registered_done, d.generation)))
+            .collect();
         let mut removed: HashSet<SkyKey> = HashSet::new();
         let mut signals_to_take_back = 0usize;
-        for dep in &undone {
+        for (dep, kind) in &undone {
             removed.insert(dep.clone());
             let Some(dep_node) = self.ev.graph.get_if_present(dep) else {
                 continue;
             };
             let old = st.old_deps.contains(dep);
+            let registration = registrations.get(dep).copied();
             let mut dep_state = dep_node.lock();
-            if keep_unstarted_claims && dep_state.claimed_not_started() {
+            // Whether a dep that is not done now signalled the node before (review OPEN-1 of
+            // 2026-12-12): read `Rewound` (it signalled, then was rewound, before the node read
+            // it); done when the node registered with it; or committed under the claim the node
+            // registered under, and rewound since: then a later claim superseded that one
+            // (another generation; only a rewind of a committed node lets a node be claimed
+            // again), or that claim published and nobody claimed the dep again (no owner and no
+            // outcome), or it has not published yet (`committed_generation`). Its commit
+            // returned the node among its parents, as the node registered under that claim, and
+            // it signals all of them before it publishes. A claim that ended without a commit
+            // leaves an outcome and never signals.
+            let signalled_before_rewind = !dep_state.entry.is_done()
+                && (*kind == DoneKind::Rewound
+                    || registration.is_some_and(|(registered_done, generation)| {
+                        registered_done
+                            || dep_state.claim_generation() != generation
+                            || (!dep_state.has_outcome()
+                                && (dep_state.owner().is_none()
+                                    || dep_state.committed_generation() == Some(generation)))
+                    }));
+            if signalled_before_rewind {
+                // Wait until that claim's signals are sent, then take one back. A dep of the last
+                // build keeps its reverse dep (the commit consolidated this registration's
+                // `CHECK`, or the registration found it done and added none).
+                if let Some((false, generation)) = registration {
+                    drop(dep_state);
+                    dep_node.wait_for_signals_of_claim(generation);
+                    dep_state = dep_node.lock();
+                }
+                signals_to_take_back += 1;
+                if !old && (dep_state.entry.keeps_edges() || !dep_state.entry.is_done()) {
+                    dep_state.entry.remove_reverse_dep(sky_key.clone());
+                }
+                continue;
+            }
+            if dep_state.claimed_not_started() {
                 // Left for the next request of the dep; it never signalled the node. A dep of the
                 // last build loses the `CHECK` this registration added, or the next request's
                 // `CHECK` would be a second one (review F-3 of 2026-12-04).
@@ -3793,21 +3896,6 @@ impl<'e> Run<'e> {
                 }
                 continue;
             }
-            if self.take_unstarted_claim(&mut dep_state) {
-                // A deferred dep nobody started: released, never evaluated, never signals.
-                if !old {
-                    dep_state.entry.remove_reverse_dep(sky_key.clone());
-                }
-                drop(dep_state);
-                let kind = if self.ev.interrupted.load(Ordering::SeqCst) {
-                    DoneKind::Interrupted
-                } else {
-                    DoneKind::Aborted
-                };
-                dep_node.publish_outcome(Arc::new(DoneEntry::undone(kind)));
-                self.completions.fetch_add(1, Ordering::SeqCst);
-                continue;
-            }
             let committed_or_ended = dep_state.entry.is_done() || dep_state.has_outcome();
             if !committed_or_ended && !old {
                 // Not committed: its commit will not see this node.
@@ -3815,7 +3903,7 @@ impl<'e> Run<'e> {
                 continue;
             }
             if !committed_or_ended && dep_state.owner().is_none() {
-                // Nothing evaluates it (rewound after it finished): nothing will signal.
+                // Nothing evaluates it, and it never signalled the node (see above).
                 continue;
             }
             if !committed_or_ended && dep_state.entry.take_back_check(sky_key) {
@@ -3836,10 +3924,24 @@ impl<'e> Run<'e> {
             if in_flight {
                 let _ = self.wait_for(dep, &dep_node, Some(sky_key));
             }
+            // A claim that a later one superseded may still be signalling (review O-2 of
+            // 2026-12-12); the later claim's outcome may already be published.
+            let generation = dep_node.lock().claim_generation();
+            dep_node.wait_for_signals_of_claim(generation);
             let mut dep_state = dep_node.lock();
             if dep_state.entry.is_done() {
-                // It signalled the node once (at its commit, or at the registration).
-                signals_to_take_back += 1;
+                // It signalled the node once (at its commit or its mark as clean, or at the
+                // registration), unless it was marked clean with an error without keep_going
+                // while the node was registered with it, which signals no parent (review NEW-1
+                // of 2026-12-12).
+                let signalled = !self
+                    .unsignalled_rdeps
+                    .lock()
+                    .get(dep)
+                    .is_some_and(|rdeps| rdeps.contains(sky_key));
+                if signalled {
+                    signals_to_take_back += 1;
+                }
             }
             // A done entry without edges keeps no reverse deps: its `setValue` dropped them with
             // its building state, and its `removeReverseDep` requires that state (review F-1 of
@@ -3964,7 +4066,7 @@ impl<'e> Run<'e> {
             // may still find a rewound dep and make the node run again, and the run takes them;
             // otherwise `evaluate_node_once` releases them after this (review F-2 of 2026-12-04).
             let taken_back = if !keep_going && values_missing {
-                self.remove_undone_newly_requested_deps(key, node, &mut st, false, true)
+                self.remove_undone_newly_requested_deps(key, node, &mut st, false)
             } else {
                 HashSet::new()
             };
@@ -4107,8 +4209,7 @@ impl<'e> Run<'e> {
             if !st.deferred.is_empty() {
                 // Unstarted claims stay until `evaluate_node_once` releases them, after the node
                 // knows whether it runs again (review F-2 of 2026-12-04).
-                let taken_back =
-                    self.remove_undone_newly_requested_deps(key, node, &mut st, true, true);
+                let taken_back = self.remove_undone_newly_requested_deps(key, node, &mut st, true);
                 self.undone_deps_of_committed.lock().extend(taken_back);
             }
             // We encountered a child error in noKeepGoing mode, so we want to fail fast. But we
@@ -4433,6 +4534,11 @@ impl<'e> Run<'e> {
                 .set_value(value_with_metadata, self.graph_version, None);
             let current_version = state.entry.get_version();
             state.refresh_snapshot();
+            if state.owner().is_some() {
+                // A claim's commit: its caller signals the parents it returns (review OPEN-1 of
+                // 2026-12-12). The cycle detectors commit after the threads ended.
+                state.note_signalling_commit();
+            }
             (
                 reverse_deps,
                 state.snapshot().expect("set_value made the node done"),
@@ -4694,14 +4800,15 @@ impl<'e> Run<'e> {
     /// reverse dep of each, a dep that is done by now signals it, and a dep that needs scheduling
     /// is claimed by this thread and left unstarted (any thread that needs it first evaluates it,
     /// `take_unstarted_claim`). Returns, per dep, whether it was done (and signalled the node
-    /// here).
+    /// here), and the generation of the dep's claim the node registered under
+    /// ([`DeferredDep::generation`]).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
     pub(crate) fn register_deferred_deps(
         &self,
         requester: &Requester<'_>,
         deps: &[PendingDep],
-    ) -> Vec<bool> {
-        let mut registered_done: Vec<bool> = Vec::with_capacity(deps.len());
+    ) -> Vec<(bool, u32)> {
+        let mut registered_done: Vec<(bool, u32)> = Vec::with_capacity(deps.len());
         let mut done_versions: Vec<(&SkyKey, Version)> = vec![];
         for dep in deps {
             let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
@@ -4729,10 +4836,13 @@ impl<'e> Run<'e> {
                     .entry
                     .add_reverse_dep_and_check_if_done(Some(requester.key.clone()))
             };
-            match dependency_state {
+            // The claim the node registers under (review OPEN-1 of 2026-12-12).
+            let generation = match dependency_state {
                 DependencyState::Done => {
                     done_versions.push((&dep.key, dep_state.entry.get_version()));
+                    let generation = dep_state.claim_generation();
                     drop(dep_state);
+                    generation
                 }
                 DependencyState::NeedsScheduling => {
                     dep_state.claim();
@@ -4743,11 +4853,17 @@ impl<'e> Run<'e> {
                     // next evaluation would delete it with everything above it.
                     self.enqueue_evaluation(&dep.key);
                     dep_state.set_claimed_not_started(true);
+                    let generation = dep_state.claim_generation();
                     drop(dep_state);
+                    generation
                 }
-                DependencyState::AlreadyEvaluating => drop(dep_state),
-            }
-            registered_done.push(dependency_state == DependencyState::Done);
+                DependencyState::AlreadyEvaluating => {
+                    let generation = dep_state.claim_generation();
+                    drop(dep_state);
+                    generation
+                }
+            };
+            registered_done.push((dependency_state == DependencyState::Done, generation));
             if let Some(listened_call) = listened_call {
                 self.ev.graph.listeners_for_testing.notify(
                     &dep.key,
@@ -5697,6 +5813,11 @@ pub(crate) fn wrap_crash(msg: String, payload: Box<dyn Any + Send>) -> Box<dyn A
 }
 
 /// Whether a crash message's first line is a Java `Error` (see [`wrap_crash`]).
+///
+/// PORT: no Java counterpart. Java tells an `Error` from an exception by its class; a crash here
+/// is a panic payload, so the class is read from the message's first line, and a class name that
+/// ends in `Error` stands for an `Error`. It only shapes the text of a crash message (whether a
+/// "Caused by: " cause is wrapped); nothing else depends on it.
 fn is_java_error(message: &str) -> bool {
     let first_line = message.lines().next().unwrap_or("");
     let class = first_line.split(':').next().unwrap_or("");

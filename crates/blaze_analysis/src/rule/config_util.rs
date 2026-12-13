@@ -211,6 +211,8 @@ pub fn to_build_configuration_info(
 
 /// Shared, cached `Arc<BuildConfigurationInfo>` per configuration so every `ActionOwner` in the
 /// same build configuration reuses one copy of the BEP configuration proto and make variables.
+// PORT: no Java counterpart (performance, 43a077f9): one shared `BuildConfigurationInfo` per
+// configuration.
 pub fn to_build_configuration_info_arc(
     config: &BuildConfigurationValue,
 ) -> Arc<blaze_actions::BuildConfigurationInfo> {

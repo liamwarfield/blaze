@@ -478,3 +478,26 @@ fn test_string_dict_throws_conversion_exception() {
         "expected value of type 'dict(string, string)', but got \"some string\" (string)"
     );
 }
+
+/// Not in the Java test class: a `range` converted to a list without a heap (Type.convert of a
+/// Java Iterable) goes through convert_impl's temporary heap, never to the heap-less arm of
+/// iterable_elements.
+#[test]
+fn range_converts_to_a_list_without_a_heap() {
+    starlark::environment::Module::with_temp_heap(|module| {
+        let ast = starlark::syntax::AstModule::parse(
+            "t.bzl",
+            "range(3)".to_owned(),
+            &starlark::syntax::Dialect::Standard,
+        )
+        .unwrap();
+        let mut eval = starlark::eval::Evaluator::new(&module);
+        let x = eval
+            .eval_module(ast, &starlark::environment::Globals::standard())
+            .unwrap();
+        assert_eq!(
+            Type::IntegerList.convert(x, None, None).unwrap(),
+            AttrValue::IntList(vec![0, 1, 2])
+        );
+    })
+}

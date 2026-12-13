@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 
 use crate::target::Rule;
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn intern_call_stack_str(s: &str) -> Arc<str> {
     if s == TOP_LEVEL {
         static TOP: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(TOP_LEVEL));
@@ -44,6 +45,7 @@ fn intern_call_stack_str(s: &str) -> Arc<str> {
 /// Wrapper for O(1) interning of [`CallStackNode`] by `(name, file, line, col, next_ptr)`.
 /// Since `compact` and `concatenate` build stacks bottom-up, identical tails already share the
 /// same `Arc` pointer, matching Java's `CallStack.Node` weak interner.
+// PORT: no Java counterpart (performance, baab60e9)
 struct InternedNode(Arc<CallStackNode>);
 
 impl PartialEq for InternedNode {
@@ -78,6 +80,7 @@ impl Hash for InternedNode {
     }
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn intern_node(
     name: &str,
     file: &str,

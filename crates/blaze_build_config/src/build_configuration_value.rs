@@ -3,7 +3,6 @@
 //! `analysis/config/FeatureSet.java`.
 
 // PORT: skipped, no module posts it at the pin (CommandEnvironment.additionalConfigurationChangeEvent has no caller): AdditionalConfigurationChangeEvent.<init>, AdditionalConfigurationChangeEvent.getChangeDescription
-// PORT: skipped, no subscriber at the pin (BuildView posts it; blaze_sky_top's BuildView.update does not): TopLevelConfigRequestedEvent.<init>
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -28,6 +27,55 @@ use crate::fragment::{
 };
 use crate::fragment_options_class::TEST_OPTIONS;
 use crate::output_directories::{ArtifactRoot, ConfigDirectories, OutputDirectories};
+
+/// A Bazel invocation requested a top-level [`BuildConfigurationValue`]: `top_level_config` is
+/// the configuration, `test_trimmed_top_level_configuration` its options trimmed of
+/// `TestConfiguration.TestOptions`.
+// Java: com/google/devtools/build/lib/analysis/config/TopLevelConfigRequestedEvent.java:27 TopLevelConfigRequestedEvent
+pub struct TopLevelConfigRequestedEvent {
+    top_level_config: Arc<BuildConfigurationValue>,
+    test_trimmed_top_level_configuration: BuildOptions,
+}
+
+impl TopLevelConfigRequestedEvent {
+    /// PORT: Java's `checkNotNull` of both components is the types here (neither is optional).
+    // Java: com/google/devtools/build/lib/analysis/config/TopLevelConfigRequestedEvent.java:31 TopLevelConfigRequestedEvent.<init>
+    pub fn new(
+        top_level_config: Arc<BuildConfigurationValue>,
+        test_trimmed_top_level_configuration: BuildOptions,
+    ) -> TopLevelConfigRequestedEvent {
+        TopLevelConfigRequestedEvent {
+            top_level_config,
+            test_trimmed_top_level_configuration,
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/config/TopLevelConfigRequestedEvent.java:28 TopLevelConfigRequestedEvent.topLevelConfig
+    pub fn top_level_config(&self) -> &Arc<BuildConfigurationValue> {
+        &self.top_level_config
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/config/TopLevelConfigRequestedEvent.java:28 TopLevelConfigRequestedEvent.testTrimmedTopLevelConfiguration
+    pub fn test_trimmed_top_level_configuration(&self) -> &BuildOptions {
+        &self.test_trimmed_top_level_configuration
+    }
+}
+
+/// The record's `toString`: `TopLevelConfigRequestedEvent[topLevelConfig=..., testTrimmedTopLevelConfiguration=...]`.
+// Java: com/google/devtools/build/lib/analysis/config/TopLevelConfigRequestedEvent.java:27 TopLevelConfigRequestedEvent.toString
+impl fmt::Debug for TopLevelConfigRequestedEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "TopLevelConfigRequestedEvent[topLevelConfig={:?}, testTrimmedTopLevelConfiguration={:?}]",
+            self.top_level_config, self.test_trimmed_top_level_configuration
+        )
+    }
+}
+
+/// Java `implements Postable` (no `storeForReplay` override: not stored for replay).
+// Java: com/google/devtools/build/lib/analysis/config/TopLevelConfigRequestedEvent.java:29 TopLevelConfigRequestedEvent
+impl blaze_events::Postable for TopLevelConfigRequestedEvent {}
 
 // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:96 BuildConfigurationValue.GlobalStateProvider
 /// Global state necessary to build a BuildConfiguration (Java: the `ConfiguredRuleClassProvider`).

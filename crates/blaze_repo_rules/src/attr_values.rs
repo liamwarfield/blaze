@@ -68,6 +68,20 @@ pub fn attribute_value_to_starlark<'v>(value: &AttributeValue, heap: Heap<'v>) -
                 attribute_value_to_starlark(v, heap),
             )
         }))),
+        // A tag's range or set (`AttributeValues.create(kwargs)` keeps the RangeList or
+        // StarlarkSet).
+        AttributeValue::Range { start, stop, step } => {
+            heap.alloc(starlark::values::range::Range::new(
+                *start,
+                *stop,
+                std::num::NonZeroI32::new(*step).expect("a range's step is not 0"),
+            ))
+        }
+        AttributeValue::Set(items) => starlark::values::set::alloc_set(
+            heap,
+            items.iter().map(|i| attribute_value_to_starlark(i, heap)),
+        )
+        .expect("the elements of a set are hashable"),
         // An int beyond 64 bits is an int again (its repr is its decimal digits).
         AttributeValue::Other { repr, type_name } if type_name == "int" => heap.alloc(
             repr.parse::<num_bigint::BigInt>()
@@ -258,9 +272,24 @@ pub fn attr_value_to_attribute_value(value: Option<&AttrValue>) -> AttributeValu
             "net.starlark.java.eval.Starlark$InvalidStarlarkValueException: invalid Starlark \
              value: class com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefaultTemplate"
         ),
-        other => blaze_util::unported!(
-            "Attribute.valueToStarlark",
-            "attribute value {other:?} in a repo rule or tag"
+        // A materializer's default (MaterializingDefault) is no StarlarkValue either.
+        // Java: net/starlark/java/eval/Starlark.java:220 Starlark.fromJava
+        AttrValue::Materializer(_) => panic!(
+            "net.starlark.java.eval.Starlark$InvalidStarlarkValueException: invalid Starlark \
+             value: class com.google.devtools.build.lib.packages.MaterializingDefault"
+        ),
+        // A repo rule's or tag class's attributes are made by the attr module only: no license
+        // type, no native computed or late-bound default, never an element of `values` as a
+        // value; and select() is refused when the call's arguments are converted (oracle,
+        // ~/.cache/blaze/work/server-5/reposelect-oracle.txt: "Error in repository_rule:
+        // unexpected Starlark value: select(...) (of type select)").
+        AttrValue::License(_)
+        | AttrValue::SelectorList(_)
+        | AttrValue::ComputedDefault(_)
+        | AttrValue::LateBound(_)
+        | AttrValue::StarlarkObject(_) => unreachable!(
+            "attribute value {value:?} in a repo rule or tag: its attributes come from the attr \
+             module"
         ),
     }
 }

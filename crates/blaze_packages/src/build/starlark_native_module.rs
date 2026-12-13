@@ -313,14 +313,25 @@ pub fn starlarkify_value<'v>(
         AttrValue::StarlarkObject(_) => {
             unreachable!("an element of `values` is never an attribute's value")
         }
-        // Anonymous `ComputedDefault` subclasses and the non-Starlark default objects.
-        AttrValue::ComputedDefault(_)
-        | AttrValue::StarlarkComputedDefaultTemplate(_)
-        | AttrValue::Materializer(_) => None,
-        // Java returns the LateBoundDefault object itself (it is a StarlarkValue).
-        AttrValue::LateBound(_) => {
-            blaze_util::unported!("StarlarkNativeModule.starlarkifyValue(LateBoundDefault)")
+        // `val.getClass().isAnonymousClass()`: an anonymous native `ComputedDefault` subclass
+        // is left out; any other computed default is a StarlarkValue, returned as it is.
+        // Evidence: Starlark computed and late-bound defaults must be private, so the oracle's
+        // existing_rule() shows neither (~/.cache/blaze/work/server-5/cdlb-README.txt).
+        AttrValue::ComputedDefault(c) => {
+            if crate::attribute::default_values::is_anonymous_java_class(
+                crate::attribute::default_values::computed_default_class_name(c),
+            ) {
+                None
+            } else {
+                Some(crate::attribute::default_values::computed_default_to_starlark(c, heap))
+            }
         }
+        // `case StarlarkValue starlarkValue -> starlarkValue`.
+        AttrValue::LateBound(l) => {
+            Some(crate::attribute::default_values::late_bound_default_to_starlark(l, heap))
+        }
+        // No StarlarkValues: `default -> null`.
+        AttrValue::StarlarkComputedDefaultTemplate(_) | AttrValue::Materializer(_) => None,
         // Java: a STRING_SET value (a Java `Set`, e.g. the `build_setting_default` of a
         // `config.string_set` flag) is neither a List, a Map nor a StarlarkValue: `default ->
         // null`, the attribute is left out.

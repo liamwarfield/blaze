@@ -350,6 +350,8 @@ impl StarlarkTransition {
 
     /// Identity for `starlark_build_settings_cache`: inputs/outputs depend only on the transition
     /// definition, not on per-rule attribute values.
+    // PORT: no Java counterpart (performance, 43a077f9): the key of
+    // `starlark_build_settings_cache`.
     fn build_settings_cache_key(&self) -> String {
         format!("{:p}", Arc::as_ptr(&self.definition))
     }
@@ -548,6 +550,8 @@ impl ConfigurationTransition {
     /// (`NoTransition`, `NoConfigTransition`, no-op `TestTrimming`, no-op
     /// `ConfigFeatureFlagTaggedTrimming`, and `Composing` of them) avoid cloning all fragment
     /// options and recomputing checksums.
+    // PORT: no Java counterpart (performance, d52c52e1): `apply` keeping the shared options of a
+    // no-op transition.
     pub fn apply_arc(
         &self,
         build_options: &Arc<BuildOptions>,
@@ -1379,10 +1383,10 @@ fn create_native(name: &str) -> ConfigurationTransition {
         // Every TransitionFactory class at the pin has its own variant (Composing, Exec,
         // ConfigFeatureFlag, the Starlark providers, ...) or is NoConfigTransition; blaze_packages
         // creates `Native` only for NoConfigTransition, so this is reached by no build.
-        other => blaze_util::unported!(
-            "TransitionFactory.create",
-            "native factory {} (no such native factory in Bazel 9.3.2)",
-            other
+        other => unreachable!(
+            "native transition factory {other}: blaze_packages makes TransitionFactory::Native \
+             only for NoConfigTransition (NoConfigTransition.java:77 getFactory); every other \
+             TransitionFactory class at the pin has its own variant"
         ),
     }
 }
@@ -1657,6 +1661,8 @@ pub fn patch_toolchain_tagged_trimming(
 
 /// Like [`patch_toolchain_tagged_trimming`], reusing `options` directly (preserving its cached
 /// checksum) when feature-flag tagged trimming is inactive (Java returns `options.underlying()`).
+// PORT: no Java counterpart (performance, d52c52e1): `patch_toolchain_tagged_trimming` keeping the
+// shared options when inactive.
 pub fn patch_toolchain_tagged_trimming_arc(
     options: &Arc<BuildOptions>,
     event_handler: &dyn EventHandler,
@@ -1673,6 +1679,20 @@ pub fn patch_toolchain_tagged_trimming_arc(
         event_handler,
         semantics,
     ))
+}
+
+/// Java `TestTrimmingTransition.INSTANCE.patch(new BuildOptionsView(buildOptions,
+/// TestTrimmingTransition.INSTANCE.requiresOptionFragments()), eventHandler)`, where `INSTANCE` is
+/// `TESTONLY_FALSE`.
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:986 BuildView.getPatchedOptions
+// Java: com/google/devtools/build/lib/analysis/test/TestTrimmingTransitionFactory.java:61 TestTrimmingTransitionFactory.TestTrimmingTransition.INSTANCE
+pub fn patch_test_trimming_instance(
+    options: &BuildOptions,
+    event_handler: &dyn EventHandler,
+    semantics: &Arc<StarlarkSemantics>,
+) -> Result<BuildOptions, blaze_build_config::starlark_transition::TransitionInterrupted> {
+    let transition = ConfigurationTransition::TestTrimming { testonly: false };
+    transition.patch(&restrict(&transition, options), event_handler, semantics)
 }
 
 #[cfg(test)]

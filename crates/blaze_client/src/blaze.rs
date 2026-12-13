@@ -437,10 +437,12 @@ impl BlazeServer {
     pub fn kill_running_server(&mut self) {
         assert!(self.connected());
         if !self.mode.is_server_process() {
-            ::blaze_util::unported!(
-                "BlazeServer::KillRunningServer",
-                "there is no running server in-process"
-            )
+            // PORT: no C++ counterpart: the in-process mode has no separate server. As the C++
+            // does when no server is connected (its callers kill only a connected server:
+            // blaze.cc:762, :1162, :1210), there is nothing to kill; the in-process connection
+            // is dropped.
+            self.connected = false;
+            return;
         }
 
         let mut request = RunRequest::default();
@@ -1569,10 +1571,19 @@ fn run_server_mode(
     }
 
     if !server.mode.is_server_process() {
-        // PORT: in-process, exec-server would replace this process with a long-lived server
-        // (writes server.pid.txt and cmdline, then execs); there is no server process to exec in
-        // this mode (BLAZE_SERVER_MODE=daemon or jvm has one).
-        ::blaze_util::unported!("RunServerMode", "exec-server")
+        // PORT: no C++ counterpart: the in-process mode has no separate server to exec into
+        // (exec-server replaces the client with a long-lived server process; daemon or jvm mode
+        // has one). The command ends as the C++ does when it cannot start that server because
+        // one is present (blaze.cc:724): the in-process server is this process.
+        bazel_die(
+            exit_code::LOCAL_ENVIRONMENTAL_ERROR,
+            BLAZE_CC,
+            724,
+            format!(
+                "exec-server failed, please shut down existing server pid={} and retry.",
+                std::process::id()
+            ),
+        );
     }
 
     ensure_server_dir(server_dir);
@@ -2178,10 +2189,9 @@ fn kill_running_server_if_different_startup_options(
         return false;
     }
     if !blaze_server.mode.is_server_process() {
-        ::blaze_util::unported!(
-            "KillRunningServerIfDifferentStartupOptions",
-            "there is no running server in-process"
-        )
+        // PORT: no C++ counterpart: the in-process mode has no separate server. As the C++ does
+        // when no server is connected (blaze.cc:1094), no server is killed.
+        return false;
     }
 
     let cmdline_path = startup_options.output_base.get_relative("server/cmdline");
@@ -3216,4 +3226,38 @@ pub fn main(argv: Vec<String>, server: &dyn InProcessServer, archive: &EmbeddedA
     let _ = std::io::Write::flush(&mut std::io::stdout());
     logging::close_at_exit();
     code
+}
+
+#[cfg(test)]
+mod in_process_mode_tests {
+    use super::*;
+
+    /// The in-process mode has no separate server: killing the "running server" drops the
+    /// in-process connection, as the C++ callers do nothing without a connected server.
+    #[test]
+    fn kill_running_server_in_process_drops_the_connection() {
+        let options = StartupOptions::fake_for_testing();
+        let mut server = BlazeServer::new(&options);
+        server.connect_in_process();
+        assert!(server.connected());
+        server.kill_running_server();
+        assert!(!server.connected());
+    }
+
+    /// The in-process mode has no separate server to kill for different startup options
+    /// (blaze.cc:1094: no connected server, nothing killed).
+    #[test]
+    fn kill_running_server_if_different_startup_options_in_process_kills_nothing() {
+        let options = StartupOptions::fake_for_testing();
+        let mut server = BlazeServer::new(&options);
+        server.connect_in_process();
+        let mut logging_info = LoggingInfo::new("blaze", 0);
+        assert!(!kill_running_server_if_different_startup_options(
+            &options,
+            &["--some_option".to_owned()],
+            &mut logging_info,
+            &mut server,
+        ));
+        assert!(server.connected());
+    }
 }

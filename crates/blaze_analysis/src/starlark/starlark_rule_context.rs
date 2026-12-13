@@ -1424,10 +1424,11 @@ fn build_setting_default_from_java<'v>(
             | AttrValue::Bool(_)
             | AttrValue::Label(_),
         ) => blaze_packages::attribute::attribute::Attribute::value_to_starlark(v, heap),
-        Some(other) => blaze_util::unported!(
-            "Starlark.fromJava",
-            "the default value of a build setting of type {:?}",
-            other
+        Some(other) => unreachable!(
+            "the build setting default {other:?} not of a build setting type: \
+             BuildSetting.create in StarlarkConfig.java:38-64 (int, bool, string, string_list, \
+             string_set) and LabelBuildSettings.java:97 (nodep label) close the set of build \
+             setting types"
         ),
     }
 }

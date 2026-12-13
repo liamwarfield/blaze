@@ -34,12 +34,14 @@ use crate::workspace::BlazeWorkspace;
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:232 BazelRuleClassProvider.setRunfilesPrefix
 pub const RUNFILES_PREFIX: &str = "_main";
 
+// PORT: no Java counterpart (performance, c44eaf05)
 static SINGLE_SHOT_FAST_EXIT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Enables skipping in-memory graph destruction after `runtime.shutdown()` /
 /// `dispatcher.shutdown()` in single-command CLI processes that immediately call
 /// `std::process::exit`.
+// PORT: no Java counterpart (performance, c44eaf05)
 pub fn set_single_shot_fast_exit(enabled: bool) {
     SINGLE_SHOT_FAST_EXIT.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }

@@ -318,8 +318,9 @@ impl ExecutableAction for JavaHeaderCompileAction {
 impl JavaHeaderCompileAction {
     /// `SpawnAction.getSpawn(ctx)`: an `ActionSpawn` over the expanded command lines, the
     /// action's inputs and the param files, with this class's execution info.
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:352 SpawnAction.getSpawn
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:362 SpawnAction.getSpawn
-    fn get_spawn(
+    pub fn get_spawn(
         &self,
         ctx: &dyn ActionExecutionContext,
     ) -> Result<SimpleSpawn, ActionExecutionException> {

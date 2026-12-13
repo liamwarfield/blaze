@@ -199,6 +199,17 @@ pub fn get_file_path_os(windows: bool) -> &'static dyn OsPathPolicy {
     &WINDOWS_CROSS_PLATFORM_INSTANCE
 }
 
+/// `OsPathPolicy.of(os)`: `WindowsOsPathPolicy.INSTANCE` for a Windows OS, else the Unix policy
+/// (`HOST_POLICY` is `UnixOsPathPolicy.INSTANCE` on this host).
+// Java: com/google/devtools/build/lib/vfs/OsPathPolicy.java:66 OsPathPolicy.of
+pub fn of(windows: bool) -> &'static dyn OsPathPolicy {
+    if windows {
+        &WINDOWS_INSTANCE
+    } else {
+        &HOST_POLICY
+    }
+}
+
 /// `WindowsOsPathPolicy.NEEDS_SHORT_PATH_NORMALIZATION`.
 // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:32 WindowsOsPathPolicy.NEEDS_SHORT_PATH_NORMALIZATION
 pub const NEEDS_SHORT_PATH_NORMALIZATION: i32 = NEEDS_NORMALIZE + 1;

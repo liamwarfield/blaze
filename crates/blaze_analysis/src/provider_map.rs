@@ -25,6 +25,7 @@ pub trait TransitiveInfoProvider: Any + Send + Sync + fmt::Debug {
 
 /// Interns a `ProviderKey` behind an `Arc<ProviderKey>` so every target's provider map shares the
 /// small set of provider identities instead of storing 48-byte `ProviderKey`s + `String`s inline.
+// PORT: no Java counterpart (performance, baab60e9): an interner of provider keys.
 pub fn intern_provider_key(key: ProviderKey) -> Arc<ProviderKey> {
     static INTERNED: std::sync::LazyLock<
         parking_lot::RwLock<std::collections::HashSet<Arc<ProviderKey>>>,
@@ -45,6 +46,7 @@ pub fn intern_provider_key(key: ProviderKey) -> Arc<ProviderKey> {
 }
 
 /// Interns a legacy provider key string behind an `Arc<str>`.
+// PORT: no Java counterpart (performance, baab60e9): an interner of legacy provider keys.
 pub fn intern_legacy_key(key: &str) -> Arc<str> {
     static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
@@ -73,6 +75,8 @@ pub enum ProviderMapKey {
 }
 
 impl ProviderMapKey {
+    // PORT: no Java counterpart (performance, baab60e9): `info` and `legacy` make keys through the
+    // interners.
     pub fn info(key: ProviderKey) -> Self {
         ProviderMapKey::Info(intern_provider_key(key))
     }
@@ -106,6 +110,8 @@ impl fmt::Debug for ProviderInstance {
 /// Compact single-enum entry for [`TransitiveInfoProviderMap`]: merges `(ProviderMapKey,
 /// ProviderInstance)` (48 bytes) into one 24- or 32-byte tagged enum, recovering the `TypeId` of
 /// native providers via `Any::type_id` instead of storing it alongside the `Arc<dyn ...>`.
+// PORT: no Java counterpart (performance, baab60e9): the compact entry of
+// `TransitiveInfoProviderMap`.
 #[derive(Clone)]
 enum ProviderEntry {
     Native(Arc<dyn TransitiveInfoProvider>),

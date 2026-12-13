@@ -19,6 +19,7 @@ use crate::types::License;
 /// Compact location stored on [`InputFile`] and [`crate::target::Rule`]: omits the BUILD file
 /// path string (99.9% of targets live in their package's `build_filename`) and boxes non-BUILD
 /// file paths so the inline footprint is 16 bytes with zero heap allocation on the common path.
+// PORT: no Java counterpart (performance, baab60e9)
 #[derive(Debug, Clone)]
 pub(crate) enum CompactLocation {
     BuildFile { line: u32, column: u32 },
@@ -78,6 +79,7 @@ impl CompactLocation {
 
 /// Payload of [`InputFileKind::VisibilityLicenseSpecified`], boxed so plain and private
 /// [`InputFile`] instances do not carry ~80 bytes of inline visibility/license fields.
+// PORT: no Java counterpart (performance, baab60e9)
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibilityLicenseData {
     pub visibility: Option<RuleVisibility>,
@@ -144,6 +146,7 @@ impl InputFile {
         )
     }
 
+    // PORT: no Java counterpart (performance, baab60e9)
     pub(crate) fn new_with_compact_location(
         package_metadata: Arc<PackageMetadata>,
         package_declarations: Arc<PackageDeclarations>,

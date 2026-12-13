@@ -8,9 +8,10 @@
 //! - Rust -> Starlark ([`nested_set_to_depset`]): each NestedSet node becomes one frozen depset
 //!   node whose children array has the same entries in the same order (leaves converted with the
 //!   element converter, sub-arrays converted recursively). The new depset wraps the set it was
-//!   made from (its `getSet` gives the set back). Nodes are memoized by node identity for the
-//!   rest of the command (`blaze_util::build_arena::end_command`), so converting a set twice in one command yields the
-//!   same depset value and shared sub-DAGs stay shared.
+//!   made from (its `getSet` gives the set back). Nodes are memoized by node identity for as
+//!   long as the depset made from them lives, so converting a set twice yields the same depset
+//!   value whenever the first one can still be compared with it (in any later command of a
+//!   server that kept it), and shared sub-DAGs stay shared.
 //! - Starlark -> Rust ([`depset_to_nested_set_shared`]): `DepsetGen::to_nested_set_cached`
 //!   (same structure). The depset node keeps the set it converts to
 //!   (`blaze_starlark::depset::NestedSetCache`), because Java's `Depset.getSet` returns the one
@@ -19,15 +20,18 @@
 //!   sets to the frozen copy, as Java's `Depset` is the same object before and after its
 //!   `Mutability` is frozen.
 //!
-//! PORT: memory (decision D7, amended 2026-11-26). A depset's set lives in the depset node, so it
-//! is freed with the depset's heap; the heaps are owned by the values that hold the depsets
-//! (`OwnedFrozenValue`s, and heaps that reference them). Nothing here keeps a heap beyond its
-//! holders except the memo of native sets, a per-command slot of the build arena.
+//! PORT: memory (decision D7, amended 2026-11-26; its point on the native-set memo is void by
+//! root's ruling on review N-1b, 2026-12-12). A depset's set lives in the depset node, so it is
+//! freed with the depset's heap; the heaps are owned by the values that hold the depsets
+//! (`OwnedFrozenValue`s, and heaps that reference them). The memo of native sets holds its
+//! depsets weakly (by their heaps), so it keeps nothing alive: an entry lives exactly as long
+//! as its depset, which holds the set it wraps. The only heaps kept beyond their holders are
+//! those of [`depset_value_in_command`], until the command ends.
 
 use std::any::TypeId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use blaze_actions::Artifact;
 use blaze_actions::analysis::starlark::starlark_file::{StarlarkFile, artifact_from_value};
@@ -35,21 +39,64 @@ use blaze_collect::nestedset::{NestedSetChild, NestedSetChildren};
 use blaze_collect::{NestedSet, Order};
 use blaze_starlark::depset::{Depset, DepsetChild, DepsetChildren, FrozenDepset};
 use parking_lot::Mutex;
-use starlark::values::{FrozenHeap, FrozenValue, Heap, OwnedFrozenValue, Value};
+use starlark::values::{
+    FrozenHeap, FrozenHeapRef, FrozenValue, Heap, OwnedFrozenValue, Value, WeakFrozenHeapRef,
+};
 
-/// One memoized conversion: the source node (kept alive so its identity is not reused) and the
-/// frozen depset (which owns its heap).
+/// One memoized conversion: the depset made from a native set node, held weakly (by its heap).
 struct MemoEntry {
-    _keep_alive: Box<dyn std::any::Any + Send + Sync>,
-    depset: OwnedFrozenValue,
+    heap: WeakFrozenHeapRef,
+    depset: FrozenValue,
+}
+
+impl MemoEntry {
+    /// The depset, while its heap lives. A live heap keeps the depset, and the depset keeps the
+    /// set it wraps (`FrozenDepset::new_frozen_wrapping`), so the key's node is still the node the
+    /// depset was made from: its address is reused only after the set is freed, when the entry is
+    /// dead.
+    fn get(&self) -> Option<OwnedFrozenValue> {
+        let heap = self.heap.upgrade()?;
+        // SAFETY: `depset` was allocated on `heap`.
+        Some(unsafe { OwnedFrozenValue::new(heap, self.depset) })
+    }
 }
 
 /// The memo of [`nested_set_to_depset`] (PORT: memory, see the module comment): native set node
-/// -> the depset made from it, for the rest of the command.
-#[derive(Default)]
-struct NativeSetMemo(Mutex<HashMap<(TypeId, usize), MemoEntry>>);
+/// -> the depset made from it, for as long as that depset lives. Java needs none: a `Depset` is
+/// a view of its `NestedSet`, and `Depset.equals` is the set's identity
+/// (Depset.java:558-560), so the identity lives exactly as long as the set.
+struct NativeSetMemo {
+    entries: HashMap<(TypeId, usize), MemoEntry>,
+    /// The size at which the dead entries are dropped next (twice the live ones at the last
+    /// sweep), so the sweeps cost O(1) per insertion.
+    prune_at: usize,
+}
 
-impl blaze_util::build_arena::ArenaSlot for NativeSetMemo {
+const MIN_PRUNE_AT: usize = 1024;
+
+static NATIVE_SET_MEMO: LazyLock<Mutex<NativeSetMemo>> = LazyLock::new(|| {
+    Mutex::new(NativeSetMemo {
+        entries: HashMap::new(),
+        prune_at: MIN_PRUNE_AT,
+    })
+});
+
+impl NativeSetMemo {
+    fn prune_if_due(&mut self) {
+        if self.entries.len() < self.prune_at {
+            return;
+        }
+        self.entries.retain(|_, entry| entry.heap.is_alive());
+        self.prune_at = MIN_PRUNE_AT.max(2 * self.entries.len());
+    }
+}
+
+/// The heaps of the depsets handed out by [`depset_value_in_command`], kept until the command
+/// ends (`blaze_util::build_arena::end_command`).
+#[derive(Default)]
+struct InCommandDepsets(Mutex<HashSet<FrozenHeapRef>>);
+
+impl blaze_util::build_arena::ArenaSlot for InCommandDepsets {
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
         blaze_util::build_arena::ReleaseOrder::Memo;
     const PER_COMMAND: bool = true;
@@ -57,10 +104,6 @@ impl blaze_util::build_arena::ArenaSlot for NativeSetMemo {
     fn held_count(&self) -> usize {
         self.0.lock().len()
     }
-}
-
-fn native_set_memo() -> Arc<NativeSetMemo> {
-    blaze_util::build_arena::slot::<NativeSetMemo>()
 }
 
 /// `Depset.getSet`: the `NestedSet` of depset `v` (which must be the value `d` was unpacked
@@ -89,42 +132,51 @@ pub fn nested_set_to_depset<E>(
 where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
-    let memo = native_set_memo();
-    let mut memo = memo.0.lock();
+    let mut memo = NATIVE_SET_MEMO.lock();
     let root_key = (TypeId::of::<E>(), set.node_id());
-    if let Some(entry) = memo.get(&root_key) {
-        return entry.depset.clone();
+    if let Some(depset) = memo.entries.get(&root_key).and_then(MemoEntry::get) {
+        // Moved out to the caller, not dropped under the lock.
+        return depset;
     }
     // Allocate all newly-converted nodes of this sub-DAG onto a single shared `FrozenHeap`
     // instead of creating a fresh `FrozenHeap` per recursive DAG node.
     let heap = FrozenHeap::new();
-    let mut pending: Vec<((TypeId, usize), NestedSet<E>, FrozenValue)> = Vec::new();
+    let mut pending: Vec<((TypeId, usize), FrozenValue)> = Vec::new();
+    // The references taken by `MemoEntry::get` for reused sub-nodes, dropped after the lock.
+    let mut hits: Vec<OwnedFrozenValue> = Vec::new();
     let mut local: HashMap<(TypeId, usize), FrozenValue> = HashMap::new();
     let root_fv = convert_node(
         set,
         elem_type,
         convert,
         &heap,
-        &memo,
+        &memo.entries,
         &mut local,
         &mut pending,
+        &mut hits,
     );
     let heap_ref = heap.into_ref();
-    for (k, s, fv) in pending {
-        // SAFETY: `fv` was allocated on `heap`, which became `heap_ref`.
-        let owned = unsafe { OwnedFrozenValue::new(heap_ref.clone(), fv) };
-        memo.insert(
+    let weak_heap = heap_ref.downgrade();
+    for (k, fv) in pending {
+        // `fv` was allocated on `heap`, which became `heap_ref`.
+        memo.entries.insert(
             k,
             MemoEntry {
-                _keep_alive: Box::new(s),
-                depset: owned,
+                heap: weak_heap.clone(),
+                depset: fv,
             },
         );
     }
+    memo.prune_if_due();
+    // The lock is released before the references taken by `MemoEntry::get` are dropped: a
+    // dropped reference can be the last of its heap, and a heap is never freed under the lock.
+    drop(memo);
+    drop(hits);
     // SAFETY: `root_fv` was allocated on `heap` (since `root_key` was not in `memo`).
     unsafe { OwnedFrozenValue::new(heap_ref, root_fv) }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn convert_node<E>(
     set: &NestedSet<E>,
     elem_type: &'static str,
@@ -132,7 +184,8 @@ fn convert_node<E>(
     heap: &FrozenHeap,
     memo: &HashMap<(TypeId, usize), MemoEntry>,
     local: &mut HashMap<(TypeId, usize), FrozenValue>,
-    pending: &mut Vec<((TypeId, usize), NestedSet<E>, FrozenValue)>,
+    pending: &mut Vec<((TypeId, usize), FrozenValue)>,
+    hits: &mut Vec<OwnedFrozenValue>,
 ) -> FrozenValue
 where
     E: Clone + Eq + Hash + Send + Sync + 'static,
@@ -141,10 +194,13 @@ where
     if let Some(&fv) = local.get(&key) {
         return fv;
     }
-    if let Some(entry) = memo.get(&key) {
-        heap.add_reference(entry.depset.owner());
-        // SAFETY: `entry.depset`'s heap is now referenced by `heap`.
-        return unsafe { entry.depset.unchecked_frozen_value() };
+    if let Some(depset) = memo.get(&key).and_then(MemoEntry::get) {
+        heap.add_reference(depset.owner());
+        // SAFETY: `depset`'s heap is now referenced by `heap`.
+        let fv = unsafe { depset.unchecked_frozen_value() };
+        // Not dropped here: the caller holds the table's lock.
+        hits.push(depset);
+        return fv;
     }
     let order: Order = set.get_order();
     let (elem, children) = match set.children() {
@@ -156,8 +212,9 @@ where
                 match entry {
                     NestedSetChild::Leaf(e) => out.push(DepsetChild::Leaf(convert(&e, heap))),
                     NestedSetChild::Set(sub) => {
-                        let sub_fv =
-                            convert_node(&sub, elem_type, convert, heap, memo, local, pending);
+                        let sub_fv = convert_node(
+                            &sub, elem_type, convert, heap, memo, local, pending, hits,
+                        );
                         out.push(DepsetChild::Array(sub_fv));
                     }
                 }
@@ -175,7 +232,7 @@ where
     );
     let value: FrozenValue = heap.alloc(depset);
     local.insert(key, value);
-    pending.push((key, set.clone(), value));
+    pending.push((key, value));
     value
 }
 
@@ -204,9 +261,12 @@ pub fn depset_value<'v>(heap: Heap<'v>, depset: &OwnedFrozenValue) -> Value<'v> 
 /// by Rust code (converting it back to a set, formatting it). Never store it in a heap: use
 /// [`depset_value`] for a value handed to Starlark.
 pub(crate) fn depset_value_in_command<'v>(depset: &OwnedFrozenValue) -> Value<'v> {
-    // SAFETY: the depset comes from the native-set memo, which keeps its heap until the end of
-    // the command (`end_command`); the caller reads the value before then and does not store it
-    // in a heap.
+    blaze_util::build_arena::slot::<InCommandDepsets>()
+        .0
+        .lock()
+        .insert(depset.owner().clone());
+    // SAFETY: `InCommandDepsets` keeps the depset's heap until the end of the command
+    // (`end_command`); the caller reads the value before then and does not store it in a heap.
     unsafe { depset.unchecked_frozen_value() }.to_value()
 }
 

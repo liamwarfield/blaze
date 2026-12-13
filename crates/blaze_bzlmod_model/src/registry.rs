@@ -133,8 +133,11 @@ pub trait RegistryFetcher: Send + Sync {
 // PORT: a minimal stand-in for DownloadManager + HttpDownloader on `file:` URLs, without the
 // download cache; the downloader crate provides the real implementation.
 #[derive(Debug, Default)]
+// PORT: test stand-in for DownloadManager.downloadAndReadOneUrlForBzlmod (file: URLs only), the binary uses blaze_bzlmod registry_fetcher.rs DownloadManagerRegistryFetcher.
+#[cfg(any(test, feature = "testing"))]
 pub struct FileRegistryFetcher;
 
+#[cfg(any(test, feature = "testing"))]
 impl RegistryFetcher for FileRegistryFetcher {
     fn download_and_read_one_url_for_bzlmod(
         &self,
@@ -192,8 +195,11 @@ pub fn verify_checksum(
 
 /// The HTTP(S) fetcher. Not ported yet: every call fails loudly.
 #[derive(Debug, Default)]
+// PORT: test stand-in for DownloadManager.downloadAndReadOneUrlForBzlmod, the binary uses blaze_bzlmod registry_fetcher.rs DownloadManagerRegistryFetcher.
+#[cfg(any(test, feature = "testing"))]
 pub struct HttpRegistryFetcher;
 
+#[cfg(any(test, feature = "testing"))]
 impl RegistryFetcher for HttpRegistryFetcher {
     fn download_and_read_one_url_for_bzlmod(
         &self,

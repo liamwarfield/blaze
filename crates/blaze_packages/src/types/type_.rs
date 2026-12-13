@@ -963,8 +963,10 @@ fn iterable_elements<'v>(
         // range is a Java Iterable; starlark-rust iterates it only with a heap.
         "range" | "set" => match heap {
             Some(heap) => iterate_with_heap(x, heap).map(Some),
-            None => blaze_util::unported!(
-                "Type.ListType.convert of a range or set without a heap (use convert_with_heap)"
+            None => unreachable!(
+                "a {} converted to a list without a heap: convert_impl converts a range given \
+                 without a heap on a temporary heap, and a set iterates without one (SetRef above)",
+                x.get_type()
             ),
         },
         _ => Ok(None),

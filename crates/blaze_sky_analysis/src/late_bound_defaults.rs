@@ -61,6 +61,15 @@ fn label(l: Option<&Label>) -> Option<AttrValue> {
     l.cloned().map(AttrValue::Label)
 }
 
+/// The ten native late-bound defaults, each with an arm in `resolve`. blaze_packages names every
+/// `LateBoundDefault` it creates with one of them or with `configuration_field:<fragment>:<name>`,
+/// except `alwaysNull` (the server thread's audit, root 2026-12-12).
+const NAMED_RESOLVERS: &str = "BaseRuleClasses.ACTION_LISTENER, JavaSemantics.JAVA_PLUGINS, \
+     TestAspects.PLUGINS_LABEL_LIST, BaseRuleClasses.coverageSupportAttribute, \
+     BaseRuleClasses.coverageReportGeneratorAttribute, BaseRuleClasses.RUN_UNDER_EXEC_CONFIG, \
+     BaseRuleClasses.RUN_UNDER_TARGET_CONFIG, LabelBuildSettings.ACTUAL, \
+     ConfigSettingRule.FLAG_ALIAS_REFERENCES, CcLibcTopAlias.SYSROOT";
+
 /// Java `lateBoundDefault.resolve(rule, attributes, input)`.
 // Java: com/google/devtools/build/lib/packages/Attribute.java:1594 Attribute.LateBoundDefault.resolve
 pub fn resolve(
@@ -76,10 +85,10 @@ pub fn resolve(
             // Java: com/google/devtools/build/lib/packages/Attribute.java:1594 Attribute.AlwaysNullLateBoundDefault.resolve
             return None;
         }
-        blaze_util::unported!(
-            "LateBoundDefault.resolve",
-            "late-bound default without a resolver: {:?}",
-            late_bound_default
+        unreachable!(
+            "late-bound default without a resolver {late_bound_default:?}: blaze_packages names \
+             the resolver of every LateBoundDefault it creates ({NAMED_RESOLVERS}, or a \
+             configuration field) except alwaysNull (Attribute.java:1640), handled above"
         );
     };
     if let Some(field) = name.strip_prefix("configuration_field:") {
@@ -189,7 +198,9 @@ pub fn resolve(
         "CcLibcTopAlias.SYSROOT" => {
             label(input.fragment::<CppConfiguration>().get_libc_top_label())
         }
-        other => blaze_util::unported!("LateBoundDefault.resolve", "resolver {}", other),
+        other => unreachable!(
+            "resolver {other}: blaze_packages names only the resolvers above ({NAMED_RESOLVERS})"
+        ),
     }
 }
 
@@ -237,10 +248,11 @@ fn resolve_configuration_field(
                 "libc_top" => label(cpp.get_libc_top_label()),
                 // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:959 CppConfiguration.getProtoProfilePath
                 "proto_profile_path" => label(cpp.get_proto_profile_path()),
-                other => blaze_util::unported!(
-                    "StarlarkLateBoundDefault.resolve",
-                    "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
-                    other
+                other => unreachable!(
+                    "configuration field {fragment}.{other}: configuration_field() accepts only \
+                     the fields of CONFIGURATION_FIELDS (blaze_packages bzl_globals.rs), each of \
+                     which has an arm here; Java rejects any other name when the attribute is \
+                     defined (StarlarkLateBoundDefault.java:239 forConfigurationField)"
                 ),
             }
         }
@@ -261,13 +273,12 @@ fn resolve_configuration_field(
                 "local_java_optimization_configuration" => {
                     label(java.get_local_java_optimization_configuration())
                 }
-                other => {
-                    blaze_util::unported!(
-                        "StarlarkLateBoundDefault.resolve",
-                        "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
-                        other
-                    )
-                }
+                other => unreachable!(
+                    "configuration field {fragment}.{other}: configuration_field() accepts only \
+                     the fields of CONFIGURATION_FIELDS (blaze_packages bzl_globals.rs), each of \
+                     which has an arm here; Java rejects any other name when the attribute is \
+                     defined (StarlarkLateBoundDefault.java:239 forConfigurationField)"
+                ),
             }
         }
         // Java: com/google/devtools/build/lib/bazel/rules/python/BazelPythonConfiguration.java:127 BazelPythonConfiguration.getPythonTop
@@ -293,13 +304,12 @@ fn resolve_configuration_field(
                 "proto_toolchain_for_java_lite" => label(proto.proto_toolchain_for_java_lite()),
                 // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:229 ProtoConfiguration.protoToolchainForCc
                 "proto_toolchain_for_cc" => label(proto.proto_toolchain_for_cc()),
-                other => {
-                    blaze_util::unported!(
-                        "StarlarkLateBoundDefault.resolve",
-                        "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
-                        other
-                    )
-                }
+                other => unreachable!(
+                    "configuration field {fragment}.{other}: configuration_field() accepts only \
+                     the fields of CONFIGURATION_FIELDS (blaze_packages bzl_globals.rs), each of \
+                     which has an arm here; Java rejects any other name when the attribute is \
+                     defined (StarlarkLateBoundDefault.java:239 forConfigurationField)"
+                ),
             }
         }
         ("android", _) => {
@@ -311,13 +321,12 @@ fn resolve_configuration_field(
                 }
                 // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:1399 AndroidConfiguration.getOptimizingDexer
                 "optimizing_dexer" => label(android.get_optimizing_dexer()),
-                other => {
-                    blaze_util::unported!(
-                        "StarlarkLateBoundDefault.resolve",
-                        "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
-                        other
-                    )
-                }
+                other => unreachable!(
+                    "configuration field {fragment}.{other}: configuration_field() accepts only \
+                     the fields of CONFIGURATION_FIELDS (blaze_packages bzl_globals.rs), each of \
+                     which has an arm here; Java rejects any other name when the attribute is \
+                     defined (StarlarkLateBoundDefault.java:239 forConfigurationField)"
+                ),
             }
         }
         // Java: com/google/devtools/build/lib/rules/python/PythonConfiguration.java:151 PythonConfiguration.getNativeRulesAllowlist
@@ -326,14 +335,12 @@ fn resolve_configuration_field(
                 .fragment::<PythonConfiguration>()
                 .get_native_rules_allowlist(),
         ),
-        (fragment, field) => {
-            blaze_util::unported!(
-                "StarlarkLateBoundDefault.resolve",
-                "{}.{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
-                fragment,
-                field
-            )
-        }
+        (fragment, field) => unreachable!(
+            "configuration field {fragment}.{field}: configuration_field() accepts only \
+             the fields of CONFIGURATION_FIELDS (blaze_packages bzl_globals.rs), each of \
+             which has an arm here; Java rejects any other name when the attribute is \
+             defined (StarlarkLateBoundDefault.java:239 forConfigurationField)"
+        ),
     }
 }
 

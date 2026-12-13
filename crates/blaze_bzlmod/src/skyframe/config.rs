@@ -6,22 +6,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use blaze_bzlmod_model::repo_spec::LOCAL_REPOSITORY;
 use blaze_bzlmod_model::{
-    AttributeValue, BazelCompatibilityMode, CheckDirectDepsMode, LockfileMode, ModuleOverride,
-    NonRegistryOverride, RegistryFactory, RegistryFactoryImpl, RegistryFetcher,
-    local_path_repo_spec,
+    BazelCompatibilityMode, CheckDirectDepsMode, LockfileMode, ModuleOverride, NonRegistryOverride,
+    RegistryFactory, RegistryFactoryImpl, RegistryFetcher, local_path_repo_spec,
 };
 use blaze_cmdline::RepositoryName;
-use blaze_cmdline::repository_name::BAZEL_TOOLS;
 use blaze_optdefs::misc::repository_options as ro;
 use blaze_skyframe::{ComputeError, Environment};
 use blaze_starlark::StarlarkSemantics;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
-use super::keys::ModuleFileKey;
-use super::module_file_function::{BuiltinPackageLookup, PackageLookup};
+use super::module_file_function::PackageLookup;
+// The test stand-in BuiltinRepositoryDirectoryLookup.
+#[cfg(any(test, feature = "testing"))]
+use {
+    super::keys::ModuleFileKey, blaze_bzlmod_model::AttributeValue,
+    blaze_bzlmod_model::repo_spec::LOCAL_REPOSITORY, blaze_cmdline::repository_name::BAZEL_TOOLS,
+};
 
 /// The Bazel version modules' `bazel_compatibility` is checked against
 /// (`BlazeVersionInfo.instance().getVersion()`): the release at the pin (`UPSTREAM.json`).
@@ -78,10 +80,10 @@ impl FileValueLookup for DirectFileValueLookup {
 /// `RepositoryDirectoryValue.key(name)`, cast to `Success`, `.root()`). `Ok(None)` when a
 /// dependency is unavailable (Java returns null).
 ///
-/// PORT: `RepositoryFetchFunction` (REPOSITORY_DIRECTORY) is not ported yet. This seam lets
-/// `ModuleFileFunction` read the MODULE.bazel of modules with non-registry overrides; the repo
-/// fetching lead replaces [`BuiltinRepositoryDirectoryLookup`] with a lookup that requests
-/// REPOSITORY_DIRECTORY.
+/// PORT: REPOSITORY_DIRECTORY (`RepositoryFetchFunction`) is ported in blaze_repo_rules, which
+/// this crate cannot see. This seam lets `ModuleFileFunction` read the MODULE.bazel of modules
+/// with non-registry overrides: the binary installs blaze_repo_rules setup.rs
+/// RepositoryDirectoryFunctionLookup, tests [`BuiltinRepositoryDirectoryLookup`].
 pub trait RepositoryDirectoryLookup: Send + Sync {
     fn repo_root(
         &self,
@@ -95,12 +97,15 @@ pub trait RepositoryDirectoryLookup: Send + Sync {
 /// `--override_module`, whose `local_repository` path is relative to the workspace root).
 /// Every other repository is `unported!`.
 #[derive(Debug, Clone)]
+// PORT: test stand-in for RepositoryDirectoryFunction (RepoDefinitionFunction, RepositoryFetchFunction), the binary uses blaze_repo_rules setup.rs RepositoryDirectoryFunctionLookup.
+#[cfg(any(test, feature = "testing"))]
 pub struct BuiltinRepositoryDirectoryLookup {
     /// `<install_base>/embedded_tools`.
     pub embedded_tools: PathBuf,
     pub workspace_root: PathBuf,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl RepositoryDirectoryLookup for BuiltinRepositoryDirectoryLookup {
     fn repo_root(
         &self,
@@ -289,6 +294,8 @@ impl BzlmodConfig {
         client_env: IndexMap<String, String>,
         nonstrict_repo_env: IndexMap<String, String>,
         registry_fetcher: Arc<dyn RegistryFetcher>,
+        repository_directory_lookup: Arc<dyn RepositoryDirectoryLookup>,
+        package_lookup: Arc<dyn PackageLookup>,
     ) -> Result<BzlmodConfig, BzlmodConfigError> {
         // PORT: --override_repository (REPOSITORY_OVERRIDES) belongs to RepoDefinitionFunction,
         // which is not ported here.
@@ -411,17 +418,8 @@ impl BzlmodConfig {
             bazel_version: BAZEL_VERSION.to_string(),
             builtin_modules: builtin_modules(),
             file_value_lookup: Arc::new(DirectFileValueLookup),
-            repository_directory_lookup: Arc::new(BuiltinRepositoryDirectoryLookup {
-                embedded_tools: install_base.join("embedded_tools"),
-                workspace_root: workspace_root.to_path_buf(),
-            }),
-            package_lookup: Arc::new(BuiltinPackageLookup {
-                workspace_root: workspace_root.to_path_buf(),
-                repository_directory_lookup: Arc::new(BuiltinRepositoryDirectoryLookup {
-                    embedded_tools: install_base.join("embedded_tools"),
-                    workspace_root: workspace_root.to_path_buf(),
-                }),
-            }),
+            repository_directory_lookup,
+            package_lookup,
         })
     }
 }

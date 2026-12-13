@@ -273,8 +273,5 @@ mod tests {
         );
     }
 
-    // Java: AppleFragmentTest.appleFragmentSingleArchCpuOnExtraExecPlatform
-    #[test]
-    #[ignore = "needs analysis test harness (BuildViewTestCase, extra execution platforms)"]
-    fn apple_fragment_single_arch_cpu_on_extra_exec_platform() {}
+    // Java: AppleFragmentTest.appleFragmentSingleArchCpuOnExtraExecPlatform runs in blaze_sky_top/src/tests/apple_fragment_test.rs
 }

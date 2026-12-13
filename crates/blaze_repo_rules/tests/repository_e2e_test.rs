@@ -228,3 +228,144 @@ fn include_uses_package_lookup_with_bazelignore() {
         );
     });
 }
+
+/// The `.bzl` of the tag-value tests: tag class `t` with an `int_list` and a `string`
+/// attribute; repo `r` holds `repr` of every tag's `il` in its file `data`.
+const TAG_VALUES_BZL: &str = "def _data_repo_impl(rctx):\n\
+     \x20 rctx.file('BUILD', '')\n\
+     \x20 rctx.file('data', rctx.attr.data)\n\
+     data_repo = repository_rule(implementation = _data_repo_impl, attrs = {'data': attr.string()})\n\
+     def _ext_impl(mctx):\n\
+     \x20 data_repo(name = 'r', data = ' '.join([repr(t.il) for m in mctx.modules for t in m.tags.t]))\n\
+     ext = module_extension(implementation = _ext_impl, tag_classes = {'t': tag_class(attrs = {'il': attr.int_list(), 's': attr.string()})})\n";
+
+/// A MODULE.bazel with the given tag calls.
+fn tag_values_module(tags: &str) -> String {
+    format!("ext = use_extension('//:defs.bzl', 'ext')\n{tags}use_repo(ext, 'r')\n")
+}
+
+/// A range and a set are Java `Iterable`s: an `int_list` type check takes their elements, and
+/// the lockfile writes them as arrays, so a later evaluation that hashes the usages first
+/// (SingleExtensionEvalFunction.java:360) passes too. No Java test; the expectation is the
+/// oracle's (`ext.t(il = range(3))` gives `il=[0, 1, 2]`, `ext.t(il = set([1, 2]))` gives
+/// `il=[1, 2]`; ~/.cache/blaze/work/server-5/tagtypes-oracle.txt and tagtypes-oracle-primed.txt,
+/// scripts in ~/.cache/blaze/work/server-5/probe-tagtypes.sh).
+// Java: com/google/devtools/build/lib/packages/Type.java:730 ListType.convert
+// Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:96 AttributeValuesAdapter.serializeObject
+#[test]
+fn tag_range_and_set_pass_an_int_list_type_check() {
+    run(|| {
+        let s = Scratch::new();
+        s.file(
+            "MODULE.bazel",
+            &tag_values_module("ext.t(il = range(3))\next.t(il = set([1, 2]))\n"),
+        );
+        s.file("BUILD", "");
+        s.file("defs.bzl", TAG_VALUES_BZL);
+        // No lockfile entry: the extension runs and type-checks its tags.
+        let ev = s.evaluator(&[]);
+        let dir = s
+            .fetch(&ev, "+ext+r")
+            .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()));
+        assert_eq!(s.read(&dir.join("data")), "[0, 1, 2] [1, 2]");
+        s.write_lockfile(&ev);
+        // An entry: the usages are hashed against it first.
+        let ev = s.evaluator(&[]);
+        let dir = s
+            .fetch(&ev, "+ext+r")
+            .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()));
+        assert_eq!(s.read(&dir.join("data")), "[0, 1, 2] [1, 2]");
+    })
+}
+
+/// A tag value the lockfile cannot hold (a built-in function). With no lockfile entry for the
+/// extension the tags are type-checked first, and the type check fails; with an entry (from an
+/// earlier evaluation with valid tags) the usages are hashed first
+/// (SingleExtensionEvalFunction.java:360) and Bazel crashes in
+/// `AttributeValuesAdapter.serializeObject` (exit 37). No Java test; the expectations are the
+/// oracle's (~/.cache/blaze/work/server-5/tagtypes-oracle.txt, case `s = len`, and
+/// tagtypes-oracle-primed.txt: "Caused by: java.lang.IllegalArgumentException: Unsupported
+/// type: class net.starlark.java.eval.BuiltinFunction").
+// Java: com/google/devtools/build/lib/bazel/bzlmod/SingleExtensionEvalFunction.java:360 SingleExtensionEvalFunction.tryGettingValueFromLockFile
+// Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapter.java:105 AttributeValuesAdapter.serializeObject
+#[test]
+fn tag_value_the_lockfile_cannot_hold_with_and_without_a_lockfile_entry() {
+    run(|| {
+        let s = Scratch::new();
+        s.file("BUILD", "");
+        s.file("defs.bzl", TAG_VALUES_BZL);
+        // Without an entry: the type check's error.
+        s.file("MODULE.bazel", &tag_values_module("ext.t(s = len)\n"));
+        let ev = s.evaluator(&[]);
+        let err = s.fetch(&ev, "+ext+r").unwrap_err();
+        assert!(
+            err.contains(
+                "in 't' tag, expected value of type 'string' for attribute 's', but got \
+                 <built-in function len> (builtin_function_or_method)"
+            ),
+            "{err}\n{:?}",
+            s.events()
+        );
+        // An entry from valid tags, then the same value: the crash.
+        s.file("MODULE.bazel", &tag_values_module("ext.t(s = 'a')\n"));
+        let ev = s.evaluator(&[]);
+        s.fetch(&ev, "+ext+r")
+            .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()));
+        s.write_lockfile(&ev);
+        s.file("MODULE.bazel", &tag_values_module("ext.t(s = len)\n"));
+        let ev = s.evaluator(&[]);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = s.fetch(&ev, "+ext+r");
+        }))
+        .expect_err("the usages of the extension are hashed before its tags are type-checked");
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|m| m.to_string()))
+            .unwrap_or_default();
+        // The oracle: "java.lang.RuntimeException: Unrecoverable error while evaluating node
+        // 'SINGLE_EXTENSION_EVAL:@@//:ext.bzl%ext' (requested by nodes
+        // 'SINGLE_EXTENSION:@@//:ext.bzl%ext')\nCaused by: java.lang.IllegalArgumentException:
+        // Unsupported type: class net.starlark.java.eval.BuiltinFunction" (its .bzl is ext.bzl).
+        assert_eq!(
+            message,
+            "Unrecoverable error while evaluating node 'SINGLE_EXTENSION_EVAL:@@//:defs.bzl%ext' \
+             (requested by nodes 'SINGLE_EXTENSION:@@//:defs.bzl%ext')\n\
+             Caused by: IllegalArgumentException: Unsupported type: class \
+             net.starlark.java.eval.BuiltinFunction"
+        );
+    })
+}
+
+/// An explicitly given private attribute of a repo rule is accepted, type-checked and stored, so
+/// it is part of the predeclared input hash of the marker file (oracle and Blaze at 084c8c4,
+/// ~/.cache/blaze/work/server-5/lbrepo-{oracle,blaze}-s{n,a}.txt: marker hash bce1c31d... without
+/// it, a91f5300... with `_x = "//:BUILD"`). A `configuration_field` default is not stored at all
+/// (RepoRule.java:108). No Java test.
+// Java: com/google/devtools/build/lib/bazel/repository/RepoRule.java:87 RepoRule.instantiate
+// Java: com/google/devtools/build/lib/bazel/repository/DigestWriter.java:170 DigestWriter.computePredeclaredInputHash
+#[test]
+fn explicit_private_repo_rule_attribute_is_hashed() {
+    run(|| {
+        let s = Scratch::new();
+        s.file("BUILD", "");
+        s.file(
+            "r.bzl",
+            "def _r_impl(rctx):\n\
+             \x20 rctx.file('BUILD', '')\n\
+             r = repository_rule(_r_impl, attrs = {'_x': attr.label(default = configuration_field('coverage', 'output_generator')), 'y': attr.label()})\n",
+        );
+        let marker_hash = |module: &str| {
+            s.file("MODULE.bazel", module);
+            let ev = s.evaluator(&[]);
+            s.fetch(&ev, "+r+r")
+                .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()));
+            let marker = s.read(&s.output_base.join("external").join("@+r+r.marker"));
+            marker.lines().next().unwrap_or_default().to_owned()
+        };
+        let without = marker_hash("r = use_repo_rule('//:r.bzl', 'r')\nr(name = 'r')\n");
+        let with =
+            marker_hash("r = use_repo_rule('//:r.bzl', 'r')\nr(name = 'r', _x = '//:BUILD')\n");
+        assert_ne!(without, with);
+    })
+}

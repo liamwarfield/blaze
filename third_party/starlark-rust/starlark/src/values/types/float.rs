@@ -22,4 +22,6 @@ pub(crate) mod globals;
 pub(crate) mod unpack;
 
 pub use crate::values::types::float::float::StarlarkFloat;
+pub use crate::values::types::float::float::double_to_decimal; // BLAZE PATCH 0008
+pub use crate::values::types::float::float::format_17g; // BLAZE PATCH 0008
 pub use crate::values::types::float::unpack::UnpackFloat;

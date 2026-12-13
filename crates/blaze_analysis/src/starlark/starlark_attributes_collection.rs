@@ -87,8 +87,10 @@ pub(crate) fn alloc_struct<'v>(
     ))
 }
 
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributesCollection.java:95 StarlarkAttributesCollection.<init>
 const ERROR_MESSAGE_FOR_NO_FILES_ATTR: &str = "No attribute '%s' in files. Make sure there is a label or label_list type attribute with this name";
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 #[inline]
 fn java_string_compare(a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
@@ -98,12 +100,14 @@ fn java_string_compare(a: &str, b: &str) -> Ordering {
     }
 }
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 fn unknown_files_attr_message(fields: &[(String, NestedSet<Artifact>)], name: &str) -> String {
     let head = ERROR_MESSAGE_FOR_NO_FILES_ATTR.replacen("%s", name, 1);
     let attrs: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
     format!("{head}\nAvailable attributes: {}", attrs.join(", "))
 }
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 fn materialize_files_list<'v>(set: &NestedSet<Artifact>, heap: Heap<'v>) -> Value<'v> {
     alloc_immutable_list(
         heap,
@@ -114,6 +118,7 @@ fn materialize_files_list<'v>(set: &NestedSet<Artifact>, heap: Heap<'v>) -> Valu
     )
 }
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 fn write_files_struct_hash(
     fields: &[(String, NestedSet<Artifact>)],
     hasher: &mut StarlarkHasher,
@@ -135,6 +140,7 @@ fn write_files_struct_hash(
     Ok(())
 }
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 fn files_struct_equals<'v>(
     fields: &[(String, NestedSet<Artifact>)],
     other: Value<'v>,
@@ -241,6 +247,7 @@ impl<'v> LazyStruct<'v> for ImmutableLazyFilesStruct {
     }
 }
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 fn fmt_files_struct(
     fields: &[(String, NestedSet<Artifact>)],
     f: &mut fmt::Formatter<'_>,
@@ -266,6 +273,8 @@ fn fmt_files_struct(
 /// `PrerequisiteArtifacts::nested_set(..).to_list()` and `StarlarkFile` allocations only run
 /// when a rule actually reads `ctx.files.<attr>`.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributesCollection.java:436 StarlarkAttributesCollection.Builder.addAttribute
+// PORT: no Java counterpart (performance, d52c52e1): `ctx.files` made lazily (Java's
+// `StructProvider.STRUCT.create(files, ...)`).
 #[derive(ProvidesStaticType, NoSerialize, Allocative)]
 struct LazyFilesStruct<'v> {
     #[allocative(skip)]
@@ -419,6 +428,7 @@ impl<'v> StarlarkValue<'v> for LazyFilesStruct<'v> {
     }
 }
 
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
 #[derive(ProvidesStaticType, NoSerialize, Allocative)]
 struct ImmutableLazyFilesStruct {
     #[allocative(skip)]

@@ -118,13 +118,20 @@ impl ExecutableAction for DummyWorkspaceStatusAction {
             if let Err(e) =
                 blaze_exec::analysis::actions::file_system_utils::write_content(&path, &[])
             {
-                // CrashFailureDetails.detailedExitCodeForThrowable(e): not reached by the tests.
+                // new ActionExecutionException(e, this, true,
+                //     CrashFailureDetails.detailedExitCodeForThrowable(e)): the crash failure
+                // detail of the IOException (its class is the native layer's, its message
+                // `getMessage()`; a native IOException has no cause).
+                // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:67 CrashFailureDetails.detailedExitCodeForThrowable
+                let failure_detail = blaze_runtime::bugreport::CrashFailureDetails::for_throwable(
+                    &blaze_vfs::java_exception_class::vfs_exception_to_string(&e),
+                );
                 return Err(ActionExecutionException::with_cause(
                     e.to_string(),
                     &e,
                     Some(self),
                     true,
-                    None,
+                    Some(failure_detail),
                 ));
             }
         }

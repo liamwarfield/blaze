@@ -477,6 +477,27 @@ impl BlazeCommandDispatcher {
                 .drop_cache();
         }
 
+        // --experimental_async_execution runs actions on JVM virtual threads (its readers:
+        // QuiescingExecutorsImpl.java:102/:157, DynamicExecutionModule.java:81,
+        // IncludeScanningModule.java:327-375, SkyframeActionExecutor.java:366-369). Blaze refuses
+        // it as an option error (exit code 2) on every command whose options have it; an earlier
+        // option error is reported instead.
+        // PORT: not applicable, 2026-12-12 (docs/not-ported.md)
+        if early_exit_code.as_ref().unwrap().is_success()
+            && options
+                .get_options::<blaze_optdefs::command::build_request_options::BuildRequestOptions>()
+                .is_some_and(|o| o.use_async_execution)
+        {
+            let message = "--experimental_async_execution cannot be honoured in Blaze: it runs \
+                           actions on JVM virtual threads"
+                .to_owned();
+            stored_event_handler.handle(HandlerEvent::error(message.clone()));
+            early_exit_code = Some(create_options_detailed_exit_code(
+                &message,
+                failure_details::command::Code::OptionsParseFailure,
+            ));
+        }
+
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
         if attempt_number > 1 {
             out_err.print_err_ln("Found transient remote cache error, retrying the build...");

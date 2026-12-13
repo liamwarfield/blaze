@@ -413,8 +413,5 @@ mod tests {
         );
     }
 
-    // XcodeConfigTest exercises xcode_config rules and needs full analysis.
-    #[test]
-    #[ignore = "needs analysis (XcodeConfigTest)"]
-    fn xcode_config_tests() {}
+    // Java: XcodeConfigTest runs in blaze_sky_top/src/tests/xcode_config_test.rs
 }

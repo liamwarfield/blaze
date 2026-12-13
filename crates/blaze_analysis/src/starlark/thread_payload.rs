@@ -108,6 +108,8 @@ impl fmt::Debug for RuleContextHandle {
 /// An `Args` captured for a pending action: built immediately when it holds only pure-Rust
 /// values (avoiding freezing `MutableArgs` / `RegisteredArgs` onto the rule's `FrozenHeap`), or
 /// deferred by keep-alive index when it holds `map_each` or arbitrary Starlark objects.
+// PORT: no Java counterpart (performance, baab60e9): `Args` kept outside the rule's frozen heap
+// until needed.
 #[derive(Clone, Debug)]
 pub(crate) enum PendingArgs {
     Built(blaze_actions::analysis::starlark::args::BuiltArgs),
@@ -323,11 +325,12 @@ pub fn get_starlark_rule_context<'v>(eval: &Evaluator<'v, '_, '_>) -> Option<Val
 pub struct AnalysisKeepAlive<'v> {
     #[allocative(skip)]
     values: RefCell<Vec<Value<'v>>>,
-    /// Test support only (`starlark::testing`): the package context the module provides to
-    /// `Label()`, as the `BazelModuleContext` client data of Java's `BazelEvaluationTestCase`
-    /// module does. `None` for a rule implementation's module.
+    /// Test support only (`starlark::testing`): the module context the module provides (to
+    /// `Label()` as its package context, and to `BazelModuleContext.of`), as the
+    /// `BazelModuleContext` client data of Java's `BazelEvaluationTestCase` module does. `None`
+    /// for a rule implementation's module.
     #[allocative(skip)]
-    package_context: Option<blaze_cmdline::LabelPackageContext>,
+    module_context: Option<std::sync::Arc<blaze_packages::bzl_context::BazelModuleContext>>,
 }
 
 /// The frozen [`AnalysisKeepAlive`].
@@ -336,24 +339,24 @@ pub struct FrozenAnalysisKeepAlive {
     #[allocative(skip)]
     values: Vec<FrozenValue>,
     #[allocative(skip)]
-    package_context: Option<blaze_cmdline::LabelPackageContext>,
+    module_context: Option<std::sync::Arc<blaze_packages::bzl_context::BazelModuleContext>>,
 }
 
 impl<'v> AnalysisKeepAlive<'v> {
     pub(crate) fn new() -> AnalysisKeepAlive<'v> {
         AnalysisKeepAlive {
             values: RefCell::new(Vec::new()),
-            package_context: None,
+            module_context: None,
         }
     }
 
-    /// A keep-alive list whose module provides `package_context` to `Label()` (test support).
-    pub(crate) fn with_package_context(
-        package_context: blaze_cmdline::LabelPackageContext,
+    /// A keep-alive list whose module provides `module_context` (test support).
+    pub(crate) fn with_module_context(
+        module_context: std::sync::Arc<blaze_packages::bzl_context::BazelModuleContext>,
     ) -> AnalysisKeepAlive<'v> {
         AnalysisKeepAlive {
             values: RefCell::new(Vec::new()),
-            package_context: Some(package_context),
+            module_context: Some(module_context),
         }
     }
 
@@ -370,6 +373,7 @@ impl<'v> AnalysisKeepAlive<'v> {
     /// Releases a keep-alive slot before `Module::freeze()` so values only needed while the rule
     /// or aspect implementation ran (such as `ctx` after `ctx.close()`) are not frozen onto the
     /// configured target's permanent `FrozenHeap`.
+    // PORT: no Java counterpart (performance, baab60e9): see the doc above.
     pub(crate) fn clear_slot(&self, index: usize) {
         if let Some(slot) = self.values.borrow_mut().get_mut(index) {
             *slot = Value::new_none();
@@ -432,7 +436,7 @@ impl<'v> Freeze for AnalysisKeepAlive<'v> {
         }
         Ok(FrozenAnalysisKeepAlive {
             values,
-            package_context: self.package_context,
+            module_context: self.module_context,
         })
     }
 }
@@ -446,8 +450,11 @@ impl<'v> AllocValue<'v> for AnalysisKeepAlive<'v> {
 #[starlark_value(type = "analysis_keep_alive")]
 impl<'v> StarlarkValue<'v> for AnalysisKeepAlive<'v> {
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        if let Some(c) = &self.package_context {
+        if let Some(c) = &self.module_context {
             demand.provide_value(blaze_starlark::defining_module::ModulePackageContext(
+                c.package_context(),
+            ));
+            demand.provide_value(blaze_packages::bzl_context::ProvidedBazelModuleContext(
                 c.clone(),
             ));
         }
@@ -459,8 +466,11 @@ impl<'v> StarlarkValue<'v> for FrozenAnalysisKeepAlive {
     type Canonical = AnalysisKeepAlive<'v>;
 
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        if let Some(c) = &self.package_context {
+        if let Some(c) = &self.module_context {
             demand.provide_value(blaze_starlark::defining_module::ModulePackageContext(
+                c.package_context(),
+            ));
+            demand.provide_value(blaze_packages::bzl_context::ProvidedBazelModuleContext(
                 c.clone(),
             ));
         }

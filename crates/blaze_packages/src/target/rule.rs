@@ -286,18 +286,21 @@ impl Rule {
     }
 
     /// Visits `(file, line, column)` of this rule's location without allocating a `String`.
+    // PORT: no Java counterpart (performance, baab60e9)
     pub fn with_location_parts<R>(&self, f: impl FnOnce(&str, usize, usize) -> R) -> R {
         self.location.with_parts(&self.package_metadata, f)
     }
 
     /// Converts this rule's location directly to a `blaze_events::Location` without an
     /// intermediate `String` allocation.
+    // PORT: no Java counterpart (performance, baab60e9)
     pub fn get_event_location(&self) -> blaze_events::Location {
         self.with_location_parts(|file, line, col| {
             blaze_events::Location::new(file, line as i32, col as i32)
         })
     }
 
+    // PORT: no Java counterpart (performance, baab60e9)
     pub(crate) fn compact_location(&self) -> &CompactLocation {
         &self.location
     }

@@ -1794,6 +1794,41 @@ pub fn starlark_object_java_class(value: &JavaObject) -> Option<&'static str> {
     })
 }
 
+/// `getClass().getName()` of the Starlark objects a transition can put in a dict option's entries
+/// (`JavaOptions.bytecodeOptimizers`, read by `JavaConfiguration.<init>` as `Map<String, Label>`)
+/// that [`starlark_object_java_class`] does not cover. Oracle (Bazel 9.3.2, a transition setting
+/// `bytecode_optimizers` to each object as a key or a value): the `ClassCastException` names
+/// `Label`, `SingletonTuple` (one element), `RegularTuple` (zero or two), `Dict`, `StarlarkSet`,
+/// `StarlarkInfoNoSchema` (`struct(a = 1)`), `StarlarkFunction` (a `def`), `BuiltinFunction`
+/// (`len`), `RangeList` (`range(3)`) and `Depset`.
+// Java: com/google/devtools/build/lib/cmdline/Label.java:89 Label
+// Java: net/starlark/java/eval/Tuple.java:58 Tuple.wrap
+// Java: net/starlark/java/eval/Dict.java:109 Dict
+// Java: net/starlark/java/eval/StarlarkSet.java:152 StarlarkSet
+// Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:36 StarlarkInfo.create
+// Java: net/starlark/java/eval/StarlarkFunction.java:36 StarlarkFunction
+// Java: net/starlark/java/eval/BuiltinFunction.java:41 BuiltinFunction
+// Java: net/starlark/java/eval/RangeList.java:54 RangeList
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:114 Depset
+fn starlark_container_java_class(value: &JavaObject) -> Option<&'static str> {
+    Some(match value {
+        JavaObject::Label(_) => "com.google.devtools.build.lib.cmdline.Label",
+        JavaObject::Tuple(t) if t.len() == 1 => "net.starlark.java.eval.SingletonTuple",
+        JavaObject::Tuple(_) => "net.starlark.java.eval.RegularTuple",
+        JavaObject::Map(_) => "net.starlark.java.eval.Dict",
+        JavaObject::Set(_) => "net.starlark.java.eval.StarlarkSet",
+        JavaObject::StarlarkObject { type_name, .. } => match type_name.as_str() {
+            "struct" => "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
+            "function" => "net.starlark.java.eval.StarlarkFunction",
+            "builtin_function_or_method" => "net.starlark.java.eval.BuiltinFunction",
+            "range" => "net.starlark.java.eval.RangeList",
+            "depset" => "com.google.devtools.build.lib.collect.nestedset.Depset",
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 /// The message of the JVM's `ClassCastException` for casting an object of class `from` to class
 /// `to`: the two classes' modules and loaders follow (`java.*` classes are in `java.base` of the
 /// bootstrap loader, Bazel's and Starlark's classes in the unnamed module of the app loader).
@@ -1866,7 +1901,40 @@ pub(crate) fn java_class_name(value: &JavaObject) -> String {
                 }
                 .to_owned();
             }
-            blaze_util::unported!("Object.getClass", "Java class of option value {v:?}")
+            // Plain enums (no constant bodies, not `StarlarkValue`): the enum class itself.
+            // Oracle: a transition reading `apk_signing_method` fails with "is of type class
+            // com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod".
+            // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:116 AndroidConfiguration.ApkSigningMethod
+            if v
+                .downcast_ref::<blaze_optdefs::fragment::android_configuration::AndroidConfigurationApkSigningMethod>()
+                .is_some()
+            {
+                return "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod"
+                    .to_owned();
+            }
+            // Nested in `TestOptions`. An `--experimental_*` option, so `transition()` rejects it
+            // as an input (oracle: "Cannot transition on --experimental_* or --incompatible_*
+            // options") and no transition reads it; named for `classType` all the same.
+            // Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:297 TestConfiguration.TestOptions.CancelConcurrentTests
+            if v
+                .downcast_ref::<blaze_optdefs::fragment::test_configuration::TestConfigurationTestOptionsCancelConcurrentTests>()
+                .is_some()
+            {
+                return "com.google.devtools.build.lib.analysis.test.TestConfiguration$TestOptions$CancelConcurrentTests"
+                    .to_owned();
+            }
+            // PORT: invariant (survey of every option of
+            // `all_known_fragment_options_classes`, 2026-12-12; the test
+            // `every_product_option_default_reads_or_names_its_java_class` walks them): every
+            // other value class of a native option whose converter is not Starlark-convertible is
+            // a String, Boolean, Integer, Label, List, `StarlarkValue` class, `RegexFilter` or
+            // `PathFragment` (both converted by `getTransitionSafeString` before any class is
+            // named), so no other option value object reaches here.
+            blaze_util::check_state!(
+                false,
+                "an option value of a class outside Bazel 9.3.2's fragment options: {v:?}"
+            );
+            unreachable!()
         }
         // A repeatable option's value is `ImmutableList.toImmutableList()` of its values
         // (`OptionValueDescription.RepeatableOptionValueDescription.getValue`): Guava's
@@ -1881,9 +1949,14 @@ pub(crate) fn java_class_name(value: &JavaObject) -> String {
         .to_owned(),
         other => match starlark_object_java_class(other) {
             Some(class) => class.to_owned(),
-            None => {
-                blaze_util::unported!("Object.getClass", "Java class of {}", other.starlark_repr())
-            }
+            None => match starlark_container_java_class(other) {
+                Some(class) => class.to_owned(),
+                None => blaze_util::unported!(
+                    "Object.getClass",
+                    "Java class of a Starlark {} object",
+                    other.starlark_type()
+                ),
+            },
         },
     }
 }
@@ -1962,6 +2035,106 @@ mod tests {
         for (value, class) in cases {
             assert_eq!(java_class_of(&value), class);
         }
+    }
+
+    /// The classes of a plain-enum option value (oracle: a transition reading
+    /// `apk_signing_method`), and of the Starlark objects a transition puts in a
+    /// `bytecode_optimizers` entry (oracle: the `ClassCastException` of each, probe
+    /// `ws-oracle/mt4` and `mt5`).
+    #[test]
+    fn unreadable_enum_and_starlark_entry_objects_name_their_java_class() {
+        use blaze_optdefs::fragment::android_configuration::AndroidConfigurationApkSigningMethod;
+        let object = |type_name: &str| JavaObject::StarlarkObject {
+            repr: String::new(),
+            type_name: type_name.to_owned(),
+            float: None,
+            object: None,
+        };
+        let s = |x: &str| JavaObject::Str(x.to_owned());
+        let cases = [
+            (
+                JavaObject::Other(OptionValue::new(
+                    AndroidConfigurationApkSigningMethod::V1_V2,
+                )),
+                "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ApkSigningMethod",
+            ),
+            (
+                JavaObject::Label(Label::parse_canonical_unchecked("//mt4:leaf")),
+                "com.google.devtools.build.lib.cmdline.Label",
+            ),
+            (
+                JavaObject::Tuple(vec![]),
+                "net.starlark.java.eval.RegularTuple",
+            ),
+            (
+                JavaObject::Tuple(vec![s("a")]),
+                "net.starlark.java.eval.SingletonTuple",
+            ),
+            (
+                JavaObject::Tuple(vec![s("a"), s("b")]),
+                "net.starlark.java.eval.RegularTuple",
+            ),
+            (
+                JavaObject::Map(vec![(s("a"), JavaObject::Int(1))]),
+                "net.starlark.java.eval.Dict",
+            ),
+            (
+                JavaObject::Set(vec![JavaObject::Int(1)]),
+                "net.starlark.java.eval.StarlarkSet",
+            ),
+            (
+                object("struct"),
+                "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
+            ),
+            (
+                object("function"),
+                "net.starlark.java.eval.StarlarkFunction",
+            ),
+            (
+                object("builtin_function_or_method"),
+                "net.starlark.java.eval.BuiltinFunction",
+            ),
+            (object("range"), "net.starlark.java.eval.RangeList"),
+            (
+                object("depset"),
+                "com.google.devtools.build.lib.collect.nestedset.Depset",
+            ),
+        ];
+        for (value, class) in cases {
+            assert_eq!(java_class_name(&value), class);
+        }
+    }
+
+    /// Every native option of the product, at its default value, either reads in Starlark or
+    /// fails with the unreadable-setting error naming its class: no option value reaches the
+    /// `check_state` of [`java_class_name`].
+    #[test]
+    fn every_product_option_default_reads_or_names_its_java_class() {
+        let classes = crate::fragment_options_class::all_known_fragment_options_classes();
+        let options =
+            crate::build_options::BuildOptions::get_default_build_options_for_fragments(&classes);
+        let map = crate::options_diff::OptionInfo::build_map_from(&options);
+        let mut unreadable = 0;
+        for (name, info) in &map {
+            let raw = info
+                .get_definition()
+                .get_raw_value(options.get_dyn(info.get_option_class()).expect("present"));
+            let value = JavaObject::from_option_value(raw.as_ref());
+            if is_from_java_convertible(&value) {
+                continue;
+            }
+            let key = format!("{COMMAND_LINE_OPTION_PREFIX}{name}");
+            if let Err(message) =
+                StarlarkDefinedConfigTransition::get_transition_safe_string(&key, &value, &map)
+            {
+                assert!(
+                    message.contains(", which is unreadable in Starlark."),
+                    "{message}"
+                );
+                unreadable += 1;
+            }
+        }
+        assert!(unreadable > 0);
     }
 
     /// A float a transition set as a Starlark setting's value reaches the next transition of a

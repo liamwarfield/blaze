@@ -124,11 +124,15 @@ impl Target {
             Target::PackageGroup(g) => g.packageoid_cell().get(label),
             // Java: com/google/devtools/build/lib/packages/EnvironmentGroup.java:266 EnvironmentGroup.getPackageoid
             Target::EnvironmentGroup(g) => g.packageoid_cell().get(label),
-            Target::FakeLoadTarget(_) => blaze_util::unported!(
-                "FakeLoadTarget.getPackageoid",
-                "the packageoid of the BUILD file a FakeLoadTarget is made for ({label}): \
-                 FakeLoadTarget::new and ::from_parts take its metadata and declarations only"
-            ),
+            // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:59 FakeLoadTarget.getPackageoid
+            Target::FakeLoadTarget(f) => match f.get_packageoid() {
+                Some(packageoid) => packageoid.clone(),
+                None => blaze_util::unported!(
+                    "FakeLoadTarget.getPackageoid",
+                    "a FakeLoadTarget made with from_parts ({label}): blaze_query is to use \
+                     FakeLoadTarget::new(label, build_file_target.get_packageoid())"
+                ),
+            },
         }
     }
 

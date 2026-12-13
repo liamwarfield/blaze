@@ -23,6 +23,7 @@ use super::util::{depset_get_set_artifacts, depset_get_set_strings, field_type_e
 
 /// Rarely-present error messages for include-dir depset fields on [`CcCompilationContext`].
 #[derive(Debug, Clone)]
+// PORT: no Java counterpart (performance, baab60e9).
 struct IncludeDirErrors {
     include_dirs: Option<String>,
     quote_include_dirs: Option<String>,
@@ -35,6 +36,7 @@ struct IncludeDirErrors {
 /// same target (e.g. multiple `.cc` files or PIC + non-PIC) share one allocation and
 /// `CppCompileAction` only holds an 8-byte pointer instead of ~240 bytes inline.
 #[derive(Debug)]
+// PORT: no Java counterpart (performance, baab60e9).
 struct CcCompilationContextData {
     declared_include_srcs: NestedSet<Artifact>,
     transitive_modules: NestedSet<Artifact>,
@@ -52,22 +54,33 @@ struct CcCompilationContextData {
 }
 
 impl CcCompilationContextData {
+    // PORT: no Java counterpart (performance, baab60e9): the dedup of `dedup_context_data`.
     fn same_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.header_info, &other.header_info)
-            && self.declared_include_srcs.node_id() == other.declared_include_srcs.node_id()
-            && self.transitive_modules.node_id() == other.transitive_modules.node_id()
-            && self.transitive_pic_modules.node_id() == other.transitive_pic_modules.node_id()
-            && self.direct_module_maps.node_id() == other.direct_module_maps.node_id()
-            && self.non_code_inputs.node_id() == other.non_code_inputs.node_id()
+            && same_set(&self.declared_include_srcs, &other.declared_include_srcs)
+            && same_set(&self.transitive_modules, &other.transitive_modules)
+            && same_set(&self.transitive_pic_modules, &other.transitive_pic_modules)
+            && same_set(&self.direct_module_maps, &other.direct_module_maps)
+            && same_set(&self.non_code_inputs, &other.non_code_inputs)
             && self.cpp_module_map == other.cpp_module_map
-            && self.include_dirs.node_id() == other.include_dirs.node_id()
-            && self.quote_include_dirs.node_id() == other.quote_include_dirs.node_id()
-            && self.system_include_dirs.node_id() == other.system_include_dirs.node_id()
-            && self.framework_include_dirs.node_id() == other.framework_include_dirs.node_id()
-            && self.external_include_dirs.node_id() == other.external_include_dirs.node_id()
+            && same_set(&self.include_dirs, &other.include_dirs)
+            && same_set(&self.quote_include_dirs, &other.quote_include_dirs)
+            && same_set(&self.system_include_dirs, &other.system_include_dirs)
+            && same_set(&self.framework_include_dirs, &other.framework_include_dirs)
+            && same_set(&self.external_include_dirs, &other.external_include_dirs)
             && self.include_dir_errors.is_none()
             && other.include_dir_errors.is_none()
     }
+}
+
+/// The same node of the same order: a set built of one transitive set of another order shares
+/// that set's child array (Java's constructor dereferences a lone array), so the node identity
+/// alone does not decide (review 2026-12-12 R-3; Java's `NestedSet.shallowEquals` compares the
+/// order first).
+// PORT: no Java counterpart (performance, baab60e9).
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:532 NestedSet.shallowEquals
+fn same_set<E>(a: &NestedSet<E>, b: &NestedSet<E>) -> bool {
+    a.get_order() == b.get_order() && a.node_id() == b.node_id()
 }
 
 /// Immutable data of one compilation context, as the compile action uses it.
@@ -75,6 +88,7 @@ impl CcCompilationContextData {
 #[derive(Debug, Clone)]
 pub struct CcCompilationContext(Arc<CcCompilationContextData>);
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn split_dir_result(
     res: Result<NestedSet<String>, String>,
     err_slot: &mut Option<String>,
@@ -88,6 +102,7 @@ fn split_dir_result(
     }
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn dedup_context_data(data: CcCompilationContextData) -> Arc<CcCompilationContextData> {
     use std::cell::RefCell;
     thread_local! {
@@ -707,5 +722,76 @@ mod tests {
             /* use_pic= */ false, &includes, /* separate= */ true,
         );
         assert_eq!(used, vec![a, c, b]);
+    }
+}
+
+#[cfg(test)]
+mod same_as_tests {
+    use super::*;
+
+    /// A context whose other sets are the given shared empty sets: the dedup compares node
+    /// identities, so two contexts are the same only when they share their sets.
+    fn data(
+        include_dirs: NestedSet<String>,
+        header_info: &Arc<HeaderInfoData>,
+        empty_artifacts: &NestedSet<Artifact>,
+        empty_strings: &NestedSet<String>,
+    ) -> CcCompilationContextData {
+        CcCompilationContextData {
+            declared_include_srcs: empty_artifacts.clone(),
+            transitive_modules: empty_artifacts.clone(),
+            transitive_pic_modules: empty_artifacts.clone(),
+            direct_module_maps: empty_artifacts.clone(),
+            non_code_inputs: empty_artifacts.clone(),
+            cpp_module_map: None,
+            header_info: header_info.clone(),
+            include_dirs,
+            quote_include_dirs: empty_strings.clone(),
+            system_include_dirs: empty_strings.clone(),
+            framework_include_dirs: empty_strings.clone(),
+            external_include_dirs: empty_strings.clone(),
+            include_dir_errors: None,
+        }
+    }
+
+    /// Review 2026-12-12 R-3: two contexts whose include dirs share one child array in different
+    /// orders are different contexts.
+    #[test]
+    fn same_children_in_another_order_are_not_the_same() {
+        let header_info = Arc::new(HeaderInfoData {
+            header_module: None,
+            pic_header_module: None,
+            modular_public_headers: Vec::new(),
+            modular_private_headers: Vec::new(),
+            textual_headers: Vec::new(),
+            separate_module_headers: Vec::new(),
+            separate_module: None,
+            separate_pic_module: None,
+            deps: Vec::new(),
+        });
+        let stable = NestedSetBuilder::wrap(Order::STABLE_ORDER, ["a".to_owned(), "b".to_owned()]);
+        let mut builder = NestedSetBuilder::new_builder(Order::COMPILE_ORDER);
+        builder.add_transitive(&stable);
+        let compile = builder.build();
+        // The precondition of the finding: one child array, two orders.
+        assert_eq!(stable.node_id(), compile.node_id());
+        assert_ne!(stable.get_order(), compile.get_order());
+
+        let empty_artifacts: NestedSet<Artifact> = NestedSetBuilder::empty_set(Order::STABLE_ORDER);
+        let empty_strings: NestedSet<String> = NestedSetBuilder::empty_set(Order::STABLE_ORDER);
+        let a = data(
+            stable.clone(),
+            &header_info,
+            &empty_artifacts,
+            &empty_strings,
+        );
+        let b = data(compile, &header_info, &empty_artifacts, &empty_strings);
+        assert!(!a.same_as(&b));
+        assert!(a.same_as(&data(
+            stable,
+            &header_info,
+            &empty_artifacts,
+            &empty_strings
+        )));
     }
 }

@@ -8,7 +8,6 @@ use crate::testing::BuildViewTestCase;
 /// information.
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:443 SpawnActionTest.testGetExtraActionInfoOnAspects
 #[test]
-#[ignore = "blocked on the harness: BuildViewTestCase.getGeneratingAction of an artifact owned by an aspect key (SimpleAspectKey) is unported!() in blaze_sky_top/src/testing/build_view_test_case.rs:2464 (Java BuildViewTestCase.getGeneratingAction looks the action up through the aspect's AspectValue)"]
 fn test_get_extra_action_info_on_aspects() {
     let mut t = BuildViewTestCase::new();
     t.scratch.file(

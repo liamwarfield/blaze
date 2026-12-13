@@ -43,3 +43,22 @@ fn multi_option_smoke() {
     assert!(out.contains("RULE"), "{out}");
     assert!(out.contains("Node count"), "{out}");
 }
+
+/// Not in the Java test class: `dump --memory` measures JVM objects (SkyframeMemoryDumper);
+/// Blaze has none (ruled not applicable, root 2026-12-12, jdk-internal). The command fails as
+/// Java's dumpSkyframeMemory failures do (SKYFRAME_MEMORY_DUMP_FAILED, exit code 7) instead of
+/// crashing.
+#[test]
+fn memory_dump_fails_without_a_jvm_heap() {
+    let mut t = BuildIntegrationTestCase::new();
+    let result = t.dispatch(&["dump", "--memory=full,summary"]);
+    assert!(!result.is_success());
+    assert_eq!(result.get_exit_code().get_numeric_exit_code(), 7);
+    assert!(
+        t.out_err()
+            .err_as_latin1()
+            .contains("Cannot dump Skyframe memory: Blaze has no JVM heap to measure"),
+        "{}",
+        t.out_err().err_as_latin1()
+    );
+}

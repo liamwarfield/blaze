@@ -166,9 +166,10 @@ pub struct LockfileModuleExtensionMetadata {
 }
 
 /// `RepoRecordedInput.WithValue`, kept in its lockfile string form.
-// PORT: RepoRecordedInput lives in bazel/repository (not ported yet). Its `parse`/`toString`
-// round-trip the strings Bazel writes; entries Java fails to parse become PARSE_FAILURE there,
-// which this string form does not model.
+// PORT: RepoRecordedInput is ported in blaze_repo_rules (repository/repo_recorded_input.rs),
+// which this crate cannot see, so the lockfile keeps its string form; blaze_repo_rules parses it
+// (`WithValue.parse`, PARSE_FAILURE for a malformed entry) in single_extension_eval_function.rs
+// from_lockfile_recorded_input.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RepoRecordedInputWithValue(pub String);
 

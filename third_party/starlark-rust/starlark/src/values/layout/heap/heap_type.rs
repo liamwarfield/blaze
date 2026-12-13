@@ -820,7 +820,36 @@ impl PartialEq<FrozenHeapRef> for FrozenHeapRef {
 
 impl Eq for FrozenHeapRef {}
 
+/// BLAZE PATCH 0097: a weak reference to a [`FrozenHeap`]: it does not keep the heap alive.
+/// [`WeakFrozenHeapRef::upgrade`] gives the heap back while some [`FrozenHeapRef`] holds it.
+#[derive(Clone, Debug)] // BLAZE PATCH 0097
+pub struct WeakFrozenHeapRef(Option<std::sync::Weak<FrozenFrozenHeap>>); // BLAZE PATCH 0097
+
+impl WeakFrozenHeapRef { // BLAZE PATCH 0097
+    /// The heap, if it is still alive (the static heap always is).
+    pub fn upgrade(&self) -> Option<FrozenHeapRef> { // BLAZE PATCH 0097
+        match &self.0 { // BLAZE PATCH 0097
+            None => Some(FrozenHeapRef(None)), // BLAZE PATCH 0097
+            Some(weak) => weak.upgrade().map(|heap| FrozenHeapRef(Some(heap))), // BLAZE PATCH 0097
+        } // BLAZE PATCH 0097
+    } // BLAZE PATCH 0097
+
+    /// Whether the heap is still alive, without taking a reference to it (a reference taken
+    /// here and dropped could be the last one and free the heap in the caller).
+    pub fn is_alive(&self) -> bool { // BLAZE PATCH 0097
+        match &self.0 { // BLAZE PATCH 0097
+            None => true, // BLAZE PATCH 0097
+            Some(weak) => weak.strong_count() > 0, // BLAZE PATCH 0097
+        } // BLAZE PATCH 0097
+    } // BLAZE PATCH 0097
+} // BLAZE PATCH 0097
+
 impl FrozenHeapRef {
+    /// BLAZE PATCH 0097: a weak reference to this heap.
+    pub fn downgrade(&self) -> WeakFrozenHeapRef { // BLAZE PATCH 0097
+        WeakFrozenHeapRef(self.0.as_ref().map(Arc::downgrade)) // BLAZE PATCH 0097
+    } // BLAZE PATCH 0097
+
     /// Number of bytes allocated on this heap, not including any memory
     /// allocated outside of the starlark heap.
     pub fn allocated_bytes(&self) -> usize {

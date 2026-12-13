@@ -1749,7 +1749,6 @@ fn test_empty_action_with_extra_action() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:666 StarlarkRuleImplementationFunctionsTest.testExpandLocation
 #[test]
-#[ignore = "finding: Blaze's ctx.expand_location('$(location :gl)') returns the string unexpanded and reports no event; Java reports \"in genrule rule //foo:bar: label '//foo:gl' in $(location) expression expands to more than one file, please use $(locations //foo:gl) instead.\" (StarlarkRuleImplementationFunctionsTest.java:676)"]
 fn test_expand_location() {
     let mut t = set_up();
     t.remove_fail_fast_handler();
@@ -1817,7 +1816,6 @@ fn test_expand_location_with_short_paths_is_private_api() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:721 StarlarkRuleImplementationFunctionsTest.testExpandLocationWithShortPaths
 #[test]
-#[ignore = "finding: in Blaze's test evaluator ctx.expand_location(..., short_paths = True) fails with \"internal error: no .bzl module on the call stack (BazelModuleContext.ofInnermostBzlOrThrow)\"; Java's evaluator thread carries a module context and the call returns \"foo/libjl.jar\" (StarlarkRuleImplementationFunctionsTest.java:721)"]
 fn test_expand_location_with_short_paths() {
     let mut t = set_up();
     let loc = t.with_rule_context_eval("//foo:bar", |ev| {
@@ -5357,7 +5355,6 @@ fn test_directory_expansion_in_args() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4189 StarlarkRuleImplementationFunctionsTest.testCallDirectoryExpanderWithWrongType
 #[test]
-#[ignore = "finding: Blaze's DirectoryExpander.expand (blaze_actions starlark_custom_command_line.rs, directory_expander_methods) takes any value, so expand('oh no a string') returns ['oh no a string'] through the NoopExpander and commandLine.arguments() succeeds; Java types the parameter as FileApi (starlarkbuildapi/DirectoryExpander.java:47), so the call fails its parameter type check and arguments() throws CommandLineExpansionException (test line 4197)"]
 fn test_call_directory_expander_with_wrong_type() {
     let mut t = set_up();
     let error = t.with_rule_context_eval("//foo:foo", |ev| {

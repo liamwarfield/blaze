@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use blaze_cmdline::RepositoryName;
-use blaze_skyframe::{FunctionHermeticity, SkyKey, SkyValue, WalkableGraph};
+use blaze_skyframe::{FunctionHermeticity, SkyKey, SkyValue, Version, WalkableGraph};
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
 use blaze_vfs::{Root, RootedPath};
 use indexmap::{IndexMap, IndexSet};
@@ -26,10 +26,6 @@ use crate::sky_functions;
 
 /// Given a [`SkyKey`] and the previous [`SkyValue`] it had, returns whether this value is up to
 /// date.
-///
-/// PORT: `getMaxTransitiveSourceVersionForNewValue` and the old max transitive source
-/// version of `check` are not ported (max transitive source versions are not ported,
-/// docs/skyframe-incremental.md section 6).
 // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:31 SkyValueDirtinessChecker
 pub trait SkyValueDirtinessChecker: Send + Sync {
     /// Returns `true` iff the checker can handle `key`. Can only be true if
@@ -46,12 +42,24 @@ pub trait SkyValueDirtinessChecker: Send + Sync {
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException>;
 
+    /// Returns the max transitive source version (mtsv) of a [`SkyKey`] for its new
+    /// [`SkyValue`].
+    // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:48 SkyValueDirtinessChecker.getMaxTransitiveSourceVersionForNewValue
+    fn get_max_transitive_source_version_for_new_value(
+        &self,
+        _key: &SkyKey,
+        _value: &SkyValue,
+    ) -> Result<Option<Version>, IOException> {
+        Ok(None)
+    }
+
     /// If `applies(key)`, returns the result of checking whether this key's value is up to date.
     // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:56 SkyValueDirtinessChecker.check
     fn check(
         &self,
         key: &SkyKey,
         old_value: Option<&SkyValue>,
+        _old_mtsv: Option<Version>,
         syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<DirtyResult, IOException> {
@@ -81,6 +89,7 @@ fn values_equal(key: &SkyKey, new_value: Option<&SkyValue>, old_value: Option<&S
 pub struct DirtyResult {
     is_dirty: bool,
     new_value: Option<SkyValue>,
+    new_max_transitive_source_version: Option<Version>,
 }
 
 impl DirtyResult {
@@ -91,6 +100,7 @@ impl DirtyResult {
         DirtyResult {
             is_dirty: false,
             new_value: None,
+            new_max_transitive_source_version: None,
         }
     }
 
@@ -101,6 +111,7 @@ impl DirtyResult {
         DirtyResult {
             is_dirty: true,
             new_value: None,
+            new_max_transitive_source_version: None,
         }
     }
 
@@ -111,6 +122,19 @@ impl DirtyResult {
         DirtyResult {
             is_dirty: true,
             new_value: Some(new_value),
+            new_max_transitive_source_version: None,
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:104 DirtyResult.dirtyWithNewValueAndMaxTransitiveSourceVersion
+    pub fn dirty_with_new_value_and_max_transitive_source_version(
+        new_value: SkyValue,
+        new_max_transitive_source_version: Version,
+    ) -> DirtyResult {
+        DirtyResult {
+            is_dirty: true,
+            new_value: Some(new_value),
+            new_max_transitive_source_version: Some(new_max_transitive_source_version),
         }
     }
 
@@ -128,6 +152,37 @@ impl DirtyResult {
         blaze_util::check_state!(self.is_dirty);
         self.new_value.as_ref()
     }
+
+    /// Returns the max transitive source version for the new value or `None`.
+    ///
+    /// Can only be called if the result `is_dirty()`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:144 DirtyResult.getNewMaxTransitiveSourceVersion
+    pub fn get_new_max_transitive_source_version(&self) -> Option<Version> {
+        blaze_util::check_state!(self.is_dirty);
+        self.new_max_transitive_source_version
+    }
+}
+
+/// The max transitive source version that goes with a value about to be injected (Java's
+/// `Delta.justNew(newValue, newMtsv)` / `Delta.changed(old, new, newMtsv)`).
+///
+/// PORT: invariant: Blaze's evaluator injects a value without a max transitive source version
+/// (`Evaluator::inject_dyn`; `Differencer.DiffWithDelta.Delta` is internal to blaze_skyframe).
+/// At the pin no checker returns one: the only implementations of
+/// `getMaxTransitiveSourceVersionForNewValue` are the null default
+/// (SkyValueDirtinessChecker.java:48) and UnionDirtinessChecker's delegation
+/// (DirtinessCheckerUtils.java:240), and no checker calls
+/// `dirtyWithNewValueAndMaxTransitiveSourceVersion`. The old version passed to `check` is null
+/// as well: the overloads Bazel calls pass `inMemoryGraph = null` (FilesystemValueChecker.java:130,
+/// :159), and InMemoryNodeEntry does not override NodeEntry.getMaxTransitiveSourceVersion
+/// (NodeEntry.java:473). A non-null version would be lost, so it fails loudly instead.
+pub(crate) fn check_injected_max_transitive_source_version(key: &SkyKey, mtsv: Option<Version>) {
+    blaze_util::check_state!(
+        mtsv.is_none(),
+        "max transitive source version {:?} for {:?} cannot be injected",
+        mtsv,
+        key
+    );
 }
 
 /// Checks dirtiness of file keys in the graph.
@@ -304,6 +359,7 @@ impl SkyValueDirtinessChecker for ExternalDirtinessChecker {
         &self,
         sky_key: &SkyKey,
         old_value: Option<&SkyValue>,
+        _old_mtsv: Option<Version>,
         syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<DirtyResult, IOException> {
@@ -411,12 +467,24 @@ impl SkyValueDirtinessChecker for UnionDirtinessChecker {
         &self,
         key: &SkyKey,
         old_value: Option<&SkyValue>,
+        old_mtsv: Option<Version>,
         syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<DirtyResult, IOException> {
         self.get_checker(key)
             .unwrap_or_else(|| panic!("NullPointerException: {:?}", key))
-            .check(key, old_value, syscall_cache, tsgm)
+            .check(key, old_value, old_mtsv, syscall_cache, tsgm)
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/DirtinessCheckerUtils.java:240 UnionDirtinessChecker.getMaxTransitiveSourceVersionForNewValue
+    fn get_max_transitive_source_version_for_new_value(
+        &self,
+        key: &SkyKey,
+        value: &SkyValue,
+    ) -> Result<Option<Version>, IOException> {
+        self.get_checker(key)
+            .unwrap_or_else(|| panic!("NullPointerException: {:?}", key))
+            .get_max_transitive_source_version_for_new_value(key, value)
     }
 }
 
@@ -543,6 +611,9 @@ impl FilesystemValueChecker {
                         if !check_missing_values && value.is_none() {
                             continue;
                         }
+                        // Java reads the old version from `inMemoryGraph`, which is null for both
+                        // overloads ported here (FilesystemValueChecker.java:130, :159).
+                        let old_mtsv: Option<Version> = None;
                         num_keys_checked.fetch_add(1, Ordering::SeqCst);
                         // Treat IOException as dirty with an unknown value. If this key is
                         // requested during an evaluation, we'll attempt to evaluate it - the error
@@ -551,6 +622,7 @@ impl FilesystemValueChecker {
                             .check(
                                 key,
                                 value.as_ref(),
+                                old_mtsv,
                                 &*self.syscall_cache,
                                 self.tsgm.as_deref(),
                             )
@@ -560,6 +632,7 @@ impl FilesystemValueChecker {
                                 (*key).clone(),
                                 value,
                                 result.get_new_value().cloned(),
+                                result.get_new_max_transitive_source_version(),
                             );
                         }
                     }
@@ -586,8 +659,8 @@ impl FilesystemValueChecker {
 /// An immutable `Differencer.DiffWithDelta`.
 ///
 /// PORT: Java's `Delta` (old value, new value, max transitive source version) is the new value
-/// only: the old value is not read by the differencer and max transitive source versions are not
-/// ported.
+/// only: the old value is not read by the differencer, and the version cannot be injected (see
+/// [`check_injected_max_transitive_source_version`], checked in `MutableBatchDirtyResult::add`).
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:705 FilesystemValueChecker.ImmutableBatchDirtyResult
 pub struct ImmutableBatchDirtyResult {
     dirty_keys_without_new_values: Vec<SkyKey>,
@@ -629,7 +702,13 @@ struct MutableBatchDirtyResult {
 
 impl MutableBatchDirtyResult {
     // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:750 MutableBatchDirtyResult.add
-    fn add(&self, key: SkyKey, _old_value: Option<SkyValue>, new_value: Option<SkyValue>) {
+    fn add(
+        &self,
+        key: SkyKey,
+        _old_value: Option<SkyValue>,
+        new_value: Option<SkyValue>,
+        new_max_transitive_source_version: Option<Version>,
+    ) {
         match new_value {
             None => {
                 self.concurrent_dirty_keys_without_new_values
@@ -637,6 +716,11 @@ impl MutableBatchDirtyResult {
                     .insert(key);
             }
             Some(new_value) => {
+                // TODO(b/139545639) - handle old mtsv's and null mtsv's
+                check_injected_max_transitive_source_version(
+                    &key,
+                    new_max_transitive_source_version,
+                );
                 self.concurrent_dirty_keys_with_new_and_old_values
                     .lock()
                     .insert(key, new_value);

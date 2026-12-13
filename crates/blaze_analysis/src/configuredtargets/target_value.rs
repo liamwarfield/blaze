@@ -539,9 +539,11 @@ fn rule_target_debug_print<'v>(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    #[ignore = "needs configured targets from analysis (StarlarkRuleContextTest dep[...] tests)"]
-    fn index_by_provider() {}
-}
+// Java: StarlarkRuleImplementationFunctionsTest.testNoSuchProviderErrorMessage runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProviders runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProvidersAliasTarget runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProvidersWrongKey runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProvidersInvalidKey runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProvidersFileTarget runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProvidersInOperator runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+// Java: StarlarkRuleImplementationFunctionsTest.testDeclaredProvidersInOperatorInvalidKey runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs

@@ -209,12 +209,14 @@ impl PackageMetadata {
     }
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn default_package_args_arc() -> Arc<PackageArgs> {
     static DEFAULT: std::sync::LazyLock<Arc<PackageArgs>> =
         std::sync::LazyLock::new(|| Arc::new(PackageArgs::default_args()));
     Arc::clone(&DEFAULT)
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn intern_package_args(args: PackageArgs) -> Arc<PackageArgs> {
     let default_arc = default_package_args_arc();
     if args == *default_arc {
@@ -262,6 +264,7 @@ fn intern_package_args(args: PackageArgs) -> Arc<PackageArgs> {
 }
 
 /// Mutually exclusive load graph representation on [`PackageDeclarations`].
+// PORT: no Java counterpart (performance, c44eaf05, merged by hand with the direct loads on 2026-12-12)
 #[derive(Debug, Clone)]
 enum PackageLoads {
     Unset,
@@ -271,6 +274,7 @@ enum PackageLoads {
     Transitive(Arc<[Label]>),
 }
 
+// PORT: no Java counterpart (performance, c44eaf05, merged by hand with the direct loads on 2026-12-12)
 fn count_transitive_direct_loads(
     direct_loads: &[Arc<crate::bzl_context::BazelModuleContext>],
 ) -> usize {
@@ -281,6 +285,7 @@ fn count_transitive_direct_loads(
     seen.len()
 }
 
+// PORT: no Java counterpart (performance, c44eaf05)
 fn intern_transitive_loads(loads: Vec<Label>) -> Arc<[Label]> {
     if loads.is_empty() {
         static EMPTY: std::sync::LazyLock<Arc<[Label]>> =
@@ -312,6 +317,7 @@ fn intern_transitive_loads(loads: Vec<Label>) -> Arc<[Label]> {
     arc
 }
 
+// PORT: no Java counterpart (performance, c44eaf05)
 #[derive(Default)]
 struct ModuleHeapUmbrellas(
     RwLock<
@@ -330,6 +336,7 @@ impl blaze_util::build_arena::ArenaSlot for ModuleHeapUmbrellas {
 
 /// Collapses a package's module heaps into a single per-command interned umbrella `FrozenHeapRef`,
 /// so every configured target and aspect in the package adds 1 reference instead of up to ~100.
+// PORT: no Java counterpart (performance, c44eaf05)
 fn intern_module_heaps_umbrella(
     mut heaps: Vec<starlark::values::FrozenHeapRef>,
 ) -> Option<starlark::values::FrozenHeapRef> {
@@ -361,6 +368,7 @@ fn intern_module_heaps_umbrella(
     Some(umbrella_ref)
 }
 
+// PORT: no Java counterpart (performance, c44eaf05, merged by hand with the direct loads on 2026-12-12)
 fn intern_direct_loads(
     loads: Vec<Arc<crate::bzl_context::BazelModuleContext>>,
 ) -> (Arc<[Arc<crate::bzl_context::BazelModuleContext>]>, usize) {
@@ -818,6 +826,7 @@ impl Default for PackageLimits {
     }
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 #[derive(Debug)]
 struct PackageExtras {
     failure_detail: Option<DetailedExitCode>,
@@ -832,18 +841,21 @@ struct PackageExtras {
     posts: Vec<Arc<dyn Postable>>,
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn empty_macros() -> &'static BTreeMap<String, Arc<MacroInstance>> {
     static EMPTY: std::sync::LazyLock<BTreeMap<String, Arc<MacroInstance>>> =
         std::sync::LazyLock::new(BTreeMap::new);
     &EMPTY
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn empty_macro_violations() -> &'static IndexMap<String, String> {
     static EMPTY: std::sync::LazyLock<IndexMap<String, String>> =
         std::sync::LazyLock::new(IndexMap::new);
     &EMPTY
 }
 
+// PORT: no Java counterpart (performance, baab60e9)
 fn empty_declaring_macro_map() -> &'static IndexMap<String, Arc<MacroInstance>> {
     static EMPTY: std::sync::LazyLock<IndexMap<String, Arc<MacroInstance>>> =
         std::sync::LazyLock::new(IndexMap::new);

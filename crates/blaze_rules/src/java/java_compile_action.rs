@@ -207,6 +207,7 @@ impl ProgressMessage {
 
 /// Interns identical `JavaCompileAction` execution_info maps (typically only 1–5 distinct maps
 /// across tens of thousands of Java targets) so each action shares one `Arc`.
+// PORT: no Java counterpart (performance, 43a077f9).
 fn intern_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<String, String>> {
     static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));

@@ -60,4 +60,7 @@ tempfile.workspace = true
 # Several commands on one in-process runtime (Java BuildIntegrationTestCase): ConfigCommandTest,
 # DumpCommandTest (tests/).
 blaze_buildtool_testing = { path = "../blaze_buildtool_testing" }
+# The analysis test harness (BuildViewTestCase) for StarlarkOptionsParsingTest's
+# StarlarkOptionsTestCase (tests/starlark_options_parsing_build_view_test.rs).
+blaze_sky_top = { path = "../blaze_sky_top", features = ["testing"] }
 serde_json.workspace = true

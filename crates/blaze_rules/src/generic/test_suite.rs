@@ -148,15 +148,3 @@ impl TestSuite {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    // Ports of src/test/java/com/google/devtools/build/lib/rules/test/TestSuiteTest.java.
-    #[test]
-    #[ignore = "needs analysis of BUILD files (TestSuiteTest.testTestSuiteWithNonTestTarget)"]
-    fn test_test_suite_with_non_test_target() {}
-
-    #[test]
-    #[ignore = "needs analysis of BUILD files (TestSuiteTest.testTestSuiteRunfiles)"]
-    fn test_test_suite_runfiles() {}
-}

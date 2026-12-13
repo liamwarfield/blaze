@@ -210,6 +210,20 @@ fn real_main() -> i32 {
         client_env.clone(),
         client_env,
         fetcher,
+        // The dev tool's stand-ins for REPOSITORY_DIRECTORY and PACKAGE_LOOKUP (cfg testing).
+        Arc::new(blaze_bzlmod::skyframe::BuiltinRepositoryDirectoryLookup {
+            embedded_tools: install_base.join("embedded_tools"),
+            workspace_root: workspace.clone(),
+        }),
+        Arc::new(blaze_bzlmod::skyframe::BuiltinPackageLookup {
+            workspace_root: workspace.clone(),
+            repository_directory_lookup: Arc::new(
+                blaze_bzlmod::skyframe::BuiltinRepositoryDirectoryLookup {
+                    embedded_tools: install_base.join("embedded_tools"),
+                    workspace_root: workspace.clone(),
+                },
+            ),
+        }),
     ) {
         Ok(c) => Arc::new(c),
         Err(e) => {

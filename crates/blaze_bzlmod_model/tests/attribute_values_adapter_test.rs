@@ -1,6 +1,6 @@
 //! Port of `AttributeValuesAdapterTest`.
 
-use blaze_bzlmod_model::gson::{JsonWriter, parse_lenient};
+use blaze_bzlmod_model::gson::{JsonValue, JsonWriter, parse_lenient};
 use blaze_bzlmod_model::repo_spec::STRING_ESCAPE_SEQUENCE;
 use blaze_bzlmod_model::{AttributeValue, AttributeValues, AttributeValuesAdapter};
 use blaze_cmdline::Label;
@@ -159,4 +159,158 @@ fn serialize_float() {
         repr: "1.5".to_owned(),
         type_name: "float".to_owned(),
     });
+}
+
+// Tag values that `AttributeValues.create(kwargs)` keeps as they are; the oracle's texts and
+// results (~/.cache/blaze/work/server-5/tagtypes-oracle-primed.txt and tagtypes-oracle-keys.txt,
+// usages hashed against an existing lockfile entry). No Java tests.
+
+fn other(repr: &str, type_name: &str) -> AttributeValue {
+    AttributeValue::Other {
+        repr: repr.to_owned(),
+        type_name: type_name.to_owned(),
+    }
+}
+
+fn panic_message(f: impl FnOnce()) -> String {
+    let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("a panic");
+    p.downcast_ref::<String>()
+        .cloned()
+        .or_else(|| p.downcast_ref::<&str>().map(|m| m.to_string()))
+        .unwrap_or_default()
+}
+
+/// A RangeList is an Iterable: its ints, as an array (`ext.t(il = range(3))`).
+#[test]
+fn serialize_range() {
+    let range = |start, stop, step| {
+        AttributeValuesAdapter::serialize_object(&AttributeValue::Range { start, stop, step })
+    };
+    let ints =
+        |v: &[i32]| JsonValue::Array(v.iter().map(|i| JsonValue::Number(i.to_string())).collect());
+    assert_eq!(range(0, 3, 1), ints(&[0, 1, 2]));
+    assert_eq!(range(5, 0, -2), ints(&[5, 3, 1]));
+    assert_eq!(range(3, 3, 1), ints(&[]));
+    assert_eq!(range(0, 10, 4), ints(&[0, 4, 8]));
+    assert_eq!(
+        range(i32::MIN, i32::MIN + 2, 1),
+        ints(&[i32::MIN, i32::MIN + 1])
+    );
+}
+
+/// A StarlarkSet is an Iterable: its elements in order (`ext.t(il = set([1, 2]))`).
+#[test]
+fn serialize_set() {
+    assert_eq!(
+        AttributeValuesAdapter::serialize_object(&AttributeValue::Set(vec![
+            AttributeValue::Int(1),
+            AttributeValue::Int(2)
+        ])),
+        JsonValue::Array(vec![
+            JsonValue::Number("1".to_owned()),
+            JsonValue::Number("2".to_owned())
+        ])
+    );
+}
+
+/// "Unsupported type: " + obj.getClass() for built-in functions (`len`, `module`, `"a".upper`),
+/// extension proxies, tag callables, repo rule proxies and floats, also inside a dict
+/// (`{"k": 1.5}`) or a list (`[1.5]`).
+#[test]
+fn serialize_unsupported_types() {
+    let unsupported = |v: AttributeValue| {
+        panic_message(move || {
+            AttributeValuesAdapter::serialize_object(&v);
+        })
+    };
+    let text = |class: &str| format!("IllegalArgumentException: Unsupported type: class {class}");
+    assert_eq!(
+        unsupported(other(
+            "<built-in function len>",
+            "builtin_function_or_method"
+        )),
+        text("net.starlark.java.eval.BuiltinFunction")
+    );
+    assert_eq!(
+        unsupported(other("<unknown object ...>", "module_extension_proxy")),
+        text("com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$ModuleExtensionProxy")
+    );
+    assert_eq!(
+        unsupported(other("<unknown object ...>", "TagCallable")),
+        text(
+            "com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$ModuleExtensionProxy$TagCallable"
+        )
+    );
+    assert_eq!(
+        unsupported(other("<unknown object ...>", "repo_rule_proxy")),
+        text("com.google.devtools.build.lib.bazel.bzlmod.ModuleFileGlobals$RepoRuleProxy")
+    );
+    assert_eq!(
+        unsupported(AttributeValue::Dict(vec![(
+            AttributeValue::String("k".to_owned()),
+            other("1.5", "float")
+        )])),
+        text("net.starlark.java.eval.StarlarkFloat")
+    );
+    assert_eq!(
+        unsupported(AttributeValue::List(vec![other("1.5", "float")])),
+        text("net.starlark.java.eval.StarlarkFloat")
+    );
+}
+
+/// `(String) obj` for a dict key that is neither a string nor a label: the JVM's
+/// ClassCastException text for the key's class.
+#[test]
+fn serialize_dict_keys_that_are_not_strings() {
+    let key = |k: AttributeValue| {
+        panic_message(move || {
+            AttributeValuesAdapter::serialize_object(&AttributeValue::Dict(vec![(
+                k,
+                AttributeValue::String("a".to_owned()),
+            )]));
+        })
+    };
+    let app = |class: &str| {
+        format!(
+            "ClassCastException: class {class} cannot be cast to class java.lang.String ({class} \
+             is in unnamed module of loader 'app'; java.lang.String is in module java.base of \
+             loader 'bootstrap')"
+        )
+    };
+    assert_eq!(
+        key(AttributeValue::Int(1)),
+        app("net.starlark.java.eval.StarlarkInt$Int32")
+    );
+    assert_eq!(
+        key(AttributeValue::Int(99999999999)),
+        app("net.starlark.java.eval.StarlarkInt$Int64")
+    );
+    assert_eq!(
+        key(other("999999999999999999999", "int")),
+        app("net.starlark.java.eval.StarlarkInt$Big")
+    );
+    assert_eq!(
+        key(AttributeValue::None),
+        app("net.starlark.java.eval.NoneType")
+    );
+    assert_eq!(
+        key(AttributeValue::Tuple(vec![AttributeValue::Int(1)])),
+        app("net.starlark.java.eval.SingletonTuple")
+    );
+    assert_eq!(
+        key(AttributeValue::Tuple(vec![
+            AttributeValue::Int(1),
+            AttributeValue::Int(2)
+        ])),
+        app("net.starlark.java.eval.RegularTuple")
+    );
+    assert_eq!(
+        key(other("1.5", "float")),
+        app("net.starlark.java.eval.StarlarkFloat")
+    );
+    assert_eq!(
+        key(AttributeValue::Bool(true)),
+        "ClassCastException: class java.lang.Boolean cannot be cast to class java.lang.String \
+         (java.lang.Boolean and java.lang.String are in module java.base of loader 'bootstrap')"
+    );
 }

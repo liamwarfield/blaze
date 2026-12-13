@@ -710,6 +710,11 @@ impl FrozenMutableArgs {
 /// cycles. Released at command end (`build_arena::end_command`) via
 /// [`blaze_util::build_arena::ArenaSlot`]; not cleared earlier, as it carries identities.
 // PORT: no Java counterpart (performance, c44eaf05).
+// PORT: the identity of the `NestedSet` one depset gives lasts one command here, where Java's
+// lives as long as the set (root's ruling for both memos, 2026-12-12: kept with the node or keyed
+// weakly by it). The analysis thread shows it reaches no output (review recheck2 N-2): a vector
+// arg expands its set by elements; the action key fingerprints it by content and structure, not
+// identity; it is never a transitive child of another set; aquery numbers input sets only.
 #[derive(Default)]
 struct ArgDepsetMemo(parking_lot::Mutex<blaze_starlark::depset::DepsetMemo<ArgValue>>);
 
@@ -780,7 +785,8 @@ fn build_command_line<'v, V>(
                         {
                             // Non-primitive frozen depsets cannot cache inside `FrozenDepset.sets`
                             // (which would form a `FrozenHeap` cycle via `ArgValue::Starlark`),
-                            // so memoize in a per-command arena table cleared post-analysis.
+                            // so memoize in a per-command arena table released at command end
+                            // (`build_arena::end_command`, `ArgDepsetMemo`).
                             let slot = blaze_util::build_arena::slot::<ArgDepsetMemo>();
                             let mut memo = slot.0.lock();
                             d.to_nested_set_with_memo(

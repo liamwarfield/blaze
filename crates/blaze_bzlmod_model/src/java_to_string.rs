@@ -99,7 +99,30 @@ fn repr_attribute_value(v: &AttributeValue) -> String {
                 .collect();
             format!("{{{}}}", entries.join(", "))
         }
+        AttributeValue::Range { start, stop, step } => range_repr(*start, *stop, *step),
+        AttributeValue::Set(items) => set_repr(items.iter().map(repr_attribute_value)),
         AttributeValue::Other { repr, .. } => repr.clone(),
+    }
+}
+
+/// `RangeList.repr`.
+// Java: net/starlark/java/eval/RangeList.java:207 RangeList.repr
+pub fn range_repr(start: i32, stop: i32, step: i32) -> String {
+    if step == 1 {
+        format!("range({start}, {stop})")
+    } else {
+        format!("range({start}, {stop}, {step})")
+    }
+}
+
+/// `StarlarkSet.repr` of the elements' reprs.
+// Java: net/starlark/java/eval/StarlarkSet.java:216 StarlarkSet.repr
+pub fn set_repr(items: impl Iterator<Item = String>) -> String {
+    let items: Vec<String> = items.collect();
+    if items.is_empty() {
+        "set()".to_owned()
+    } else {
+        format!("set([{}])", items.join(", "))
     }
 }
 

@@ -109,6 +109,16 @@ pub(crate) fn native_error(line: u32, message: &str, e: io::Error) -> io::Error 
     posix_error(&format!("[unix_jni.cc:{line}] {message}"), e)
 }
 
+/// The check `new FileInputStream(file)` makes after open(2): a directory opens for reading, but
+/// the JDK closes it and fails with EISDIR (`FileNotFoundException: <path> (Is a directory)`).
+// Java (JDK): java.base/unix/native/libjava/io_util_md.c handleOpen
+fn reject_directory(file: fs::File) -> io::Result<fs::File> {
+    if file.metadata()?.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    Ok(file)
+}
+
 /// Formats an OS error the way Bazel's JNI layer does: `<message> (<strerror>)`. Without a
 /// `[unix_jni.cc:<line>] ` prefix it is also the text of `java.io`'s `FileNotFoundException`
 /// (`FileInputStream`, `FileOutputStream`: `<path> (<strerror>)`).
@@ -588,7 +598,9 @@ impl FileSystem for UnixFileSystem {
         let profile_open = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
         let profile_read = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_READ);
         let start_time = Profiler::nano_time_maybe();
-        let f = fs::File::open(os(name)).map_err(|e| posix_error(name, e));
+        let f = fs::File::open(os(name))
+            .and_then(reject_directory)
+            .map_err(|e| posix_error(name, e));
         // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
         if profile_open {
             profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);

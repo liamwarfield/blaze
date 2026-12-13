@@ -101,6 +101,8 @@ pub fn delegating(
 
 /// Allocates a `DelegatingDefaultInfo` directly onto an evaluation `Heap<'v>` without creating a
 /// separate per-target `FrozenHeap`.
+// PORT: no Java counterpart (performance, baab60e9): a `DelegatingDefaultInfo` allocated on the
+// caller's heap.
 pub fn delegating_on_heap<'v>(
     heap: Heap<'v>,
     files_to_build: NestedSet<Artifact>,
@@ -491,15 +493,8 @@ pub fn default_info_constructor<'v>(
         ));
     }
 
-    // Java: thread.getCallerLocation().
-    let location = eval
-        .call_stack_top_location()
-        .map(|l| Location {
-            file: l.filename().to_owned(),
-            line: l.resolve_span().begin.line + 1,
-            column: l.resolve_span().begin.column + 1,
-        })
-        .unwrap_or_else(Location::builtin);
+    // Java: thread.getCallerLocation() (the `(` of the call).
+    let location = blaze_starlark::env::caller_location(eval).unwrap_or_else(Location::builtin);
     Ok(eval.heap().alloc(DefaultInfoGen::<Value<'v>> {
         files: files.unwrap_or_else(Value::new_none),
         data: DefaultInfoData::Default {

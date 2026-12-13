@@ -225,38 +225,14 @@ fn java_trim_char(c: char) -> bool {
     c <= ' '
 }
 
-/// Java `Character.isJavaIdentifierPart(char)` for a `char` of an internal string (U+0000 to
-/// U+00FF). The set is the one the JDK Bazel 9.3.2 embeds (25.0.2) reports for these 256
-/// characters.
+/// Java `Character.isJavaIdentifierPart(char)`, over the tables of the JDK Bazel 9.3.2 embeds
+/// (25.0.2).
 // Java: java/lang/Character.java Character.isJavaIdentifierPart
 fn is_java_identifier_part(c: char) -> bool {
-    let Ok(b) = u8::try_from(u32::from(c)) else {
-        // An internal string holds no char above U+00FF.
-        blaze_util::unported!(
-            "Character.isJavaIdentifierPart (a char above U+00FF)",
-            "{:?}",
-            c
-        );
-    };
-    matches!(
-        b,
-        0x00..=0x08
-            | 0x0e..=0x1b
-            | b'$'
-            | b'0'..=b'9'
-            | b'A'..=b'Z'
-            | b'_'
-            | b'a'..=b'z'
-            | 0x7f..=0x9f
-            | 0xa2..=0xa5
-            | 0xaa
-            | 0xad
-            | 0xb5
-            | 0xba
-            | 0xc0..=0xd6
-            | 0xd8..=0xf6
-            | 0xf8..=0xff
-    )
+    // A Java `char` is a UTF-16 unit: a supplementary character is a surrogate there, which is not
+    // an identifier part. (An internal string holds no char above U+00FF.)
+    let cp = u32::from(c);
+    cp <= 0xFFFF && blaze_util::java_regex::is_java_identifier_part(cp)
 }
 
 #[cfg(test)]

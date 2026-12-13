@@ -67,7 +67,7 @@ impl fmt::Display for CcToolchainVariablesValue {
 ///
 /// PORT: `blaze_cc_features` keeps the variant private and has no `is_immutable` (requested).
 /// Until it has, the variant is read from the name its `Debug` implementation prints first
-/// (`MapVariables` / `SingleVariables`); any other name fails loudly.
+/// (`MapVariables` / `SingleVariables`).
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:953 CcToolchainVariables.MapVariables.isImmutable
 // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable
 fn variables_is_immutable(variables: &CcToolchainVariables) -> bool {
@@ -75,36 +75,10 @@ fn variables_is_immutable(variables: &CcToolchainVariables) -> bool {
 }
 
 /// The simple name of the Java subclass of `variables` (`MapVariables` or `SingleVariables`).
-///
-/// PORT: `blaze_cc_features` keeps the variant private (requested: a public accessor); the name
-/// is read from what its `Debug` implementation prints first; any other name fails loudly.
+// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
+// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1014 CcToolchainVariables.SingleVariables
 fn variables_class(variables: &CcToolchainVariables) -> &'static str {
-    /// Keeps the first bytes of what is written to it and then stops the formatting.
-    struct Prefix(String);
-    impl fmt::Write for Prefix {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            self.0.push_str(s);
-            if self.0.len() > "SingleVariables".len() {
-                Err(fmt::Error)
-            } else {
-                Ok(())
-            }
-        }
-    }
-    let mut prefix = Prefix(String::new());
-    // An `Err` only says that the prefix is complete.
-    let _ = fmt::Write::write_fmt(&mut prefix, format_args!("{variables:?}"));
-    if prefix.0.starts_with("MapVariables") {
-        "MapVariables"
-    } else if prefix.0.starts_with("SingleVariables") {
-        "SingleVariables"
-    } else {
-        blaze_util::unported!(
-            "CcToolchainVariables (unknown CcToolchainVariables subclass)",
-            "{}",
-            prefix.0
-        )
-    }
+    variables.java_class_simple_name()
 }
 
 #[starlark_value(type = "Variables")]

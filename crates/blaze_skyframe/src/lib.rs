@@ -132,12 +132,10 @@
 //!
 //! * `SkyFunction.Environment.getState` / `SkyKeyComputeState` ([`Environment::get_state`]).
 //! * `Environment.registerDependencies` ([`Environment::register_dependencies`]).
-//! * `SkyframeLookupResult.queryDep` ([`SkyframeLookupResult::query_dep`]).
 //! * `Environment.dependOnFuture` and external deps ([`Environment::depend_on_future`]).
 //! * Partial reevaluation.
 //! * The per-key keep_going predicate (`ParallelEvaluatorContext.keepGoing(SkyKey)`): keep_going
 //!   is one flag per evaluation.
-//! * `ShortCircuitingCycleDetector` (`EvaluationContext::detect_cycles == false`).
 //! * Max transitive source versions, Skyfocus, graph statistics (`postLoggingStats`), key
 //!   interning.
 //! * Interrupting invalidation: the invalidators run to completion; `evaluate` then sees the

@@ -156,10 +156,11 @@ pub fn attr_value_to_starlark_option(value: &AttrValue) -> StarlarkOptionValue {
         // Unreachable: a build setting's value is of a build setting type, all above
         // (StarlarkConfig: int, bool, string (a list with allow_multiple), string_list,
         // string_set; LabelBuildSettings: a nodep label).
-        other => blaze_util::unported!(
-            "StarlarkBuildSettingsDetailsFunction.compute",
-            "build setting default {:?} (unreachable: not a build setting type)",
-            other
+        other => unreachable!(
+            "build setting default {other:?} not of a build setting type: \
+             BuildSetting.create in StarlarkConfig.java:38-64 (int, bool, string, string_list, \
+             string_set) and LabelBuildSettings.java:97 (nodep label) close the set of build \
+             setting types"
         ),
     }
 }
@@ -306,12 +307,11 @@ fn convert_starlark_option(
             // A LinkedHashSet.
             Ok(StarlarkOptionValue::set(result))
         }
-        other => blaze_util::unported!(
-            "StarlarkTransition.validateAndCheckIfAtDefault",
-            "build setting of type {}: unreachable, Java creates build settings only of the types \
-             above (BuildSetting.create: INTEGER, BOOLEAN, STRING, STRING_LIST and STRING_SET in \
-             StarlarkConfig.java:38-64, NODEP_LABEL in LabelBuildSettings.java:97)",
-            other
+        other => unreachable!(
+            "build setting of type {other}: \
+             BuildSetting.create in StarlarkConfig.java:38-64 (int, bool, string, string_list, \
+             string_set) and LabelBuildSettings.java:97 (nodep label) close the set of build \
+             setting types"
         ),
     }
 }
@@ -340,13 +340,10 @@ fn starlark_type_of(value: &StarlarkOptionValue) -> std::borrow::Cow<'static, st
             // (RegularImmutableSet, LinkedHashSet, ...), which is not tracked.
             // Java: net/starlark/java/eval/StarlarkSet.java StarlarkSet (`set`).
             JavaCollectionClass::StarlarkSet => "set",
-            JavaCollectionClass::Set => blaze_util::unported!(
-                "Starlark.classType",
-                "java.util.Set: unreachable, a Java Set is the value only of a STRING_SET build \
-                 setting (StringSetConverter, Type.SetType.convert, StarlarkOptionsParser and \
-                 FunctionTransitionUtil.applyTransition build it for such a setting), whose \
-                 conversion accepts it; the type is printed only for a value that fails its \
-                 setting's conversion"
+            JavaCollectionClass::Set => unreachable!(
+                "the class of a java.util.Set: a Java Set is the value only of a STRING_SET build \
+                 setting, whose conversion accepts it (Type.java:812 SetType.convert), and the \
+                 class is printed only for a value that fails its setting's conversion"
             ),
         },
         StarlarkOptionValue::StarlarkObject { .. } => unreachable!("returned above"),
@@ -675,6 +672,8 @@ struct CacheKey {
     details_digest: [u8; 16],
 }
 
+// PORT: no Java counterpart (performance, 43a077f9): the details' part of `CacheKey`, an MD5 digest
+// of their debug text.
 fn details_digest(details: &StarlarkBuildSettingsDetailsValue) -> [u8; 16] {
     use md5::Digest;
     use std::fmt::Write as _;
@@ -788,6 +787,8 @@ impl StarlarkTransitionCache {
         }
     }
 
+    // PORT: no Java counterpart (performance, baab60e9): one shared `Arc<BuildOptions>` per
+    // distinct options value.
     fn intern_options(&self, opts: BuildOptions) -> Arc<BuildOptions> {
         let checksum = opts.checksum();
         {

@@ -19,7 +19,7 @@ use crate::file::FileKey;
 use crate::file_state::{ExternalFileAction, ExternalFilesHelper, FileStateKey, FileType};
 use crate::filesystem_value_checker::{
     ExternalDirtinessChecker, FilesystemValueChecker, ImmutableBatchDirtyResult,
-    MissingDiffDirtinessChecker, SkyValueDirtinessChecker,
+    MissingDiffDirtinessChecker, SkyValueDirtinessChecker, UnionDirtinessChecker,
     create_basic_filesystem_dirtiness_checker,
 };
 use crate::test_util::{FakeRepos, TestSetup, evaluate};
@@ -368,6 +368,7 @@ fn check_uses_syscall_cache_and_returns_new_value() {
         .check(
             &key,
             old_value.as_ref(),
+            /* old_mtsv= */ None,
             &blaze_vfs::syscall_cache::NoCache,
             None,
         )
@@ -420,6 +421,7 @@ fn skips_syscall_cache_for_repo_file_and_doesnt_return_new_value() {
         .check(
             &key,
             Some(&old_value),
+            /* old_mtsv= */ None,
             &blaze_vfs::syscall_cache::NoCache,
             None,
         )
@@ -445,23 +447,76 @@ fn external_diff_checker_doesnt_match_type() {
     assert!(!checker.applies(&SkyKey::new(FileStateKey::key(f.rooted_path("foo")))));
 }
 
+/// Java's `mock(SkyKey.class)` / `mock(SkyValue.class)`: the checkers under test do not look at
+/// the key or value when they compute the version, so any file state key and value stand in.
+fn mtsv_key_and_value(f: &Fixture) -> (SkyKey, blaze_skyframe::SkyValue) {
+    f.file("foo", "a");
+    let rooted_path = f.rooted_path("foo");
+    let value: blaze_skyframe::SkyValue =
+        Arc::new(crate::actions::FileStateValue::create(&rooted_path).unwrap());
+    (SkyKey::new(FileStateKey::key(rooted_path)), value)
+}
+
+fn external_repo_checker(f: &Fixture) -> ExternalDirtinessChecker {
+    let helper = Arc::new(ExternalFilesHelper::create(
+        f.setup.config.pkg_locator.clone(),
+        ExternalFileAction::DependOnExternalPkgForExternalRepoPaths,
+        f.setup.config.directories.clone(),
+        None,
+    ));
+    ExternalDirtinessChecker::new(helper, vec![FileType::ExternalRepo])
+}
+
 // Java: DirtinessCheckerUtilsTest.missingDiffDirtinessCheckers_nullMaxTransitiveSourceVersionForNewValue
 #[test]
-#[ignore = "max transitive source versions are not ported (docs/skyframe-incremental.md \
-            section 6)"]
-fn missing_diff_dirtiness_checkers_null_max_transitive_source_version_for_new_value() {}
+fn missing_diff_dirtiness_checkers_null_max_transitive_source_version_for_new_value() {
+    let f = Fixture::new();
+    let (key, value) = mtsv_key_and_value(&f);
+    let under_test = MissingDiffDirtinessChecker::new([f.pkg_root.clone()].into_iter().collect());
+
+    assert_eq!(
+        under_test
+            .get_max_transitive_source_version_for_new_value(&key, &value)
+            .unwrap(),
+        None
+    );
+}
 
 // Java: DirtinessCheckerUtilsTest.externalDirtinessCheckers_nullMaxTransitiveSourceVersionForNewValue
 #[test]
-#[ignore = "max transitive source versions are not ported (docs/skyframe-incremental.md \
-            section 6)"]
-fn external_dirtiness_checkers_null_max_transitive_source_version_for_new_value() {}
+fn external_dirtiness_checkers_null_max_transitive_source_version_for_new_value() {
+    let f = Fixture::new();
+    let (key, value) = mtsv_key_and_value(&f);
+    let under_test = external_repo_checker(&f);
+
+    assert_eq!(
+        under_test
+            .get_max_transitive_source_version_for_new_value(&key, &value)
+            .unwrap(),
+        None
+    );
+}
 
 // Java: DirtinessCheckerUtilsTest.unionDirtinessChecker_nullMaxTransitiveSourceVersionForNewValue
 #[test]
-#[ignore = "max transitive source versions are not ported (docs/skyframe-incremental.md \
-            section 6)"]
-fn union_dirtiness_checker_null_max_transitive_source_version_for_new_value() {}
+fn union_dirtiness_checker_null_max_transitive_source_version_for_new_value() {
+    let f = Fixture::new();
+    // makeInternalRootedPath(): a path under the package root.
+    let (key, value) = mtsv_key_and_value(&f);
+    let under_test = UnionDirtinessChecker::new(vec![
+        Arc::new(MissingDiffDirtinessChecker::new(
+            [f.pkg_root.clone()].into_iter().collect(),
+        )),
+        Arc::new(external_repo_checker(&f)),
+    ]);
+
+    assert_eq!(
+        under_test
+            .get_max_transitive_source_version_for_new_value(&key, &value)
+            .unwrap(),
+        None
+    );
+}
 
 /// The FILE dependency of a rewrite that keeps the size: the contents proxy changes (ctime),
 /// so the checker reports the key (root's I2 review item, TimestampGranularityMonitor).

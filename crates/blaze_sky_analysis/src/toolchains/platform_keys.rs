@@ -28,6 +28,7 @@ pub type ResolvedToolchainsTable =
 
 /// `BuildConfigurationKey.create(CommonOptions.EMPTY_OPTIONS)`.
 pub fn empty_options_configuration_key() -> BuildConfigurationKey {
+    // PORT: no Java counterpart (performance, d52c52e1): the key made once.
     static EMPTY_KEY: std::sync::LazyLock<BuildConfigurationKey> = std::sync::LazyLock::new(|| {
         let opts = EMPTY_OPTIONS.clone();
         let _ = opts.checksum();

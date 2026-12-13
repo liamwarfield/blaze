@@ -237,9 +237,18 @@ fn java_to_string(value: &AttrValue) -> String {
         AttrValue::StarlarkObject(_) => {
             unreachable!("an element of `values` is never an attribute's value")
         }
-        AttrValue::TriState(_)
-        | AttrValue::SelectorList(_)
-        | AttrValue::ComputedDefault(_)
+        // TriState.toString(): the enum constant's name (TriState.java:20).
+        AttrValue::TriState(t) => match t {
+            TriState::Yes => "YES",
+            TriState::No => "NO",
+            TriState::Auto => "AUTO",
+        }
+        .to_owned(),
+        AttrValue::SelectorList(_) => unreachable!(
+            "a select() as a value of getAttrAsString: AggregatingAttributeMapper.visitAttribute \
+             yields the resolved values (AggregatingAttributeMapper.java:403)"
+        ),
+        AttrValue::ComputedDefault(_)
         | AttrValue::StarlarkComputedDefaultTemplate(_)
         | AttrValue::LateBound(_)
         | AttrValue::Materializer(_) => {

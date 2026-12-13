@@ -22,7 +22,7 @@ use blaze_cmdline::Label;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_packages::attribute::AttributeMap;
 use blaze_packages::rule_class::{
-    AdvertisedProviderSet, ProviderKey, RequiredProviders, StarlarkProviderIdentifier,
+    AdvertisedProviderSet, ProviderKey, RequiredProviders, RuleClassId, StarlarkProviderIdentifier,
 };
 use blaze_packages::starlark_defs::builtin_providers::{
     ANALYSIS_FAILURE_INFO, DEFAULT_INFO, INSTRUMENTED_FILES_INFO, OUTPUT_GROUP_INFO,
@@ -105,11 +105,36 @@ pub struct RuleConfiguredTarget {
     implicit_deps: Arc<IndexSet<ConfiguredTargetKey>>,
     providers: TransitiveInfoProviderMap,
     config_conditions: Arc<IndexMap<Label, ConfigMatchingProvider>>,
-    /// Java `ruleClassId.name()`.
-    rule_class_name: String,
+    /// Java `ruleClassId`: the rule class's name and key, shared by the class's targets.
+    rule_class_id: Arc<RuleClassId>,
     actions: Vec<ActionRef>,
 }
 
+/// The one `Arc<RuleClassId>` of a rule class.
+// PORT: no Java counterpart (performance): Java's targets share their rule class's `RuleClassId`
+// object; here one shared copy per distinct id (bounded like `intern_provider_key`).
+fn intern_rule_class_id(id: &RuleClassId) -> Arc<RuleClassId> {
+    use std::collections::HashSet;
+    use std::sync::LazyLock;
+    static INTERNED: LazyLock<parking_lot::RwLock<HashSet<Arc<RuleClassId>>>> =
+        LazyLock::new(|| parking_lot::RwLock::new(HashSet::new()));
+    const MAX_INTERNED: usize = 4096;
+    if let Some(interned) = INTERNED.read().get(id) {
+        return Arc::clone(interned);
+    }
+    let mut interned = INTERNED.write();
+    if let Some(existing) = interned.get(id) {
+        return Arc::clone(existing);
+    }
+    let arc = Arc::new(id.clone());
+    if interned.len() < MAX_INTERNED {
+        interned.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+// PORT: no Java counterpart (performance, 43a077f9): one shared set per distinct
+// implicit-dependency set.
 fn intern_implicit_deps(deps: IndexSet<ConfiguredTargetKey>) -> Arc<IndexSet<ConfiguredTargetKey>> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
@@ -145,7 +170,7 @@ impl RuleConfiguredTarget {
         providers: TransitiveInfoProviderMap,
         config_conditions: Arc<IndexMap<Label, ConfigMatchingProvider>>,
         implicit_deps: Arc<IndexSet<ConfiguredTargetKey>>,
-        rule_class_name: String,
+        rule_class_id: &RuleClassId,
         actions: Vec<ActionRef>,
     ) -> RuleConfiguredTarget {
         let mut provider_builder = TransitiveInfoProviderMapBuilder::default();
@@ -178,7 +203,7 @@ impl RuleConfiguredTarget {
             implicit_deps,
             providers: provider_builder.build(),
             config_conditions,
-            rule_class_name,
+            rule_class_id: intern_rule_class_id(rule_class_id),
             actions,
         }
     }
@@ -198,11 +223,11 @@ impl RuleConfiguredTarget {
             providers,
             rule_context.get_config_conditions().clone(),
             intern_implicit_deps(find_implicit_deps(rule_context)),
+            // ruleContext.getRule().getRuleClassObject().getRuleClassId()
             rule_context
                 .get_rule()
                 .get_rule_class_object()
-                .get_name()
-                .to_owned(),
+                .get_rule_class_id(),
             actions,
         );
         // If this rule is the run_under target, then check that we have an executable; note
@@ -225,7 +250,7 @@ impl RuleConfiguredTarget {
         is_created_in_symbolic_macro: bool,
         providers: TransitiveInfoProviderMap,
         config_conditions: Arc<IndexMap<Label, ConfigMatchingProvider>>,
-        rule_class_name: String,
+        rule_class_id: &RuleClassId,
     ) -> RuleConfiguredTarget {
         Self::new_internal(
             action_lookup_key,
@@ -234,7 +259,7 @@ impl RuleConfiguredTarget {
             providers,
             config_conditions,
             intern_implicit_deps(IndexSet::new()),
-            rule_class_name,
+            rule_class_id,
             Vec::new(),
         )
     }
@@ -264,7 +289,13 @@ impl RuleConfiguredTarget {
 
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:205 RuleConfiguredTarget.getRuleClassString
     pub fn get_rule_class_string(&self) -> &str {
-        &self.rule_class_name
+        // ruleClassId.name()
+        &self.rule_class_id.name
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:228 RuleConfiguredTarget.getRuleClassId
+    pub fn get_rule_class_id(&self) -> &RuleClassId {
+        &self.rule_class_id
     }
 
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:296 RuleConfiguredTarget.getActions
@@ -334,6 +365,7 @@ pub fn find_implicit_deps(rule_context: &RuleContext) -> IndexSet<ConfiguredTarg
             .get_configuration()
             .get_fragment::<blaze_build_config::fragments::platform_configuration::PlatformConfiguration>()
         {
+            // PORT: no Java counterpart (performance, 43a077f9): the key made once.
             static EMPTY_OPTIONS_CONFIG_KEY: std::sync::LazyLock<BuildConfigurationKey> =
                 std::sync::LazyLock::new(|| {
                     let opts = blaze_build_config::transitions::EMPTY_OPTIONS.clone();
@@ -750,10 +782,12 @@ impl AliasConfiguredTarget {
     pub fn to_string_java(&self, label: &Label, configuration_checksum: Option<&str>) -> String {
         let mut overrides = Vec::new();
         for (_key, instance) in self.overrides.entries() {
-            // Not reached: Alias and LateBoundAlias only override with native providers
-            // (AliasConfiguredTarget.createWithOverrides, LateBoundAlias.create).
             let ProviderInstance::Native(provider) = instance else {
-                blaze_util::unported!("AliasConfiguredTarget.toString (an Info override)");
+                unreachable!(
+                    "an Info override of an alias: the overrides are an \
+                     ImmutableClassToInstanceMap<TransitiveInfoProvider> \
+                     (AliasConfiguredTarget.java:105)"
+                );
             };
             // RequiredConfigFragmentsProvider (with --include_config_fragments_provider) overrides
             // toString.
@@ -785,9 +819,12 @@ impl AliasConfiguredTarget {
                     "class com.google.devtools.build.lib.analysis.BuildSettingProvider",
                     "com.google.devtools.build.lib.analysis.BuildSettingProvider",
                 ),
-                other => blaze_util::unported!(&format!(
-                    "AliasConfiguredTarget.toString (override {other})"
-                )),
+                other => unreachable!(
+                    "override {other} of an alias: AliasConfiguredTarget.java:106-123 \
+                     (AliasProvider, VisibilityProviderImpl, RequiredConfigFragmentsProvider) and \
+                     LateBoundAlias.java:57-78 (LateBoundAliasProvider, BuildSettingProvider) \
+                     close the set"
+                ),
             };
             // Object.toString(): getClass().getName() + "@" + Integer.toHexString(hashCode())
             let address = Arc::as_ptr(&provider) as *const () as usize as u64;
@@ -1360,6 +1397,8 @@ pub fn get_default_info(ct: &ConfiguredTarget) -> OwnedFrozenValue {
 
 /// Allocates Java `DefaultInfo.build(this)` directly on `heap` without creating a separate
 /// per-target `FrozenHeap`.
+// PORT: no Java counterpart (performance, baab60e9): `DefaultInfo.build(this)` allocated on the
+// caller's heap.
 pub fn get_default_info_on_heap<'v>(
     ct: &ConfiguredTarget,
     heap: starlark::values::Heap<'v>,

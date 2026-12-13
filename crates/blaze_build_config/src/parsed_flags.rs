@@ -14,6 +14,7 @@ use std::sync::Arc;
 use blaze_cmdline::{Label, LabelPackageContext, RepositoryMapping};
 use blaze_options::{OptionsParser, OptionsParsingException, Value};
 use blaze_skyframe::{FunctionHermeticity, Key, SkyFunctionName};
+use indexmap::IndexMap;
 
 use crate::build_configuration_key::BuildConfigurationKey;
 use crate::build_options::{BuildOptions, BuildOptionsBuilder, StarlarkOptionValue};
@@ -129,7 +130,11 @@ pub struct NativeAndStarlarkFlags {
     // TODO: https://github.com/bazelbuild/bazel/issues/22365 - Improve looking up Starlark flag
     // option definitions and do not store this.
     // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:46 NativeAndStarlarkFlags.Builder.starlarkFlagDefaults
-    pub starlark_flag_defaults: BTreeMap<String, StarlarkOptionValue>,
+    /// `ImmutableMap.copyOf` of the Starlark options parser's `LinkedHashMap`: insertion order
+    /// (oracle: `starlarkFlagDefaults={//pfv:sg=e, //pfv:sf=d}` for the flags `--//pfv:sg=y
+    /// --//pfv:sf=x`), unlike `starlarkFlags` and `scopesAttributes` (copies of `TreeMap`s).
+    // Java: com/google/devtools/build/lib/runtime/StarlarkOptionsParser.java:124 StarlarkOptionsParser.buildSettingDefaults
+    pub starlark_flag_defaults: IndexMap<String, StarlarkOptionValue>,
     // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:48 NativeAndStarlarkFlags.Builder.optionsClasses
     pub options_classes: Vec<FragmentOptionsClass>,
     // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:51 NativeAndStarlarkFlags.Builder.repoMapping
@@ -166,10 +171,20 @@ impl NativeAndStarlarkFlags {
     }
 }
 
-/// Java `Map.equals` of two `ImmutableMap<String, Object>` of Starlark values.
+/// Java `Map.equals` of two `ImmutableMap<String, Object>` of Starlark values (order-insensitive).
 fn starlark_maps_equal(
     a: &BTreeMap<String, StarlarkOptionValue>,
     b: &BTreeMap<String, StarlarkOptionValue>,
+) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, v)| b.get(k).is_some_and(|other| v.java_equals(other)))
+}
+
+/// [`starlark_maps_equal`] of two insertion-ordered maps.
+fn starlark_index_maps_equal(
+    a: &IndexMap<String, StarlarkOptionValue>,
+    b: &IndexMap<String, StarlarkOptionValue>,
 ) -> bool {
     a.len() == b.len()
         && a.iter()
@@ -182,7 +197,10 @@ impl PartialEq for NativeAndStarlarkFlags {
         self.native_flags == other.native_flags
             && starlark_maps_equal(&self.starlark_flags, &other.starlark_flags)
             && self.scopes_attributes == other.scopes_attributes
-            && starlark_maps_equal(&self.starlark_flag_defaults, &other.starlark_flag_defaults)
+            && starlark_index_maps_equal(
+                &self.starlark_flag_defaults,
+                &other.starlark_flag_defaults,
+            )
             && self.options_classes.len() == other.options_classes.len()
             && self
                 .options_classes
@@ -207,20 +225,55 @@ impl Hash for NativeAndStarlarkFlags {
     }
 }
 
+/// `AbstractMap.toString` of a map of Starlark values: `{k=v, k2=v2}` in the map's order.
+// Java (JDK): java/util/AbstractMap.java AbstractMap.toString
+fn java_starlark_map_to_string<'a>(
+    entries: impl Iterator<Item = (&'a String, &'a StarlarkOptionValue)>,
+) -> String {
+    let entries: Vec<String> = entries
+        .map(|(k, v)| format!("{}={}", k, v.java_to_string()))
+        .collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
 impl fmt::Debug for NativeAndStarlarkFlags {
-    // Java: the AutoValue toString.
+    /// The AutoValue `toString`: every property in declaration order (`NativeAndStarlarkFlags`'s
+    /// abstract getters), `null` for an absent `repoMapping`. Oracle (`dump --skyframe=value`,
+    /// the PARSED_FLAGS and PLATFORM values of a platform with `flags`):
+    /// `NativeAndStarlarkFlags{nativeFlags=[--compilation_mode=dbg], starlarkFlags={//pfv:sf=x,
+    /// //pfv:sg=y}, scopesAttributes={//pfv:sf=DEFAULT, //pfv:sg=DEFAULT},
+    /// starlarkFlagDefaults={//pfv:sg=e, //pfv:sf=d}, optionsClasses=[class ..., ...],
+    /// repoMapping=RepositoryMapping{...}}`.
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:70 NativeAndStarlarkFlags.nativeFlags
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:77 NativeAndStarlarkFlags.starlarkFlags
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:79 NativeAndStarlarkFlags.scopesAttributes
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:83 NativeAndStarlarkFlags.starlarkFlagDefaults
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:85 NativeAndStarlarkFlags.optionsClasses
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:88 NativeAndStarlarkFlags.repoMapping
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let scopes: Vec<String> = self
+            .scopes_attributes
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let options_classes: Vec<String> = self
+            .options_classes
+            .iter()
+            .map(|c| format!("{c:?}"))
+            .collect();
         write!(
             f,
-            "NativeAndStarlarkFlags{{nativeFlags=[{}], starlarkFlags={{{}}}, scopesAttributes={:?}}}",
+            "NativeAndStarlarkFlags{{nativeFlags=[{}], starlarkFlags={}, scopesAttributes={{{}}}, starlarkFlagDefaults={}, optionsClasses=[{}], repoMapping=",
             self.native_flags.join(", "),
-            self.starlark_flags
-                .iter()
-                .map(|(k, v)| format!("{}={}", k, v.java_to_string()))
-                .collect::<Vec<_>>()
-                .join(", "),
-            self.scopes_attributes
-        )
+            java_starlark_map_to_string(self.starlark_flags.iter()),
+            scopes.join(", "),
+            java_starlark_map_to_string(self.starlark_flag_defaults.iter()),
+            options_classes.join(", "),
+        )?;
+        match &self.repo_mapping {
+            Some(repo_mapping) => write!(f, "{repo_mapping}}}"),
+            None => f.write_str("null}"),
+        }
     }
 }
 
@@ -377,8 +430,31 @@ impl Hash for ParsedFlagsValue {
 }
 
 impl fmt::Debug for ParsedFlagsValue {
+    /// `parsingResult` is the `OptionsParser` that `NativeAndStarlarkFlags.parse` returns
+    /// (NativeAndStarlarkFlags.java:90-101); `OptionsParser` has no `toString`, so Java prints
+    /// `Object.toString()`: `com.google.devtools.common.options.OptionsParser@<identity hash>`
+    /// (oracle: `...OptionsParser@2b33e274`).
+    /// PORT: the digits are a stand-in: Java's identity hash differs between runs; Blaze derives
+    /// it from the parser's address ([`identity_hash_code`]), fixed for the value's life.
     // Java: com/google/devtools/build/lib/skyframe/config/ParsedFlagsValue.java:242 ParsedFlagsValue.toString
+    // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:90 NativeAndStarlarkFlags.parse
+    // Java (JDK): java/lang/Object.java Object.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ParsedFlagsValue{{flags={:?}}}", self.flags)
+        write!(
+            f,
+            "ParsedFlagsValue{{flags={:?}, parsingResult=com.google.devtools.common.options.OptionsParser@{:x}}}",
+            self.flags,
+            identity_hash_code(&self.parsing_result as *const OptionsParser as *const ())
+        )
     }
+}
+
+/// `System.identityHashCode`: Java assigns it per object and per run; Blaze derives it from the
+/// object's address, as blaze_sky_loading's `debug_print` and blaze_sky_top's
+/// `IncludeScannerLifecycleListener` do, so it is fixed for the object's life and differs
+/// between objects.
+// Java (JDK): java/lang/Object.java Object.hashCode
+fn identity_hash_code(address: *const ()) -> u32 {
+    let address = address as usize as u64;
+    ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
 }

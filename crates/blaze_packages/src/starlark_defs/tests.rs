@@ -2789,3 +2789,34 @@ repr_unexported = repr(s.unexported)
     }
     assert!(unexported.get_macro_class().is_none());
 }
+
+/// A rule definition environment with a network allowlist for tests (Java
+/// `ConfiguredRuleClassProvider.Builder.setNetworkAllowlistForTests`).
+struct NetworkAllowlistEnv;
+
+impl crate::native_rules::RuleDefinitionEnvironment for NetworkAllowlistEnv {
+    fn get_tools_repository(&self) -> blaze_cmdline::RepositoryName {
+        blaze_cmdline::repository_name::BAZEL_TOOLS.clone()
+    }
+    fn get_network_allowlist_for_tests(&self) -> Option<Label> {
+        Some(Label::parse_canonical("//allowlists:network").unwrap())
+    }
+}
+
+/// Not in the Java test classes: with a network allowlist for tests, the test base rule has
+/// `Allowlist.getAttributeFromAllowlistName("external_network").value(label)`
+/// (StarlarkRuleClassFunctions.java:371), whose name is the first of the allowlist's names.
+#[test]
+fn test_base_rule_has_the_network_allowlist_attribute() {
+    let rule_class = super::rule_class_functions::get_test_base_rule(&NetworkAllowlistEnv);
+    let attr = rule_class
+        .get_attribute_provider()
+        .get_attribute_by_name("$whitelist_external_network");
+    assert_eq!(attr.get_type(), Type::Label);
+    assert_eq!(
+        attr.get_default_value_unchecked(),
+        Some(&AttrValue::Label(
+            Label::parse_canonical("//allowlists:network").unwrap()
+        ))
+    );
+}

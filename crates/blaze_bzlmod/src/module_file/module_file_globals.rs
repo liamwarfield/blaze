@@ -368,9 +368,10 @@ fn param_proxy(method: &str, param: &str, value: Value) -> anyhow::Result<ProxyR
 /// A Starlark value as stored in `AttributeValues` (Java keeps the Starlark object itself).
 // PORT: Java stores the kwargs `Dict` itself; the model crate stores plain data, so values are
 // copied, once the module file that passed them has been executed (see
-// `defer_attribute_values`). A value of any other kind (a float, a range, a function, an int
-// beyond 64 bits, ...) is kept as its repr and type name (`AttributeValue::Other`), which is
-// what the tag's type check shows of it when it rejects it.
+// `defer_attribute_values`). A range or a set (Java `Iterable`s, written to the lockfile as
+// arrays and accepted by a list type check) keeps its elements. A value of any other kind (a
+// float, a function, a proxy, an int beyond 64 bits, ...) is kept as its repr and type name
+// (`AttributeValue::Other`), which is what the tag's type check shows of it when it rejects it.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValues.java:34 AttributeValues.create
 fn to_attribute_value(v: Value) -> AttributeValue {
     if v.is_none() {
@@ -396,8 +397,33 @@ fn to_attribute_value(v: Value) -> AttributeValue {
                 .map(|(k, v)| (to_attribute_value(k), to_attribute_value(v)))
                 .collect(),
         )
+    } else if let Some(range) = v.downcast_ref::<starlark::values::range::Range>() {
+        let (start, stop, step) = range_parts(range);
+        AttributeValue::Range { start, stop, step }
+    } else if let Some(set) = starlark::values::set::SetRef::from_value(v) {
+        AttributeValue::Set(set.iter().map(to_attribute_value).collect())
     } else {
         other_attribute_value(v)
+    }
+}
+
+/// The start, stop and step of a `range`.
+// PORT: starlark-rust's `Range` keeps its fields private; its `Display` (`range(stop)`,
+// `range(start, stop)` or `range(start, stop, step)`) is the only way to read them.
+fn range_parts(range: &starlark::values::range::Range) -> (i32, i32, i32) {
+    let text = range.to_string();
+    let args: Vec<i32> = text
+        .strip_prefix("range(")
+        .and_then(|t| t.strip_suffix(')'))
+        .expect("a range displays as range(...)")
+        .split(", ")
+        .map(|a| a.parse().expect("a range argument is an int"))
+        .collect();
+    match args[..] {
+        [stop] => (0, stop, 1),
+        [start, stop] => (start, stop, 1),
+        [start, stop, step] => (start, stop, step),
+        _ => unreachable!("a range has one to three arguments: {text}"),
     }
 }
 

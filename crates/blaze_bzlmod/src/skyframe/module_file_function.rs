@@ -22,7 +22,10 @@ use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
-use super::config::{BzlmodConfig, RepositoryDirectoryLookup};
+use super::config::BzlmodConfig;
+// The test stand-in BuiltinPackageLookup.
+#[cfg(any(test, feature = "testing"))]
+use super::config::RepositoryDirectoryLookup;
 use super::keys::{ModuleFileKey, ModuleFileValue, RegistryKey};
 use super::precomputed::{
     ClientEnvironmentKey, IGNORE_DEV_DEPS, INJECTED_REPOSITORIES, MODULE_OVERRIDES, REGISTRIES,
@@ -683,6 +686,8 @@ pub trait PackageLookup: Send + Sync {
 /// wrong: a `.bazelignore` file in the repository, a `REPO.bazel` that mentions
 /// `ignore_directories`, and an I/O error on a BUILD file.
 #[derive(Clone)]
+// PORT: test stand-in for PackageLookupFunction (with IgnoredSubdirectoriesFunction), the binary uses blaze_repo_rules setup.rs PackageLookupFunctionLookup.
+#[cfg(any(test, feature = "testing"))]
 pub struct BuiltinPackageLookup {
     /// The workspace directory, the only package path entry.
     pub workspace_root: PathBuf,
@@ -692,8 +697,10 @@ pub struct BuiltinPackageLookup {
 
 /// `BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY`.
 // Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:32 BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY
+#[cfg(any(test, feature = "testing"))]
 const BUILD_FILES_BY_PRIORITY: [&str; 2] = ["BUILD.bazel", "BUILD"];
 
+#[cfg(any(test, feature = "testing"))]
 impl BuiltinPackageLookup {
     /// The part of the stand-in's `PackageLookupFunction.compute` that follows the lookup of the
     /// repository's `root`: the ignored-subdirectories check and the search for a BUILD file. It
@@ -809,6 +816,7 @@ impl BuiltinPackageLookup {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl PackageLookup for BuiltinPackageLookup {
     // Java: com/google/devtools/build/lib/skyframe/PackageLookupFunction.java:84 PackageLookupFunction.compute
     fn lookup(

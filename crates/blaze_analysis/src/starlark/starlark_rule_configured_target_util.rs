@@ -1037,35 +1037,19 @@ fn merge_files(
 mod tests {
     use super::*;
 
-    // Ports of StarlarkRuleContextTest / StarlarkIntegrationTest cases that need the whole
-    // analysis pipeline (rule context, configured targets, toolchains).
-    macro_rules! needs_pipeline {
-        ($($name:ident),* $(,)?) => {
-            $(
-                #[test]
-                #[ignore = "needs the analysis pipeline (RuleContext, ConfiguredTargetFunction)"]
-                fn $name() {}
-            )*
-        };
-    }
-
-    needs_pipeline!(
-        test_struct_returned_from_rule_is_deprecated,
-        test_rule_returns_list_of_providers,
-        test_multiple_conflicting_returned_providers_with_same_key,
-        test_expected_list_of_providers,
-        test_default_info_files_override_executable,
-        test_executable_rule_without_executable,
-        test_executable_from_different_rule,
-        test_both_accesses_outputs_executable_and_provides_different_executable,
-        test_test_rules_have_to_define_runfiles,
-        test_run_environment_info_on_non_executable_rule,
-        test_advertised_provider_not_returned,
-        test_orphan_artifacts_reported,
-        test_tree_artifacts_conflicting_with_files_reported,
-        test_rule_should_return_struct_or_list,
-        test_super_not_called,
-    );
+    // Java: StarlarkIntegrationTest.testDisallowStructProviderSyntax runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.rulesReturningDeclaredProviders runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testConflictingProviderKeys_fromStruct_disallowed runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testConflictingProviderKeys_fromIterable_disallowed runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testExecutableRuleWithNoExecutableReportsError runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testExecutableFromDifferentRuleIsForbidden runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testCustomAndDefaultExecutableReportsError runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.nonExecutableStarlarkRuleReturningRunEnvironmentInfoErrors runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testOutputsObjectOrphanExecutableReportError runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkIntegrationTest.testFileAndDirectory runs in blaze_sky_top/src/tests/starlark_integration_test.rs
+    // Java: StarlarkRuleImplementationFunctionsTest.testLacksAdvertisedDeclaredProvider runs in blaze_sky_top/src/tests/starlark_rule_implementation_functions_test.rs
+    // Java: MaterializerRulesTest.materializerReturnsNonMaterializedDepsInfo_throwsError runs in blaze_runtime/tests/materializer_rules_test.rs
+    // Java: StarlarkRuleClassFunctionsTest.extendRule_superNotCalled runs in blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
     #[test]
     fn artifacts_description_of_nothing_is_empty() {

@@ -55,6 +55,19 @@ use crate::recursive_filesystem_traversal_function::DirectoryArtifactTraversalRe
 use crate::skyframe_action_executor::SkyframeActionExecutor;
 use crate::test_completion_function::UnrunnableTestReporter;
 
+/// Installs blaze_exec's `ActionTemplateExpansionValue.key` factory: the key type is this
+/// crate's ([`action_template_expansion_value::ActionTemplateExpansionKey`]), and templates
+/// that compute their action key from a dummy expansion (`SpawnActionTemplate.computeKey`) are
+/// defined in crates that cannot depend on it. Idempotent (the first call wins).
+// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionValue.java:58 ActionTemplateExpansionValue.key
+pub fn install_action_template_expansion_key_factory() {
+    blaze_exec::actions::set_action_template_expansion_key_factory(|key, index| {
+        blaze_actions::ActionLookupKeyRef::new(
+            action_template_expansion_value::ActionTemplateExpansionValue::key(key, index),
+        )
+    });
+}
+
 /// Registers the execution SkyFunctions (`ACTION_EXECUTION`, `ARTIFACT`, `ARTIFACT_NESTED_SET`,
 /// `RECURSIVE_FILESYSTEM_TRAVERSAL`, `TARGET_COMPLETION`, `ASPECT_COMPLETION`,
 /// `TEST_COMPLETION`, `BUILD_DRIVER`) on `builder`.
@@ -66,6 +79,9 @@ pub fn register_execution_functions(
     seam: Arc<dyn AnalysisSeam>,
     unrunnable_test_reporter: Option<Arc<UnrunnableTestReporter>>,
 ) -> EvaluatorBuilder {
+    // `ActionTemplateExpansionValue.key` for the templates of crates below this one (a static
+    // method in Java).
+    install_action_template_expansion_key_factory();
     // The values' debugPrint for `dump --skyframe=value`.
     debug_print::register_debug_prints();
     let completion_executor = executor.clone();

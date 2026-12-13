@@ -1,7 +1,7 @@
 //! Port of `lib/actions/ActionEnvironment.java`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use blaze_util::{FastHashMap, Fingerprint};
 use indexmap::{IndexMap, IndexSet};
@@ -52,60 +52,62 @@ pub struct CompoundActionEnvironment {
     fixed_vars: IndexMap<String, String>,
 }
 
-/// A weak interner: an equal value interned while an earlier one is alive gets the earlier one.
+/// Java's weak interner: an equal value interned while an earlier instance is still in the table
+/// gets that instance (its order, for maps).
 // Java: com/google/devtools/build/lib/concurrent/BlazeInterners.java:43 BlazeInterners.newWeakInterner
-// PORT: an entry lives while some `Arc` holds it and is dropped with the last one; Java's entry
-// lives until the garbage collector clears the weak reference, which happens at no fixed time.
-// `hash` is supplied by the caller and must agree with `Eq`.
-pub(crate) struct WeakInterner<T> {
-    state: Mutex<WeakInternerState<T>>,
+// PORT: Java's entry stays until the collector clears its weak reference after the last strong
+// holder is gone. Here the entry is held strongly and dropped, when no one else holds it, by
+// `blaze_util::system_gc::system_gc` (the ports of Java's explicit `System.gc()` calls), where
+// Java's collector is certain to have run; Java's spontaneous collections have no port (root's
+// ruling 2026-12-12, review N-1 of the rest re-check). `hash` is supplied by the caller and must
+// agree with `Eq`.
+pub(crate) struct GcInterner<T> {
+    buckets: Mutex<FastHashMap<u64, Vec<Arc<T>>>>,
 }
 
-struct WeakInternerState<T> {
-    buckets: FastHashMap<u64, Vec<Weak<T>>>,
-    inserts_since_sweep: usize,
-}
-
-impl<T: Eq> WeakInterner<T> {
-    const SWEEP_EVERY: usize = 4096;
-
-    pub(crate) fn new() -> WeakInterner<T> {
-        WeakInterner {
-            state: Mutex::new(WeakInternerState {
-                buckets: FastHashMap::default(),
-                inserts_since_sweep: 0,
-            }),
+impl<T: Eq> GcInterner<T> {
+    pub(crate) fn new() -> GcInterner<T> {
+        GcInterner {
+            buckets: Mutex::new(FastHashMap::default()),
         }
     }
 
-    /// Guava `Interner.intern`: the live instance equal to `value`, or `value` itself, interned.
+    /// Guava `Interner.intern`: the instance in the table equal to `value`, or `value` itself,
+    /// now in the table.
     pub(crate) fn intern(&self, hash: u64, value: T) -> Arc<T> {
-        let mut state = self.state.lock();
-        let bucket = state.buckets.entry(hash).or_default();
-        let mut found = None;
-        bucket.retain(|w| match w.upgrade() {
-            Some(a) => {
-                if found.is_none() && *a == value {
-                    found = Some(a);
-                }
-                true
-            }
-            None => false,
-        });
-        if let Some(a) = found {
-            return a;
+        let mut buckets = self.buckets.lock();
+        let bucket = buckets.entry(hash).or_default();
+        if let Some(a) = bucket.iter().find(|a| ***a == value) {
+            return Arc::clone(a);
         }
         let a = Arc::new(value);
-        bucket.push(Arc::downgrade(&a));
-        state.inserts_since_sweep += 1;
-        if state.inserts_since_sweep >= Self::SWEEP_EVERY {
-            state.inserts_since_sweep = 0;
-            state.buckets.retain(|_, b| {
-                b.retain(|w| w.strong_count() > 0);
-                !b.is_empty()
+        bucket.push(Arc::clone(&a));
+        a
+    }
+
+    /// The collector's part: drops every entry that no one but the table holds, and returns
+    /// whether it dropped any. The dropped values are released after the table's lock (a value's
+    /// drop may intern or sweep again).
+    pub(crate) fn sweep(&self) -> bool {
+        let mut released: Vec<Arc<T>> = Vec::new();
+        {
+            let mut buckets = self.buckets.lock();
+            buckets.retain(|_, bucket| {
+                let mut i = 0;
+                while i < bucket.len() {
+                    // Only the table holds it, so no one can take a new reference meanwhile.
+                    if Arc::strong_count(&bucket[i]) == 1 {
+                        released.push(bucket.swap_remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+                !bucket.is_empty()
             });
         }
-        a
+        let any = !released.is_empty();
+        drop(released);
+        any
     }
 }
 
@@ -139,10 +141,19 @@ fn environment_hash(env: &ActionEnvironment) -> u64 {
 // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:52 ActionEnvironment.actionEnvironmentInterner
 // PORT: Java's one interner holds both subclasses; equal instances are always of one class, so
 // one table per class gives the same answers.
-static SIMPLE_INTERNER: std::sync::LazyLock<WeakInterner<SimpleActionEnvironment>> =
-    std::sync::LazyLock::new(WeakInterner::new);
-static COMPOUND_INTERNER: std::sync::LazyLock<WeakInterner<CompoundActionEnvironment>> =
-    std::sync::LazyLock::new(WeakInterner::new);
+/// The fixed environment of `Empty` (Java `ImmutableMap.of()`, one instance).
+static EMPTY_FIXED_ENV: std::sync::LazyLock<Arc<IndexMap<String, String>>> =
+    std::sync::LazyLock::new(|| Arc::new(IndexMap::new()));
+static SIMPLE_INTERNER: std::sync::LazyLock<GcInterner<SimpleActionEnvironment>> =
+    std::sync::LazyLock::new(|| {
+        blaze_util::system_gc::register(|| SIMPLE_INTERNER.sweep());
+        GcInterner::new()
+    });
+static COMPOUND_INTERNER: std::sync::LazyLock<GcInterner<CompoundActionEnvironment>> =
+    std::sync::LazyLock::new(|| {
+        blaze_util::system_gc::register(|| COMPOUND_INTERNER.sweep());
+        GcInterner::new()
+    });
 
 fn intern_simple(
     fixed_env: Arc<IndexMap<String, String>>,
@@ -228,18 +239,26 @@ impl ActionEnvironment {
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:183 ActionEnvironment.SimpleActionEnvironment.getFixedEnv
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:225 ActionEnvironment.CompoundActionEnvironment.getFixedEnv
     pub fn get_fixed_env(&self) -> IndexMap<String, String> {
+        (*self.get_fixed_env_shared()).clone()
+    }
+
+    /// [`Self::get_fixed_env`] without a copy: a `Simple` environment's own map (Java returns
+    /// the `ImmutableMap` field itself), a new map only for a `Compound` one.
+    // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:183 ActionEnvironment.SimpleActionEnvironment.getFixedEnv
+    // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:225 ActionEnvironment.CompoundActionEnvironment.getFixedEnv
+    pub fn get_fixed_env_shared(&self) -> Arc<IndexMap<String, String>> {
         match self {
-            ActionEnvironment::Empty => IndexMap::new(),
-            ActionEnvironment::Simple(s) => (*s.fixed_env).clone(),
+            ActionEnvironment::Empty => Arc::clone(&EMPTY_FIXED_ENV),
+            ActionEnvironment::Simple(s) => Arc::clone(&s.fixed_env),
             // Java: ImmutableMap.builder().putAll(base).putAll(fixedVars).buildKeepingLast().
             // PORT: Guava's buildKeepingLast keeps each key at the position of its first
             // occurrence with the last value; IndexMap::insert does the same.
             ActionEnvironment::Compound(c) => {
-                let mut m = c.base.get_fixed_env();
+                let mut m = (*c.base.get_fixed_env_shared()).clone();
                 for (k, v) in &c.fixed_vars {
                     m.insert(k.clone(), v.clone());
                 }
-                m
+                Arc::new(m)
             }
         }
     }
@@ -285,8 +304,8 @@ impl ActionEnvironment {
         result: &mut IndexMap<String, String>,
         client_env: &IndexMap<String, String>,
     ) {
-        for (k, v) in self.get_fixed_env() {
-            result.insert(k, v);
+        for (k, v) in self.get_fixed_env_shared().iter() {
+            result.insert(k.clone(), v.clone());
         }
         for var in self.get_inherited_env() {
             if let Some(value) = client_env.get(&var) {
@@ -298,7 +317,7 @@ impl ActionEnvironment {
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:134 ActionEnvironment.addTo
     pub fn add_to(&self, f: &mut Fingerprint) {
         // Invariant: variable names and values are internal strings (see `fingerprint_util`).
-        let fixed = self.get_fixed_env();
+        let fixed = self.get_fixed_env_shared();
         f.add_string_map(fixed.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         let inherited = self.get_inherited_env();
         f.add_strings(inherited.iter());

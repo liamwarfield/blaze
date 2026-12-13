@@ -146,10 +146,18 @@ impl DumpCommand {
         }
 
         if dump_options.memory.is_some() {
-            // SkyframeMemoryDumper measures the JVM objects of Skyframe values (RamUsageEstimator,
-            // object graph walking): no Rust counterpart.
-            // PORT: skipped, memory instrumentation (dump --memory; out of scope by contract): DumpCommand.getConfigurationKey, DumpCommand.getMemoryDumpSkyKey, DumpCommand.dumpSkyframeMemory
-            blaze_util::unported!("DumpCommand.dumpSkyframeMemory");
+            // Java: failure = dumpSkyframeMemory(env, dumpOptions, out): SkyframeMemoryDumper
+            // measures the JVM objects of Skyframe values (RamUsageEstimator, object graph walking).
+            // PORT: not applicable (root, 2026-12-12, jdk-internal): Blaze has no JVM heap to
+            // measure; the option fails as Java's dumpSkyframeMemory failures do
+            // (SKYFRAME_MEMORY_DUMP_FAILED), and the other requested dumps still run: DumpCommand.getConfigurationKey, DumpCommand.getMemoryDumpSkyKey, DumpCommand.dumpSkyframeMemory
+            // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:410 DumpCommand.execInternal
+            let message = "Cannot dump Skyframe memory: Blaze has no JVM heap to measure";
+            env.get_reporter().handle(&Event::error(message));
+            failure = Some(create_failure_result(
+                message,
+                failure_details::dump_command::Code::SkyframeMemoryDumpFailed,
+            ));
         }
 
         match dump_options.dump_skyframe {
@@ -356,10 +364,23 @@ fn java_object_to_string(value: Option<&blaze_packages::types::AttrValue>) -> St
             blaze_packages::types::TriState::Auto => "AUTO",
         }
         .to_owned(),
-        other => blaze_util::unported!(
-            "Package.dump",
-            "the Java toString of the attribute value {other:?}"
-        ),
+        // StarlarkInt.toString: the decimal digits.
+        // Java: net/starlark/java/eval/StarlarkInt.java:324 StarlarkInt.toString
+        AttrValue::WideInt(i) => i.to_string(),
+        // AggregatingAttributeMapper.visitAttribute hands out possible values only: selects and
+        // computed defaults are expanded, late-bound and materializing defaults replaced by
+        // their defaults (getFromRawAttributeValue); a rule never stores a computed-default
+        // template (RuleClass.populateDefaultRuleAttributeValues computes it), and an element
+        // of `values` is never an attribute value.
+        // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:428 AggregatingAttributeMapper.visitRawNonConfigurableAttributeValue
+        AttrValue::SelectorList(_)
+        | AttrValue::ComputedDefault(_)
+        | AttrValue::StarlarkComputedDefaultTemplate(_)
+        | AttrValue::LateBound(_)
+        | AttrValue::Materializer(_)
+        | AttrValue::StarlarkObject(_) => {
+            unreachable!("Package.dump of a possible value {value:?}: visitAttribute resolves it")
+        }
     }
 }
 
@@ -487,17 +508,11 @@ pub(crate) fn get_skyframe_stats(evaluator: &Evaluator) -> (Vec<SkyKeyStats>, Ve
             // RuleConfiguredTarget.
             // A cleared value's configured target is null (not an instance of
             // RuleConfiguredTarget).
-            if let Some(ConfiguredTarget::Rule(_)) = ct_value.get_configured_target_or_null() {
-                let rule_class_id = match ct_value.get_target() {
-                    Some(blaze_packages::target::Target::Rule(rule)) => {
-                        rule.get_rule_class_object().get_rule_class_id().clone()
-                    }
-                    _ => blaze_util::unported!(
-                        "RuleConfiguredTarget.getRuleClassId",
-                        "a rule configured target value without its rule ({:?})",
-                        key
-                    ),
-                };
+            if let Some(ConfiguredTarget::Rule(rule_cfg_target)) =
+                ct_value.get_configured_target_or_null()
+            {
+                // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:228 RuleConfiguredTarget.getRuleClassId
+                let rule_class_id = rule_cfg_target.get_rule_class_id();
                 rule_stats
                     .entry(rule_class_id.key.clone())
                     .or_insert_with(|| SkyKeyStats {

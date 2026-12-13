@@ -807,13 +807,10 @@ impl TransitiveLoadFilesHelper<Target> for BlazeTransitiveLoadFilesHelper<'_> {
 }
 
 /// `new FakeLoadTarget(label, buildFileTarget.getPackageoid())`.
+// Java: com/google/devtools/build/lib/query2/query/BlazeQueryEnvironment.java:362 BlazeQueryEnvironment.getLoadFileTarget
 pub(crate) fn new_fake_load_target(label: Label, build_file_target: &Target) -> Target {
-    let build_file = build_file_target
-        .as_input_file()
-        .expect("the BUILD file target is an InputFile");
-    Target::FakeLoadTarget(Arc::new(FakeLoadTarget::from_parts(
+    Target::FakeLoadTarget(Arc::new(FakeLoadTarget::new(
         label,
-        build_file.get_package_metadata().clone(),
-        build_file.get_package_declarations().clone(),
+        build_file_target.get_packageoid(),
     )))
 }

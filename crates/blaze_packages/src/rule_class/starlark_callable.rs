@@ -118,11 +118,17 @@ impl StarlarkCallable {
         unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), self.value()) }
     }
 
-    /// Java `StarlarkCallable.getName()` (for a `def` function, its name).
+    /// Java `StarlarkCallable.getName()`: "the form this callable value should take in a stack
+    /// trace" (a `def` function's name; a builtin's method name, BuiltinFunction.getName; the
+    /// other callables' own getName), which is the interpreter's call-stack name of the value
+    /// (Blaze's callables implement it as Java's getName).
+    // Java: net/starlark/java/eval/StarlarkCallable.java:201 StarlarkCallable.getName
+    // Java: net/starlark/java/eval/BuiltinFunction.java:187 BuiltinFunction.getName
     pub fn get_name(&self) -> String {
-        match self.value().to_value().function_name() {
+        let value = self.value().to_value();
+        match value.function_name() {
             Some(name) => name.to_owned(),
-            None => blaze_util::unported!("StarlarkCallable.getName of a non-function"),
+            None => value.callable_name(),
         }
     }
 
@@ -142,7 +148,11 @@ impl StarlarkCallable {
                     .map(|d| d.name.clone())
                     .collect()
             }
-            _ => blaze_util::unported!("StarlarkFunction.getParameterNames of a non-function"),
+            _ => unreachable!(
+                "StarlarkFunction.getParameterNames of a non-function: its callers hold a \
+                 StarlarkFunction (StarlarkCallbackHelper.java:58), made only after `instanceof \
+                 StarlarkFunction` (StarlarkAttrModule.java:358, StarlarkRuleClassFunctions.java:1030)"
+            ),
         }
     }
 }
@@ -188,5 +198,23 @@ mod tests {
                 "{message}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod get_name_tests {
+    use super::*;
+
+    /// Java `BuiltinFunction.getName()` is the method name (BuiltinFunction.java:187).
+    #[test]
+    fn get_name_of_a_builtin_is_its_method_name() {
+        let env =
+            crate::builtins::env::env_from_globals(&starlark::environment::Globals::standard());
+        let len = env.get("len").expect("len");
+        let value = len.value.value().unpack_frozen().expect("frozen");
+        assert_eq!(
+            StarlarkCallable::of_owned(value, &len.value).get_name(),
+            "len"
+        );
     }
 }

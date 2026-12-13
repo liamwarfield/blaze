@@ -132,10 +132,11 @@ impl DropDecider {
 /// `UnnecessaryTemporaryStateDropper`).
 ///
 /// It does not clear state that carries identity: the memo of native sets
-/// (`blaze_analysis::rule::depsets`, one `NestedSet` gives one depset node, Depset.java:180) and
-/// the memo of Args depsets (`blaze_actions` args.rs, one depset gives one `NestedSet`) are
-/// released only when the command's arena ends (`blaze_util::build_arena::end_command`, both
-/// are per-command slots); clearing them earlier would give a second node for a set already
+/// (`blaze_analysis::rule::depsets`, one `NestedSet` gives one depset node, Depset.java:180)
+/// holds its depsets weakly and lives as long as they do (review N-1b), and the memo of Args
+/// depsets (`blaze_actions` args.rs, one depset gives one `NestedSet`) is released when the
+/// command's arena ends (`blaze_util::build_arena::end_command`); clearing either earlier would
+/// give a second node for a set already
 /// converted (`dep_a.files == dep_b.files` false where Java says true; NestedSet.java:233-246
 /// dedups by children-array identity), also after analysis: `cquery --output=starlark` converts
 /// providers' sets once analysis is over (review N-1).
@@ -156,11 +157,11 @@ pub fn drop_unnecessary_temporary_state(syscall_cache: &dyn SyscallCache) {
 }
 
 /// The drop once analysis has finished (before conflict checking allocates its action graph).
-/// It keeps the two conversion memos, which carry identity until the command ends (see
+/// It keeps the two conversion memos, which carry identity (see
 /// [`drop_unnecessary_temporary_state`]).
 // PORT: no Java counterpart (performance, c44eaf05): only the syscall cache and the allocator
-// trim of `drop_unnecessary_temporary_state`; the memos are released by the command's arena
-// (root's ruling on review N-1, 2026-12-12).
+// trim of `drop_unnecessary_temporary_state`; the memos are not cleared here (root's rulings on
+// reviews N-1 and N-1b, 2026-12-12).
 pub fn drop_temporary_state_after_analysis(syscall_cache: &dyn SyscallCache) {
     drop_unnecessary_temporary_state(syscall_cache);
 }

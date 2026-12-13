@@ -3,6 +3,8 @@
 //! `BuildViewTestCase`): the tests that analyze configured targets. The tests that only evaluate
 //! .bzl code or load packages are in `blaze_packages` and `blaze_sky_loading` (see
 //! `crates/blaze_packages/src/starlark_defs/tests_ignored.rs`).
+//! The other `BuildViewTestCase` cases of the Java class are in
+//! `crates/blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs`.
 //!
 //! The test bodies were transcribed from the Java statement by statement (listed in
 //! `docs/analysis-harness.md`).

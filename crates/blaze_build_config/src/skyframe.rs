@@ -41,6 +41,7 @@ use crate::build_configuration_value::{BuildConfigurationValue, GlobalStateProvi
 use crate::build_options::{BuildOptions, ScopeDefinition, ScopeType, StarlarkOptionValue};
 use crate::build_options_scope_value::BuildOptionsScopeValue;
 use crate::fragment::{FragmentFactory, InvalidConfigurationException};
+use crate::fragment_options_class::FragmentOptionsClass;
 use crate::output_directories::ConfigDirectories;
 use crate::parsed_flags::{ParsedFlagsKey, ParsedFlagsValue};
 use crate::platform::{PlatformValueKey, SharedPlatformValueProvider};
@@ -148,10 +149,10 @@ pub struct PlatformMappingValue {
     platforms_to_flags: IndexMap<Label, Arc<ParsedFlagsValue>>,
     /// `ImmutableMap<ParsedFlagsValue, Label>` (insertion order, unique keys).
     flags_to_platforms: Vec<(Arc<ParsedFlagsValue>, Label)>,
-    /// Whether `optionsClasses` is the function's set (a mapping file was read) rather than
-    /// `ImmutableSet.of()` (no file). Java's `equals` compares the set; the classes themselves
-    /// are the rule class provider's, the same in every value of a server.
-    has_options_classes: bool,
+    /// `ImmutableSet<Class<? extends FragmentOptions>>`: the function's set, the rule class
+    /// provider's options classes in its fragment registry's order (a mapping file was read), or
+    /// `ImmutableSet.of()` (no file).
+    options_classes: Vec<FragmentOptionsClass>,
     /// Memoizes `compute_mapping` per input options checksum (Java `mappingCache`).
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:74 PlatformMappingValue.<init>
     mapping_cache: RwLock<HashMap<String, BuildConfigurationKey>>,
@@ -162,7 +163,7 @@ impl fmt::Debug for PlatformMappingValue {
         f.debug_struct("PlatformMappingValue")
             .field("platforms_to_flags", &self.platforms_to_flags)
             .field("flags_to_platforms", &self.flags_to_platforms)
-            .field("has_options_classes", &self.has_options_classes)
+            .field("options_classes", &self.options_classes)
             .finish()
     }
 }
@@ -172,7 +173,11 @@ impl PartialEq for PlatformMappingValue {
     fn eq(&self, other: &Self) -> bool {
         self.platforms_to_flags == other.platforms_to_flags
             && self.flags_to_platforms == other.flags_to_platforms
-            && self.has_options_classes == other.has_options_classes
+            && self.options_classes.len() == other.options_classes.len()
+            && self
+                .options_classes
+                .iter()
+                .all(|c| other.options_classes.iter().any(|o| std::ptr::eq(*c, *o)))
     }
 }
 impl Eq for PlatformMappingValue {}
@@ -184,11 +189,12 @@ impl PlatformMappingValue {
     pub fn new(
         platforms_to_flags: IndexMap<Label, Arc<ParsedFlagsValue>>,
         flags_to_platforms: Vec<(Arc<ParsedFlagsValue>, Label)>,
+        options_classes: Vec<FragmentOptionsClass>,
     ) -> Self {
         PlatformMappingValue {
             platforms_to_flags,
             flags_to_platforms,
-            has_options_classes: true,
+            options_classes,
             mapping_cache: RwLock::new(HashMap::new()),
         }
     }
@@ -197,10 +203,7 @@ impl PlatformMappingValue {
     /// ImmutableMap.of(), ImmutableSet.of())`.
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:70 PlatformMappingFunction.compute
     pub fn empty() -> Self {
-        PlatformMappingValue {
-            has_options_classes: false,
-            ..Self::new(IndexMap::new(), Vec::new())
-        }
+        Self::new(IndexMap::new(), Vec::new(), Vec::new())
     }
 
     /// Clears the mapping cache to save memory.
@@ -530,7 +533,15 @@ fn compute_platform_mapping(
 
         return match parse(env, &lines, &main_repo_mapping)? {
             Ok(None) => Ok(None),
-            Ok(Some(parsed)) => Ok(Some(parsed.to_platform_mapping_value())),
+            Ok(Some(parsed)) => Ok(Some(
+                parsed.to_platform_mapping_value(
+                    client(env)
+                        .rule_class_provider
+                        .get_fragment_registry()
+                        .get_options_classes()
+                        .to_vec(),
+                ),
+            )),
             // Java: catch (PlatformMappingParsingException e) { throw new
             // PlatformMappingFunctionException(e); } (Transience.PERSISTENT)
             // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:361 PlatformMappingFunction.PlatformMappingFunctionException.<init>
@@ -820,8 +831,15 @@ pub struct Mappings {
 
 impl Mappings {
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:344 PlatformMappingFunction.Mappings.toPlatformMappingValue
-    fn to_platform_mapping_value(self) -> PlatformMappingValue {
-        PlatformMappingValue::new(self.platforms_to_flags, self.flags_to_platforms)
+    fn to_platform_mapping_value(
+        self,
+        options_classes: Vec<FragmentOptionsClass>,
+    ) -> PlatformMappingValue {
+        PlatformMappingValue::new(
+            self.platforms_to_flags,
+            self.flags_to_platforms,
+            options_classes,
+        )
     }
 }
 
@@ -1488,31 +1506,40 @@ fn register_debug_prints() {
         });
         // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:180 PlatformMappingValue.toString
         blaze_skyframe::dump::register_to_string::<PlatformMappingValue>(|v| {
-            if v.has_options_classes {
-                // The ParsedFlagsValue texts and the options classes (`Class.toString`, in the
-                // rule class provider's order) are not ported.
-                blaze_util::unported!(
-                    "PlatformMappingValue.toString",
-                    "a platform mapping read from a file"
-                );
-            }
-            "PlatformMappingValue{flagsToPlatforms={}, platformsToFlags={}, optionsClasses=[]}"
-                .to_owned()
+            let flags_to_platforms: Vec<String> = v
+                .flags_to_platforms
+                .iter()
+                .map(|(flags, platform)| format!("{flags:?}={platform}"))
+                .collect();
+            let platforms_to_flags: Vec<String> = v
+                .platforms_to_flags
+                .iter()
+                .map(|(platform, flags)| format!("{platform}={flags:?}"))
+                .collect();
+            let options_classes: Vec<String> =
+                v.options_classes.iter().map(|c| format!("{c:?}")).collect();
+            format!(
+                "PlatformMappingValue{{flagsToPlatforms={{{}}}, platformsToFlags={{{}}}, optionsClasses=[{}]}}",
+                flags_to_platforms.join(", "),
+                platforms_to_flags.join(", "),
+                options_classes.join(", ")
+            )
         });
+        // Java: com/google/devtools/build/lib/skyframe/config/ParsedFlagsValue.java:242 ParsedFlagsValue.toString
+        blaze_skyframe::dump::register_to_string::<ParsedFlagsValue>(|v| format!("{v:?}"));
         // A record: `PlatformValue[platformInfo=..., parsedFlags=Optional...]`.
         // Java: com/google/devtools/build/lib/analysis/platform/PlatformValue.java:35 PlatformValue
         blaze_skyframe::dump::register_to_string::<crate::platform::PlatformValue>(|v| {
-            let platform_info = &v.platform_info;
-            if v.has_parsed_flags {
-                blaze_util::unported!(
-                    "ParsedFlagsValue.toString",
-                    "the parsed flags of platform {}",
-                    v.label
-                );
-            }
+            // `Optional.toString`: `Optional[<value>]` or `Optional.empty`.
+            // Java (JDK): java/util/Optional.java Optional.toString
+            let parsed_flags = match &v.parsed_flags {
+                Some(flags) => format!("Optional[{flags:?}]"),
+                None => "Optional.empty".to_owned(),
+            };
             format!(
-                "PlatformValue[platformInfo={}, parsedFlags=Optional.empty]",
-                platform_info.java_to_string()
+                "PlatformValue[platformInfo={}, parsedFlags={}]",
+                v.platform_info.java_to_string(),
+                parsed_flags
             )
         });
         // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:121 BuildConfigurationKeyValue.toString

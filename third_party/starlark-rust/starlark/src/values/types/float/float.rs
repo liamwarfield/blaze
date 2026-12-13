@@ -67,17 +67,48 @@ fn write_non_finite<W: fmt::Write>(output: &mut W, f: f64) -> fmt::Result {
 }
 
 
-// BLAZE PATCH 0008: Java formats a double from its shortest round-trip decimal digits
-// (java.util.Formatter / FormattedFloatingDecimal, then StarlarkFloat.format's clean-up,
-// StarlarkFloat.java:120), rounding half-up on those digits.
+// BLAZE PATCH 0008: Java formats a double from the decimal Double.toString renders
+// (java.util.Formatter rounds that decimal half-up for a precision, JDK 19 and later; then
+// StarlarkFloat.format's clean-up, StarlarkFloat.java:120).
 
-/// The shortest round-trip digits of finite `f`: (negative, digits without leading zeros
-/// (`[0]` for zero), decimal exponent of the first digit).
+/// Java `Double.toString`'s decimal of a finite `abs > 0`: its significant digits and the decimal
+/// exponent of the first digit (`Double.MIN_VALUE` is `("49", -324)`, `1e23` is `("10", 23)`).
+// PORT: Double.toString (JDK 19 and later; the oracle embeds JDK 25.0.2) takes, among the decimals
+// that round to the double, those of the shortest length m, or of length 1 or 2 when m is 1, and
+// of these the one closest to the double. Rust's `{:e}` is the closest decimal of the shortest
+// length. When that has one digit, the closest decimal of length 1 or 2 is the double correctly
+// rounded to two digits (`{:.1e}`, every one-digit decimal being a two-digit one): it is at least
+// as close as the one-digit decimal, which rounds to the double. For a normal double the two are
+// equal (two-digit decimals are far further apart than its rounding interval is wide); for a
+// subnormal the interval is symmetric, its ends are dyadic (never a two-digit decimal), and no
+// tie arises, so the two-digit decimal rounds to the double too (4.9E-324 for Double.MIN_VALUE
+// where the shortest is 5e-324). The server thread's port with JDK-derived cases:
+// ~/.cache/blaze/work/server-5/staged/java-double/ (root's ruling 2026-12-12: the function exists
+// once, here).
+// Java (JDK): java/lang/Double.java Double.toString
+pub fn double_to_decimal(abs: f64) -> (String, i32) { // BLAZE PATCH 0008
+    debug_assert!(abs.is_finite() && abs > 0.0); // BLAZE PATCH 0008
+    let mut e_form = format!("{abs:e}"); // BLAZE PATCH 0008
+    if !e_form.contains('.') { // BLAZE PATCH 0008
+        e_form = format!("{abs:.1e}"); // BLAZE PATCH 0008
+    } // BLAZE PATCH 0008
+    let (mantissa, exponent) = e_form // BLAZE PATCH 0008
+        .split_once('e') // BLAZE PATCH 0008
+        .expect("the LowerExp format of a finite double has an exponent"); // BLAZE PATCH 0008
+    let exponent: i32 = exponent // BLAZE PATCH 0008
+        .parse() // BLAZE PATCH 0008
+        .expect("the LowerExp exponent of a finite double is a decimal integer"); // BLAZE PATCH 0008
+    (mantissa.chars().filter(|c| *c != '.').collect(), exponent) // BLAZE PATCH 0008
+} // BLAZE PATCH 0008
+
+/// The digits Java formats finite `f` from: (negative, digits without leading zeros (`[0]` for
+/// zero), decimal exponent of the first digit).
 fn java_digits(f: f64) -> (bool, Vec<u8>, i32) { // BLAZE PATCH 0008
-    let s = format!("{:e}", f.abs()); // BLAZE PATCH 0008
-    let (mantissa, exponent) = s.split_once('e').unwrap(); // BLAZE PATCH 0008
-    let digits: Vec<u8> = mantissa.bytes().filter(|b| b.is_ascii_digit()).map(|b| b - b'0').collect(); // BLAZE PATCH 0008
-    (f.is_sign_negative(), digits, exponent.parse().unwrap()) // BLAZE PATCH 0008
+    if f == 0.0 { // BLAZE PATCH 0008
+        return (f.is_sign_negative(), vec![0], 0); // BLAZE PATCH 0008
+    } // BLAZE PATCH 0008
+    let (digits, exponent) = double_to_decimal(f.abs()); // BLAZE PATCH 0008
+    (f.is_sign_negative(), digits.bytes().map(|b| b - b'0').collect(), exponent) // BLAZE PATCH 0008
 } // BLAZE PATCH 0008
 
 /// The first `keep` digits rounded half-up (zeros added when there are fewer); `true` when
@@ -169,36 +200,107 @@ fn java_f(f: f64, p: usize) -> String { // BLAZE PATCH 0008
     out // BLAZE PATCH 0008
 } // BLAZE PATCH 0008
 
-/// Java StarlarkFloat.format(f, 'g'/'G') for finite `f`: `%.17g`, then trailing zeros removed
-/// (a fixed-point result keeps one digit after the point).
-fn java_g(f: f64, exponent_char: char) -> String { // BLAZE PATCH 0008
-    let (neg, digits, exp) = java_digits(f); // BLAZE PATCH 0008
-    let exp = if f == 0.0 { 0 } else { exp }; // BLAZE PATCH 0008
-    if (-4..17).contains(&exp) { // BLAZE PATCH 0008
-        let mut s = java_f(f, (16 - exp) as usize); // BLAZE PATCH 0008
-        if !s.contains('.') { // BLAZE PATCH 0008
-            // No digit after the point (17 integer digits): StarlarkFloat.format adds ".0".
-            return s + ".0"; // BLAZE PATCH 0008
-        } // BLAZE PATCH 0008
-        let dot = s.find('.').unwrap(); // BLAZE PATCH 0008
-        let trimmed = s.trim_end_matches('0').len().max(dot + 2); // BLAZE PATCH 0008
-        s.truncate(trimmed); // BLAZE PATCH 0008
-        s // BLAZE PATCH 0008
-    } else { // BLAZE PATCH 0008
-        let mut out = String::new(); // BLAZE PATCH 0008
-        if neg { // BLAZE PATCH 0008
-            out.push('-'); // BLAZE PATCH 0008
-        } // BLAZE PATCH 0008
-        push_digits(&mut out, &digits[..1]); // BLAZE PATCH 0008
-        if digits.len() > 1 { // BLAZE PATCH 0008
-            out.push('.'); // BLAZE PATCH 0008
-            push_digits(&mut out, &digits[1..]); // BLAZE PATCH 0008
-        } // BLAZE PATCH 0008
-        out.push(exponent_char); // BLAZE PATCH 0008
-        out.push(if exp < 0 { '-' } else { '+' }); // BLAZE PATCH 0008
-        out.push_str(&format!("{:02}", exp.abs())); // BLAZE PATCH 0008
-        out // BLAZE PATCH 0008
+/// Java `String.format(Locale.US, "%.17g", v)` for a finite `v`.
+pub fn format_17g(v: f64) -> String { // BLAZE PATCH 0008
+    java_17g(v, 'e') // BLAZE PATCH 0008
+} // BLAZE PATCH 0008
+
+/// `%.17g` (`exponent_char` 'e') or `%.17G` ('E') of finite `v`.
+// PORT: java.util.Formatter's `%g` of a double (JDK 25: jdk.internal.math.FormattedFPDecimal)
+// starts from the decimal that `Double.toString` renders, which has at most 17 digits, so
+// precision 17 never rounds. The result is in decimal format when 10^-4 <= |v| < 10^17, with
+// `17 - (exponent + 1)` digits after the point (none, and then no point, for exponent 16), and
+// otherwise in computerized scientific notation with 16 digits after the point and an exponent of
+// at least two digits. Zero is "0." and 16 zeros. The sign of -0.0 is printed. `%G` differs only
+// in its upper-case `E` for a finite value.
+// Java (JDK): java/util/Formatter.java Formatter.FormatSpecifier.print(StringBuilder, double, Locale, Flags, char, int, boolean)
+fn java_17g(v: f64, exponent_char: char) -> String { // BLAZE PATCH 0008
+    const PRECISION: usize = 17; // BLAZE PATCH 0008
+    let mut s = String::new(); // BLAZE PATCH 0008
+    if v.is_sign_negative() { // BLAZE PATCH 0008
+        s.push('-'); // BLAZE PATCH 0008
     } // BLAZE PATCH 0008
+    let abs = v.abs(); // BLAZE PATCH 0008
+    if abs == 0.0 { // BLAZE PATCH 0008
+        s.push_str("0."); // BLAZE PATCH 0008
+        s.push_str(&"0".repeat(PRECISION - 1)); // BLAZE PATCH 0008
+        return s; // BLAZE PATCH 0008
+    } // BLAZE PATCH 0008
+    let (digits, exponent) = double_to_decimal(abs); // BLAZE PATCH 0008
+    let n = digits.len(); // BLAZE PATCH 0008
+    if (-4..PRECISION as i32).contains(&exponent) { // BLAZE PATCH 0008
+        let fraction_length = (PRECISION as i32 - (exponent + 1)) as usize; // BLAZE PATCH 0008
+        let mut fraction = String::new(); // BLAZE PATCH 0008
+        if exponent >= 0 { // BLAZE PATCH 0008
+            let integer_length = (exponent + 1) as usize; // BLAZE PATCH 0008
+            if n <= integer_length { // BLAZE PATCH 0008
+                s.push_str(&digits); // BLAZE PATCH 0008
+                s.push_str(&"0".repeat(integer_length - n)); // BLAZE PATCH 0008
+            } else { // BLAZE PATCH 0008
+                s.push_str(&digits[..integer_length]); // BLAZE PATCH 0008
+                fraction.push_str(&digits[integer_length..]); // BLAZE PATCH 0008
+            } // BLAZE PATCH 0008
+        } else { // BLAZE PATCH 0008
+            s.push('0'); // BLAZE PATCH 0008
+            fraction.push_str(&"0".repeat((-exponent - 1) as usize)); // BLAZE PATCH 0008
+            fraction.push_str(&digits); // BLAZE PATCH 0008
+        } // BLAZE PATCH 0008
+        if fraction_length > 0 { // BLAZE PATCH 0008
+            while fraction.len() < fraction_length { // BLAZE PATCH 0008
+                fraction.push('0'); // BLAZE PATCH 0008
+            } // BLAZE PATCH 0008
+            s.push('.'); // BLAZE PATCH 0008
+            s.push_str(&fraction); // BLAZE PATCH 0008
+        } // BLAZE PATCH 0008
+    } else { // BLAZE PATCH 0008
+        s.push_str(&digits[..1]); // BLAZE PATCH 0008
+        let mut fraction = digits[1..].to_owned(); // BLAZE PATCH 0008
+        while fraction.len() < PRECISION - 1 { // BLAZE PATCH 0008
+            fraction.push('0'); // BLAZE PATCH 0008
+        } // BLAZE PATCH 0008
+        s.push('.'); // BLAZE PATCH 0008
+        s.push_str(&fraction); // BLAZE PATCH 0008
+        s.push(exponent_char); // BLAZE PATCH 0008
+        s.push(if exponent < 0 { '-' } else { '+' }); // BLAZE PATCH 0008
+        s.push_str(&format!("{:02}", exponent.abs())); // BLAZE PATCH 0008
+    } // BLAZE PATCH 0008
+    s // BLAZE PATCH 0008
+} // BLAZE PATCH 0008
+
+/// Java StarlarkFloat.format(f, 'g'/'G') for finite `f`: `%.17g` (`%.17G`), then trailing zeros
+/// removed (a result without exponent keeps one digit after the point).
+// Java: net/starlark/java/eval/StarlarkFloat.java:120 StarlarkFloat.format
+fn java_g(f: f64, exponent_char: char) -> String { // BLAZE PATCH 0008
+    let mut s = java_17g(f, exponent_char); // BLAZE PATCH 0008
+    let b = s.as_bytes(); // BLAZE PATCH 0008
+    match s.find(exponent_char) { // BLAZE PATCH 0008
+        None => match s.find('.') { // BLAZE PATCH 0008
+            // "123" -> "123.0"
+            None => s.push_str(".0"), // BLAZE PATCH 0008
+            Some(dot) => { // BLAZE PATCH 0008
+                // "1.110" => "1.11", "1.000" => "1.0"
+                let mut i = s.len() - 1; // BLAZE PATCH 0008
+                while i > dot + 1 && b[i] == b'0' { // BLAZE PATCH 0008
+                    i -= 1; // BLAZE PATCH 0008
+                } // BLAZE PATCH 0008
+                s.truncate(i + 1); // BLAZE PATCH 0008
+            } // BLAZE PATCH 0008
+        }, // BLAZE PATCH 0008
+        Some(e) => { // BLAZE PATCH 0008
+            // "1.23000e+45" => "1.23e+45", "1.00000e+45" => "1e+45"
+            let mut i = e - 1; // BLAZE PATCH 0008
+            while b[i] == b'0' { // BLAZE PATCH 0008
+                i -= 1; // BLAZE PATCH 0008
+            } // BLAZE PATCH 0008
+            if b[i] == b'.' { // BLAZE PATCH 0008
+                i -= 1; // BLAZE PATCH 0008
+            } // BLAZE PATCH 0008
+            if i < e - 1 { // BLAZE PATCH 0008
+                s = format!("{}{}", &s[..=i], &s[e..]); // BLAZE PATCH 0008
+            } // BLAZE PATCH 0008
+        } // BLAZE PATCH 0008
+    } // BLAZE PATCH 0008
+    s // BLAZE PATCH 0008
 } // BLAZE PATCH 0008
 
 pub(crate) fn write_decimal<W: fmt::Write>(output: &mut W, f: f64) -> fmt::Result {

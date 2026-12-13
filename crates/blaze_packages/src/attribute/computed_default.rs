@@ -202,7 +202,11 @@ impl StarlarkComputedDefault {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1550 Attribute.StarlarkComputedDefault.getDefault
     fn get_default(&self, dependencies: &[String], rule: &dyn AttributeMap) -> Option<AttrValue> {
         let key = create_dependency_assignment_tuple(dependencies, rule);
-        match self.lookup_table.iter().find(|(k, _)| k.as_ref() == key.as_slice()) {
+        match self
+            .lookup_table
+            .iter()
+            .find(|(k, _)| k.as_ref() == key.as_slice())
+        {
             Some((_, v)) => v.clone(),
             None => panic!(
                 "IllegalStateException: Error in rule '{}': precomputed value missing for \
@@ -599,10 +603,24 @@ impl LateBoundDefault {
         self.kind
     }
 
+    /// Whether this is Java's `StarlarkLateBoundDefault` (made by `configuration_field`).
+    pub fn is_starlark_late_bound_default(&self) -> bool {
+        self.resolver_name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("configuration_field:"))
+    }
+
     /// `getClass().getName()` of the Java object, which `StarlarkValue.repr` prints: the
-    /// constructors of the three kinds make these classes themselves (no subclass). Always
-    /// `Some`: every native late-bound default of Bazel 9.3.2 is one of the three kinds.
+    /// constructors of the three kinds make these classes themselves (no subclass), and
+    /// `configuration_field` makes a `StarlarkLateBoundDefault`. Always `Some`: every
+    /// late-bound default of Bazel 9.3.2 is one of these.
     pub fn java_class_name(&self) -> Option<&'static str> {
+        if self.is_starlark_late_bound_default() {
+            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:50 StarlarkLateBoundDefault
+            return Some(
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkLateBoundDefault",
+            );
+        }
         match self.kind {
             // Java: com/google/devtools/build/lib/packages/Attribute.java:1720 Attribute.LabelLateBoundDefault
             LateBoundDefaultKind::Label => {

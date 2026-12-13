@@ -1,0 +1,230 @@
+//! The order of an action's environment in one server after an edit that only reorders it
+//! (review finding N-1, docs/reviews/2026-12-12-performance-rest-recheck.md, series A and B).
+//!
+//! Java: the weak interners (`ActionEnvironment.create`, ActionEnvironment.java:52-72;
+//! `SpawnAction.Builder.setEnvironment`, SpawnAction.java:891-900) give an equal environment the
+//! instance still in the table, so the re-analysed action gets the first order and its key does
+//! not change.
+//!
+//! Root's ruling (2026-12-12): both sides delete the dirtied nodes before re-analysis on aquery
+//! (AqueryCommand.java:84 → QueryCommandUtils.java:77-83 `evaluator.delete`), so the old order
+//! survives in Java only in the weak interner entry, until the collector runs; Blaze collects
+//! such entries only at the ports of Java's explicit `System.gc()` calls
+//! (`blaze_util::system_gc`).
+//!
+//! Expected keys from the oracle (Bazel 9.3.2, `aquery --output=text`, one server per series):
+//! `~/.cache/blaze/work/review-rest-recheck/out/oracle.{step1,step2,step3,step4,keep1,keep2}.stdout`,
+//! workspace `~/.cache/blaze/work/review-rest-recheck/ws-oracle`.
+
+use std::collections::BTreeMap;
+
+use blaze_buildtool_testing::BuildIntegrationTestCase;
+
+/// `defs.v1.bzl`'s environment.
+const ENV_V1: &str = r#"_ENV = {"ZED": "1", "ALPHA": "2", "MID": "3"}"#;
+/// `defs.v2.bzl`: the same entries in another order (the only line that differs).
+const ENV_V2: &str = r#"_ENV = {"ALPHA": "2", "MID": "3", "ZED": "1"}"#;
+
+const P1: &str = "ba5af201d019c73f20d03b97ce452dc829cd5557d74395d38c692d7029b781ff";
+const P2: &str = "36fb13af8dc0b8909a2d65cb0549f2eb0f2d0c2c9914edd284cda0fcaa828670";
+/// `//:t` with the v1 order (series A steps 1 and 2, series B keep1 and keep2).
+const T_ENVF_V1: &str = "032686cc629a1eb7bea51d9548395866f70fa9f2d2f28362c8404bdef191773c";
+const T_ENVD_V1: &str = "b9b7895578838f32c58857212a111c891650b15c4a86de97cb3c9d3c93e47dce";
+/// `//:t` with the v2 order in a fresh server (series A step 4).
+const T_ENVF_V2: &str = "668a13c2b4688d5fc715c9d85f9a14149d5024dace1d926a545da723bf9d3cc4";
+const T_ENVD_V2: &str = "98404edc748cac44573df2c1f90b46068cb9988f8a782ac1687ab03f72a665f8";
+/// `//:keep` (series B, `keep.bzl` with the v1 order, never edited).
+const KEEP_ENVF: &str = "5d69e098cfb2d1574e58f845874e98a0474c68b6dea03fabd4b9c4789678c008";
+const KEEP_ENVD: &str = "00a964e85ce36c5b2938364c72a64699ea7d57521e545e37077eb4837c2006c1";
+
+/// The probe's rule file with the environment line `env` (`defs.bzl`, or `keep.bzl` with the
+/// rule named `keep_envs`).
+fn rules(env: &str, envs_rule: &str) -> Vec<String> {
+    let mut lines: Vec<String> = vec![
+        env,
+        "",
+        "def _impl(ctx):",
+        "    outs = []",
+        r#"    for name, dflt in [("f", False), ("d", True)]:"#,
+        r#"        o = ctx.actions.declare_file(ctx.label.name + "." + name)"#,
+        "        ctx.actions.run_shell(",
+        "            outputs = [o],",
+        r#"            command = "env > $1","#,
+        "            arguments = [o.path],",
+        "            env = _ENV,",
+        "            use_default_shell_env = dflt,",
+        r#"            mnemonic = "Env" + name,"#,
+        "        )",
+        "        outs.append(o)",
+        "    return [DefaultInfo(files = depset(outs))]",
+        "",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    lines.push(format!("{envs_rule} = rule(implementation = _impl)"));
+    lines.extend(
+        [
+            "",
+            "def _one(ctx):",
+            r#"    o = ctx.actions.declare_file(ctx.label.name + ".o")"#,
+            r#"    ctx.actions.run_shell(outputs = [o], command = "touch $1", arguments = [o.path], mnemonic = "Props")"#,
+            "    return [DefaultInfo(files = depset([o]))]",
+            "",
+            "one = rule(implementation = _one)",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    lines
+}
+
+fn write_lines(t: &BuildIntegrationTestCase, path: &str, lines: &[String]) {
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    t.write(path, &refs);
+}
+
+/// The probe's `BUILD.bazel`, with `keep_envs(name = "keep")` for series B.
+fn write_build(t: &BuildIntegrationTestCase, with_keep: bool) {
+    let mut lines = vec![r#"load(":defs.bzl", "one", "envs")"#];
+    if with_keep {
+        lines.push(r#"load(":keep.bzl", "keep_envs")"#);
+    }
+    lines.push(r#"one(name = "p1", exec_properties = {"zed": "1", "alpha": "2"})"#);
+    lines.push(r#"one(name = "p2", exec_properties = {"alpha": "2", "zed": "1"})"#);
+    lines.push(r#"envs(name = "t")"#);
+    if with_keep {
+        lines.push(r#"keep_envs(name = "keep")"#);
+    }
+    t.write("BUILD.bazel", &lines);
+}
+
+/// A fresh server in place of `old`: `old` is dropped, the new fixture's runtime replaces the
+/// last runtime `BugReport.setRuntime` holds (the old server's last holder), then `system_gc()`.
+fn fresh_server(old: BuildIntegrationTestCase) -> BuildIntegrationTestCase {
+    drop(old);
+    let t = BuildIntegrationTestCase::new();
+    blaze_util::system_gc::system_gc();
+    t
+}
+
+/// `aquery --output=text [extra...] //:all`: each action's `(target, mnemonic)` and `ActionKey`.
+fn aquery_keys(
+    t: &mut BuildIntegrationTestCase,
+    extra: &[&str],
+) -> BTreeMap<(String, String), String> {
+    // The fixture's options are build options; a command dispatched with its own arguments gets
+    // the shared repository cache and the terminal options only (as in
+    // action_conflict_across_commands_test).
+    let repository_cache = format!(
+        "--repository_cache={}/.cache/blaze/repo-cache",
+        std::env::var("HOME").expect("HOME")
+    );
+    let mut args = vec![
+        "aquery",
+        repository_cache.as_str(),
+        "--color=no",
+        "--curses=no",
+        "--output=text",
+    ];
+    args.extend_from_slice(extra);
+    args.push("//:all");
+    let result = t.dispatch(&args).clone();
+    assert!(result.is_success(), "{:?}", result.get_failure_detail());
+    let out = t.out_err().out_as_latin1();
+    let mut keys = BTreeMap::new();
+    let (mut mnemonic, mut target) = (String::new(), String::new());
+    for line in out.lines() {
+        let line = line.trim_start();
+        if let Some(m) = line.strip_prefix("Mnemonic: ") {
+            mnemonic = m.to_owned();
+        } else if let Some(l) = line.strip_prefix("Target: ") {
+            target = l.to_owned();
+        } else if let Some(k) = line.strip_prefix("ActionKey: ") {
+            keys.insert((target.clone(), mnemonic.clone()), k.to_owned());
+        }
+    }
+    keys
+}
+
+fn expected(entries: &[(&str, &str, &str)]) -> BTreeMap<(String, String), String> {
+    entries
+        .iter()
+        .map(|(t, m, k)| ((t.to_string(), m.to_string()), k.to_string()))
+        .collect()
+}
+
+/// One server per series, as the reviewer ran them. One test, because the interners are
+/// process-wide: another test of this binary running at the same time would share their
+/// entries. A fresh server (a new process, empty interners) is [`fresh_server`]: the previous
+/// fixture is dropped, a new one is made (its runtime replaces the last one that
+/// `BugReport.setRuntime` holds, so nothing of the old server is left), and `system_gc()` then
+/// collects the entries no one holds.
+///
+/// Series A: step 1 with v1; step 2 after the edit to v2, same server (Bazel keeps the old order:
+/// the dirtied nodes are deleted before re-analysis on both sides, aquery `evaluator.delete`, so
+/// only the interner entry keeps it, and no collection point ran); step 3 the same with
+/// `--define=probe=1` (the analysis cache is discarded; still no collection point: the old
+/// order); step 4 a fresh server with v2 (the new order). Series B: steps 1 and 2 of series A
+/// with `//:keep` in the same package (its rule, `keep.bzl`, has the v1 order and is never
+/// edited): every key stays.
+#[test]
+fn order_only_edit_keeps_the_old_order_until_a_collection() {
+    let v1 = expected(&[
+        ("//:p1", "Props", P1),
+        ("//:p2", "Props", P2),
+        ("//:t", "Envf", T_ENVF_V1),
+        ("//:t", "Envd", T_ENVD_V1),
+    ]);
+
+    // Series A, steps 1 to 3: one server.
+    let mut t = BuildIntegrationTestCase::new();
+    write_lines(&t, "defs.bzl", &rules(ENV_V1, "envs"));
+    write_build(&t, false);
+    assert_eq!(aquery_keys(&mut t, &[]), v1, "series A step 1 (v1)");
+    write_lines(&t, "defs.bzl", &rules(ENV_V2, "envs"));
+    assert_eq!(
+        aquery_keys(&mut t, &[]),
+        v1,
+        "series A step 2 (v2, same server)"
+    );
+    assert_eq!(
+        aquery_keys(&mut t, &["--define=probe=1"]),
+        v1,
+        "series A step 3 (v2, analysis cache discarded)"
+    );
+    // Series A, step 4: a fresh server with v2.
+    let mut t = fresh_server(t);
+    write_lines(&t, "defs.bzl", &rules(ENV_V2, "envs"));
+    write_build(&t, false);
+    assert_eq!(
+        aquery_keys(&mut t, &["--define=probe=1"]),
+        expected(&[
+            ("//:p1", "Props", P1),
+            ("//:p2", "Props", P2),
+            ("//:t", "Envf", T_ENVF_V2),
+            ("//:t", "Envd", T_ENVD_V2),
+        ]),
+        "series A step 4 (v2, fresh server)"
+    );
+    // Series B: a fresh server, v1 with `//:keep`, then the edit.
+    let mut t = fresh_server(t);
+    write_lines(&t, "defs.bzl", &rules(ENV_V1, "envs"));
+    write_lines(&t, "keep.bzl", &rules(ENV_V1, "keep_envs"));
+    write_build(&t, true);
+    let keep = expected(&[
+        ("//:keep", "Envf", KEEP_ENVF),
+        ("//:keep", "Envd", KEEP_ENVD),
+        ("//:p1", "Props", P1),
+        ("//:p2", "Props", P2),
+        ("//:t", "Envf", T_ENVF_V1),
+        ("//:t", "Envd", T_ENVD_V1),
+    ]);
+    assert_eq!(aquery_keys(&mut t, &[]), keep, "series B keep1");
+    write_lines(&t, "defs.bzl", &rules(ENV_V2, "envs"));
+    assert_eq!(
+        aquery_keys(&mut t, &[]),
+        keep,
+        "series B keep2 (v2, same server)"
+    );
+}

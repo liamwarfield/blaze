@@ -133,16 +133,59 @@ impl IncludeScannerSupplier {
     }
 }
 
+/// The scanner lookup the context uses (Java: `IncludeScannerSupplier.scannerFor`, reached
+/// through the context's `Supplier<IncludeScannerSupplier>`).
+///
+/// PORT: Java's tests replace the supplier with a Mockito mock of the class
+/// (`CppIncludeScanningContextImplTest.createIncludeScanningContext`); a trait is the Rust form of
+/// that substitution. [`IncludeScannerSupplier`] is the one product implementation.
+// Java: com/google/devtools/build/lib/includescanning/IncludeScannerSupplier.java:128 IncludeScannerSupplier.scannerFor
+pub trait ScannerSupplier: Send + Sync {
+    fn scanner_for(
+        &self,
+        quote_include_paths: &[PathFragment],
+        include_paths: &[PathFragment],
+        framework_paths: &[PathFragment],
+    ) -> Arc<dyn IncludeScanner>;
+}
+
+impl ScannerSupplier for IncludeScannerSupplier {
+    fn scanner_for(
+        &self,
+        quote_include_paths: &[PathFragment],
+        include_paths: &[PathFragment],
+        framework_paths: &[PathFragment],
+    ) -> Arc<dyn IncludeScanner> {
+        IncludeScannerSupplier::scanner_for(
+            self,
+            quote_include_paths,
+            include_paths,
+            framework_paths,
+        )
+    }
+}
+
 /// Include scanning context implementation.
 // Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImpl.java:52 CppIncludeScanningContextImpl
 pub struct CppIncludeScanningContextImpl {
-    include_scanner_supplier: Arc<IncludeScannerSupplier>,
+    include_scanner_supplier: Arc<dyn ScannerSupplier>,
 }
 
 impl CppIncludeScanningContextImpl {
     // Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImpl.java:55 CppIncludeScanningContextImpl.<init>
     pub fn new(
         include_scanner_supplier: Arc<IncludeScannerSupplier>,
+    ) -> CppIncludeScanningContextImpl {
+        CppIncludeScanningContextImpl {
+            include_scanner_supplier,
+        }
+    }
+
+    /// A context over another scanner lookup (Java's tests: `new
+    /// CppIncludeScanningContextImpl(() -> includeScannerSupplier)` with a mocked supplier).
+    // Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImpl.java:55 CppIncludeScanningContextImpl.<init>
+    pub fn with_scanner_supplier(
+        include_scanner_supplier: Arc<dyn ScannerSupplier>,
     ) -> CppIncludeScanningContextImpl {
         CppIncludeScanningContextImpl {
             include_scanner_supplier,
@@ -400,32 +443,6 @@ fn create_failure_detail(
     }
 }
 
-/// `CppIncludeScanningContextImplTest`.
-// Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java
-#[cfg(test)]
-mod cpp_include_scanning_context_impl_test {
-    #[test]
-    #[ignore = "needs BuildViewTestCase and a Skyframe environment for discovering inputs; tree \
-                artifact sources are unported! (expandTreeArtifacts)"]
-    fn tree_artifact_header_scans_expanded_artifact() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase and a Skyframe environment for discovering inputs; tree \
-                artifact sources are unported! (expandTreeArtifacts)"]
-    fn tree_artifact_and_regular_header_scans_regular_and_expanded_artifact() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (analysis of a cc_library to a CppCompileAction) and a \
-                mock IncludeScannerSupplier"]
-    fn source_file_added_by_scanner_not_returned_as_input() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase (analysis of a cc_library to a CppCompileAction) and a \
-                mock IncludeScannerSupplier"]
-    fn tree_file_artifact_added_by_scanner_returns_parent_tree_artifact() {}
-
-    #[test]
-    #[ignore = "needs BuildViewTestCase and a Skyframe environment for discovering inputs; tree \
-                artifact sources are unported! (expandTreeArtifacts)"]
-    fn tree_artifact_header_missing_value_returns_null() {}
-}
+// Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java runs in
+// crates/blaze_sky_top/src/tests/cpp_include_scanning_context_impl_test.rs (it needs
+// BuildViewTestCase, which blaze_sky_top holds).

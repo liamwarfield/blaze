@@ -2,8 +2,9 @@
 //! `withAdditionalFixedVariables` through `actionEnvironmentInterner`
 //! (`actions/ActionEnvironment.java:52-72`, `:143-153`) and `SpawnAction.Builder.setEnvironment`
 //! through `envInterner` (`analysis/actions/SpawnAction.java:891-900`). Equality is
-//! `ImmutableMap.equals` (order ignored); an equal environment created while the first is alive
-//! gets the first one's order. Oracle evidence (2026-12-12, `~/.cache/blaze/work/debugger-fix/
+//! `ImmutableMap.equals` (order ignored); an equal environment created while the first is still in
+//! the table gets the first one's order. An entry no one holds leaves the table only at a
+//! collection point (`blaze_util::system_gc::system_gc`, the ports of Java's `System.gc()`). Oracle evidence (2026-12-12, `~/.cache/blaze/work/debugger-fix/
 //! env-probe`): two `run_shell` actions of one target with the same `env` in opposite order, on
 //! the `use_default_shell_env = False` and `True` paths; swapping the creation order changes the
 //! action keys of all four actions, so the second action of each pair takes the first one's order.
@@ -72,14 +73,25 @@ fn create_gives_a_later_equal_environment_the_first_order() {
     assert_eq!(first, second);
 }
 
+/// Once nothing holds the first instance, Java's weak interner still returns it until its
+/// collector clears the entry. Root's ruling (2026-12-12, review N-1 of the rest re-check): the
+/// entry is collected only where Java's collector is certain to have run, at Java's explicit
+/// `System.gc()` calls (`system_gc`). Without a collection point the first order is kept; after
+/// `system_gc()` a new equal environment keeps its own order. Only this test of the binary
+/// collects; the others' entries are their own names.
 #[test]
-fn create_after_the_first_is_released_keeps_its_own_order() {
+fn create_after_release_keeps_the_first_order_until_system_gc() {
     let first =
         ActionEnvironment::create(map(&[("C2_ZED", "1"), ("C2_ALPHA", "2")]), IndexSet::new());
     drop(first);
     let second =
         ActionEnvironment::create(map(&[("C2_ALPHA", "2"), ("C2_ZED", "1")]), IndexSet::new());
-    assert_eq!(keys(&second.get_fixed_env()), vec!["C2_ALPHA", "C2_ZED"]);
+    assert_eq!(keys(&second.get_fixed_env()), vec!["C2_ZED", "C2_ALPHA"]);
+    drop(second);
+    blaze_util::system_gc::system_gc();
+    let third =
+        ActionEnvironment::create(map(&[("C2_ALPHA", "2"), ("C2_ZED", "1")]), IndexSet::new());
+    assert_eq!(keys(&third.get_fixed_env()), vec!["C2_ALPHA", "C2_ZED"]);
 }
 
 #[test]

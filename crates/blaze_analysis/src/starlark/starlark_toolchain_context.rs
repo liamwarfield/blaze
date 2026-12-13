@@ -121,7 +121,7 @@ impl StarlarkToolchainContext {
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkToolchainContext.java:96 StarlarkToolchainContext.transformKey
-    fn transform_key(&self, key: Value, eval: Option<&Evaluator>) -> starlark::Result<Label> {
+    fn transform_key(&self, key: Value, eval: &Evaluator) -> starlark::Result<Label> {
         if let Some(label) = key.downcast_ref::<LabelValue>() {
             return Ok(label.label().clone());
         }
@@ -129,14 +129,6 @@ impl StarlarkToolchainContext {
             return Ok(label);
         }
         if let Some(s) = key.unpack_str() {
-            let Some(eval) = eval else {
-                // Only Rust callers index without an evaluator.
-                blaze_util::unported!(
-                    "StarlarkToolchainContext.transformKey",
-                    "string toolchain type '{}' without a Starlark thread",
-                    s
-                )
-            };
             // Java: LabelConverter.forBzlEvaluatingThread(starlarkThread):
             // BazelModuleContext.ofInnermostBzlOrThrow (Preconditions.checkNotNull).
             let module_context = BazelModuleContext::of_innermost_bzl(eval)
@@ -156,7 +148,7 @@ impl StarlarkToolchainContext {
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkToolchainContext.java:138 StarlarkToolchainContext.containsKey
-    fn contains_key(&self, key: Value, eval: Option<&Evaluator>) -> starlark::Result<bool> {
+    fn contains_key(&self, key: Value, eval: &Evaluator) -> starlark::Result<bool> {
         match self {
             // Java: TOOLCHAINS_NOT_VALID.containsKey
             StarlarkToolchainContext::NotValid => Ok(false),
@@ -175,7 +167,7 @@ impl StarlarkToolchainContext {
         &self,
         key: Value<'v>,
         heap: Heap<'v>,
-        eval: Option<&Evaluator>,
+        eval: &Evaluator,
     ) -> starlark::Result<Value<'v>> {
         let StarlarkToolchainContext::Valid {
             target_description,
@@ -234,10 +226,10 @@ impl<'v> StarlarkValue<'v> for StarlarkToolchainContext {
         collector.push_str(&self.to_string());
     }
 
-    fn at(&self, index: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
-        self.get_index(index, heap, None)
-    }
-
+    // No thread-less `at` or `is_in` (root, 2026-12-12): Java's ToolchainContextApi has only
+    // StarlarkIndexable.Threaded's getIndex and containsKey, which take the StarlarkThread; the
+    // interpreter indexes through `at_with_eval` and `is_in_with_eval`.
+    // Java: net/starlark/java/eval/StarlarkIndexable.java:45 StarlarkIndexable.Threaded
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkToolchainContext.java:116 StarlarkToolchainContext.getIndex
     // (StarlarkIndexable.Threaded: the thread converts string keys)
     fn at_with_eval(
@@ -246,11 +238,7 @@ impl<'v> StarlarkValue<'v> for StarlarkToolchainContext {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
         let heap = eval.heap();
-        self.get_index(index, heap, Some(eval))
-    }
-
-    fn is_in(&self, other: Value<'v>) -> starlark::Result<bool> {
-        self.contains_key(other, None)
+        self.get_index(index, heap, eval)
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkToolchainContext.java:138 StarlarkToolchainContext.containsKey
@@ -259,7 +247,7 @@ impl<'v> StarlarkValue<'v> for StarlarkToolchainContext {
         other: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<bool> {
-        self.contains_key(other, Some(eval))
+        self.contains_key(other, eval)
     }
 }
 

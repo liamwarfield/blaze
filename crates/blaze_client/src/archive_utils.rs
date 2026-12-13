@@ -164,16 +164,19 @@ fn unzip_until(
         if entry_type.is_dir() || name.is_empty() || name.ends_with('/') {
             continue;
         }
-        if !entry_type.is_file() {
-            ::blaze_util::unported!(
-                "PartialZipExtractor::Accept",
-                "non-regular archive member '{}' ({:?})",
-                name,
-                entry_type
-            );
-        }
+        // Accept() takes every other member and Process() hands its stored bytes to the
+        // callback. PORT: Blaze's install archive is a tar: a link member stores its target
+        // where a zip member stores its data (a zip symlink's data is the target), so the target
+        // is the member's data.
+        let link_target = if entry_type.is_file() {
+            None
+        } else {
+            entry.link_name_bytes().map(|target| target.into_owned())
+        };
         let mut data = Vec::new();
-        if let Err(e) = entry.read_to_end(&mut data) {
+        if let Some(target) = link_target {
+            data = target;
+        } else if let Err(e) = entry.read_to_end(&mut data) {
             read_error(archive_path, e);
         }
         let member = Member { name, data };

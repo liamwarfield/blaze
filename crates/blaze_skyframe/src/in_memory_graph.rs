@@ -9,7 +9,7 @@ use crate::value_with_metadata::{StoredReportable, ValueWithMetadata};
 use crate::version::Version;
 use crate::{SkyKey, SkyValue};
 use blaze_collect::NestedSet;
-use blaze_util::{FastBuildHasher, FastHashMap};
+use blaze_util::{FastBuildHasher, FastHashMap, check_state};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::fmt;
 use std::hash::BuildHasher;
@@ -40,11 +40,12 @@ pub(crate) enum DoneKind {
     /// with `Environment::lookup_deferring` until `Environment::complete_deferred` (the
     /// restart) replaces it; never a node's outcome.
     Pending,
-    /// PORT: blocking engine (review N-2 of 2026-12-12). The dep was being evaluated when the
-    /// node registered with it; its evaluation committed it, which signalled the node, and it was
-    /// dirtied again (`markDirty(REWIND)` by another node's `Reset`) before its outcome was
-    /// published, so nothing evaluates it now and there is no outcome to read. What Java's node
-    /// sees in that schedule:
+    /// PORT: blocking engine (review N-2 of 2026-12-12). The dep signalled the node and was
+    /// dirtied again (`markDirty(REWIND)` by another node's `Reset`), and nothing evaluates it
+    /// now: there is no outcome to read. It signalled the node at its commit (it was being
+    /// evaluated when the node registered with it, and was rewound before or after its outcome
+    /// was published) or at the registration (it was done then, and was rewound since; review
+    /// S4-b of 2026-12-12). What Java's node sees in that schedule:
     /// - a function: the dep is not done (`NULL_MARKER`, `valuesMissing`), and its node runs
     ///   again (Java finds the child undone when the signalled node runs and restarts it,
     ///   `handleUndonePreviouslyRequestedDep`);
@@ -201,6 +202,27 @@ pub(crate) struct InFlightState {
     /// (`restart_requested`) but ends the same way, as a node whose requested dep ended undone
     /// (`DoneEntry::awaiting_deps`).
     pub(crate) undone_dep: Option<DoneKind>,
+    /// PORT: blocking engine (review O-2 of 2026-12-12). Counts the claims of the node: each
+    /// [`NodeState::claim`] that starts a new one adds one. A claim's thread reads it when it
+    /// starts computing ([`NodeState::claim_generation`]) and passes it to
+    /// [`Node::publish_outcome_of_claim`], which tells by it whether the claim was superseded.
+    pub(crate) claim_generation: u32,
+    /// PORT: blocking engine (review O-2 of 2026-12-12). Claims of the node that a later claim
+    /// superseded before they published: the node was committed by the earlier claim, rewound
+    /// (`markDirty(REWIND)`) and claimed again while the earlier claim's thread was still between
+    /// its `set_value` and its publication, that is, still signalling the parents its commit
+    /// returned. A waiter that registered under the earlier claim must not wake on the later
+    /// claim's publication before that signal: it waits until this is zero
+    /// ([`Node::wait_for_outcome_noting`]). Java needs nothing: a parent runs only when it is
+    /// signalled (ParallelEvaluatorContext.java:120-127).
+    pub(crate) superseded_unpublished: u32,
+    /// PORT: blocking engine (review OPEN-1 of 2026-12-12). The generation of the claim that
+    /// committed the node and signals the parents its commit returned (`set_value`, or
+    /// `markClean` with its signals), from that commit until the claim publishes. A node that
+    /// registered with the node under that claim was signalled by it, or will be, even when the
+    /// node was rewound in between: the take-back of such a registration
+    /// ([`crate::evaluator`]'s `remove_undone_newly_requested_deps`) takes that signal back.
+    pub(crate) committed_generation: Option<u32>,
 }
 
 impl InFlightState {
@@ -211,6 +233,8 @@ impl InFlightState {
             && !self.restart_requested
             && !self.claimed_not_started
             && self.undone_dep.is_none()
+            && self.superseded_unpublished == 0
+            && self.committed_generation.is_none()
     }
 }
 
@@ -323,14 +347,60 @@ impl NodeState {
     /// belong to one evaluation: a node committed by the cycle detector stays in the graph, and
     /// when it is evaluated again (dirty or changed) its old cycle requesters must not be dropped
     /// from the reverse deps its error bubbles up to (`rdeps_to_bubble_up_to`).
+    ///
+    /// A claim made while an earlier claim of another thread still owns the node supersedes it
+    /// (review O-2 of 2026-12-12; [`InFlightState::superseded_unpublished`]). A node only needs
+    /// scheduling with an owner after that owner committed it and it was rewound: a node in
+    /// flight answers `ALREADY_EVALUATING`. Taking an unstarted claim (`claimed_not_started`,
+    /// [`crate::evaluator`]'s `take_unstarted_claim`) continues that claim and supersedes
+    /// nothing; its registering thread never publishes it.
     pub(crate) fn claim(&mut self) {
         self.committed_outcome = false;
+        let me = std::thread::current().id();
         let i = self.inflight_mut();
-        i.owner = Some(std::thread::current().id());
+        if !i.claimed_not_started {
+            if i.owner.is_some_and(|owner| owner != me) {
+                i.superseded_unpublished += 1;
+            }
+            i.claim_generation = i.claim_generation.wrapping_add(1);
+        }
+        i.committed_generation = None;
+        i.owner = Some(me);
         i.other_outcome = None;
         i.cycle_rdeps.clear();
         i.undone_dep = None;
         i.restart_requested = false;
+    }
+
+    /// The generation of the node's current claim ([`InFlightState::claim_generation`]).
+    pub(crate) fn claim_generation(&self) -> u32 {
+        self.inflight.as_deref().map_or(0, |i| i.claim_generation)
+    }
+
+    /// Records that the current claim committed the node and signals the parents its commit
+    /// returned ([`InFlightState::committed_generation`]). Called under the lock hold of the
+    /// commit.
+    pub(crate) fn note_signalling_commit(&mut self) {
+        let generation = self.claim_generation();
+        self.inflight_mut().committed_generation = Some(generation);
+    }
+
+    /// [`InFlightState::committed_generation`].
+    pub(crate) fn committed_generation(&self) -> Option<u32> {
+        self.inflight
+            .as_deref()
+            .and_then(|i| i.committed_generation)
+    }
+
+    /// Whether a claim of the generation `generation` that committed the node, or a claim a
+    /// later one superseded, has not published yet: its signals may not all have been sent.
+    fn claim_signals_pending(&self, generation: u32) -> bool {
+        self.inflight.as_deref().is_some_and(|i| {
+            i.superseded_unpublished > 0
+                || (i.owner.is_some()
+                    && i.claim_generation == generation
+                    && i.committed_generation == Some(generation))
+        })
     }
 
     pub(crate) fn push_cycle_rdep(&mut self, key: SkyKey) {
@@ -498,10 +568,40 @@ impl Node {
     /// the publication (and clears it, [`NodeState::refresh_snapshot`]), never between them
     /// (review N-1 of 2026-12-12), as Java's `setValue` and `markDirty` are both `synchronized`
     /// on the entry.
-    pub(crate) fn publish_outcome_of_claim(&self, me: ThreadId, outcome: Arc<DoneEntry>) {
+    ///
+    /// `generation` is the claim's [`NodeState::claim_generation`] when its thread started to
+    /// compute. A claim that another claim superseded (a different generation now) publishes
+    /// nothing, as above, and its end lets the waiters of the node go on once no superseded
+    /// claim is still signalling (review O-2 of 2026-12-12).
+    pub(crate) fn publish_outcome_of_claim(
+        &self,
+        me: ThreadId,
+        generation: u32,
+        outcome: Arc<DoneEntry>,
+    ) {
         let mut state = self.state.lock();
+        if state.claim_generation() != generation {
+            let superseded = state
+                .inflight
+                .as_deref()
+                .map_or(0, |i| i.superseded_unpublished);
+            check_state!(
+                superseded > 0,
+                "a superseded claim of {:?} that was not counted",
+                state.entry
+            );
+            state.inflight_mut().superseded_unpublished -= 1;
+            state.gc_inflight();
+            drop(state);
+            self.done.notify_all();
+            return;
+        }
         if state.owner().is_some_and(|owner| owner != me) {
             return;
+        }
+        // The commit's signals are sent (review OPEN-1 of 2026-12-12).
+        if let Some(i) = state.inflight.as_deref_mut() {
+            i.committed_generation = None;
         }
         if outcome.is_done() && !state.entry.is_done() {
             state.set_owner(None);
@@ -514,6 +614,17 @@ impl Node {
         self.done.notify_all();
     }
 
+    /// Blocks until the claim of the generation `generation`, if it committed the node, and
+    /// every claim a later one superseded, have published, so that every signal of theirs has
+    /// been sent (review OPEN-1 of 2026-12-12). Waits for nothing else: not for a later claim's
+    /// outcome.
+    pub(crate) fn wait_for_signals_of_claim(&self, generation: u32) {
+        let mut state = self.state.lock();
+        while state.claim_signals_pending(generation) {
+            self.done.wait(&mut state);
+        }
+    }
+
     /// Blocks until the node has an outcome in this evaluation, and sets `seen` under the node's
     /// lock when it has the outcome: a later reset of the outcome (a new claim, a dirtying) cannot hide from a reader
     /// of `seen` that this waiter was let through (the stall gate's accounting, which reads it
@@ -522,12 +633,24 @@ impl Node {
     /// `None`: the node has neither an outcome nor an owner, so nothing evaluates it: it was
     /// rewound after its commit and nobody claimed it again ([`Node::publish_outcome_of_claim`]).
     /// A waiter only waits on an owned node.
+    ///
+    /// While a superseded claim has not published, neither answer is given: the waiter may have
+    /// registered under that claim, whose signal to it has not arrived (review O-2 of
+    /// 2026-12-12, [`InFlightState::superseded_unpublished`]).
     pub(crate) fn wait_for_outcome_noting(
         &self,
         seen: &std::sync::atomic::AtomicBool,
     ) -> Option<Arc<DoneEntry>> {
         let mut state = self.state.lock();
         loop {
+            if state
+                .inflight
+                .as_deref()
+                .is_some_and(|i| i.superseded_unpublished > 0)
+            {
+                self.done.wait(&mut state);
+                continue;
+            }
             if let Some(outcome) = state.outcome_entry() {
                 seen.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Some(outcome);

@@ -111,6 +111,14 @@ impl<'v> StarlarkValue<'v> for BazelModuleContextValue {
     }
 }
 
+/// A `BazelModuleContext` that a module's extra value provides (`StarlarkValue::provide`) when the
+/// extra value is not a [`BazelModuleContextValue`] (the provide pattern `Label()` uses for
+/// [`ModulePackageContext`]): the keep-alive list of blaze_analysis's test evaluator, whose
+/// module stands for the module of Java's `BazelEvaluationTestCase.newModule` (client data for
+/// `//test:label`).
+#[derive(Debug, Clone, ProvidesStaticType)]
+pub struct ProvidedBazelModuleContext(pub Arc<BazelModuleContext>);
+
 impl BazelModuleContext {
     // Java: com/google/devtools/build/lib/cmdline/BazelModuleContext.java:45 BazelModuleContext.label
     pub fn label(&self) -> &Label {
@@ -151,12 +159,18 @@ impl BazelModuleContext {
     }
 
     /// Java `BazelModuleContext.of(module)` for a module's extra value (client data): `None`
-    /// when it is not a `BazelModuleContext` (a BUILD file's module, for instance).
+    /// when it is not a `BazelModuleContext` (a BUILD file's module, for instance). An extra
+    /// value that provides a [`ProvidedBazelModuleContext`] gives that context.
     // Java: com/google/devtools/build/lib/cmdline/BazelModuleContext.java:138 BazelModuleContext.of
     pub fn of_module_extra_value(extra_value: Value) -> Option<Arc<BazelModuleContext>> {
         extra_value
             .downcast_ref::<BazelModuleContextValue>()
             .map(|v| v.0.clone())
+            .or_else(|| {
+                extra_value
+                    .request_value::<ProvidedBazelModuleContext>()
+                    .map(|c| c.0)
+            })
     }
 
     /// Java `BazelModuleContext.of(fn.getModule())` for a `def` or `lambda`.

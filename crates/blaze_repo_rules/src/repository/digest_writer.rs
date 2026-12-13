@@ -332,10 +332,11 @@ pub fn attribute_values_to_gson_json(attr_values: &AttributeValues) -> String {
                         }
                         AttributeValue::Bool(b) => b.to_string(),
                         AttributeValue::Int(i) => i.to_string(),
-                        other => blaze_util::unported!(
-                            "Gson complex map key serialization",
-                            "dict key {other:?}"
-                        ),
+                        // The dict types of repo rule attributes have string or label keys
+                        // (string_dict, string_list_dict, label_keyed_string_dict,
+                        // string_keyed_label_dict), and only type-checked values are stored.
+                        // Java: com/google/devtools/build/lib/bazel/repository/RepoRule.java:87 RepoRule.instantiate
+                        other => unreachable!("dict key {other:?} of a repo rule attribute"),
                     };
                     w.name(&key);
                     value(w, v);
@@ -343,12 +344,23 @@ pub fn attribute_values_to_gson_json(attr_values: &AttributeValues) -> String {
                 w.end_object();
             }
             // A repo definition's values are type-checked native values
-            // (Attribute.valueToStarlark), or the StarlarkLateBoundDefault of a
-            // `configuration_field` default, which Gson serializes reflectively (its Java fields).
-            AttributeValue::Other { repr, type_name } => blaze_util::unported!(
-                "DigestWriter.computePredeclaredInputHash",
-                "Gson reflective serialization of the {type_name} value {repr}"
-            ),
+            // (Attribute.valueToStarlark) of explicitly given attributes only (RepoRule.java:108),
+            // so a `configuration_field` default (StarlarkLateBoundDefault) is never stored; an
+            // explicit late-bound value fails in deepCloneAttrValue ("unexpected Starlark value:
+            // <late-bound default> (of type LateBoundDefault)"), configuration_field is not
+            // defined in MODULE.bazel, and an int passed Type.INTEGER's 32-bit check (oracle,
+            // ~/.cache/blaze/work/server-5/lbrepo-oracle*.txt, probe-lbrepo.sh and probe-lbrepo2.sh).
+            // Java: com/google/devtools/build/lib/bazel/repository/RepoRule.java:87 RepoRule.instantiate (:108)
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionEvalStarlarkThreadContext.java:158 ModuleExtensionEvalStarlarkThreadContext.deepCloneAttrValue
+            AttributeValue::Other { repr, type_name } => {
+                unreachable!("a {type_name} value {repr} among a repo rule's values")
+            }
+            // Ranges and sets are kept only in a tag's raw values; a repo rule's values went
+            // through its attributes' type check (a list type turns them into lists).
+            // Java: com/google/devtools/build/lib/packages/Type.java:730 ListType.convert
+            AttributeValue::Range { .. } | AttributeValue::Set(_) => {
+                unreachable!("a range or set {v:?} among a repo rule's values")
+            }
         }
     }
     let mut w = JsonWriter::new(false);

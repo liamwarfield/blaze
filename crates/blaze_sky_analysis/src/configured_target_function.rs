@@ -128,6 +128,8 @@ impl SkyFunction for ConfiguredTargetFunction {
 
 /// The CPU-bound semaphore's permit of one computation (Java `cpuBoundSemaphore` around
 /// `DependencyResolver.evaluate` and the rest of `compute`).
+// PORT: no Java counterpart (performance, c44eaf05): Java holds the permit in `compute`'s locals;
+// the held/released state is one packed atomic (PERMIT_HELD, PERMIT_RELEASED).
 struct CpuBoundPermit {
     semaphore: Arc<blaze_util::semaphore::Semaphore>,
     /// Bit 0: `held`; bit 1: `released` (around a blocking Skyframe fetch). Packed into one

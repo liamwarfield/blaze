@@ -32,6 +32,18 @@ sha2.workspace = true
 hex.workspace = true
 uuid.workspace = true
 
+[features]
+# Test stand-ins (BuiltinRepositoryDirectoryLookup, BuiltinPackageLookup, and the model's
+# registry fetchers) for the tests of this crate.
+testing = ["blaze_bzlmod_model/testing"]
+
+[[bin]]
+name = "blaze-mod-dev"
+path = "src/bin/blaze-mod-dev.rs"
+# The stand-ins for REPOSITORY_DIRECTORY and PACKAGE_LOOKUP (BzlmodConfig::from_repository_options).
+required-features = ["testing"]
+
 [dev-dependencies]
+blaze_bzlmod = { path = ".", features = ["testing"] }
 tempfile.workspace = true
 flate2.workspace = true

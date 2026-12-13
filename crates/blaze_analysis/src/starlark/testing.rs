@@ -148,15 +148,20 @@ fn run<R>(
         // (`//test:label`) with an empty repository mapping: `Label()` at its top level resolves
         // against that package.
         // Java: src/test/java/com/google/devtools/build/lib/starlark/util/BazelEvaluationTestCase.java:198 BazelEvaluationTestCase.newModule
-        let package_context = blaze_cmdline::LabelPackageContext::of(
-            blaze_cmdline::Label::parse_canonical(TEST_MODULE_LABEL)
-                .expect("a canonical label")
-                .get_package_identifier(),
-            blaze_cmdline::repository_mapping::EMPTY.clone(),
-        );
+        // BazelModuleContext.create(createFakeModuleKeyForTesting(label), RepositoryMapping.EMPTY,
+        // label.toString(), loads = [], bzlTransitiveDigest = new byte[0], ...)
+        let module_context = std::sync::Arc::new(blaze_packages::bzl_context::BazelModuleContext {
+            label: blaze_cmdline::Label::parse_canonical(TEST_MODULE_LABEL)
+                .expect("a canonical label"),
+            is_builtins: false,
+            repo_mapping: blaze_cmdline::repository_mapping::EMPTY.clone(),
+            filename: TEST_MODULE_LABEL.to_owned(),
+            loads: Vec::new(),
+            bzl_transitive_digest: Vec::new(),
+        });
         let keep_alive = module
             .heap()
-            .alloc(AnalysisKeepAlive::with_package_context(package_context));
+            .alloc(AnalysisKeepAlive::with_module_context(module_context));
         module.set_extra_value(keep_alive);
         for (name, value) in predeclared {
             module.set(name, blaze_starlark::eval::frozen_into(&module, value));

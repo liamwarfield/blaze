@@ -27,6 +27,7 @@ mod output_file_test;
 mod package_factory_test;
 mod package_function_test;
 mod package_group_test;
+mod package_loading_test;
 mod package_loading_test_case;
 mod package_lookup_function_test;
 mod prepare_deps_of_patterns_function_test;

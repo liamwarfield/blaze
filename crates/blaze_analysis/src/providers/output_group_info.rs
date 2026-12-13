@@ -132,6 +132,8 @@ fn intern_group_name(name: &str) -> Arc<str> {
 /// Compact storage for `OutputGroupInfo`'s groups in insertion order: avoids `IndexMap` hash
 /// tables and per-target `String` allocations on the 0- and 1-group fast paths (mirroring Java's
 /// `EmptyFiles` / `SingleGroup` / `ArbitraryGroups`).
+// PORT: no Java counterpart (performance, baab60e9): the compact storage of the groups (Java's
+// representation classes are skipped, above).
 #[derive(Clone, Debug)]
 enum OutputGroups {
     Empty,
@@ -494,9 +496,11 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
         names.sort();
         for name in names {
             name.hash(hasher);
-            self.get_value(name, None)
-                .expect("group present")
-                .write_hash(hasher)?;
+            // Depset.hashCode is the identity of the group's nested set (Depset.java:553). The
+            // set's node is hashed directly: the group's depset is the one made from that node
+            // (`depsets::nested_set_to_depset`), so equal groups hash alike, and the hash does
+            // not depend on a depset made for it alone, which a later command makes again.
+            self.get_output_group(name).node_id().hash(hasher);
         }
         Ok(())
     }

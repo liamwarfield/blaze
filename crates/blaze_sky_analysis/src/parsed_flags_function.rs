@@ -6,7 +6,6 @@
 //! The key and value are `blaze_build_config::parsed_flags`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blaze_build_config::fragment_options_class::FragmentOptionsClass;
@@ -22,6 +21,7 @@ use blaze_sky_loading::package_function::PackageKey;
 use blaze_skyframe::{
     ComputeError, Environment, EvaluatorBuilder, Interrupted, SkyFunctionException, Transience,
 };
+use indexmap::IndexMap;
 
 use crate::starlark_options_parser::{
     BuildSettingLoadError, BuildSettingLoader, StarlarkOptionsParser, StarlarkOptionsParsingError,
@@ -125,7 +125,7 @@ fn compute(
         native_flags,
         starlark_flags: starlark_options,
         scopes_attributes,
-        starlark_flag_defaults: BTreeMap::new(),
+        starlark_flag_defaults: IndexMap::new(),
         options_classes: options_classes.to_vec(),
         repo_mapping: Some(key.package_context().repo_mapping().clone()),
     };

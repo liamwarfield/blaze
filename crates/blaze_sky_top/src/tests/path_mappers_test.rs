@@ -114,6 +114,17 @@ mod fake_action_execution_context {
 /// `action.getSpawn(new ActionExecutionContextBuilder().setMetadataProvider(new
 /// FakeActionInputFileCache()).build())` of `(SpawnAction) action`.
 fn get_spawn(action: &blaze_actions::ActionRef) -> blaze_exec::actions::SimpleSpawn {
+    // Java casts to SpawnAction; JavaHeaderCompileAction extends SpawnAction
+    // (JavaHeaderCompileAction.java:76) and keeps its own path-mapping overrides, which Blaze's
+    // JavaHeaderCompileAction::get_spawn carries.
+    if let Some(header) = action
+        .as_any()
+        .downcast_ref::<blaze_rules::java::java_header_compile_action::JavaHeaderCompileAction>(
+    ) {
+        return header
+            .get_spawn(&fake_action_execution_context::build())
+            .unwrap();
+    }
     let action = action
         .as_any()
         .downcast_ref::<SpawnAction>()
@@ -184,7 +195,7 @@ fn assert_contains_exactly(actual: &[String], expected: &[String]) {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/PathMappersTest.java:49 PathMappersTest.javaLibraryWithJavacopts
 #[test]
-#[ignore = "blocked: the generating action of liba-hjar.jar is a JavaHeaderCompileAction, which Java's test casts to SpawnAction and calls the inherited public SpawnAction.getSpawn on (JavaHeaderCompileAction.java:76 extends SpawnAction; SpawnAction.java:352); Blaze's JavaHeaderCompileAction::get_spawn (blaze_rules java_header_compile_action.rs:315) is private, and the wrapped SpawnAction alone loses the class's path-mapping overrides"]
+#[ignore = "finding: the header compile action does not path-map paths inside javacopts: Java adds javacOpts as one list (JavaHeaderCompileAction.java:511 addObject) that CustomCommandLine evaluates with previousFlag --javacopts (CustomCommandLine.java:1313), so StrippingPathMapper.getMapFn strips them (StrippingPathMapper.java:206); Blaze adds them as separate strings (blaze_rules java_header_compile_action.rs:842 add_all), so -XepOpt:foo:bar= keeps bazel-out/k8-fastbuild/bin where Java has bazel-out/cfg/bin"]
 fn java_library_with_javacopts() {
     let mut t = set_up();
     t.scratch.file(

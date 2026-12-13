@@ -108,11 +108,21 @@ pub(crate) fn alloc_frozen_attribute_value(
         {
             heap.alloc(crate::attr_values::StoredLateBoundDefault)
         }
-        // The values of a TypeCheckedTag are type-checked native values (Attribute.valueToStarlark).
-        AttributeValue::Other { repr, type_name } => blaze_util::unported!(
-            "TypeCheckedTag.create",
-            "a {type_name} value {repr} that passed the tag's type check"
-        ),
+        // The values of a TypeCheckedTag are type-checked native values (Attribute.valueToStarlark)
+        // of attr-module types: an int passed Type.INTEGER's 32-bit check (a wider int is kept
+        // as `Other` only for `values = [...]` and aspect parameters), and the only non-plain
+        // default is the late-bound one above.
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:97 TypeCheckedTag.create
+        // Java: com/google/devtools/build/lib/packages/Type.java:357 IntegerType.convert
+        AttributeValue::Other { repr, type_name } => {
+            unreachable!("a {type_name} value {repr} that passed the tag's type check")
+        }
+        // A list type check turns a range or a set into a list (ListType.convert builds an
+        // ArrayList), and no other type accepts one.
+        // Java: com/google/devtools/build/lib/packages/Type.java:730 ListType.convert
+        AttributeValue::Range { .. } | AttributeValue::Set(_) => {
+            unreachable!("a range or set {value:?} that passed the tag's type check")
+        }
     }
 }
 

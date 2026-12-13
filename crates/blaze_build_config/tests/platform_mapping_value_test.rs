@@ -83,7 +83,11 @@ impl PlatformMappingBuilder {
     }
 
     fn build(self) -> PlatformMappingValue {
-        PlatformMappingValue::new(self.platforms_to_flags, self.flags_to_platforms)
+        PlatformMappingValue::new(
+            self.platforms_to_flags,
+            self.flags_to_platforms,
+            build_config_options(),
+        )
     }
 }
 

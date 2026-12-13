@@ -82,6 +82,10 @@ pub(crate) struct DeferredDep {
     /// The dep was done when the node registered with it, and signalled the node then. Any
     /// other deferred dep signals the node when it is done, after its outcome is visible.
     pub(crate) registered_done: bool,
+    /// The generation of the dep's claim (`NodeState::claim_generation`) when the node
+    /// registered with it: the claim whose commit signals the node, if the dep was not done
+    /// then. The take-back of the registration reads it (review OPEN-1 of 2026-12-12).
+    pub(crate) generation: u32,
 }
 
 /// What Java's `StateInformingSkyFunctionEnvironment` calls before and after a fetch.
@@ -918,12 +922,13 @@ impl<'a> Environment<'a> {
                     node: nodes[i].clone(),
                 })
                 .collect();
-            let registered_done = self.run.register_deferred_deps(&requester, &undone_deps);
-            for (dep, registered_done) in undone_deps.into_iter().zip(registered_done) {
+            let registrations = self.run.register_deferred_deps(&requester, &undone_deps);
+            for (dep, (registered_done, generation)) in undone_deps.into_iter().zip(registrations) {
                 self.st.deferred.push(DeferredDep {
                     key: dep.key,
                     node: dep.node,
                     registered_done,
+                    generation,
                 });
             }
             for &i in &undone {

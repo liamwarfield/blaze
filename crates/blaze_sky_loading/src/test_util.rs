@@ -38,6 +38,9 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 pub struct Scratch {
     pub fs: FileSystemRef,
     pub root: Path,
+    /// The scratch is the root `/` of an in-memory file system ([`Scratch::in_memory`]): the
+    /// helpers write through the file system, and nothing is removed on drop.
+    in_memory: bool,
 }
 
 impl Scratch {
@@ -60,7 +63,23 @@ impl Scratch {
         // Use the real path so that paths compare equal to what the file system reports.
         let base = std::fs::canonicalize(&base).unwrap();
         let root = fs.get_path(&platform_to_internal(base.as_os_str()));
-        Scratch { fs, root }
+        Scratch {
+            fs,
+            root,
+            in_memory: false,
+        }
+    }
+
+    /// Java `new Scratch(fs)` on a test's in-memory file system (`InMemoryFileSystem`, possibly
+    /// wrapped by a `blaze_vfs::testing::FaultInjectingFileSystem`): relative paths are under
+    /// its root `/`, and the helpers write through the file system's own API.
+    pub fn in_memory(fs: FileSystemRef) -> Scratch {
+        let root = fs.get_path("/");
+        Scratch {
+            fs,
+            root,
+            in_memory: true,
+        }
     }
 
     pub fn path(&self, rel: &str) -> Path {
@@ -77,6 +96,15 @@ impl Scratch {
 
     pub fn file_bytes(&self, rel: &str, contents: &[u8]) -> Path {
         let p = self.path(rel);
+        if self.in_memory {
+            p.get_parent_directory()
+                .unwrap()
+                .create_directory_and_parents()
+                .unwrap();
+            let mut out = p.get_output_stream().unwrap();
+            std::io::Write::write_all(&mut out, contents).unwrap();
+            return p;
+        }
         std::fs::create_dir_all(platform(p.get_parent_directory().as_ref().unwrap())).unwrap();
         std::fs::write(platform(&p), contents).unwrap();
         p
@@ -84,12 +112,25 @@ impl Scratch {
 
     pub fn dir(&self, rel: &str) -> Path {
         let p = self.path(rel);
+        if self.in_memory {
+            p.create_directory_and_parents().unwrap();
+            return p;
+        }
         std::fs::create_dir_all(platform(&p)).unwrap();
         p
     }
 
     pub fn symlink(&self, link: &str, target: &str) -> Path {
         let p = self.path(link);
+        if self.in_memory {
+            p.get_parent_directory()
+                .unwrap()
+                .create_directory_and_parents()
+                .unwrap();
+            p.create_symbolic_link_to_fragment(&PathFragment::create(target))
+                .unwrap();
+            return p;
+        }
         std::fs::create_dir_all(platform(p.get_parent_directory().as_ref().unwrap())).unwrap();
         std::os::unix::fs::symlink(&*internal_to_platform(target), platform(&p)).unwrap();
         p
@@ -104,7 +145,9 @@ pub fn platform(path: &Path) -> std::path::PathBuf {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(platform(&self.root));
+        if !self.in_memory {
+            let _ = std::fs::remove_dir_all(platform(&self.root));
+        }
     }
 }
 
@@ -193,10 +236,22 @@ impl TestSetup {
 
     /// Like [`TestSetup::new`] on the given scratch directory (and its file system).
     pub fn with_scratch(repos: FakeRepos, scratch: Scratch) -> TestSetup {
+        TestSetup::with_scratch_dirs(repos, scratch, "workspace", "output_base", "install_base")
+    }
+
+    /// Like [`TestSetup::with_scratch`] with the workspace, output base and install base at the
+    /// given scratch-relative paths (a Java test's own `BlazeDirectories`).
+    pub fn with_scratch_dirs(
+        repos: FakeRepos,
+        scratch: Scratch,
+        workspace: &str,
+        output_base: &str,
+        install_base: &str,
+    ) -> TestSetup {
         let directories = LoadingDirectories {
-            workspace: scratch.dir("workspace"),
-            output_base: scratch.dir("output_base"),
-            install_base: scratch.dir("install_base"),
+            workspace: scratch.dir(workspace),
+            output_base: scratch.dir(output_base),
+            install_base: scratch.dir(install_base),
         };
         let mut config = LoadingFunctionsConfig::for_bazel(
             directories,
@@ -272,6 +327,20 @@ impl TestSetup {
     /// scratch files of the package path entries exist.
     pub fn set_package_options(&mut self, package_options: PackageOptions) {
         self.config.sync_package_loading(&package_options);
+        self.package_options = Some(package_options);
+    }
+
+    /// [`TestSetup::set_package_options`] for a test that keeps `evaluator` across commands
+    /// (Java `setOptions` on the test's long-lived executor). PORT: the precomputed values are
+    /// not injected again into the kept graph; a test that changes `--package_path` (the
+    /// PATH_PACKAGE_LOCATOR value) between commands cannot use this.
+    pub fn set_package_options_on(
+        &mut self,
+        evaluator: &Evaluator,
+        package_options: PackageOptions,
+    ) {
+        self.config
+            .sync_package_loading_with_evaluator(&package_options, Some(evaluator));
         self.package_options = Some(package_options);
     }
 

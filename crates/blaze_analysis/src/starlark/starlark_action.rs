@@ -352,10 +352,11 @@ pub fn action_template_value<'v>(
         Some("com.google.devtools.build.lib.rules.cpp.LtoBackendActionTemplate") => {
             heap.alloc(LtoBackendActionTemplateValue { pretty_print })
         }
-        other => blaze_util::unported!(
-            "Starlark.classType",
-            "the Starlark value of action template class {:?}",
-            other
+        other => unreachable!(
+            "the Starlark value of action template class {other:?}: the four classes above are \
+             every ActionTemplate at the pin (StarlarkMapActionTemplate.java:72, \
+             SpawnActionTemplate.java:55, CppCompileActionTemplate.java:50, \
+             LtoBackendActionTemplate.java:53)"
         ),
     }
 }

@@ -120,6 +120,7 @@ pub fn cast_vars<'v>(
     Ok(result)
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn intern_struct_str(s: &str) -> Arc<str> {
     static INTERNED: std::sync::LazyLock<
         parking_lot::RwLock<std::collections::HashSet<Arc<str>>>,
@@ -139,6 +140,7 @@ fn intern_struct_str(s: &str) -> Arc<str> {
     arc
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn intern_struct_keys(keys: Vec<Arc<str>>) -> Arc<[Arc<str>]> {
     static INTERNED: std::sync::LazyLock<
         parking_lot::RwLock<std::collections::HashSet<Arc<[Arc<str>]>>>,

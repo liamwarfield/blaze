@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Usage: scripts/try-swap-test -p <crate> [-p <crate>...] <staged>=<target>... -- <cargo test args>
+#   scripts/try-swap with the focused tests inside the same step: the staged copies go in by
+#   scripts/try-swap (check, restored on an error or warning), then `scripts/cargo-capped test
+#   <cargo test args>` runs; if a test fails, every target is put back as it was before the swap
+#   (new targets are removed) and the staged copies are written back from the tree, so the
+#   tree differs from its last checked and tested state only while that one step runs.
+#   Exits 1 when the check or the tests fail.
+set -euo pipefail
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,8p' "$0"; exit 0; fi
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+swap_args=(); pairs=(); test_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --) shift; test_args=("$@"); break ;;
+    -p) swap_args+=("-p" "$2"); shift 2 ;;
+    *=*) swap_args+=("$1"); pairs+=("$1"); shift ;;
+    *) echo "try-swap-test: bad argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,8p' "$0"; exit 2; }
+cd "$root"
+# The state before the swap, kept beside each target until the step ends.
+backups=(); created=()
+for pair in "${pairs[@]}"; do
+  target="${pair#*=}"
+  if [[ -e "$target" ]]; then
+    b="$(mktemp "${target}.swaptest.XXXXXX")"; cp -p -- "$target" "$b"; backups+=("$target=$b")
+  else
+    created+=("$target")
+  fi
+done
+drop_backups() { for pb in "${backups[@]}"; do rm -f -- "${pb#*=}"; done; }
+if ! "$root/scripts/try-swap" "${swap_args[@]}"; then
+  drop_backups
+  exit 1
+fi
+restore() {
+  # Write the swapped-in files back to their staged paths first, then the old targets back.
+  for pair in "${pairs[@]}"; do
+    staged="${pair%%=*}"; target="${pair#*=}"
+    [[ -s "$target" ]] && cp -- "$target" "$staged"
+  done
+  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t"; done
+  for t in "${created[@]}"; do rm -f -- "$t"; done
+}
+trap 'restore; echo "try-swap-test: interrupted; targets restored, staged copies kept" >&2; exit 130' TERM INT HUP
+out="$("$root/scripts/cargo-capped" test "${test_args[@]}" 2>&1)" && rc=0 || rc=$?
+trap - TERM INT HUP
+grep -E '^test result|FAILED|panicked' <<<"$out" | head -40
+if [[ $rc -ne 0 ]] || grep -qE 'FAILED|^error' <<<"$out" || ! grep -q '^test result' <<<"$out"; then
+  restore
+  echo "try-swap-test: tests failed (exit $rc); targets restored, staged copies kept" >&2
+  exit 1
+fi
+drop_backups
+echo "try-swap-test: swapped in; check clean; tests passed"

@@ -656,8 +656,8 @@ impl PathFragment {
         }
     }
 
-    /// [`PathFragment::get_callable_path_string`] post-processed for the execution OS policy.
-    /// Only the Unix policy exists in Blaze.
+    /// [`PathFragment::get_callable_path_string`] post-processed for the execution OS policy
+    /// (`OsPathPolicy.of(executionOs)`: [`crate::os_path_policy::of`]).
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:755 PathFragment.getCallablePathStringForOs
     pub fn get_callable_path_string_for_os(&self, execution_os: &dyn OsPathPolicy) -> String {
         execution_os.post_process_path_string_for_execution(&self.get_callable_path_string())

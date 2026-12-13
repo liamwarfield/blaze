@@ -1384,3 +1384,27 @@ fn test_local_startup_timeout() {
     );
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }
+
+/// Not in the C++ tests: `exec-server` in the in-process mode, which has no separate server to
+/// exec into, ends as the C++ RunServerMode does when a server is present (blaze.cc:724):
+/// LOCAL_ENVIRONMENTAL_ERROR (36) and its message.
+#[test]
+fn exec_server_in_process_mode_fails_as_with_a_running_server() {
+    run_as_child_if_requested();
+    let _serial = serial();
+    let dir = ClientDir::new();
+
+    let client = run_client(
+        "exec_server_in_process_mode_fails_as_with_a_running_server",
+        &dir.dir,
+        &["exec-server"],
+    );
+    assert_eq!(Some(36), client.code, "{}", client.describe());
+    assert!(
+        client
+            .stderr
+            .contains("exec-server failed, please shut down existing server pid="),
+        "{}",
+        client.describe()
+    );
+}

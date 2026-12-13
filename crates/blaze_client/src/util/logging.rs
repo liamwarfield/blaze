@@ -345,14 +345,10 @@ impl LogHandler for BazelLogHandler {
             let buffer = self.debug_buffer_stream.take().unwrap_or_default();
             match debug_stream {
                 Some(stream) => self.flush_buffer_to_new_stream_and_set(buffer, stream),
-                None => {
-                    // PORT: C++ would dereference a null stream here (undefined behaviour);
-                    // no caller passes null with LOGGINGDETAIL_DEBUG.
-                    ::blaze_util::unported!(
-                        "BazelLogHandler::SetLoggingDetail",
-                        "LOGGINGDETAIL_DEBUG with a null stream"
-                    )
-                }
+                None => unreachable!(
+                    "LOGGINGDETAIL_DEBUG with a null stream: the client's only caller passes \
+                     &std::cerr with LOGGINGDETAIL_DEBUG (blaze_util.cc:231 SetDebugLog)"
+                ),
             }
             return;
         }

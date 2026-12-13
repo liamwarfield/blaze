@@ -1666,12 +1666,13 @@ impl BepCommandSupport {
 
         // BuildEventOutputStreamFactoryImpl.create: DestinationRelativeTo.WORKSPACE_OR_HOME.
         // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:164 InstrumentationOutputFactory.createInstrumentationOutput
-        let workspace_or_home = match env.get_workspace() {
-            Some(workspace) => workspace.clone(),
-            None => blaze_util::unported!(
-                "InstrumentationOutputFactory.createInstrumentationOutput (no workspace: home directory)"
-            ),
-        };
+        // Every command that streams build events (ALLOWED_COMMANDS) must run in a workspace
+        // (Command.mustRunInWorkspace defaults to true, Command.java:171, and none of them sets
+        // it false), and the dispatcher rejects such a command outside one before beforeCommand.
+        let workspace_or_home = env
+            .get_workspace()
+            .expect("a BEP command runs in a workspace (Command.java:171 mustRunInWorkspace)")
+            .clone();
         // The connectivity status (ConnectivityStatusProvider) is always OK in Bazel, so the
         // strategy is --experimental_build_event_upload_strategy.
         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:366 BuildEventServiceModule.beforeCommand

@@ -120,6 +120,7 @@ impl blaze_actions::actions::command_line::CommandLine for FilteredFeatureConfig
     }
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn intern_cpp_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<String, String>> {
     static EMPTY: std::sync::LazyLock<Arc<IndexMap<String, String>>> =
         std::sync::LazyLock::new(|| Arc::new(IndexMap::new()));
@@ -150,6 +151,7 @@ fn intern_cpp_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<Stri
     arc
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn intern_cpp_action_name(name: String) -> Arc<str> {
     static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
         std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
@@ -168,6 +170,7 @@ fn intern_cpp_action_name(name: String) -> Arc<str> {
     arc
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn intern_cpp_include_dirs(dirs: Vec<PathFragment>) -> Arc<[PathFragment]> {
     static EMPTY: std::sync::LazyLock<Arc<[PathFragment]>> =
         std::sync::LazyLock::new(|| Arc::from(Vec::new()));
@@ -198,6 +201,7 @@ fn intern_cpp_include_dirs(dirs: Vec<PathFragment>) -> Arc<[PathFragment]> {
     arc
 }
 
+// PORT: no Java counterpart (performance, baab60e9).
 fn intern_cpp_include_files(files: Vec<Artifact>) -> Arc<[Artifact]> {
     static EMPTY: std::sync::LazyLock<Arc<[Artifact]>> =
         std::sync::LazyLock::new(|| Arc::from(Vec::new()));
@@ -231,6 +235,7 @@ fn intern_cpp_include_files(files: Vec<Artifact>) -> Arc<[Artifact]> {
 /// Execution-time mutable state of `CppCompileAction`, allocated lazily so analysis-only actions
 /// do not pay ~220 bytes of inline `Mutex`/`OnceLock` fields.
 #[derive(Default)]
+// PORT: no Java counterpart (performance, baab60e9).
 struct CppCompileExecutionState {
     command_line_key: OnceLock<Vec<u8>>,
     additional_inputs: Mutex<Option<NestedSet<Artifact>>>,
@@ -243,6 +248,7 @@ struct CppCompileExecutionState {
 
 /// Rarely-populated optional fields on [`CppCompileAction`], boxed so the common C++ compile
 /// action avoids ~96 bytes of inline empty vectors / `None` options.
+// PORT: no Java counterpart (performance, baab60e9).
 struct CppCompileOptional {
     gcno_file: Option<Artifact>,
     grep_includes: Option<Artifact>,
@@ -474,6 +480,7 @@ impl CppCompileAction {
         action
     }
 
+    // PORT: no Java counterpart (performance, baab60e9).
     fn exec_state(&self) -> &CppCompileExecutionState {
         self.exec_state
             .get_or_init(|| Box::new(CppCompileExecutionState::default()))
@@ -606,6 +613,7 @@ impl CppCompileAction {
         self.optional.as_deref().and_then(|o| o.gcno_file.as_ref())
     }
 
+    // PORT: no Java counterpart (performance, baab60e9).
     fn param_file_path(&self) -> Option<&PathFragment> {
         self.optional
             .as_deref()

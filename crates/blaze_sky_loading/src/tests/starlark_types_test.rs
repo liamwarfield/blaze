@@ -4,7 +4,8 @@
 //! class extends `BuildViewTestCase`, but every assertion is about loading (`getTarget`,
 //! `checkLoadingPhaseError`, events), so the cases run on [`PackageLoadingTestCase`].
 //! `starlarkTypesAllowedPath_externalPath_allowsTypeAnnotations` needs a Bzlmod
-//! `local_path_override`, which this harness has not (see the ignored stub).
+//! `local_path_override`, which this harness has not; it runs in
+//! `blaze_sky_top/src/tests/starlark_types_test.rs`.
 
 use crate::tests::package_loading_test_case::{PackageLoadingTestCase, assert_contains_event};
 
@@ -94,11 +95,7 @@ fn starlark_types_allowed_path_not_on_path_disallows_type_annotations() {
 }
 
 // Java: StarlarkTypesTest.starlarkTypesAllowedPath_externalPath_allowsTypeAnnotations
-#[test]
-#[ignore = "needs a Bzlmod local_path_override of module 'r' (MODULE.bazel with bazel_dep and \
-            local_path_override, invalidatePackages(true)): PackageLoadingTestCase has no Bzlmod; \
-            the case belongs on blaze_sky_top's BuildViewTestCase"]
-fn starlark_types_allowed_path_external_path_allows_type_annotations() {}
+// Java: StarlarkTypesTest.starlarkTypesAllowedPath_externalPath_allowsTypeAnnotations runs in blaze_sky_top/src/tests/starlark_types_test.rs
 
 const REDEFINED_G: &[&str] = &[
     "def f() -> None:",

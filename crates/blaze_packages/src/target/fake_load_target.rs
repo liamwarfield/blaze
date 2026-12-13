@@ -9,7 +9,6 @@ use std::sync::Arc;
 use blaze_cmdline::Label;
 use blaze_starlark::Location;
 
-use crate::package::Package;
 use crate::package::PackageDeclarations;
 use crate::package::PackageMetadata;
 use crate::package::RuleVisibility;
@@ -24,16 +23,44 @@ pub struct FakeLoadTarget {
     package_metadata: Arc<PackageMetadata>,
     /// Java `pkg.getDeclarations()`.
     package_declarations: Arc<PackageDeclarations>,
+    /// Java `pkg`: the packageoid owning the BUILD file. PORT: `None` only for a target made
+    /// with [`FakeLoadTarget::from_parts`], which goes once blaze_query makes its targets with
+    /// [`FakeLoadTarget::new`].
+    pkg: Option<crate::package::Packageoid>,
 }
 
 impl FakeLoadTarget {
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:38 FakeLoadTarget.<init>
-    pub fn new(label: Label, package_of_build_file: &Package) -> Self {
+    /// `packageoid_of_build_file`: the packageoid owning the package's BUILD file, a monolithic
+    /// package or the top-level package piece.
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:42 FakeLoadTarget.<init>
+    pub fn new(label: Label, packageoid_of_build_file: crate::package::Packageoid) -> Self {
+        use crate::package::Packageoid;
+        blaze_util::check_argument!(
+            match &packageoid_of_build_file {
+                Packageoid::Package(pkg) => pkg
+                    .get_build_file()
+                    .packageoid_cell()
+                    .get(pkg.get_build_file_label())
+                    .ptr_eq(&packageoid_of_build_file),
+                Packageoid::PackagePiece(piece) => matches!(
+                    piece.get_identifier(),
+                    crate::package::package_piece::PackagePieceIdentifier::ForBuildFile(_)
+                ),
+            },
+            "{:?} must be either a monolithic package or a top-level package piece",
+            packageoid_of_build_file
+        );
         FakeLoadTarget {
             label,
-            package_metadata: package_of_build_file.get_metadata().clone(),
-            package_declarations: package_of_build_file.get_declarations().clone(),
+            package_metadata: packageoid_of_build_file.get_metadata().clone(),
+            package_declarations: packageoid_of_build_file.get_declarations().clone(),
+            pkg: Some(packageoid_of_build_file),
         }
+    }
+
+    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:59 FakeLoadTarget.getPackageoid
+    pub fn get_packageoid(&self) -> Option<&crate::package::Packageoid> {
+        self.pkg.as_ref()
     }
 
     /// Like [`FakeLoadTarget::new`], from the BUILD-file package's metadata and declarations
@@ -48,6 +75,7 @@ impl FakeLoadTarget {
             label,
             package_metadata,
             package_declarations,
+            pkg: None,
         }
     }
 

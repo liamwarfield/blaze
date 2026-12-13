@@ -218,6 +218,20 @@ impl LoadingFunctionsConfig {
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:333 BlazeWorkspace.getOrCreatePackageLocatorForCommand
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3035 SkyframeExecutor.syncPackageLoading
     pub fn sync_package_loading(&mut self, package_options: &PackageOptions) {
+        self.sync_package_loading_with_evaluator(package_options, None);
+    }
+
+    /// [`LoadingFunctionsConfig::sync_package_loading`] for a caller that keeps `evaluator`
+    /// across commands: a change of `--deleted_packages` deletes the PACKAGE_LOOKUP nodes of the
+    /// packages it adds or removes (see [`LoadingFunctionsConfig::set_deleted_packages`]).
+    /// `None` is a caller that builds a new evaluator for each command, so no graph holds a
+    /// PACKAGE_LOOKUP node of an earlier command.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3035 SkyframeExecutor.syncPackageLoading
+    pub fn sync_package_loading_with_evaluator(
+        &mut self,
+        package_options: &PackageOptions,
+        evaluator: Option<&blaze_skyframe::Evaluator>,
+    ) {
         // Java: BlazeWorkspace.getOrCreatePackageLocatorForCommand (the event handler is
         // NullEventHandler.INSTANCE and the client working directory is the workspace).
         // PORT: skipped, `directories.getVirtualSourceRoot()` (Google-internal).
@@ -235,11 +249,39 @@ impl LoadingFunctionsConfig {
         // Java: SkyframeExecutor.java:1711 setShowLoadingProgress(packageOptions.showLoadingProgress)
         self.show_loading_progress = package_options.show_loading_progress;
         // Java: SkyframeExecutor.java:3060 setDeletedPackages(packageOptions.getDeletedPackages())
-        // PORT: skipped, incremental (invalidating the PACKAGE_LOOKUP nodes of changed entries).
-        *self.deleted_packages.write() = package_options
-            .get_deleted_packages()
-            .into_iter()
-            .collect::<HashSet<_>>();
+        self.set_deleted_packages(evaluator, package_options.get_deleted_packages());
+    }
+
+    /// Sets the packages that should be treated as deleted and ignored. The PACKAGE_LOOKUP nodes
+    /// of the packages whose state changes are deleted from `evaluator`'s graph, with their
+    /// reverse transitive closure: PackageLookupValue is a HERMETIC node type (the deleted set
+    /// is not one of its dependencies), so invalidation would not reach it.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:373 SequencedSkyframeExecutor.setDeletedPackages
+    pub fn set_deleted_packages(
+        &self,
+        evaluator: Option<&blaze_skyframe::Evaluator>,
+        pkgs: impl IntoIterator<Item = PackageIdentifier>,
+    ) {
+        let new_deleted_packages_set: HashSet<PackageIdentifier> = pkgs.into_iter().collect();
+
+        let newly_deleted_or_not_deleted_packages: HashSet<PackageIdentifier> = self
+            .deleted_packages
+            .read()
+            .symmetric_difference(&new_deleted_packages_set)
+            .cloned()
+            .collect();
+        if !newly_deleted_or_not_deleted_packages.is_empty() {
+            if let Some(evaluator) = evaluator {
+                // PackageLookupValue is a HERMETIC node type, so we can't invalidate it.
+                // Java: com/google/devtools/build/lib/skyframe/PackageLookupValue.java:122 PackageLookupValue.appliesToKey
+                evaluator.delete(|k, _| {
+                    k.downcast::<PackageLookupKey>()
+                        .is_some_and(|k| newly_deleted_or_not_deleted_packages.contains(&k.0))
+                });
+            }
+        }
+
+        *self.deleted_packages.write() = new_deleted_packages_set;
     }
 
     /// [`LoadingFunctionsConfig::for_bazel`] with Bazel's rule class provider and Starlark

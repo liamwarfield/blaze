@@ -22,7 +22,7 @@ use crate::actions::action::{
     AbstractAction, Action, ActionRef, CommandAction, CommandLineError, ComputeKeyError,
     InputMetadataProvider, merge_maps,
 };
-use crate::actions::action_environment::{ActionEnvironment, WeakInterner, unordered_map_hash};
+use crate::actions::action_environment::{ActionEnvironment, GcInterner, unordered_map_hash};
 use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::action_owner::ActionOwner;
 use crate::actions::artifact::Artifact;
@@ -238,8 +238,11 @@ fn intern_sorted_execution_info(
 }
 
 // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:891 SpawnAction.Builder.envInterner
-static ENV_INTERNER: std::sync::LazyLock<WeakInterner<IndexMap<String, String>>> =
-    std::sync::LazyLock::new(WeakInterner::new);
+static ENV_INTERNER: std::sync::LazyLock<GcInterner<IndexMap<String, String>>> =
+    std::sync::LazyLock::new(|| {
+        blaze_util::system_gc::register(|| ENV_INTERNER.sweep());
+        GcInterner::new()
+    });
 
 // PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
 fn intern_mnemonic(s: &str) -> Arc<str> {
@@ -509,8 +512,8 @@ impl SpawnAction {
             let base = if user_filtered_inherited_env.len() == inherited.len() {
                 configuration_env
             } else {
-                Arc::new(ActionEnvironment::create(
-                    configuration_env.get_fixed_env(),
+                Arc::new(ActionEnvironment::create_shared(
+                    configuration_env.get_fixed_env_shared(),
                     user_filtered_inherited_env,
                 ))
             };
@@ -660,11 +663,11 @@ impl Action for SpawnAction {
                 .unwrap_or_else(|| "null".into()),
         );
         message.push('\n');
-        for (k, v) in self.env.get_fixed_env() {
+        for (k, v) in self.env.get_fixed_env_shared().iter() {
             message.push_str("  Environment variable: ");
-            message.push_str(&ShellEscaper::escape_string(&k));
+            message.push_str(&ShellEscaper::escape_string(k));
             message.push('=');
-            message.push_str(&ShellEscaper::escape_string(&v));
+            message.push_str(&ShellEscaper::escape_string(v));
             message.push('\n');
         }
         for var in self.get_client_environment_variables() {

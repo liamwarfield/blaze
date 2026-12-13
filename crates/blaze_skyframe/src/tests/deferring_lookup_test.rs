@@ -69,6 +69,31 @@ fn n(name: &'static str) -> SkyKey {
     SkyKey::new(N(name))
 }
 
+/// A non-hermetic key whose values compare (`Key::values_equal`), with the same builders as `D`:
+/// a re-run that returns an equal value is change-pruned, so its parents are verified clean.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Nc(&'static str);
+
+impl fmt::Debug for Nc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl Key for Nc {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("DEFER_TEST_NONHERMETIC_COMPARABLE");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Nonhermetic;
+
+    fn values_equal(old: &String, new: &String) -> bool {
+        old == new
+    }
+}
+
+fn nc(name: &'static str) -> SkyKey {
+    SkyKey::new(Nc(name))
+}
+
 fn val(s: &str) -> ComputeResult {
     Ok(Some(Arc::new(s.to_string()) as SkyValue))
 }
@@ -148,6 +173,15 @@ fn evaluator_with_edges(
             let builders = builders.clone();
             move |key: &SkyKey, env: &mut Environment<'_>| {
                 let name = key.downcast::<N>().expect("an N key").0;
+                *builders.runs.lock().entry(name).or_default() += 1;
+                let f = builders.fns.lock().get(name).cloned().expect("a builder");
+                f(env)
+            }
+        })
+        .function(Nc::FUNCTION, {
+            let builders = builders.clone();
+            move |key: &SkyKey, env: &mut Environment<'_>| {
+                let name = key.downcast::<Nc>().expect("an Nc key").0;
                 *builders.runs.lock().entry(name).or_default() += 1;
                 let f = builders.fns.lock().get(name).cloned().expect("a builder");
                 f(env)
@@ -1273,11 +1307,8 @@ fn restart_requested_with_a_dep_deferred() {
         );
         assert_eq!(builders.runs("z"), 1);
         assert_eq!(y_runs.load(Ordering::SeqCst), 2);
-        assert!(
-            builders.runs("p") >= 2,
-            "p ran {} times",
-            builders.runs("p")
-        );
+        // The run that finds `y` rewound and the run after `z` is done (review S4 of 2026-12-12).
+        assert_eq!(builders.runs("p"), 2);
     });
 }
 
@@ -1452,4 +1483,272 @@ fn throw_with_a_deferred_dep_of_the_last_build_another_thread_evaluates() {
             "p's error was committed only after s ended"
         );
     });
+}
+
+/// Review NEW-1 of 2026-12-12 (docs/reviews/2026-12-12-engine-diff-57b.md, section 3): a dep that
+/// is marked clean with an error in a build without keep_going becomes done and signals no
+/// parent (AbstractParallelEvaluator.java:347-372: lines 365-368 return or throw before the
+/// signal at 370). A node that deferred it and then throws takes its registration back; it must
+/// not take back a signal the dep never sent. Java never registered the dep (its function threw
+/// before `addTemporaryDirectDepsTo`, SkyFunctionEnvironment.java:854,
+/// AbstractParallelEvaluator.java:966-975).
+///
+/// `with_done_deps`: the second effect the report names. `n` also holds a signal of a done dep
+/// of an earlier group (`c`, registered when the deferring request registered), and a done dep
+/// of a later group waits for registration (`c2`); a count one low leaves the node not ready
+/// when `c2` registers.
+///
+/// Graph with edges only: without edges nothing is dirty-checked, so no dep is verified clean.
+#[test]
+fn deferred_dep_verified_clean_with_an_error_without_keep_going_is_taken_back_without_a_signal() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    for with_done_deps in [false, true] {
+        within(60, move || {
+            let builders = Arc::new(Builders::default());
+            let d_in_flight = Arc::new(AtomicBool::new(false));
+            let n_registered = Arc::new(AtomicBool::new(false));
+            let d_marked = Arc::new(AtomicBool::new(false));
+            let l_runs = Arc::new(AtomicUsize::new(0));
+            builders.constant("c", "C");
+            builders.constant("c2", "C2");
+            builders.set("l", {
+                let d_in_flight = d_in_flight.clone();
+                let n_registered = n_registered.clone();
+                let l_runs = l_runs.clone();
+                move |_| {
+                    if l_runs.fetch_add(1, Ordering::SeqCst) > 0 {
+                        // The second build: d is in its dirty check on this thread.
+                        d_in_flight.store(true, Ordering::SeqCst);
+                        await_condition("n registered with d", || {
+                            n_registered.load(Ordering::SeqCst)
+                        });
+                    }
+                    // Equal in both builds (`Nc` compares values): d is verified clean.
+                    val("L")
+                }
+            });
+            builders.set("d", |env| {
+                if env.get_value(Nc("l"))?.is_none() {
+                    return Ok(None);
+                }
+                fail("d failed")
+            });
+            builders.set("w", |env| {
+                if env.in_error_bubbling() {
+                    return Ok(None);
+                }
+                let Some(v) = env.get_value(D("d"))? else {
+                    return Ok(None);
+                };
+                val(&format!("w({v})"))
+            });
+            builders.set("n", {
+                let d_in_flight = d_in_flight.clone();
+                let n_registered = n_registered.clone();
+                let d_marked = d_marked.clone();
+                move |env| {
+                    if env.in_error_bubbling() {
+                        return Ok(None);
+                    }
+                    await_condition("d in its dirty check", || {
+                        d_in_flight.load(Ordering::SeqCst)
+                    });
+                    if with_done_deps {
+                        assert!(env.get_value(D("c"))?.is_some(), "c is done");
+                    }
+                    env.lookup_deferring(&[d("d")])?;
+                    n_registered.store(true, Ordering::SeqCst);
+                    if with_done_deps {
+                        assert!(env.get_value(D("c2"))?.is_some(), "c2 is done");
+                    }
+                    await_condition("d marked clean", || d_marked.load(Ordering::SeqCst));
+                    fail("n failed")
+                }
+            });
+            let ev = Arc::new(evaluator(builders.clone()));
+            // The first build, with keep_going: d's error is committed.
+            let r = ev
+                .evaluate(&[d("d"), d("c"), d("c2")], &context(true, 3))
+                .unwrap();
+            assert_eq!(
+                exception_message(r.get_error(&d("d")).expect("d's error")),
+                "d failed"
+            );
+            ev.graph.listeners_for_testing.inject(Arc::new({
+                let d_marked = d_marked.clone();
+                move |key: &SkyKey,
+                      event_type: EventType,
+                      order: Order,
+                      _context: &ListenerContext| {
+                    if *key == d("d") && event_type == EventType::MarkClean && order == Order::After
+                    {
+                        d_marked.store(true, Ordering::SeqCst);
+                        // The window of the report's schedule A: d is done and has not signalled,
+                        // and the first error has not stopped the evaluation yet. The take-back
+                        // cannot be awaited here: it waits for d's outcome, which this thread
+                        // publishes.
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                }
+            }));
+            // The second build, without keep_going: d is verified clean while n, which deferred
+            // it, throws.
+            ev.invalidate([nc("l")]);
+            let r = ev.evaluate(&[d("w"), d("n")], &context(false, 3)).unwrap();
+            assert!(r.has_error(), "with_done_deps {with_done_deps}");
+            assert_eq!(l_runs.load(Ordering::SeqCst), 2);
+            assert_eq!(builders.runs("d"), 1, "d is verified clean, not run again");
+            assert_eq!(builders.runs("n"), 1);
+        });
+    }
+}
+
+/// The evaluation of the OPEN-1 tests: "n" defers "d" while "w"'s thread computes it; "d"
+/// commits (signalling "n") and publishes; "p" reads it and rewinds it (`Reset`), and nobody
+/// claims it again before "n" ends its run, with `end_of_n_run` once "d" is rewound. "p" does
+/// not read "d" again.
+fn deferred_dep_signalled_then_rewound(
+    keep_going: bool,
+    end_of_n_run: impl Fn(&mut Environment<'_>, usize) -> ComputeResult + Send + Sync + 'static,
+) -> (EvaluationResult, Arc<Builders>) {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    let builders = Arc::new(Builders::default());
+    let slot: EvSlot = Arc::default();
+    let n_deferred = Arc::new(AtomicBool::new(false));
+    let d_rewound = Arc::new(AtomicBool::new(false));
+    builders.set("d", {
+        let n_deferred = n_deferred.clone();
+        move |_| {
+            await_condition("n deferred d", || n_deferred.load(Ordering::SeqCst));
+            val("D")
+        }
+    });
+    builders.set("w", |env| {
+        let Some(v) = env.get_value(D("d"))? else {
+            return Ok(None);
+        };
+        val(&format!("w({v})"))
+    });
+    let n_runs = Arc::new(AtomicUsize::new(0));
+    builders.set("n", {
+        let (n_deferred, d_rewound, slot, n_runs) = (
+            n_deferred.clone(),
+            d_rewound.clone(),
+            slot.clone(),
+            n_runs.clone(),
+        );
+        move |env| {
+            if env.in_error_bubbling() {
+                return Ok(None);
+            }
+            let run = n_runs.fetch_add(1, Ordering::SeqCst) + 1;
+            if run == 1 {
+                await_condition("d in flight", || {
+                    ev_of(&slot)
+                        .graph
+                        .get_if_present(&d("d"))
+                        .is_some_and(|n| n.lock().owner().is_some())
+                });
+                env.lookup_deferring(&[d("d")])?;
+                n_deferred.store(true, Ordering::SeqCst);
+                await_condition("d rewound", || d_rewound.load(Ordering::SeqCst));
+            }
+            end_of_n_run(env, run)
+        }
+    });
+    let p_runs = Arc::new(AtomicUsize::new(0));
+    builders.set("p", {
+        let (slot, p_runs) = (slot.clone(), p_runs.clone());
+        move |env| {
+            if p_runs.fetch_add(1, Ordering::SeqCst) > 0 {
+                return val("P");
+            }
+            await_condition("d published", || {
+                ev_of(&slot)
+                    .graph
+                    .get_if_present(&d("d"))
+                    .is_some_and(|n| n.lock().has_outcome())
+            });
+            let Some(v) = env.get_value(D("d"))? else {
+                return Ok(None);
+            };
+            assert_eq!(v.as_str(), "D");
+            let mut rewind_graph = crate::reset::Reset::new_rewind_graph_for(d("p"));
+            rewind_graph.put_edge(d("p"), d("d"));
+            Ok(Some(
+                Arc::new(crate::reset::Reset::of(rewind_graph)) as SkyValue
+            ))
+        }
+    });
+    let ev = Arc::new(evaluator(builders.clone()));
+    slot.set(Arc::downgrade(&ev)).ok();
+    ev.graph.listeners_for_testing.inject(Arc::new({
+        let d_rewound = d_rewound.clone();
+        move |key: &SkyKey, event_type: EventType, order: Order, _context: &ListenerContext| {
+            if *key == d("d") && event_type == EventType::MarkDirty && order == Order::After {
+                d_rewound.store(true, Ordering::SeqCst);
+            }
+        }
+    }));
+    let r = ev
+        .evaluate(&[d("w"), d("n"), d("p")], &context(keep_going, 3))
+        .unwrap();
+    (r, builders)
+}
+
+/// Review OPEN-1 of 2026-12-12, the throw route: "n" throws without keep_going while the dep it
+/// deferred is not done, but signalled it before it was rewound. The take-back takes that
+/// signal back; Java never registered the dep (SkyFunctionEnvironment.java:854). Before the
+/// repair the node kept a signal more than its deps and its commit failed.
+#[test]
+fn throw_takes_back_the_signal_of_a_deferred_dep_rewound_after_it_signalled() {
+    within(60, || {
+        let (r, builders) =
+            deferred_dep_signalled_then_rewound(false, |_env, _run| fail("n failed"));
+        assert!(r.has_error());
+        assert_eq!(
+            exception_message(r.get_error(&d("n")).expect("n's error")),
+            "n failed"
+        );
+        assert_eq!(builders.runs("d"), 1);
+    });
+}
+
+/// Review OPEN-1 of 2026-12-12, the `Reset` route: "n" returns a `Reset` while the dep it
+/// deferred is not done, but signalled it before it was rewound. The take-back takes that
+/// signal back, the node is reset (AbstractParallelEvaluator.java:569-580), and its next run
+/// requests the dep again, which is evaluated again. Before the repair `has_unsignaled_deps`
+/// failed (the node held a signal more than its deps).
+#[test]
+fn reset_takes_back_the_signal_of_a_deferred_dep_rewound_after_it_signalled() {
+    for keep_going in [false, true] {
+        within(60, move || {
+            let (r, builders) = deferred_dep_signalled_then_rewound(keep_going, |env, run| {
+                if run == 1 {
+                    let rewind_graph = crate::reset::Reset::new_rewind_graph_for(d("n"));
+                    return Ok(Some(
+                        Arc::new(crate::reset::Reset::of(rewind_graph)) as SkyValue
+                    ));
+                }
+                env.lookup_deferring(&[d("d")])?;
+                env.complete_deferred()?;
+                let Some(v) = env.get_value(D("d"))? else {
+                    return Ok(None);
+                };
+                val(&format!("n({v})"))
+            });
+            assert!(
+                !r.has_error(),
+                "keep_going {keep_going}: {:?}",
+                r.get_error(&d("n")).map(exception_message)
+            );
+            assert_eq!(
+                r.get(&D("n")).as_deref().map(String::as_str),
+                Some("n(D)"),
+                "keep_going {keep_going}"
+            );
+            assert_eq!(builders.runs("d"), 2, "keep_going {keep_going}");
+            assert_eq!(builders.runs("n"), 2, "keep_going {keep_going}");
+        });
+    }
 }

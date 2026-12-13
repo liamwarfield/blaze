@@ -1298,32 +1298,7 @@ fn rule_class_defined_in_build_file_fails() {
     );
 }
 
-// Java: StarlarkRuleClassFunctionsTest.initializer_allowlist
-#[test]
-#[ignore = "needs analysis: Java reports 'Non-allowlisted attempt to use initializer.' from AllowlistChecker when the target is configured (getConfiguredTarget), not at loading"]
-fn initializer_allowlist() {
-    let mut t = PackageLoadingTestCase::new();
-    t.scratch_file(
-        "p/b.bzl",
-        &[
-            "def initializer(**kwargs):",
-            "    return kwargs",
-            "def impl(ctx):",
-            "    pass",
-            "my_rule = rule(impl, initializer = initializer)",
-        ],
-    );
-    t.scratch_file(
-        "p/BUILD",
-        &[
-            "load(\":b.bzl\", \"my_rule\")",
-            "my_rule(name = \"my_target\")",
-        ],
-    );
-    t.set_build_language_options(&["--noexperimental_rule_extension_api"]);
-    let (_result, events) = t.evaluate_package("p");
-    assert_contains_error(&events, "Non-allowlisted attempt to use initializer.");
-}
+// Java: StarlarkRuleClassFunctionsTest.initializer_allowlist runs in blaze_sky_top/src/tests/starlark_rule_class_functions_test.rs
 
 // Java: StarlarkRuleClassFunctionsTest.initializer_nameUnchanged
 // (`getConfiguredTarget` and `assertNoEvents()`: the package loads without errors and no

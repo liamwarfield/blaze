@@ -1,9 +1,10 @@
-//! Port of FileFunctionTest (the parts that do not need incremental re-evaluation or Java's
-//! in-memory file system with injected failures).
+//! Port of FileFunctionTest.
 //!
 //! Java: src/test/java/com/google/devtools/build/lib/skyframe/FileFunctionTest.java. Java runs on
-//! an in-memory file system rooted at `/root`; Blaze runs on a scratch directory of the real file
-//! system (`pkgRoot` = the scratch workspace).
+//! an in-memory file system with `pkgRoot` `/root`. Most tests here run on a scratch directory of
+//! the real file system (`pkgRoot` = the scratch workspace); the ones whose assertions depend on
+//! the in-memory file system (its manual clock, fast digests, paths up to `/`) run on
+//! `blaze_vfs::InMemoryFileSystem` through [`CustomInMemoryFs`], as in Java.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -973,16 +974,14 @@ impl Fixture {
     fn change_file(&self, file_string_to_change: &str) -> Change {
         let file_to_change = self.path(file_string_to_change);
         if file_to_change.exists() {
-            let old_contents = std::fs::read(file_to_change.get_path_string()).unwrap();
+            let old_contents = read_content(&file_to_change);
             let mut new_contents = old_contents.clone();
             new_contents.push(42);
-            std::fs::write(file_to_change.get_path_string(), &new_contents).unwrap();
+            write_content(&file_to_change, &new_contents);
             // Java: FileFunctionTest.makeWriteFileContentCallback
             Change {
                 files_touched: vec![file_to_change.get_path_string().to_owned()],
-                undo: Box::new(move || {
-                    std::fs::write(file_to_change.get_path_string(), &old_contents).unwrap()
-                }),
+                undo: Box::new(move || write_content(&file_to_change, &old_contents)),
             }
         } else {
             let files_touched = files_touched_if_touched(&file_to_change);
@@ -1598,6 +1597,524 @@ fn test_relative_symlinks_to_files_outside_root_when_external_assumed_non_existe
     assert!(!value.exists());
 }
 
+// ---- The tests on Java's in-memory file system.
+
+/// Reads the contents of `path` through its file system (Java `FileSystemUtils.readContent`).
+fn read_content(path: &Path) -> Vec<u8> {
+    let mut contents = Vec::new();
+    std::io::Read::read_to_end(&mut path.get_input_stream().unwrap(), &mut contents).unwrap();
+    contents
+}
+
+/// Writes `contents` to `path` through its file system (Java `FileSystemUtils.writeContent`).
+fn write_content(path: &Path, contents: &[u8]) {
+    let mut out = path.get_output_stream().unwrap();
+    std::io::Write::write_all(&mut out, contents).unwrap();
+}
+
+/// Java `FileSystemUtils.writeContentAsLatin1(path, content)` (the tests' contents are ASCII).
+fn write_content_as_latin1(path: &Path, content: &str) {
+    write_content(path, content.as_bytes());
+}
+
+/// The base name of a path string (Java `PathFragment.getBaseName`).
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The `getFastDigest` / `isReadable` overrides of the anonymous `CustomInMemoryFs` subclasses
+/// some tests create.
+#[derive(Clone, Default)]
+enum CustomInMemoryFsOverride {
+    /// `CustomInMemoryFs` itself.
+    #[default]
+    None,
+    /// `getFastDigest` returns `digest` for every path (testEmptyFile).
+    FastDigest(Vec<u8>),
+    /// `getFastDigest` returns `digest` for paths with base name `name`, else null
+    /// (testUnreadableFileWithFastDigest).
+    FastDigestForBaseName(&'static str, Vec<u8>),
+    /// `isReadable` throws `IOException("isReadable failed")` for base name `name`
+    /// (testFilesystemInconsistencies_getFastDigestAndIsReadableFailure).
+    IsReadableFailsFor(&'static str),
+}
+
+/// Java `FileFunctionTest.CustomInMemoryFs`: an `InMemoryFileSystem` on the test's
+/// `ManualClock`, whose `getFastDigest` is `fastDigest ? getDigest(path) : null`, with stubbed
+/// stats and fast-digest errors (by absolute path). The overrides are the hooks of a
+/// [`blaze_vfs::testing::FaultInjectingFileSystem`] over it.
+struct CustomInMemoryFs {
+    memory: Arc<blaze_vfs::InMemoryFileSystem>,
+    // Java: FileFunctionTest.manualClock
+    manual_clock: Arc<blaze_util::testutil::ManualClock>,
+    // Java: FileFunctionTest.fastDigest
+    fast_digest: std::sync::atomic::AtomicBool,
+    // Java: FileFunctionTest.testDigest's `digestCalls` (its `getDigest` override counts calls).
+    digest_calls: std::sync::atomic::AtomicUsize,
+    // Java: FileFunctionTest.CustomInMemoryFs.stubbedStats (only `null` results are stubbed).
+    stubbed_stats: parking_lot::Mutex<HashSet<String>>,
+    // Java: FileFunctionTest.CustomInMemoryFs.stubbedStatErrors
+    stubbed_stat_errors: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+    // Java: FileFunctionTest.CustomInMemoryFs.stubbedFastDigestErrors
+    stubbed_fast_digest_errors: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl CustomInMemoryFs {
+    fn set_fast_digest(&self, fast_digest: bool) {
+        self.fast_digest
+            .store(fast_digest, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn digest_calls(&self) -> usize {
+        self.digest_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn reset_digest_calls(&self) {
+        self.digest_calls
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    // Java: FileFunctionTest.CustomInMemoryFs.stubStat (with a null result)
+    fn stub_stat_not_found(&self, path: &Path) {
+        self.stubbed_stats
+            .lock()
+            .insert(path.get_path_string().to_owned());
+    }
+
+    // Java: FileFunctionTest.CustomInMemoryFs.stubStatError
+    fn stub_stat_error(&self, path: &Path, message: &str) {
+        self.stubbed_stat_errors
+            .lock()
+            .insert(path.get_path_string().to_owned(), message.to_owned());
+    }
+}
+
+impl Fixture {
+    // Java: FileFunctionTest.createFsAndRoot (the @Before one: fastDigest = true, a new
+    // ManualClock, a new CustomInMemoryFs)
+    fn in_memory() -> (Fixture, Arc<CustomInMemoryFs>) {
+        Fixture::in_memory_with(CustomInMemoryFsOverride::None)
+    }
+
+    // Java: FileFunctionTest.createFsAndRoot(CustomInMemoryFs): pkgRoot `/root`, outputBase
+    // `/output_base` (also the install base of the test's BlazeDirectories).
+    fn in_memory_with(overrides: CustomInMemoryFsOverride) -> (Fixture, Arc<CustomInMemoryFs>) {
+        use blaze_vfs::FileSystem;
+        let manual_clock = Arc::new(blaze_util::testutil::ManualClock::new());
+        let clock: Arc<dyn blaze_util::profiler::Clock> = manual_clock.clone();
+        let fs = Arc::new(CustomInMemoryFs {
+            memory: Arc::new(blaze_vfs::InMemoryFileSystem::with_clock(
+                clock,
+                blaze_vfs::DigestHashFunction::Sha256,
+            )),
+            manual_clock,
+            fast_digest: std::sync::atomic::AtomicBool::new(true),
+            digest_calls: std::sync::atomic::AtomicUsize::new(0),
+            stubbed_stats: Default::default(),
+            stubbed_stat_errors: Default::default(),
+            stubbed_fast_digest_errors: Default::default(),
+        });
+        let (fast_digest_fs, digest_fs, stat_fs) = (fs.clone(), fs.clone(), fs.clone());
+        let (fast_digest_overrides, readable_overrides) = (overrides.clone(), overrides);
+        let hooks = blaze_vfs::testing::Hooks {
+            // Java: FileFunctionTest.CustomInMemoryFs.getFastDigest
+            get_fast_digest: Some(Box::new(move |path| {
+                if let Some(message) = fast_digest_fs.stubbed_fast_digest_errors.lock().get(path) {
+                    return Some(Err(std::io::Error::other(message.clone())));
+                }
+                match &fast_digest_overrides {
+                    CustomInMemoryFsOverride::FastDigest(digest) => Some(Ok(Some(digest.clone()))),
+                    CustomInMemoryFsOverride::FastDigestForBaseName(name, digest) => {
+                        Some(Ok((base_name(path) == *name).then(|| digest.clone())))
+                    }
+                    _ => {
+                        if !fast_digest_fs
+                            .fast_digest
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            return Some(Ok(None));
+                        }
+                        // `getDigest(path)`, the (counted) override.
+                        fast_digest_fs
+                            .digest_calls
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Some(
+                            fast_digest_fs
+                                .memory
+                                .get_digest(&PathFragment::create(path))
+                                .map(Some),
+                        )
+                    }
+                }
+            })),
+            // Java: testDigest's `getDigest` override (counts, then `super.getDigest(path)`).
+            get_digest: Some(Box::new(move |_path| {
+                digest_fs
+                    .digest_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                None
+            })),
+            // Java: FileFunctionTest.CustomInMemoryFs.statIfFound
+            stat: Some(Box::new(move |path, _follow_symlinks| {
+                if let Some(message) = stat_fs.stubbed_stat_errors.lock().get(path) {
+                    return Some(Err(std::io::Error::other(message.clone())));
+                }
+                if stat_fs.stubbed_stats.lock().contains(path) {
+                    return Some(Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
+                }
+                None
+            })),
+            is_readable: Some(Box::new(move |path| match &readable_overrides {
+                CustomInMemoryFsOverride::IsReadableFailsFor(name) if base_name(path) == *name => {
+                    Some(Err(std::io::Error::other("isReadable failed")))
+                }
+                _ => None,
+            })),
+            ..Default::default()
+        };
+        let scratch = crate::test_util::Scratch::in_memory(
+            blaze_vfs::testing::FaultInjectingFileSystem::new(fs.memory.clone(), hooks),
+        );
+        let setup = TestSetup::with_scratch_dirs(
+            FakeRepos::default(),
+            scratch,
+            "root",
+            "output_base",
+            "output_base",
+        );
+        let pkg_root = Root::from_path(setup.workspace().clone());
+        let output_base_root = Root::from_path(setup.config.directories.get_output_base().clone());
+        (
+            Fixture {
+                setup,
+                pkg_root,
+                output_base_root,
+            },
+            fs,
+        )
+    }
+
+    /// The absolute root of the fixture's file system (Java `Root.absoluteRoot(fs)`).
+    fn absolute_root(&self) -> Root {
+        self.setup.scratch.fs.absolute_root()
+    }
+}
+
+/// Java `assertThrows(IllegalStateException.class, ...)` for a `Preconditions.checkState`.
+fn assert_illegal_state(f: impl FnOnce()) {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    assert!(r.is_err(), "expected IllegalStateException");
+}
+
+// Java: FileFunctionTest.testExternalRelativeSymlink
+#[test]
+fn test_external_relative_symlink() {
+    let (f, _fs) = Fixture::in_memory();
+    f.symlink("a", "../outside");
+    f.file("b");
+    f.file("../outside");
+    let mut seen_files: HashSet<RootedPath> = HashSet::new();
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("b", false, "a"),
+    );
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes(
+            "../outside",
+            true,
+            "a",
+        ),
+    );
+    let expected: HashSet<RootedPath> = [
+        f.rooted_path("a"),
+        f.rooted_path(""),
+        RootedPath::to_rooted_path(f.absolute_root(), &PathFragment::create("/")),
+        RootedPath::to_rooted_path(f.absolute_root(), &PathFragment::create("/outside")),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(seen_files, expected);
+}
+
+// Java: FileFunctionTest.testAbsoluteSymlink
+#[test]
+fn test_absolute_symlink() {
+    let (f, _fs) = Fixture::in_memory();
+    f.symlink("a", "/absolute");
+    f.file("b");
+    f.file("/absolute");
+    let mut seen_files: HashSet<RootedPath> = HashSet::new();
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("b", false, "a"),
+    );
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes(
+            "/absolute",
+            true,
+            "a",
+        ),
+    );
+    let expected: HashSet<RootedPath> = [
+        f.rooted_path("a"),
+        f.rooted_path(""),
+        RootedPath::to_rooted_path(f.absolute_root(), &PathFragment::create("/")),
+        RootedPath::to_rooted_path(f.absolute_root(), &PathFragment::create("/absolute")),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(seen_files, expected);
+}
+
+// Java: FileFunctionTest.testEmptyFile
+#[test]
+fn test_empty_file() {
+    let digest = vec![0u8; 16];
+    let (f, _fs) = Fixture::in_memory_with(CustomInMemoryFsOverride::FastDigest(digest));
+    let p = f.file("file");
+    p.set_last_modified_time(0).unwrap();
+    let a = f.value_for_path(&p);
+    p.set_last_modified_time(1).unwrap();
+    assert!(f.value_for_path(&p) == a);
+    write_content_as_latin1(&p, "content");
+    // Same digest, but now non-empty.
+    assert!(f.value_for_path(&p) != a);
+}
+
+// Java: FileFunctionTest.testUnreadableFileWithNoFastDigest
+#[test]
+fn test_unreadable_file_with_no_fast_digest() {
+    let (f, _fs) = Fixture::in_memory();
+    let p = f.file("unreadable");
+    p.chmod(0).unwrap();
+    p.set_last_modified_time(0).unwrap();
+
+    let value = f.value_for_path(&p);
+    assert!(value.exists());
+    assert!(value.get_digest().is_none());
+
+    p.set_last_modified_time(10).unwrap();
+    assert!(f.value_for_path(&p) != value);
+
+    p.set_last_modified_time(0).unwrap();
+    assert!(f.value_for_path(&p) == value);
+}
+
+// Java: FileFunctionTest.testUnreadableFileWithFastDigest
+#[test]
+fn test_unreadable_file_with_fast_digest() {
+    let expected_digest = vec![1u8, 2, 3, 4];
+    let (f, _fs) = Fixture::in_memory_with(CustomInMemoryFsOverride::FastDigestForBaseName(
+        "unreadable",
+        expected_digest,
+    ));
+
+    let p = f.file("unreadable");
+    p.chmod(0).unwrap();
+
+    let value = f.value_for_path(&p);
+    assert!(value.exists());
+    assert!(value.get_digest().is_some());
+}
+
+// Java: FileFunctionTest.testFileModificationDigest
+#[test]
+fn test_file_modification_digest() {
+    let (f, fs) = Fixture::in_memory();
+    fs.set_fast_digest(true);
+    let p = f.file("file");
+    let a = f.value_for_path(&p);
+    write_content_as_latin1(&p, "goop");
+    let b = f.value_for_path(&p);
+    assert!(!(a == b));
+}
+
+// Java: FileFunctionTest.testModTimeVsDigest
+#[test]
+fn test_mod_time_vs_digest() {
+    let (f, fs) = Fixture::in_memory();
+    let p = f.file_with("somefile", "fizzley");
+
+    fs.set_fast_digest(true);
+    let a_md5 = f.value_for_path(&p);
+    fs.set_fast_digest(false);
+    let a_mod_time = f.value_for_path(&p);
+    assert!(a_mod_time != a_md5);
+    // EqualsTester().addEqualityGroup(aMd5).addEqualityGroup(aModTime).testEquals()
+    assert!(a_md5 == a_md5);
+    assert!(a_mod_time == a_mod_time);
+    assert!(a_md5 != a_mod_time && a_mod_time != a_md5);
+}
+
+// Java: FileFunctionTest.testSymlinkTargetContentsChangeCTime
+#[test]
+fn test_symlink_target_contents_change_c_time() {
+    let (f, fs) = Fixture::in_memory();
+    fs.set_fast_digest(false);
+    let foo_path = f.file("foo");
+    write_content_as_latin1(&foo_path, "foo");
+    let p = f.symlink("symlink", "foo");
+    let a = f.value_for_path(&p);
+    fs.manual_clock.advance_millis(1);
+    foo_path.chmod(0o555).unwrap();
+    fs.manual_clock.advance_millis(1);
+    let b = f.value_for_path(&p);
+    assert!(b != a);
+}
+
+// Java: FileFunctionTest.testSymlinkTargetContentsChangeDigest
+#[test]
+fn test_symlink_target_contents_change_digest() {
+    let (f, fs) = Fixture::in_memory();
+    fs.set_fast_digest(true);
+    let foo_path = f.file("foo");
+    write_content_as_latin1(&foo_path, "foo");
+    let p = f.symlink("symlink", "foo");
+    let a = f.value_for_path(&p);
+    write_content_as_latin1(&foo_path, "bar");
+    let b = f.value_for_path(&p);
+    assert!(b != a);
+}
+
+// Java: FileFunctionTest.testSize
+#[test]
+fn test_size() {
+    let (f, _fs) = Fixture::in_memory();
+    let file = f.file("file");
+    let file_size = 20;
+    write_content_as_latin1(&file, &"a".repeat(file_size));
+    assert_eq!(f.value_for_path(&file).get_size(), file_size as i64);
+    let dir = f.directory("directory");
+    f.file(dir.get_child("child").get_path_string());
+    assert_illegal_state(|| {
+        f.value_for_path(&dir).get_size();
+    });
+    let nonexistent = f.setup.scratch.fs.get_path("/root/noexist");
+    assert_illegal_state(|| {
+        f.value_for_path(&nonexistent).get_size();
+    });
+    let file_symlink = f.symlink("link", "/root/file");
+    // Symlink stores size of target, not link.
+    assert_eq!(f.value_for_path(&file_symlink).get_size(), file_size as i64);
+    assert!(file_symlink.delete().unwrap());
+
+    let root_dir_symlink = f.symlink("link", "/root/directory");
+    assert_illegal_state(|| {
+        f.value_for_path(&root_dir_symlink).get_size();
+    });
+    assert!(root_dir_symlink.delete().unwrap());
+
+    let no_exist_symlink = f.symlink("link", "/root/noexist");
+    assert_illegal_state(|| {
+        f.value_for_path(&no_exist_symlink).get_size();
+    });
+}
+
+// Java: FileFunctionTest.testDigest
+// PORT: Java replaces `fs` and `pkgRoot` with a new `CustomInMemoryFs` whose `getDigest`
+// counts calls; here the fixture's file system counts its `getDigest` calls from the start, and
+// the count starts at the same point (no digest is taken before `file.getDigest()`).
+#[test]
+fn test_digest() {
+    let (f, fs) = Fixture::in_memory();
+    fs.reset_digest_calls();
+    let mut expected_calls = 0;
+    let file = f.file("file");
+    write_content_as_latin1(&file, &"a".repeat(20));
+    let digest = file.get_digest().unwrap();
+    expected_calls += 1;
+    assert_eq!(fs.digest_calls(), expected_calls);
+    let value = f.value_for_path(&file);
+    expected_calls += 1;
+    assert_eq!(fs.digest_calls(), expected_calls);
+    assert_eq!(value.get_digest(), Some(&digest[..]));
+    // Digest is cached -- no filesystem access.
+    assert_eq!(fs.digest_calls(), expected_calls);
+    fs.set_fast_digest(false);
+    fs.reset_digest_calls();
+    let value = f.value_for_path(&file);
+    // No new digest calls.
+    assert_eq!(fs.digest_calls(), 0);
+    assert!(value.get_digest().is_none());
+    assert_eq!(fs.digest_calls(), 0);
+    fs.set_fast_digest(true);
+    let dir = f.directory("directory");
+    assert_illegal_state(|| {
+        assert!(f.value_for_path(&dir).get_digest().is_none());
+    });
+    assert_eq!(fs.digest_calls(), 0); // No digest calls made for directory.
+    let nonexistent = f.setup.scratch.fs.get_path("/root/noexist");
+    assert_illegal_state(|| {
+        assert!(f.value_for_path(&nonexistent).get_digest().is_none());
+    });
+    assert_eq!(fs.digest_calls(), 0); // No digest calls made for nonexistent file.
+    let symlink = f.symlink("link", "/root/file");
+    let value = f.value_for_path(&symlink);
+    assert_eq!(fs.digest_calls(), 1);
+    // Symlink stores digest of target, not link.
+    assert_eq!(value.get_digest(), Some(&digest[..]));
+    assert_eq!(fs.digest_calls(), 1);
+    fs.reset_digest_calls();
+    assert!(symlink.delete().unwrap());
+    // Symlink stores digest of target, not link, for directories too.
+    assert_illegal_state(|| {
+        assert!(
+            f.value_for_path(&f.symlink("link", "/root/directory"))
+                .get_digest()
+                .is_none()
+        );
+    });
+    assert_eq!(fs.digest_calls(), 0);
+}
+
+// Java: FileFunctionTest.testDoesntStatChildIfParentDoesntExist
+#[test]
+fn test_doesnt_stat_child_if_parent_doesnt_exist() {
+    let (f, fs) = Fixture::in_memory();
+    // Our custom filesystem says "a" does not exist, so FileFunction shouldn't bother trying to
+    // think about "a/b". Test for this by having a stat of "a/b" fail with an io error, and
+    // observing that we don't encounter the error.
+    fs.stub_stat_not_found(&f.path("a"));
+    fs.stub_stat_error(&f.path("a/b"), "ouch!");
+    assert!(!f.value_for_path(&f.path("a/b")).exists());
+}
+
+// Java: FileFunctionTest.testFilesystemInconsistencies_getFastDigestAndIsReadableFailure
+#[test]
+fn test_filesystem_inconsistencies_get_fast_digest_and_is_readable_failure() {
+    let (f, _fs) =
+        Fixture::in_memory_with(CustomInMemoryFsOverride::IsReadableFailsFor("unreadable"));
+
+    let p = f.file("unreadable");
+    p.chmod(0).unwrap();
+
+    let evaluator = f.setup.evaluator();
+    let sky_key = f.sky_key("unreadable");
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(sky_key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(result.has_error());
+    let error_info = result.get_error(&SkyKey::new(sky_key)).unwrap();
+    let e = error_info.exception_as::<IOException>().unwrap();
+    assert!(
+        matches!(e.kind(), IOExceptionKind::InconsistentFilesystem),
+        "not an InconsistentFilesystemException: {e:?}"
+    );
+    assert!(
+        e.get_message()
+            .contains("encountered error 'isReadable failed'"),
+        "{}",
+        e.get_message()
+    );
+    assert!(
+        e.get_message()
+            .contains("/root/unreadable is no longer a file"),
+        "{}",
+        e.get_message()
+    );
+}
+
 macro_rules! ignored {
     ($($name:ident: $reason:literal,)*) => {
         $(
@@ -1609,18 +2126,5 @@ macro_rules! ignored {
 }
 
 ignored! {
-    test_external_relative_symlink: "needs Java's in-memory file system rooted at /: the test writes /outside and /absolute and asserts the files seen up to the root /, which a scratch directory on the real file system cannot reproduce",
-    test_absolute_symlink: "needs Java's in-memory file system rooted at /: the test writes /outside and /absolute and asserts the files seen up to the root /, which a scratch directory on the real file system cannot reproduce",
-    test_empty_file: "needs Java's in-memory file system (fast digests, manual clock)",
-    test_unreadable_file_with_no_fast_digest: "needs Java's in-memory file system (manual clock): the value without a digest compares the contents proxy's ctime, which a real file system advances on every setLastModifiedTime, so the last isEqualTo cannot hold here",
-    test_unreadable_file_with_fast_digest: "needs Java's in-memory file system (fast digests)",
-    test_file_modification_digest: "needs incremental re-evaluation (differencer)",
-    test_mod_time_vs_digest: "needs incremental re-evaluation (differencer)",
-    test_symlink_target_contents_change_c_time: "needs incremental re-evaluation (differencer)",
-    test_symlink_target_contents_change_digest: "needs incremental re-evaluation (differencer)",
-    test_size: "needs Java's in-memory file system (manual clock)",
-    test_digest: "needs Java's in-memory file system (fast digests)",
-    test_doesnt_stat_child_if_parent_doesnt_exist: "needs Java's in-memory file system (stat recording)",
-    test_filesystem_inconsistencies_get_fast_digest_and_is_readable_failure: "needs an is_readable hook in blaze_vfs::testing::FaultInjectingFileSystem (Java overrides InMemoryFileSystem.isReadable to throw 'isReadable failed'); is_readable is delegated today",
     test_serialization: "not applicable (root, 2026-12-04, serialization): serialization is not ported",
 }

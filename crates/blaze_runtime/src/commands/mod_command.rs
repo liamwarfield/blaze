@@ -707,9 +707,9 @@ fn stored_attr_value(type_: Type, value: &AttributeValue) -> AttrValue {
                 .map(|(k, v)| (string(k), list(v).iter().map(label).collect()))
                 .collect(),
         ),
-        other => blaze_util::unported!(
-            "RepoOutputFormatter.serializeRepoDefinitionAsProto",
-            "stored repo rule attribute of type {other:?}"
+        // A repo rule's attributes come from the attr module, which makes neither type.
+        Type::License | Type::Tristate => unreachable!(
+            "stored repo rule attribute of type {type_:?}: the attr module makes no such attribute"
         ),
     }
 }

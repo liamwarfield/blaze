@@ -34,6 +34,31 @@ impl Packageoid {
             Packageoid::PackagePiece(piece) => piece.get_targets(),
         }
     }
+
+    // Java: com/google/devtools/build/lib/packages/Packageoid.java Packageoid.getMetadata
+    pub fn get_metadata(&self) -> &Arc<crate::package::PackageMetadata> {
+        match self {
+            Packageoid::Package(pkg) => pkg.get_metadata(),
+            Packageoid::PackagePiece(piece) => piece.get_metadata(),
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/packages/Packageoid.java Packageoid.getDeclarations
+    pub fn get_declarations(&self) -> &Arc<crate::package::PackageDeclarations> {
+        match self {
+            Packageoid::Package(pkg) => pkg.get_declarations(),
+            Packageoid::PackagePiece(piece) => piece.get_declarations(),
+        }
+    }
+
+    /// Java `==` of two packageoids.
+    pub fn ptr_eq(&self, other: &Packageoid) -> bool {
+        match (self, other) {
+            (Packageoid::Package(a), Packageoid::Package(b)) => Arc::ptr_eq(a, b),
+            (Packageoid::PackagePiece(a), Packageoid::PackagePiece(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Debug for Packageoid {

@@ -904,6 +904,7 @@ impl PartialEq for Attribute {
     }
 }
 
+// PORT: no Java counterpart (performance, d52c52e1)
 #[derive(Debug, PartialEq)]
 struct AttributeInner {
     name: String,
@@ -1480,12 +1481,22 @@ impl Attribute {
             AttrValue::License(l) => heap.alloc(l.clone()),
             // An element of `values`: the Starlark value itself.
             AttrValue::StarlarkObject(o) => starlark_data_to_value(&o.data, heap),
-            AttrValue::ComputedDefault(_)
-            | AttrValue::StarlarkComputedDefaultTemplate(_)
-            | AttrValue::LateBound(_)
-            | AttrValue::Materializer(_) => {
-                blaze_util::unported!("Attribute.valueToStarlark of a default-computing object")
+            // ComputedDefault and LateBoundDefault are StarlarkValues: Starlark.fromJava passes
+            // them through. The other two are not: InvalidStarlarkValueException.
+            AttrValue::ComputedDefault(c) => {
+                crate::attribute::default_values::computed_default_to_starlark(c, heap)
             }
+            AttrValue::LateBound(l) => {
+                crate::attribute::default_values::late_bound_default_to_starlark(l, heap)
+            }
+            AttrValue::StarlarkComputedDefaultTemplate(_) => {
+                crate::attribute::default_values::invalid_starlark_value(
+                    crate::attribute::default_values::STARLARK_COMPUTED_DEFAULT_TEMPLATE_CLASS,
+                )
+            }
+            AttrValue::Materializer(_) => crate::attribute::default_values::invalid_starlark_value(
+                crate::attribute::default_values::MATERIALIZING_DEFAULT_CLASS,
+            ),
         }
     }
 }

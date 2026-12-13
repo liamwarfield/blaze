@@ -5,7 +5,9 @@
 //! - [`Root`], [`RootedPath`]: package-path roots and paths relative to them.
 //! - [`FileSystem`] (trait), [`Path`], and [`UnixFileSystem`], the real file system via `std`.
 //!
-//! Not ported: serialization codecs, interning, `InMemoryFileSystem`, globbing, xattrs.
+//! - [`InMemoryFileSystem`]: the file system Bazel's tests build their trees on.
+//!
+//! Not ported: serialization codecs, interning, globbing, xattrs.
 
 mod delete_trees_below;
 pub mod detailed_io_exception;
@@ -13,7 +15,7 @@ pub mod digest_hash_function;
 pub mod dirent;
 pub mod file_status;
 pub mod file_system;
-mod in_memory_fs;
+pub mod in_memory_fs;
 pub mod java_exception_class;
 pub mod modified_file_set;
 pub mod os_path_policy;
@@ -35,6 +37,7 @@ pub use file_system::{
     FileSymlinkLoopException, FileSystem, FileSystemExt, FileSystemRef, MAX_SYMLINKS,
     NotASymlinkException,
 };
+pub use in_memory_fs::InMemoryFileSystem;
 pub use modified_file_set::ModifiedFileSet;
 pub use path::{NOW_SENTINEL_TIME, Path};
 pub use path_fragment::{InvalidBaseNameException, PathFragment, PathSegmentIterator};

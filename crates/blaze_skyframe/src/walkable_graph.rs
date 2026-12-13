@@ -44,6 +44,10 @@ pub trait WalkableGraph: Send + Sync {
 
     /// Looks up the value and visits each direct dependency of `key` without cloning unwanted
     /// dependency keys. Returns `None` if `key` is missing, not done, or in error.
+    ///
+    /// PORT: no Java counterpart (performance): Java's callers read `getValue` and
+    /// `getDirectDeps`, which copies the deps. The evaluator's implementation calls `visit_dep`
+    /// while it holds the node's lock, so `visit_dep` must not touch the graph.
     fn visit_value_and_direct_deps(
         &self,
         key: &SkyKey,
@@ -118,6 +122,8 @@ impl WalkableGraph for Evaluator {
         state.entry.get_direct_deps()
     }
 
+    /// PORT: no Java counterpart (see the trait). `visit_dep` runs under the node's lock and
+    /// must not touch the graph.
     fn visit_value_and_direct_deps(
         &self,
         key: &SkyKey,

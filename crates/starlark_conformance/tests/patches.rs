@@ -5795,3 +5795,84 @@ fn patch_0096_declared_provider_positionals() {
         );
     }
 }
+
+/// BLAZE PATCH 0097: a weak reference to a frozen heap gives it back while it is held, and not
+/// after its last `FrozenHeapRef` is dropped; the static heap is always alive.
+#[test]
+fn patch_0097_weak_frozen_heap_ref() {
+    use starlark::values::FrozenHeap;
+    use starlark::values::FrozenHeapRef;
+
+    let heap = FrozenHeap::new();
+    heap.alloc_str("held");
+    let r = heap.into_ref();
+    let w = r.downgrade();
+    assert!(w.is_alive());
+    let up = w.upgrade();
+    assert_eq!(up, Some(r.clone()));
+    drop(up);
+    drop(r);
+    assert!(w.upgrade().is_none());
+    assert!(!w.is_alive());
+
+    let stat = FrozenHeapRef::default();
+    assert!(stat.downgrade().is_alive());
+    assert_eq!(stat.downgrade().upgrade(), Some(FrozenHeapRef::default()));
+}
+
+// BLAZE PATCH 0008 (amendment): the probe's values; expected lines from the oracle
+// (~/.cache/blaze/work/server-5/staged/java-double/CASES.txt, bazel-9.3.2, JDK 25.0.2).
+#[test]
+fn patch_0008_java_double_to_string() {
+    const VALUES: &str = "(5e-324, 1e-323, 2e-323, 1e23, 1e-5, 1.0, 1e17, 1e16, 0.1, 1e100, 1.7976931348623157e308, 123456789.125, 9.999999999999999e22)";
+    const ORACLE: &str = r#"["4.9e-324", "9.9e-324", "2e-323", "1e+23", "1e-05", "1.0", "1e+17", "10000000000000000.0", "0.1", "1e+100", "1.7976931348623157e+308", "123456789.125", "1e+23"]"#;
+    for form in ["str(x)", "repr(x)", "'%g' % x"] {
+        let src: &'static str =
+            Box::leak(format!("r = [{form} for x in {VALUES}]").into_boxed_str());
+        assert_eq!(eval(src), Ok(ORACLE.to_owned()), "{form}");
+    }
+    // `%e` `%E` `%f` round Double.toString's decimal half-up (oracle, "percent-e, oracle only");
+    // Starlark has no precision.
+    assert_eq!(
+        eval("r = ('%e' % 5e-324, '%E' % 1e-323, '%e' % 2e-323, '%f' % 5e-324)"),
+        Ok(r#"("4.900000e-324", "9.900000E-324", "2.000000e-323", "0.000000")"#.to_owned())
+    );
+    assert_eq!(
+        eval("r = '%.3e' % 5e-324"),
+        Err("unsupported format character \".\" at index 1 in \"%.3e\"".to_owned())
+    );
+    use starlark::values::float::double_to_decimal;
+    use starlark::values::float::format_17g;
+    assert_eq!(double_to_decimal(5e-324), ("49".to_owned(), -324));
+    assert_eq!(double_to_decimal(1e-323), ("99".to_owned(), -324));
+    assert_eq!(double_to_decimal(2e-323), ("20".to_owned(), -323));
+    assert_eq!(double_to_decimal(1e23), ("10".to_owned(), 23));
+    assert_eq!(
+        double_to_decimal(123456789.125),
+        ("123456789125".to_owned(), 8)
+    );
+    // Expected values: `String.format(Locale.US, "%.17g", v)` on OpenJDK 25 (the server
+    // thread's cases).
+    #[allow(clippy::excessive_precision)]
+    let cases: &[(f64, &str)] = &[
+        (0.0, "0.0000000000000000"),
+        (-0.0, "-0.0000000000000000"),
+        (1.0, "1.0000000000000000"),
+        (0.1, "0.10000000000000000"),
+        (1e-4, "0.00010000000000000000"),
+        (1e-5, "1.0000000000000000e-05"),
+        (1.2e34, "1.2000000000000000e+34"),
+        (1e15, "1000000000000000.0"),
+        (1e16, "10000000000000000"),
+        (12345678901234567.0, "12345678901234568"),
+        (1e17, "1.0000000000000000e+17"),
+        (123.0, "123.00000000000000"),
+        (123456789.125, "123456789.12500000"),
+        (1e100, "1.0000000000000000e+100"),
+        (5e-324, "4.9000000000000000e-324"),
+        (f64::MAX, "1.7976931348623157e+308"),
+    ];
+    for (v, expected) in cases {
+        assert_eq!(&format_17g(*v), expected, "{v:e}");
+    }
+}

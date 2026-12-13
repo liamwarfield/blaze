@@ -19,7 +19,9 @@ use indexmap::{IndexMap, IndexSet};
 use crate::actions::{FileStateType, FileStateValue};
 use crate::directory_listing::{DirectoryListingStateKey, DirectoryListingStateValue};
 use crate::file_state::FileStateKey;
-use crate::filesystem_value_checker::SkyValueDirtinessChecker;
+use crate::filesystem_value_checker::{
+    SkyValueDirtinessChecker, check_injected_max_transitive_source_version,
+};
 use crate::io::IOException;
 
 /// The diff of [`get_diff_with_inferred_ancestors`] (Java `ImmutableDiff`): keys to invalidate and
@@ -312,8 +314,21 @@ impl Checker<'_> {
             if old_fsv.get_type().is_directory() {
                 return Ok(false);
             }
-            self.values_to_inject
-                .insert(key, Arc::new(FileStateValue::DIRECTORY_FILE_STATE_NODE));
+            let directory_file_state_node: SkyValue =
+                Arc::new(FileStateValue::DIRECTORY_FILE_STATE_NODE);
+            // Java: com/google/devtools/build/lib/skyframe/FileSystemValueCheckerInferringAncestors.java:338 FileSystemValueCheckerInferringAncestors.visitEntry
+            let directory_file_state_node_mtsv = self
+                .sky_value_dirtiness_checker
+                .get_max_transitive_source_version_for_new_value(&key, &directory_file_state_node)
+                .map_err(|cause| StatFailedException {
+                    message: format!(
+                        "Failed to get MTSV for inferred directory {}",
+                        path.as_path().get_path_string()
+                    ),
+                    cause,
+                })?;
+            check_injected_max_transitive_source_version(&key, directory_file_state_node_mtsv);
+            self.values_to_inject.insert(key, directory_file_state_node);
             if let Some(k) = parent_listing_key(path) {
                 self.values_to_invalidate.insert(k);
             }
@@ -350,9 +365,19 @@ impl Checker<'_> {
         old_fsv: &Arc<FileStateValue>,
     ) -> Result<Arc<FileStateValue>, StatFailedException> {
         let old_value: SkyValue = old_fsv.clone();
+        // Java: `oldFsvNode.getMaxTransitiveSourceVersion()`. InMemoryNodeEntry does not override
+        // NodeEntry.getMaxTransitiveSourceVersion (NodeEntry.java:473), which returns null; so
+        // does Blaze's (blaze_skyframe node_entry.rs).
+        let old_mtsv = None;
         let dirty_result = self
             .sky_value_dirtiness_checker
-            .check(key, Some(&old_value), self.syscall_cache, self.tsgm)
+            .check(
+                key,
+                Some(&old_value),
+                old_mtsv,
+                self.syscall_cache,
+                self.tsgm,
+            )
             .map_err(|cause| StatFailedException {
                 message: format!(
                     "Failed to check dirtiness of {}",
@@ -367,6 +392,8 @@ impl Checker<'_> {
             .get_new_value()
             .cloned()
             .expect("FileDirtinessChecker computes the new value");
+        let new_mtsv = dirty_result.get_new_max_transitive_source_version();
+        check_injected_max_transitive_source_version(key, new_mtsv);
         self.values_to_inject.insert(key.clone(), new_value.clone());
         Ok(new_value
             .downcast::<FileStateValue>()
@@ -445,6 +472,17 @@ impl Checker<'_> {
                 ),
                 cause,
             })?;
+        let new_mtsv = self
+            .sky_value_dirtiness_checker
+            .get_max_transitive_source_version_for_new_value(key, &new_value)
+            .map_err(|cause| StatFailedException {
+                message: format!(
+                    "Failed to get MTSV for unknown path {}",
+                    path.as_path().get_path_string()
+                ),
+                cause,
+            })?;
+        check_injected_max_transitive_source_version(key, new_mtsv);
         self.values_to_inject.insert(key.clone(), new_value.clone());
         Ok(new_value
             .downcast::<FileStateValue>()

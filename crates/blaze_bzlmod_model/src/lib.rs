@@ -61,9 +61,11 @@ pub use module_extension::{
 };
 pub use module_key::ModuleKey;
 pub use registry::{
-    FileRegistryFetcher, HttpRegistryFetcher, ModuleFile, Registry, RegistryException,
+    ModuleFile, Registry, RegistryException,
     RegistryFetcher, RegistryFileDownloadEvent, YankedVersionsValue,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use registry::{FileRegistryFetcher, HttpRegistryFetcher};
 pub use repo_spec::{
     ArchiveRepoSpecBuilder, AttributeValue, AttributeValues, AttributeValuesAdapter,
     GitRepoSpecBuilder, RemoteFile, RepoRuleId, RepoSpec, local_path_repo_spec,

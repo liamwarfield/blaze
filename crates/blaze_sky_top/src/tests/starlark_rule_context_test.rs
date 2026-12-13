@@ -6010,7 +6010,6 @@ fn ctx_files_equals_hash_repr_dir_type_json_as_struct() {
 // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:223 StarlarkInfoNoSchema.binaryOp
 // Java: net/starlark/java/lib/json/Json.java:220 Json.Encoder.encode (a Structure)
 #[test]
-#[ignore = "File (blaze_actions StarlarkFile) does not yet provide blaze_starlark::json::JsonEncodableRef: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143)"]
 fn ctx_files_json_encode() {
     ctx_files_case("json").assert_no_events();
 }
@@ -6154,7 +6153,6 @@ fn structure_ctx_outputs_proto_encode_text() {
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
 #[test]
-#[ignore = "File (blaze_actions StarlarkFile) does not yet provide blaze_starlark::json::JsonEncodableRef: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143)"]
 fn structure_ctx_outputs_json_encode() {
     structure_case("joutputs").assert_no_events();
 }

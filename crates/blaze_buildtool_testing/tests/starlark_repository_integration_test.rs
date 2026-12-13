@@ -135,10 +135,33 @@ fn analyze(t: &mut BuildIntegrationTestCase, label: &str) {
 
 /// `getAssociatedRule().getAttr("srcs", LABEL_LIST)`: `query 'labels(srcs, <label>)'`.
 fn srcs_of(t: &mut BuildIntegrationTestCase, label: &str) -> Vec<String> {
-    // The fixture's build options are not query options: `dispatch` passes none.
+    // The fixture's options that `query` also takes (its build options are not query options):
+    // the shared repository cache (the `platforms` module resolves offline from it) and the
+    // build language option.
     let expression = format!("labels(srcs, {label})");
-    let result = t.dispatch(&["query", &expression]);
-    assert!(result.is_success(), "query {expression} failed");
+    let mut args: Vec<String> = vec!["query".to_owned()];
+    args.extend(
+        t.get_options()
+            .iter()
+            .filter(|o| {
+                o.starts_with("--repository_cache=")
+                    || o.starts_with("--incompatible_autoload_externally=")
+                    || *o == "--color=no"
+                    || *o == "--curses=no"
+            })
+            .cloned(),
+    );
+    // The attribute holds canonical labels; query prints display forms unless asked.
+    args.push("--consistent_labels".to_owned());
+    args.push(expression.clone());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = t.dispatch(&args).clone();
+    assert!(
+        result.is_success(),
+        "query {expression} failed: {:?}\n{}",
+        result.get_exit_code(),
+        t.out_err().err_as_latin1()
+    );
     t.out_err()
         .out_as_latin1()
         .lines()

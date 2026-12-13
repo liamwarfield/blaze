@@ -19,3 +19,11 @@ blake3 = { workspace = true }
 regex = { workspace = true }
 hex = { workspace = true }
 num-bigint = { workspace = true }
+
+[features]
+# Test stand-ins (FileRegistryFetcher, HttpRegistryFetcher) for the tests of this crate and the
+# crates above it.
+testing = []
+
+[dev-dependencies]
+blaze_bzlmod_model = { path = ".", features = ["testing"] }

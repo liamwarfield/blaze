@@ -6,6 +6,7 @@
 //! Java: src/test/java/com/google/devtools/build/lib/analysis/RuleConfiguredTargetTest.java,
 //! rules/AliasTest.java, analysis/ConfigurableAttributesTest.java,
 //! starlark/StarlarkIntegrationTest.java.
+//! The rest of StarlarkIntegrationTest is in crates/blaze_sky_top/src/tests/starlark_integration_test.rs.
 //!
 //! "is duplicated in the" is covered by `package_factory_test::test_duplicated_dependencies`, and
 //! "invalid value in" by `starlark_defined_aspects_loading_test::aspect_parameters_bad_value`.

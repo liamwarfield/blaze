@@ -2517,9 +2517,10 @@ fn map_directory_impl<'v>(
     let bzl_transitive_digest = BazelModuleContext::of_function(args.implementation, eval)
         .map(|c| c.bzl_transitive_digest.clone())
         .unwrap_or_else(|| {
-            blaze_util::unported!(
-                "BazelModuleContext.of",
-                "a map_directory implementation without a module context"
+            unreachable!(
+                "a map_directory implementation without a module context: it passed \
+                 validateIsTopLevelStarlarkFunction (StarlarkActionFactory.java:1085), so it is a \
+                 top-level def of a .bzl module, and BzlLoadFunction.java:884 gives each one"
             )
         });
     let parts =
@@ -3012,7 +3013,8 @@ pub(crate) fn finish_pending_actions(
                             let built = match part {
                                 PendingArgs::Built(b) => b,
                                 PendingArgs::Deferred(index) => {
-                                    let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                                    let args =
+                                        FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
                                     build_args_consuming(&args, &mut || {
                                         rule_context
                                             .get_analysis_environment()
