@@ -6,7 +6,11 @@
 # Cargo's own target-dir lock serializes concurrent builds in one checkout.
 # BLAZE_NO_NETWORK=1: the run gets a network of its own with only the loopback interface
 #   (PrivateNetwork=yes), so a test that tries to fetch from outside fails at once instead of
-#   waiting on the network, and nothing leaves the machine. Not for tests that talk to a
+#   waiting on the network, and nothing leaves the machine. The name-service sockets are
+#   hidden too (systemd-resolved, avahi, nscd under /run): they are unix sockets, which a
+#   private network does not cut, and a host name looked up through them would leave the
+#   machine as a DNS query (found by the remote thread, 2026-12-13). Names in /etc/hosts
+#   still resolve. Not for tests that talk to a
 #   server in another unit (the remote worker): that server is not on this loopback.
 # Each call re-applies scripts/cpu-cap (two cores stay free for the rest of the machine).
 # While root's measurement run is active (user unit root-suite-5f68157) no Cargo starts: the
@@ -38,7 +42,7 @@ if [[ "${BLAZE_CARGO_SLOT_HELD:-}" == 1 ]]; then exec 8>&- 9>&-
 elif flock -n 8; then exec 9>&-; elif flock -n 9; then exec 8>&-; else exec 9>&-; flock 8; fi
 suite_gate
 exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
-  -p MemoryMax="$mem" -p MemorySwapMax=0 ${BLAZE_NO_NETWORK:+-p PrivateNetwork=yes} \
+  -p MemoryMax="$mem" -p MemorySwapMax=0 ${BLAZE_NO_NETWORK:+-p PrivateNetwork=yes -p InaccessiblePaths=-/run/systemd/resolve -p InaccessiblePaths=-/run/avahi-daemon -p InaccessiblePaths=-/run/nscd} \
   --setenv=CARGO_BUILD_JOBS="$jobs" --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
   --setenv=RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-}" \
   ${BLAZE_TEST_DEPS:+--setenv=BLAZE_TEST_DEPS="$BLAZE_TEST_DEPS"} \
