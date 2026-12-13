@@ -66,3 +66,27 @@ ignored tests leaves these rows out and gives their number beside it.
 | `package-loader` | 18 | `lib/skyframe/packages` (`AbstractPackageLoader`, `BazelPackageLoader`): a library for other tools; nothing in the Bazel binary depends on it (its only users are its own tester and the `srcs` filegroups). The package is not ported. |
 
 Where the working tree already runs a test that was proposed here, the port stands.
+
+## Ruled not ported on 2026-12-12: the JDK XML scanner's buffer arithmetic
+
+Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisions.md, 2026-12-12).
+
+- **Not ported:** JDK `com.sun.org.apache.xerces.internal.impl.XMLEntityScanner`: the buffer
+  refill arithmetic, `load(offset, ...)` (`:1681-1740`), `arrangeCapacity` (`:1540-1580`), and the
+  load sites in `peekChar`, `scanChar`, `scanName`, `scanQName`, `scanContent`, `scanLiteral`,
+  `scanData`, `skipChar` and `skipSpaces`; and the call order of
+  `XMLDocumentFragmentScannerImpl` that decides which of them meets the end of the buffer.
+  About 800 to 1,000 lines of Rust if ported.
+- **What Blaze does:** its `test.xml` reader reads in the JDK's chunks without the shift
+  (`eager_chunk_start` in `blaze_exec`'s `xml_stream_reader.rs`, with a `// PORT:` paragraph).
+- **Effect:** only for a `test.xml` with an undecodable byte (US-ASCII or UTF-16) after the root
+  end tag, inside the few bytes by which a token kept across the buffer end shifts the JDK's
+  read boundary, and only in `TestResultData.test_case` with
+  `--test_summary=detailed|detailed_uncached`. Bad byte inside the shift: Java keeps the
+  per-test-case detail, Blaze drops it. Root end tag inside the shift and the bad byte past
+  Blaze's boundary: the reverse.
+- **Evidence:** `~/.cache/blaze/work/debugger-fix/xerces-harness/run.sh` (the oracle's JDK 25.0.2
+  and the oracle jar's `TestXmlOutputParser`, every read logged): on `asciib_16400_16424` the JDK
+  reads [41, 8233) and then 8,190 bytes (boundary 16,423; Blaze 16,425). Test
+  `oracle_asciib_16400_16424` in `blaze_exec/tests/test_xml_output_parser_round3_test.rs`,
+  ignored with the ruled reason.
