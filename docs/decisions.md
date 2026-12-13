@@ -3729,3 +3729,15 @@ Each entry: date, decision, why, who decided.
   being `unported!` and becomes a Starlark evaluation error naming the key and the row
   (server thread). The user may reverse this. steps74 on `blaze-b8fa422`: output identical
   to the oracle's (31 lines). Root.
+
+- **2026-12-13 00:30, checkpoint 57d is `7a016071`.** One commit; the workspace check from a
+  clean snapshot was clean at the first attempt, `-p blaze` built, reuse-check ok, pushed.
+  Binary `~/.cache/blaze/work/root-runs/blaze-7a01607` (sha256 e1f99c45…). At the commit: 84
+  `unported!(` (98 at 57c), 124 `unimplemented!(`. In it: the collector's calls at Java's
+  seven points, N-3 (both caches), series C and R with the oracle's keys, the engine's R-1
+  and three S4, javacopts path mapping, `FileNotFoundException` at stream opens, the
+  file-system suites, the sites and tests ported since 57c. Not in it: the depset repair
+  (N-4, N-5), still being written. Two re-checks are started as new tasks bound to
+  `7a016071`: the rest role (third re-check) and the engine-diff role (R-1); medium effort.
+  No suite and no guard on 57d: both wait for the checkpoint with the depset repair, so that
+  Cargo is held once. Root.

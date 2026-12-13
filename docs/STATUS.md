@@ -58,6 +58,26 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 00:30.** **Checkpoint 57d is `7a016071`** (binary `root-runs/blaze-7a01607`,
+sha256 e1f99c45…; workspace check clean from a clean snapshot at the first attempt, reuse-check
+ok, pushed; 84 `unported!(` and 124 `unimplemented!(` at the commit, 98 and 124 at 57c). It
+holds what the environment-order STOP asked for (the collector called at Java's seven explicit
+points, both strong environment caches emptied at a collection, the oracle-keyed series C and
+R), the engine's R-1 and three S4, the javacopts path-mapping repair, `FileNotFoundException`
+at stream opens (lock file, credentials, disk cache), the file-system suites, and the sites and
+tests ported since 57c.
+- **Not in 57d**: the depset identity repair (N-4, N-5; the analysis thread is writing it; it
+  is in the tree in part); the sweep thread's `createReadWriteByteChannel` and
+  `getIoFile`/`getNioPath` (landed after the snapshot).
+- **Re-checks bound to `7a016071`, running**: the rest role (third re-check, the collector's
+  call sites) and the engine-diff role (R-1). The depset role waits for the checkpoint that
+  carries its repair.
+- **No suite and no guard on 57d yet.** Both are run on the checkpoint that carries all three
+  repairs, with the workerd build and `scripts/workerd/aquery-compare`. The last suite is
+  57b's and the last guard 57c's (below).
+- **Next**: the depset repair, then a checkpoint with it and its re-check; the suite and the
+  guard there; the two cross-crate swaps (exit codes, rule-set objects), one after the other.
+
 **2026-12-12 23:47.** **Checkpoint 57c is `b69fadde` with `b8fa4226`** (binary
 `root-runs/blaze-b8fa422`, sha256 b0204157…; workspace check clean from a clean snapshot at the
 first attempt, reuse-check ok, pushed; 98 `unported!(` and 124 `unimplemented!(` at the commit,
