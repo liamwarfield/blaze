@@ -3920,3 +3920,36 @@ Each entry: date, decision, why, who decided.
   serialization and stay skipped); `ConstraintsTest` (70) is in since. Guard on 57f, one
   process: 145,498 matching, 58 allowed, of 145,505; 39 rows, 7 gained, 0 regressed against
   `referee4`. Root.
+- **2026-12-13 02:59, the guard and the suite on checkpoint 57f (`2a0b980d`, binary `root-runs/blaze-2a0b980`).**
+  Guard in server mode (`guardd-2a0b980`): brotli 1,001 of 1,002, re2 12,857 of 12,858,
+  workerd 131,646 of 131,647; 145,504 matching, 56 allowed, of 145,507; against `referee4`
+  39 rows, 7 gained, 0 regressed (one process is in the entry of 01:26). Both modes equal
+  57c's. Suite (baseline `oracle-9.3.2-v2.json`, 2,871 functions and 212 targets counted):
+  one process (`blaze-2a0b980`, 02:14 to 02:51) retains **2,748 functions and 175 targets**,
+  nothing lost against 57b's (`blaze-084c8c4`). Server mode (`blaze-2a0b980-daemon`, 01:34
+  to 02:14) retains 2,861 functions and 208 targets in the full run, and that run does not
+  meet C3 (one process killed for memory under the 14 GB cap). Against 57b's server-mode run
+  it loses two targets and six functions, both to the run's environment:
+  `bazel_proto_library_test` (`cc1plus` killed for memory in `test_cross_repo_protos`; the
+  four functions after it in the shard did not run) and `remote_downloader_test`
+  (`test_remote_downloader_http_archive`: the test's own Java remote worker could not bind
+  its port, "Address already in use"). The two targets run again alone
+  (`blaze-2a0b980-daemon-r2`, 02:52 to 02:58; C2, C3 ok): both pass with every function.
+  With the re-run, server mode holds 57b's **2,867 functions and 210 targets**; the four
+  functions still lost are the TLS and mTLS cache tests, as before. The suite started
+  eleven minutes late (01:34 instead of 01:23): its runner waited for one long focused test
+  run of the execution thread (the rewinding tests, about 111 to 139 s a test before and
+  after its change; slow, not hung). Tool repair by root: `scripts/try-swap` and
+  `scripts/try-swap-test` now `touch` a restored file (the backup kept the old
+  modification time, so Cargo could reuse a test binary built from the swapped-in text; the
+  analysis thread saw one false result). Rulings while the suite ran: patch 0101 (a native
+  function carries its Java receiver name; key "native" for `StarlarkNativeModule`'s
+  functions); the completion keys' output groups become a set sorted in Java's order and
+  without duplicates at construction (`BuildRequest.java:412`), the display prints the
+  field; an `io::Error` shown where Java prints `IOException.getMessage()` loses std's
+  " (os error N)" through one function in `blaze_util::io` (the BEP file transport's line
+  first, oracle probe on `/dev/full`; the other sites verified one by one, list at
+  `~/.cache/blaze/work/sweep-2/reports/ioerr-sites.md`); `Paths.get(..).toString()` is
+  ported as the JDK's path normalisation; `StarlarkNativeAspect` is ported with the test
+  aspects behind the testing feature; `MockToolsConfig`'s `realFileSystem` is ported.
+  Root.

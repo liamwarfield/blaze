@@ -41,7 +41,7 @@ restore() {
     staged="${pair%%=*}"; target="${pair#*=}"
     [[ -s "$target" ]] && cp -- "$target" "$staged"
   done
-  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t"; done
+  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t" && touch -- "$t"; done
   for t in "${created[@]}"; do rm -f -- "$t"; done
 }
 trap 'restore; echo "try-swap-test: interrupted; targets restored, staged copies kept" >&2; exit 130' TERM INT HUP

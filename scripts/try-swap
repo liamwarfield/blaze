@@ -56,7 +56,7 @@ for pair in "${pairs[@]}"; do
   fi
 done
 restore() {
-  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t"; done
+  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t" && touch -- "$t"; done
   for t in "${created[@]}"; do rm -f -- "$t"; done
 }
 # From the first copy on, any exit that is not the clean end puts the targets back: a copy that

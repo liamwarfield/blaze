@@ -68,11 +68,20 @@ override), `fromConstantForTesting`, the warm build's `starlark_semantics` read,
 `process_execution_errors` in `build.rs`, `Facts::at` as an evaluation error, the silent
 file-system defaults closed in `blaze_exec` and `blaze_remote`, the every-evaluator scan
 repaired.
-- **Running on 57f since 01:07** (driver `root-runs/suites-driver-1213a.sh`, log
-  `suites-driver-1213a.log`): the guard (labels `guard-2a0b980`, `guardd-2a0b980`; workerd
-  with the oracle's four steps), then the suite in server mode (label
-  `blaze-2a0b980-daemon`), then in one process (`blaze-2a0b980`). Cargo waits while the
-  suite unit runs. The last suite before it is 57b's, the last guard 57c's.
+- **Measured on 57f (`2a0b980d`), 02:58.** Guard, both modes, against `referee4`: 39 rows, 7
+  gained, 0 regressed (one process 145,498 matching, 58 allowed, of 145,505; server mode
+  145,504, 56 allowed, of 145,507); equal to 57c's. Suite: one process (`blaze-2a0b980`)
+  2,748 of 2,871 functions and 175 of 212 targets, nothing lost against 57b; server mode
+  (`blaze-2a0b980-daemon`) 2,861 and 208 in the full run, which does not meet C3 (one
+  compiler killed for memory); the two targets it lost to its environment
+  (`bazel_proto_library_test`, `remote_downloader_test`) pass alone
+  (`blaze-2a0b980-daemon-r2`), which gives 57b's 2,867 and 210. Details in
+  `docs/decisions.md`, entry of 02:59.
+- **Next, one cross-crate swap at a time** (list: `root-runs/briefs/after-suite-1213a.md`):
+  the env N-7 oracle probe (patch owner), `get_primary_output` to `Option`, the output-group
+  set type (exec-6), the exit-code swap, the rule-set objects (server). Depset identity in
+  form (i') is being written by the analysis thread; the checkpoint that carries it gets the
+  fifth depset re-check and root's workerd memory measurement.
 - **Reviews**: depset re-check 4 at 57e (`f4e0f01b`): **STOP**, N-6 (a converted depset can
   take another depset's set object; oracle probe), with N-7 (empty `OutputGroupInfo`) and
   N-8; the analysis thread first compares a fifth patch with Java's own form (the set built
