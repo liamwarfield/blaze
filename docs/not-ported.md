@@ -90,3 +90,43 @@ Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisio
   reads [41, 8233) and then 8,190 bytes (boundary 16,423; Blaze 16,425). Test
   `oracle_asciib_16400_16424` in `blaze_exec/tests/test_xml_output_parser_round3_test.rs`,
   ignored with the ruled reason.
+
+## Ruled not ported on 2026-12-12: DTDs, XML 1.1 and Java charsets in `test.xml`
+
+Category `jdk-internal`; root's ruling, which the user may reverse (docs/decisions.md, 2026-12-12).
+
+- **Not ported:** the parts of the JDK's StAX reader (Xerces, JDK 25.0.2) that `TestXmlOutputParser`
+  reaches through `XMLInputFactory.newInstance()` (TestXmlOutputParser.java:55) for
+  - a document type declaration with an internal subset (`[...]`);
+  - one with an external identifier (`SYSTEM` / `PUBLIC`). Under these factory settings the JDK
+    resolves a relative system id against the server's working directory (the workspace,
+    `blaze.cc:1234`), or fetches a URL, reads the DTD and applies its entities and attribute
+    defaults. It goes on silently only when the DTD cannot be read; an undeclared entity then
+    expands to "";
+  - XML 1.1 documents;
+  - UCS-4 (`ISO-10646-UCS-4`, autodetected or declared), EBCDIC (`CP037`, autodetected), `ISO-10646-UCS-2`,
+    and every encoding Xerces reads through a Java `Charset` other than UTF-8, UTF-16, ISO-8859-1
+    and US-ASCII.
+- **What Blaze does:** the per-test-case detail is left out exactly as when Java's
+  `parseTestResult` returns null (TestStrategy.java:353-364, StandaloneTestStrategy.java:885),
+  and one WARNING per test says why: `test.xml of <label>: <a DTD internal subset | a DTD external
+  subset | XML 1.1 | encoding <name>> is not supported by Blaze's reader; per-test-case details
+  are left out`. The build goes on. The five sites in `blaze_exec`'s `xml_stream_reader.rs`
+  (`not_supported`) carry `// PORT: not applicable (root, 2026-12-12, jdk-internal)`.
+- **Effect:** only in `TestResultData.test_case` with `--test_summary=detailed|detailed_uncached|testcase`
+  (other formats do not parse `test.xml`), and only for such a document. A plain
+  `<!DOCTYPE name>` with neither subset nor external id is read as the JDK reads it (no
+  warning).
+- **Evidence:** `~/.cache/blaze/work/debugger-fix/xerces-harness/run.sh` (the oracle's JDK and
+  the oracle jar's `TestXmlOutputParser`; `READLOG_VALUE=1` prints the parsed `TestCase`) on
+  `~/.cache/blaze/work/debugger-fix/xml-doctype/d1..d12`: plain DOCTYPE, SYSTEM, PUBLIC, an empty
+  internal subset and an `http://127.0.0.1:9/` system id all parse. With `x.dtd` in the working
+  directory, `&e;` and an `ATTLIST` default from it are applied (d6, d7). Without it, the entity
+  becomes "" and the default is absent. A missing space before the system literal, `PUBLIC`
+  without a system literal and a bad pubid character are exceptions (d10-d12). Tests:
+  `oracle_version_11`, `oracle_doctype_internal`, `oracle_enc_windows1252`, `oracle_ucs4`,
+  `oracle_q_doctype_system`, `oracle_int_noentity` (`test_xml_output_parser_test.rs`) and
+  `parse_test_result_not_supported_warns` (`exec_standalone_test_strategy_test.rs`).
+- **Leftover inside the ruling:** a malformed external identifier (no space before the system
+  literal, `PUBLIC` without a system literal, a bad pubid character) is an exception in Java
+  and a warning in Blaze; the detail is left out on both sides, so only the message differs.

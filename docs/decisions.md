@@ -2894,3 +2894,14 @@ Each entry: date, decision, why, who decided.
   GPL-2.0-only HotSpot sources). No fetched file is in the repository; the test inputs
   are read from `~/.cache` at run time. `LICENSE` and `NOTICE` are untouched and name
   none of this. What follows for the repository's licence is the user's to rule. Root.
+- 2026-12-12, 18:42. Patch owner: ruling A carried out in the working tree (`blaze_exec`'s
+  `test.xml` reader: the five sites are a warning path, the detail left out as when Java's
+  `parseTestResult` returns null). Checked with the oracle's JDK and parser on twelve
+  documents: a plain `<!DOCTYPE name>` is read as the JDK reads it; no form with an external
+  identifier can be passed over, because the JDK resolves it against the server's working
+  directory and applies the DTD (entities, attribute defaults), so `SYSTEM` and `PUBLIC`
+  take the warning path. Its figures: `test_xml_output_parser_test` 112 passed, review 84
+  passed and 1 ignored, round3 145 passed, `exec_standalone_test_strategy_test` 18 passed
+  and 1 ignored. The row is in `docs/not-ported.md`. `blaze_exec` now has 6 sites: 3 CPU
+  load (ruling B), `action_template.rs:165`, `executor_setup.rs:372` and `:445` (the last
+  two dead by the remote thread's reading, to be closed by the patch owner). Root.
