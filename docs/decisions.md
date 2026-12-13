@@ -3227,3 +3227,24 @@ Each entry: date, decision, why, who decided.
   The config thread sorts the `PORT: skipped` rows of its two crates the same way (150 and
   26). The remote thread has leave for a new test file, one dev-dependency line and 26
   pointer lines in `blaze_runtime` for StarlarkOptionsParsingTest. Root.
+- 2026-12-12, 21:26. **Review, second re-check of N-1: STOP at `084c8c44`**
+  (`docs/reviews/2026-12-12-performance-commits-recheck2.md`). N-1 is repaired inside one
+  command. **N-1b (S1):** the native-set memo is a per-command slot (decision D7 as amended
+  2026-11-26), released at command end while a server keeps the analysis graph; a provider
+  kept from command 1 holds the first depset node, command 2 makes a second for the same
+  set, and `DefaultInfo.files == MyInfo.f` is False where the oracle says True, also inside
+  a rule analysed in a later command. One process per command (the default) matches the
+  oracle on all twelve lines. The fault is older than the performance commits (the same at
+  `5611029`); it blocks all the same. N-2 (S2): the Args depset memo has the same lifetime
+  in the other direction. N-3 (S4): a stale comment. **Ruling, and D7's amendment of
+  2026-11-26 is void in this point:** the identity lives exactly as long as the set, as in
+  Java (a Depset is a view of its NestedSet, Depset.java:558-560): the conversion is kept
+  with the native set's node (a slot, or a table keyed weakly by the node), or, only if that
+  cannot be done, released with the kept graph by every path that drops it; never by
+  `end_command`, and never by an entry that keeps its source alive for ever. Test: two
+  commands in one runtime on a kept graph, expectations from the oracle. Assigned to the
+  analysis thread before its other work; the patch owner has N-3 and waits for lines on N-2.
+  Also: the analysis thread's oracle check for `getArtifactsToBuild` part B
+  (`--experimental_action_listener`): Blaze matches in three of four modes; in the
+  non-merged mode with `top_level_only` off the second extra action is missing, which part
+  B (staged) repairs. Root.
