@@ -3606,3 +3606,15 @@ Each entry: date, decision, why, who decided.
   to the analysis thread: probe both inputs on the oracle and on `blaze-b8fa422` when the
   comparison on 57c is over, then repair what the oracle confirms, each with a test whose
   expectation is the oracle's line. Root.
+
+- **2026-12-12 23:57, ruling: PostGCMemoryUseRecorder.java:301 (`--experimental_force_gc_after_build`).**
+  Java collects in afterCommand of build and test when the flag is set and no full collection
+  was seen since the reset of beforeCommand (:240; `getPeakPostGcHeap().isPresent()`). A full
+  collection in Java is either the JVM's own (not deterministic) or an explicit
+  `System.gc()`. Blaze, by the ruling on interned environments, has only the explicit points,
+  so "a peak is present" is ported as "a Blaze collection point ran since the reset":
+  `blaze_util::system_gc` gets a counter of collections (the patch owner's file), the server
+  thread ports forceGc (:289-296), the reset (a remembered count) and the call. The peak
+  value itself stays as ruling D15 has it. The server thread's sites 1, 2, 5, 7 are in the
+  tree (idle_tasks.rs:64, commands/clean.rs:347, commands/info/items.rs:633,
+  process_memory.rs:181); focused: 47 passed, 0 failed, 7 ignored. Root.
