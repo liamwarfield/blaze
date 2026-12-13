@@ -82,12 +82,21 @@ the engine's take-back (NEW-1) with OPEN-1, N-5, O-2 and the five S4, R-3, R-5; 
   execution log, so workerd has no score at 57b, and the server-mode half did not run. The
   oracle recording of workerd has no build step; the guard on 57c records workerd with the
   oracle's steps only (mod, query, cquery, aquery).
-- **Guard on 57c**: running since 23:47 (unit `root-guard-b8fa422`, labels `guard-b8fa422`
-  and `guardd-b8fa422`, output `root-runs/guard-b8fa422.out`).
-- **Reviews**: every review of 57b that said STOP needs a new re-check bound to `b8fa4226`:
-  depset role (N-1b), rest role (N-1, R-3, R-5), engine-diff role (NEW-1, OPEN-1, N-5, O-2,
-  NEW-2's answer). Restart plan: revision 3 PASS at `43ffe9b6`; revision 4 is `e68dacd5`.
-- **Next**: the three re-checks; the two cross-crate swaps (exit codes, rule-set objects),
+- **Guard on 57c** (labels `guard-b8fa422`, `guardd-b8fa422`; 23:47 to 00:03): one process
+  brotli 998 of 1,001, re2 12,854 of 12,857, workerd 131,646 of 131,647 compared; server
+  mode brotli 1,001 of 1,002, re2 12,857 of 12,858, workerd the same. Against the base
+  `referee4`: 39 rows, 7 gained, 0 regressed in both modes. workerd's query and cquery
+  surfaces match in full; its aquery under the protocol exits 8 on a fresh output base on
+  both sides (the oracle too; the reference holds a post-build output put in by hand), so
+  13,425 action items count as failed for every candidate. The action surface is measured
+  by `scripts/workerd/aquery-compare` on a built output base: owed for the next checkpoint,
+  with the workerd build.
+- **Reviews at `b8fa4226`**: engine-diff re-check PASS (R-1, S2, open with the engine
+  owner); rest re-check 2 STOP (the collector's call sites: six of seven are in the tree
+  since, site 6 and N-3 and the oracle-keyed tests are being landed); depset re-check 3
+  STOP (N-4 by reading, to be decided by an oracle run; N-5). Reports under
+  `docs/reviews/2026-12-12-*-57c.md`, `…-rest-recheck2.md`, `…-commits-recheck3.md`.
+- **Next**: the repairs for the two STOPs and a checkpoint 57d for their re-checks; the two cross-crate swaps (exit codes, rule-set objects),
   one after the other; the suite on 57c (Cargo held for its length); stage 0a of the restart
   plan (the engine owner).
 - Two tracked scripts under the protected `scripts/w4/` (`compare-config`,

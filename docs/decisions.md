@@ -3640,3 +3640,24 @@ Each entry: date, decision, why, who decided.
   `crates/blaze_util/src/thread_interrupt.rs` unchanged (the file's own PORT line asks for
   it; AbstractQueueVisitor needs it below blaze_shell), with one module line in blaze_util's
   lib.rs and the re-export `pub use blaze_util::thread_interrupt;` in blaze_shell. Root.
+
+- **2026-12-13 00:04, guard on checkpoint 57c (`b8fa4226`, binary `blaze-b8fa422`); a false alarm of root's.**
+  One process (label `guard-b8fa422`): brotli 998 of 1,001, re2 12,854 of 12,857, workerd
+  131,646 of 131,647 compared; totals 145,498 matching, 58 allowed, of 145,505. Server mode
+  (`guardd-b8fa422`): brotli 1,001 of 1,002, re2 12,857 of 12,858, workerd 131,646 of
+  131,647; totals 145,504 matching, 56 allowed, of 145,507. Against the accepted base
+  `blaze-ef66f55e904e.referee4` in both modes: 39 rows, 7 gained, 0 regressed, PASS. On
+  workerd the two query and the two cquery surfaces match in full (46,371, 46,371, 38,892,
+  4). Not matched there, as before and by the reference's own construction: `mod graph`
+  exits 2 on both sides (so the mod_graph and lockfile surfaces are FAILED), and
+  `aquery deps(//src/workerd/server:workerd)` exits 8 "build interrupted" on a fresh
+  output base on BOTH sides: the oracle does the same (docs/workerd.md, triage row 18;
+  label `oracle-9.3.2-workerd` holds that recording), and the reference `oracle-9.3.2` has
+  that command's exit code and output replaced by hand with a run after a full oracle build
+  (its manifest's `exceptions`). So the 13,425 action items and the one exit code count as
+  failed for any candidate that follows the protocol. Root first read this as a new fault of
+  57c and told the query thread so; it is withdrawn (57b's binary gives the same exit 8 on a
+  fresh output base, run by root at 00:03). The action surface of workerd is measured by
+  `scripts/workerd/aquery-compare` on a built output base, not by the guard; that and the
+  workerd build were last done at 57b (build: exit 0, 6,380 spawns) and are owed for the
+  next checkpoint. Probes are allowed again from 00:04. Root.
