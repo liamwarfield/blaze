@@ -70,6 +70,36 @@ wait_for_cargo_slot() {
   export BLAZE_CARGO_SLOT_HELD=1
 }
 [[ "${BLAZE_CARGO_SLOT_HELD:-}" == 1 ]] || wait_for_cargo_slot
+# A step that is killed outright (a harness time limit ends the tool with SIGKILL after the
+# TERM it cannot answer while a test run is in the foreground) cannot put its targets back.
+# So every step writes a journal of its backups under locks/steps/<pid>, and every later
+# step, once it holds the tree lock, first puts back the targets of any journal whose
+# process is gone. (2026-12-13, 09:15: a step killed in its test phase left six swapped
+# files in the tree with nobody to restore them.)
+journal_dir="$HOME/.cache/blaze/locks/steps"; mkdir -p "$journal_dir"
+journal="$journal_dir/$$"
+recover_orphans() {
+  local j pid kind a b
+  exec 3>"$journal_dir/.recover.lock"; flock 3
+  for j in "$journal_dir"/[0-9]*; do
+    [[ -f "$j" ]] || continue
+    pid="${j##*/}"
+    if kill -0 "$pid" 2>/dev/null && grep -q try-swap-test "/proc/$pid/cmdline" 2>/dev/null; then continue; fi
+    echo "try-swap-test: step $pid ended without judging its swap; putting its targets back" >&2
+    while IFS=$'\t' read -r kind a b; do
+      case "$kind" in
+        # A staged copy that is gone is written back from the swapped-in target (the lines
+        # `staged` come first in the journal); one that is there is the new text already.
+        staged) if [[ ! -e "$a" && -s "$b" && -d "$(dirname -- "$a")" ]]; then cp -- "$b" "$a"; echo "  staged copy rewritten: $a" >&2; fi ;;
+        backup) if [[ -s "$b" ]]; then mv -- "$b" "$a" && touch -- "$a"; echo "  restored $a" >&2; fi ;;
+        created) rm -f -- "$a"; echo "  removed $a" >&2 ;;
+      esac
+    done < "$j"
+    rm -f -- "$j"
+  done
+  exec 3>&-
+}
+recover_orphans
 # The state before the swap, kept beside each target until the step ends.
 backups=(); created=()
 for pair in "${pairs[@]}"; do
@@ -80,7 +110,13 @@ for pair in "${pairs[@]}"; do
     created+=("$target")
   fi
 done
-drop_backups() { for pb in "${backups[@]}"; do rm -f -- "${pb#*=}"; done; }
+{
+  for pair in "${pairs[@]}"; do printf 'staged\t%s\t%s\n' "${pair%%=*}" "${pair#*=}"; done
+  for pb in "${backups[@]}"; do printf 'backup\t%s\t%s\n' "${pb%%=*}" "${pb#*=}"; done
+  for t in "${created[@]}"; do printf 'created\t%s\n' "$t"; done
+} > "$journal.tmp"
+mv -- "$journal.tmp" "$journal"
+drop_backups() { for pb in "${backups[@]}"; do rm -f -- "${pb#*=}"; done; rm -f -- "$journal"; }
 if ! "$root/scripts/try-swap" "${swap_args[@]}"; then
   drop_backups
   exit 1
@@ -96,6 +132,7 @@ restore() {
   # Staged copies newer than the restored targets, so the owner's next try is not refused as
   # stale (see scripts/try-swap).
   for pair in "${pairs[@]}"; do s="${pair%%=*}"; [[ -s "$s" ]] && touch -- "$s"; done
+  rm -f -- "$journal"
 }
 trap 'restore; echo "try-swap-test: interrupted; targets restored, staged copies kept" >&2; exit 130' TERM INT HUP
 # The test runs of the step: the arguments are cut at each `--then`; every run must end with
