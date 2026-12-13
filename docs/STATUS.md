@@ -58,6 +58,24 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 03:55.** **Checkpoint 57g is `bc77fdbf` with `a2f0ed0b`** (binary
+`root-runs/blaze-a2f0ed0`, sha256 43f61b96…; check clean at the first attempt, reuse-check ok,
+pushed; 86 `unported!(`, 113 `unimplemented!(`). It carries the depset identity repair in form
+(i'), environment N-7, `get_primary_output` as `Option`, the `valueLookupLock` move and the
+rest listed in `docs/decisions.md` (entry of 03:41).
+- **Running on 57g** (driver `root-runs/suites-driver-1213b.sh`, log `suites-driver-1213b.log`):
+  the workerd memory measurement against 57f (`root-runs/analysis-rss-57g.out`), the guard
+  (`guard-a2f0ed0`, `guardd-a2f0ed0`), then the suite in server mode only
+  (`blaze-a2f0ed0-daemon`). Watch the logs for "Re-entrant evaluation for request".
+- **Reviews running** (Fable, new tasks): depset re-check 5 and rest re-check 5 (N-7), both
+  bound to `a2f0ed0b`; reports `docs/reviews/2026-12-13-performance-{commits,rest}-recheck5.md`.
+- **No checkpoint** from the engine owner's first wiring step until its steps 1 to 4 and
+  measurements are in (`root-runs/briefs/after-suite-1213a.md`, section "Added 03:20"); the
+  checkpoint script waits while `~/.cache/blaze/work/i3/stage0a/IN-TREE` exists.
+- **Cross-crate swaps, one at a time**: done: `get_primary_output`, the `RuleClassUtils` move.
+  Next: exec-6's `OutputGroupSet` (has the word), then its `BinTools` field, the exit-code
+  swap, the rule-set objects (server), the engine series.
+
 **2026-12-13 01:10.** **Checkpoint 57f is `5307bac8` with `2a0b980d`** (binary
 `root-runs/blaze-2a0b980`, sha256 61221ddc…; workspace check clean from a clean snapshot at the
 first attempt, reuse-check ok, pushed; 84 `unported!(` and 124 `unimplemented!(` at the commit).

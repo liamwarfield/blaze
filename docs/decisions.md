@@ -3953,3 +3953,47 @@ Each entry: date, decision, why, who decided.
   ported as the JDK's path normalisation; `StarlarkNativeAspect` is ported with the test
   aspects behind the testing feature; `MockToolsConfig`'s `realFileSystem` is ported.
   Root.
+- **2026-12-13 03:41, checkpoint 57g is `bc77fdbf` with `a2f0ed0b`; rulings since 57f's record.**
+  Binary `root-runs/blaze-a2f0ed0` (sha256 43f61b96…); the workspace check was clean from the
+  snapshot at the first attempt, reuse-check ok, pushed; 86 `unported!(` and 113
+  `unimplemented!(` at the commit. The copy of the tree was taken at 03:33:36 with both Cargo
+  slots held: `scripts/try-swap-test` now holds one slot from before its swap to the end of
+  its tests, so no tool-run step is copied half-judged (57f had caught one); both swap tools
+  also mark the swap's own staged copies fresh after a restore. 57g holds: depset identity in
+  form (i') with N-7 and N-8 (the analysis thread: cases A, B, C fail before, 13 passed
+  after; `NestedSet`'s equality and hash are the token, with a pointer fast path);
+  environment N-7 confirmed by an oracle probe and repaired (`default_shell_env` and
+  `test_env` in the flags' order on the same server; series K with four oracle keys);
+  `get_primary_output` as `Option` over six crates (no Blaze action returns `None` today:
+  the include scanner is skipped); `valueLookupLock` reentrant and taken at Java's five
+  places only, no longer inside every evaluation (two of the places wait for their owners'
+  next swap; a "Re-entrant evaluation for request" panic would show a path that relied on
+  the wide lock, none seen); `MultiExecutorQueueVisitor` and
+  `MultiThreadPoolsQuiescingExecutor`; `BinTools.forProduction` at `newRuntime`;
+  `--preemptible` in the one-process mode; the builtin callable-type table (521 keys); the
+  io-message and path-normalisation functions in `blaze_util::io`; Skyfocus's active
+  directories (S1); the typed `BuildOptions` accessors for any class in the map; test
+  classes ported by the query and remote threads. Not in 57g (landed after the copy): the
+  `print_action` lock line, the syscall-cache input (C), the `RuleClassUtils` move to
+  `blaze_sky_loading`, `native` built from Java's three sources (`native.package`; the
+  remote thread's `SymbolicMacroTest` is 69 passed of 69 in the tree; in 57g its
+  `macro_cannot_call_package` may still fail). Rulings: the engine wiring of stage 0a is
+  approved on the engine owner's design note (`~/.cache/blaze/work/i3/0a/wiring-design.md`)
+  with nine conditions (Java's routing and sizes; helping and compensation marked as the
+  blocking engine's own code; a stallable root is `unreachable!`, not a silent `false`; the
+  size-0 branch ported; HOST_CPUS read from the oracle, 14 on both sides); it lands as one
+  series after 57g and root cuts no checkpoint between its first step and its measurements;
+  hand-run in-tree sessions set `~/.cache/blaze/work/i3/stage0a/IN-TREE`, which the
+  checkpoint script waits on. `EnableAnalysisScope`'s crash check is a missing port, not
+  "incremental bookkeeping" (analysis thread). Tree and runfiles values' `equals` are
+  ported by exec-6 with an incremental case from the oracle ("unequal is safe" re-runs work
+  Java prunes). The watcher's error message carries Java's class and path, and the
+  directory is opened before the ignore check (config thread, oracle-JDK probe). The patch
+  owner's runfiles action-key difference was the probe's two output roots, not a defect
+  (`SourceManifestAction`'s key digests absolute paths; at one path all eight keys match);
+  referee caveat for the next referee change: the allowance for runfiles manifest keys in
+  `scripts/oracle/allow.json` would also hide a real difference in those keys. On 57g:
+  the fifth depset re-check and the rest re-check for N-7 run (Fable); root measures the
+  server's peak memory after workerd's analysis against 57f (`scripts/incremental/analysis-rss`,
+  new), then the guard, then the suite in server mode only (the one-process suite waits for
+  the engine-wiring checkpoint, to spare the threads forty minutes without Cargo). Root.
