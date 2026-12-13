@@ -93,6 +93,10 @@ recover_orphans() {
   for j in "$journal_dir"/[0-9]*; do
     [[ -f "$j" ]] || continue
     pid="${j##*/}"
+    # Only a finished journal, named by a pid alone. (2026-12-13, 11:00: the glob also matched
+    # another live step's half-written "<pid>.tmp"; its backup was moved back under it before
+    # it had swapped anything.)
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
     if kill -0 "$pid" 2>/dev/null && grep -q try-swap-test "/proc/$pid/cmdline" 2>/dev/null; then continue; fi
     echo "try-swap-test: step $pid ended without judging its swap; putting its targets back" >&2
     while IFS=$'\t' read -r kind a b; do
@@ -123,8 +127,8 @@ done
   for pair in "${pairs[@]}"; do printf 'staged\t%s\t%s\n' "${pair%%=*}" "${pair#*=}"; done
   for pb in "${backups[@]}"; do printf 'backup\t%s\t%s\n' "${pb%%=*}" "${pb#*=}"; done
   for t in "${created[@]}"; do printf 'created\t%s\n' "$t"; done
-} > "$journal.tmp"
-mv -- "$journal.tmp" "$journal"
+} > "$journal_dir/.new.$$"
+mv -- "$journal_dir/.new.$$" "$journal"
 drop_backups() { for pb in "${backups[@]}"; do rm -f -- "${pb#*=}"; done; rm -f -- "$journal"; }
 swap_rc=0
 "$root/scripts/try-swap" "${swap_args[@]}" || swap_rc=$?
