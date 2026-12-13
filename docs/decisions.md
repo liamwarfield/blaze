@@ -3369,3 +3369,31 @@ Each entry: date, decision, why, who decided.
   error, no row in `docs/not-ported.md`. No category `platform` exists. The eleven
   `unreachable!` sites with their Java lines and the removal of the thread-less
   toolchain-context forms are accepted as staged. Root.
+- 2026-12-12, 22:10. **Suite on checkpoint 57b, server mode** (binary
+  `root-runs/blaze-084c8c4`, label `blaze-084c8c4-daemon`, 21:20 to 22:06; 237 of 237
+  targets ran): against `corpus/upstream-tests/oracle-9.3.2.json` 2,854 of 2,858 baseline
+  functions and 208 of 210 baseline targets retained (20 functions and 1 target not
+  applicable; 39 functions and 5 targets flaky in the base); lost
+  `//src/test/shell/bazel/remote:remote_execution_tls_test` and `…_mtls_test`, two functions
+  each (`test_remote_grpc_cache`, `test_remote_grpcs_cache`). Against checkpoint 56 in the
+  same mode (`blaze-2e043e0-daemon`): nothing lost, nothing new. The four performance
+  commits and the repairs of 57b cost no function in this mode. The one-process run and the
+  guard follow. **Routing decided while the suite held Cargo** (nothing of it compiled yet):
+  (1) the Windows execution platform for tests (el-l) goes in as one checked step by the
+  patch owner (blaze_exec, blaze_buildtool and blaze_analysis parts together; the parts are
+  not independent), after the sweep thread's `blaze_vfs::os_path_policy::of`; (2)
+  `get_primary_output` changes only on the spawn-owner trait (Java returns nothing only for
+  the include-scanning action, which reaches Bazel only as a spawn's owner); (3) the config
+  thread changes one line of blaze_sky_analysis (`parsed_flags_function.rs:128`) with its
+  own field type: Java's `starlarkFlagDefaults` is an ImmutableMap in insertion order
+  (NativeAndStarlarkFlags.java:46), equality stays order-independent; (4) the analysis
+  thread ports `TargetParsingCompleteEvent` at Java's place (before
+  `LoadingPhaseCompleteEvent`, all fields) and removes the later post in
+  `blaze_runtime/src/commands/bep.rs` in the same swap; (5) the server thread's sweep found
+  29 comments that say "not ported" but fail silently: a comment is not a port; each is
+  ported, shown unreachable with its Java line, or made loud where a user first asks for
+  it. Order given: the crash result, `buildRequestId`, cancellation and preemption and the
+  request cookie, `BinTools.forProduction`, BlockWaitingModule's two hooks,
+  ExtraActionArtifactsProvider, then three to be described first (glob thread state,
+  ResourceSet, `%g`), then WorkspaceBuilder as far as it needs nothing from the engine. The
+  three remote ones stay loud behind their options until RemoteModule is wired. Root.

@@ -58,20 +58,36 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
-**2026-12-12 21:20.** **Checkpoint 57b is `dfd40d61` with `084c8c44`** (binary
+**2026-12-12 22:10.** **Checkpoint 57b is `dfd40d61` with `084c8c44`** (binary
 `root-runs/blaze-084c8c4`, sha256 7223a17c…; builds from a clean snapshot, reuse-check ok,
 pushed; 129 `unported!(` and 124 `unimplemented!(` at the commit). It holds the repairs of
-the three STOP reviews of `27a89211` (`docs/reviews/2026-12-12-performance-commits-recheck.md`:
-N-1, depset equality; `…-performance-rest.md`: R-1, R-2, R-5 and Java's environment
-interners; `…-performance-engine-recheck.md`: N-1 to N-4; R-4, `ArtifactNestedSetKey`, is in it too), **none re-checked yet**; R-3
-(query) is not in it. Running: unit `root-suites-driver-1212b` (the
-suite on 57b's binary in server mode, then one process, then the guard on brotli, re2 and
-workerd in both modes; log `root-runs/suites-driver-1212b.log`); three read-only re-checks
-bound to `084c8c44`; all nine implementers (Cargo waits while the suite runs). The engine's
-24 files are frozen until the re-check and the engine-diff review return. No scoreboard
-exists for checkpoint 57 (`27a89211`): its guard was cut by the 20:33 reboot and then
-stopped for 57b. After the re-checks: the engine-diff review and the review of revision 2
-of the restart plan (`60ff9325`).
+the three STOP reviews of `27a89211`; R-3 (query) is not in it.
+- **Suite, server mode, on 57b** (label `blaze-084c8c4-daemon`, 21:20 to 22:06, 237 of 237
+  targets ran): 2,854 of 2,858 baseline functions and 208 of 210 baseline targets retained
+  against `corpus/upstream-tests/oracle-9.3.2.json` (20 functions and 1 target not
+  applicable, 39 and 5 flaky in the base). Lost: `remote_execution_tls_test` and
+  `remote_execution_mtls_test`, two functions each (`test_remote_grpc_cache`,
+  `test_remote_grpcs_cache`). Nothing lost and nothing new against checkpoint 56 in the same
+  mode (`blaze-2e043e0-daemon`). The one-process run follows (waiter in root's session),
+  then the guard on brotli, re2 and workerd in both modes (unit `root-suites-driver-1212b`,
+  log `root-runs/suites-driver-1212b.log`).
+- **Reviews bound to `084c8c44`**: depset re-check STOP (N-1b, S1: the native-set memo is a
+  per-command slot; `docs/reviews/2026-12-12-performance-commits-recheck2.md`); rest
+  re-check STOP (N-1, S1: environment order across commands in one server; R-3 and part of
+  R-5 open; `…-performance-rest-recheck.md`); engine re-check 2 PASS (OPEN-1, N-5, O-2 owed
+  at the next unfreeze; `…-performance-engine-recheck2.md`). Restart plan revision 2: STOP at
+  `60ff9325` (P1-1, registration at request time; `…-restart-plan-r2.md`); the engine owner
+  writes revision 3. Still running: the engine-diff review at `084c8c44` (report
+  `docs/reviews/2026-12-12-engine-diff-57b.md`); the engine's 24 files stay frozen until it
+  returns.
+- **Nothing staged since 57b has compiled**: Cargo waits while the suite runs. Every thread
+  holds its work outside the tree; the order when Cargo is free is in `docs/decisions.md`
+  (22:10): the sweep thread's `os_path_policy::of`, the patch owner's 0097, the
+  environment-order repair (`blaze_util::system_gc`), the analysis thread's depset tests and
+  N-1b repair, then the rest. Checkpoint 57c follows, then the two cross-crate swaps (exit
+  codes, rule-set objects), one after the other, then new re-checks bound to 57c.
+- No scoreboard exists for checkpoint 57 (`27a89211`): its guard was cut by the 20:33 reboot
+  and then stopped for 57b.
 
 **Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four
 performance commits on `main` (`d52c52e1`, `43a077f9`, `baab60e9`, `c44eaf05`) and five document
