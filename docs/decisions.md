@@ -4245,3 +4245,71 @@ Each entry: date, decision, why, who decided.
   112 `unimplemented!(`, 5 BLAZE GAP ignores, 922 `#[ignore` lines. Root's slips: the
   wrong F-2 ruling; one site routed to two threads at once (the query thread landed
   first, the patch owner rebased); the queue rule not sent to all threads. Root.
+- 2026-12-13, 09:22. **A tree-wide lock in the swap tools replaces the queue of words; the
+  second hang is descriptor exhaustion; a broken-pipe fault found and landed; a step that
+  was killed left its files in the tree.** Record of 07:55 to 09:22, times from `date`.
+  Tools (commits `47430fdb`, `7534b2f7`, `13766df4`, `c65b927e`, `ada67a4f`): `scripts/try-swap`
+  and `scripts/try-swap-test` take a lock on the whole tree before they touch it, exclusive
+  when a step's targets lie in more than one crate, outside `crates/` or in `blaze_util`,
+  `blaze_vfs`, `blaze_starlark`, `blaze_collect`, `blaze_protos`, shared inside one other
+  crate; a gate file in front of it, so a waiting wide step is not overtaken for ever by
+  short one-crate steps (a 40-minute shared step and a stream of short ones had held seven
+  wide steps); `--then` for several test runs in one step. Since 08:33 every thread has
+  root's word for its whole list and reports each step with times and counts; every swap
+  goes through the two tools. Step size (09:12): inside a step only the tests that judge
+  the change, about ten minutes; whole-crate runs afterwards, outside the lock. Hang rule:
+  no new result line for three minutes means dump the threads, end the run, restore, one
+  retry. Root's slip: its clean job of 08:18 took one Cargo slot and waited for the other
+  while holding it, so one build ran at a time for 43 minutes; ended at 09:01 and replaced
+  by `scripts/clean-target-quiet`, which never holds a slot while it waits. A step killed
+  outright: at 09:15 the patch owner's A-small (six files in `blaze_analysis` and
+  `blaze_rules`) was found swapped in with its backups beside the targets and no tool
+  process alive; root copied the six new files to
+  `~/.cache/blaze/work/root-runs/asmall-orphan-0915/` and put the targets back at 09:21:08
+  while its own clean job held the lock; no other step ran on that tree in between (all
+  were waiting at the lock). How it died is the patch owner's to report. The tool now
+  writes a journal per step and a later step restores the targets of a dead one
+  (`ada67a4f`; tried on a fake journal, not yet by a real killed step).
+  Engine: fix1 (the pool wakes a worker on every push) was restored at 08:32 because the
+  `blaze_skyframe` library tests still hung. Cause found by the engine owner: the soft
+  limit of 1,024 open files under `scripts/cargo-capped`'s units; `thread_interrupt.rs`
+  opened one eventfd per thread at its first `interrupted()` call, a pool worker's panic
+  ("eventfd failed: Too many open files") outside the task's own catch killed the worker
+  with the task it had taken, and the visitor waited for ever. Proof: the same test
+  binary passes 574/0 at a limit of 1,048,576 and shows 769 such panics at 1,024. fix2
+  (fix1, the eventfd opened only at the first real wait, the worker loop's exit path as in
+  the JDK's `deregisterWorker`, a crash-handler seam for tests) has root's word and waited
+  at the lock at 09:22. The product is not affected: client and oracle both raise the soft
+  limit to the hard one (probed by the server thread: 1,048,576 on both sides under
+  `ulimit -Sn 1024`). Whether test harnesses raise the limit as a JVM does: open until the
+  engine owner reports the peak descriptor count at parallelism 200.
+  Execution: the S1 step for seven targets was restored at 08:07; `rewinding_test` fails at
+  `top_level_output_rewound_aspect_owned` ("completion event before rewinding") in one
+  combination of five, also without the step (control 08:09-08:12), so it is an S1 of its
+  own, owner the engine thread, ignored with a BLAZE GAP line by the execution thread (one
+  direct edit, reported). Remote: `RxFuturesTest` (14 tests) and `NativeSslTest` (1) are
+  not applicable (rows in `docs/not-ported.md`); the remote thread's own diagnostic tool
+  was refused by its session's permission check and is dropped; root did not run it in its
+  place. Server: found by probe against the oracle with stdout on `/dev/full` and on a
+  closed pipe: the oracle's server never sees the failure (exit 0 on `/dev/full`; "Cannot
+  write to standard output; exiting...", cancel and exit 141 on a closed pipe); Blaze's
+  in-process mode had no message and no cancel. Landed 09:14:57 (`blaze_events io.rs`,
+  `blaze/main.rs`, `blaze_client blaze.rs` and its test); the writer returns Ok to the
+  server after handing the error to the client side. Re-probed equal to the oracle in both
+  cases but for one line ("Starting local Bazel server") that in-process mode prints on
+  every command. Rulings: F15 as recorded at 07:55; F14 stays S2 until the licences answer;
+  the descriptor set is now 11 inputs and 95 KB (sha256 `3eed19e0…`); `type(proto)` must be
+  "proto" (an S1, the patch owner's `proto` step); `Dict.cast`'s text is "got <type> for
+  '<what>', want dict" (landed 08:13); `getFilteredExecutionInfo` moves to `blaze_packages`;
+  a native aspect class outside the table gets the identity-hash stand-in, not a panic.
+  Accepted from owners' focused runs, not verified by root: the query thread's
+  `aspect_test.rs` from 10 passed and 39 ignored to 47 and 2, TextWriter in three layers,
+  the shared cquery print stream, `query_command_test.rs` (7); the remote thread's
+  `StarlarkExecGroupTest` (17 of 17), HTTP handler tests (16), the Rx stand-in; the
+  analysis thread's crash-handler seam in `BuildViewTestCase`; the sweep thread's protobuf
+  feature resolution (2,089 lines agree with protobuf-java) and the end of the last
+  `unported!` in `blaze_protos::jdk`. Second sitting of `blaze_sky_top`'s library tests by
+  module (09:03-09:13, tree `c65b927e` plus uncommitted changes): 2,128 tests, 1,952
+  passed, 1 failed (the same one), 175 ignored. Counts at 09:04: 68 `unported!(`, 112
+  `unimplemented!(`. Disk at 09:20: 83 GB free. No checkpoint since 57h; the next one needs
+  fix2, step 4 with its measurements and both suite modes. Root.

@@ -476,6 +476,15 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   not yet in the tree. One more file waits on the same answer: protobuf 33.4's own
   `descriptor.proto`, to replace the older copy bundled with the `protox` crate (finding
   F14, masked: no Blaze output uses the fields that differ).
+  Corrected 09:22: the generated file now has eleven inputs and 95 KB (sha256 `3eed19e0…`).
+- A tool refused in a thread (2026-12-13): the remote thread's session permission check
+  refused that thread's own diagnostic script `scripts/remote/diag-test-run`. Root dropped
+  the run and did not run it in the thread's place. It is reopened only if you approve it
+  in that thread or add a permission rule.
+- Licences, added 2026-12-13 09:22: the engine's worker pool
+  (`blaze_util::concurrent::fork_join_pool`, in the tree, not yet in a checkpoint) follows
+  `java.util.concurrent.ForkJoinPool` of the JDK and cites its lines; it belongs to the
+  OpenJDK list below.
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration
