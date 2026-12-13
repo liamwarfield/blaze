@@ -3185,3 +3185,17 @@ Each entry: date, decision, why, who decided.
   the sweep thread's second-resolve fix; **H-INMEMFS approved**: Java's
   `InMemoryFileSystem` (product code, 1,507 Java lines) is ported into `blaze_vfs` with a
   manual clock and its own tests; the shared file-system suites are a later item. Root.
+- 2026-12-12, 21:20. **Checkpoint 57b is `dfd40d61` with `084c8c44`** (the review responses):
+  builds from a clean snapshot worktree on the first attempt, reuse-check ok, pushed (`gh`
+  reads its token again, so everything since `31bd5d6a` is on the remote). Binary
+  `~/.cache/blaze/work/root-runs/blaze-084c8c4`, sha256 7223a17c9238cce0…. 123 files under
+  `crates/` and `third_party/` changed since `27a89211`. At the commit: 129 `unported!(`
+  and 124 `unimplemented!(` (198 and 143 at checkpoint 56). It holds the repairs of the
+  three STOP reviews, none re-checked yet. **The guard on `27a89211` was stopped by root**
+  at 21:18, 35 minutes into the workerd build (brotli and re2 recorded under
+  `guard2-27a8921`, no scoreboard): 57b supersedes it, and the suite does not start while a
+  guard runs. Started at 21:20 as unit `root-suites-driver-1212b`: the suite on 57b's
+  binary in server mode, then in one process, then the guard (labels `guard-084c8c4`,
+  `guardd-084c8c4`). Cargo waits while the suite runs. The 16 tests of the analysis thread
+  that failed before the 20:33 reboot pass on rerun (54 passed, 0 failed, 1 ignored);
+  cause not known. Root.
