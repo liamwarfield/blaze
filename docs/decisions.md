@@ -3717,3 +3717,15 @@ Each entry: date, decision, why, who decided.
   own old probe outputs; both asked root to delete in their place; root does not (an action
   a session's permissions refused is not done by another session for it) and has put both
   lists to the user. Root.
+
+- **2026-12-13 00:19, ruling: `Facts.getIndex`'s raw null is not ported (row in `docs/not-ported.md`).**
+  The patch owner's probe on `blaze-b8fa422` and size report: of the oracle's seven cases
+  one matches and six stop at the `unported!`; a full port is a value on Blaze's side plus
+  an interpreter patch that compares on every write to a local slot (the hottest path) and
+  a check in `type()`; no smaller form matches all seven (a value alone would print `null`
+  where Bazel reports an unbound local). The behaviour is a raw Java null leaking into the
+  evaluator, with two server crashes among the seven cases: by the user's direction of
+  2026-12-03 (do not port what makes no sense to port) it is not ported. The site stops
+  being `unported!` and becomes a Starlark evaluation error naming the key and the row
+  (server thread). The user may reverse this. steps74 on `blaze-b8fa422`: output identical
+  to the oracle's (31 lines). Root.
