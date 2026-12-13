@@ -3751,3 +3751,38 @@ Each entry: date, decision, why, who decided.
   `claimed_not_started` is not cleared by `publish_locked` after a cycle detector's commit,
   not traced). Both go to the engine owner. Report
   `docs/reviews/2026-12-13-engine-diff-57d.md`. Root.
+
+- **2026-12-13 00:33, the `PRECOMPUTED:starlark_semantics` ← `BZL_LOAD` edge difference is not a deviation
+  (config thread; finding 2.5 of the query thread's O3-1 report).** The oracle's own two runs
+  differ by 17 + 11 such edges (oracle against Blaze: 20 + 14; Blaze against itself: 14 + 11).
+  The edge exists only on the node that misses the compile cache and compiles inline
+  (BzlLoadFunction.java:1491, BzlCompileFunction.java:146); a node that hits requests only
+  the file (:1500); which node misses is a race in Bazel, between the two key kinds of one
+  label and between the keys sharing `EMPTY_PRELUDE_KEY` (:718). Blaze's getter matches the
+  Java line for line; a test pins both paths with expectations from those lines
+  (`bzl_compile_cache_hit_requests_no_starlark_semantics`, 2 of 2, focused). Graph
+  comparisons treat these edges as a set per compile key, not edge by edge. Also in from the
+  config thread: `SkyframePackageManager` getBuildFile and isPackage
+  (package_loading_test 7 of 7, focused). Root.
+
+- **2026-12-13 00:34, rest re-check 3 at 57d: PASS, bound to `7a016071`, with a new S1 open (environment
+  N-5).** N-1's remaining part, N-4 and N-3 are judged repaired by reading (all seven sites
+  under Java's condition and at Java's place; the list in `system_gc.rs` matches what calls;
+  series C and R carry the oracle's keys, compared with `gc-probe/out/oracle.keys`); the
+  ruling on site 6 is applied as written and the reviewer does not think it wrong. **New, S1,
+  open, older than 57d (`blaze-b8fa422` gives the same key):** the configuration's action
+  environment is not interned until an action asks for it, so an equal rule environment in
+  another order keeps its own order where Java takes the configuration's
+  (BuildConfigurationValue.java:122/:228, ActionEnvironment.java:72/:80). Oracle probe:
+  `run_shell(env = {"PATH": "/bin:/usr/bin:/usr/local/bin", "A": "1"})` with
+  `aquery --action_env=A=1 //:t` on a fresh server: oracle key `d55e1983…`, Blaze
+  `986d95ad…`. The N-3 sweep adds a second form (a collection drops the cached instance
+  while the configuration lives). Root's decision: the reviewer did not block and root does
+  not turn the PASS into a STOP, but the repair goes to the patch owner ahead of its other
+  work, the checkpoint that carries the depset repair waits for it too, and this role
+  re-checks it there with the oracle's key. S3 accepted: site 1 has oracle evidence only;
+  site 6 can collect where a JVM that ran its own full collection would not. S4 to the
+  server thread: the site 6 unit test reads a process-wide count other tests change;
+  two `// Java:` lines in `process_memory.rs` name JDK files outside the pin. Report
+  `docs/reviews/2026-12-13-performance-rest-recheck3.md`; the reviewer's probe outputs are
+  in `~/.cache/blaze/work/review-performance-rest-57d/`. Root.
