@@ -3111,3 +3111,10 @@ Each entry: date, decision, why, who decided.
   Java test method at the pin: **ruled**, a name is matched to a Java test by content and
   ported under Java's name, or it is listed and removed; no test is written without a
   Java test behind it. Root.
+- 2026-12-12, 20:48. Patch owner: R-5 done for its crates (every helper the four commits
+  added is marked; five that do have a Java counterpart carry its `// Java:` line; the
+  wrong `MapVariables` marker moved). A new S2 from that read, of `43a077f9`:
+  `MapVariables` keeps its names sorted where Java iterates in insertion order
+  (`CcToolchainVariables.java:958/963`), visible in the key order of "Cannot overwrite
+  existing variables: [...]" and in the builder map. Ruled as it recommends: insertion
+  order with a sorted index for lookup, after the environment interners. Root.
