@@ -3047,3 +3047,8 @@ Each entry: date, decision, why, who decided.
   `CppCompileAction`, `blaze_cc_features`, the command-line interner, `file_value.rs`.
   With N-1 (the entry above) the next checkpoint waits for two repairs: N-1 and R-1.
   Root.
+- 2026-12-12, 20:38. Server thread: the analysis thread's `actionData` order is confirmed end
+  to end (its BEP probe on a release binary of `70518755` plus the tree, built 20:37,
+  against the oracle, one server a side): `test //dvtest:t` gives the oracle's 14
+  mnemonics in the oracle's order with equal created and executed counts; `build //:g`
+  equal (2 entries); the build tool logs and the test summary still equal. Root.
