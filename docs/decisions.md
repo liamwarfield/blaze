@@ -2905,3 +2905,16 @@ Each entry: date, decision, why, who decided.
   and 1 ignored. The row is in `docs/not-ported.md`. `blaze_exec` now has 6 sites: 3 CPU
   load (ruling B), `action_template.rs:165`, `executor_setup.rs:372` and `:445` (the last
   two dead by the remote thread's reading, to be closed by the patch owner). Root.
+- 2026-12-12, 18:43. **Change of ruling B (the JDK's CPU load): not ported**, category
+  `jdk-internal`; root's ruling, the user may reverse it. At 17:40 root had ruled the three
+  `ResourceManager` sites be ported from the JDK's `getCpuLoad`. The patch owner's size:
+  900 to 1,100 lines, most of it the JDK's `OperatingSystemImpl`, its native tick
+  arithmetic (one more source file to fetch) and its cgroup CPU metrics (an edit in
+  `blaze_optdefs`'s `container.rs`). It serves `--experimental_cpu_load_scheduling`, off
+  by default, which changes only how many local actions run at once. Declined: the fetch
+  and the edit. Reasons: the user's instruction not to port what is specific to the JVM,
+  and the open licence question on what was already ported from JDK sources; nothing more
+  is taken from them until the user answers. Instead: Bazel's own side is ported up to the
+  single leaf `OperatingSystemMXBean.getCpuLoad`; with the flag set, one WARNING per
+  command and scheduling as without it; no `unported!` left and no value made up. The
+  same turn as on the Xerces scanner. Root.
