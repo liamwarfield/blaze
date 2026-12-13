@@ -30,6 +30,19 @@ wait_for_cargo_slot() {
   export BLAZE_CARGO_SLOT_HELD=1
 }
 wait_for_cargo_slot
+# One swap at a time per target file: two swaps that both back up and restore one shared file
+# (a `mod.rs`, a `Cargo.toml`) would undo each other's lines. Each target gets a lock file named
+# by its path, taken in sorted order (no deadlock) and held until this script exits.
+lock_targets() {
+  local lockdir="$HOME/.cache/blaze/locks/swap-targets"; mkdir -p "$lockdir"
+  local t abs name fd
+  while IFS= read -r t; do
+    abs="$(realpath -m -- "$t")"; name="$(printf '%s' "$abs" | sha1sum | cut -c1-40)"
+    exec {fd}>"$lockdir/$name"
+    flock "$fd"
+  done < <(for pair in "${pairs[@]}"; do printf '%s\n' "${pair#*=}"; done | sort -u)
+}
+lock_targets
 backups=(); created=()
 for pair in "${pairs[@]}"; do
   staged="${pair%%=*}"; target="${pair#*=}"
