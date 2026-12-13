@@ -3205,3 +3205,25 @@ Each entry: date, decision, why, who decided.
   `get_direct_dep_keys` in children order, Java's `Debug` text) went into the tree at
   20:36 to 20:40; the reviewer of the rest is told to re-check it. Only R-3 (query thread) is
   missing from 57b. Root.
+- 2026-12-12, 21:24. **Rulings on the server thread's table of its 64 `unported!` sites**
+  (blaze_packages 19, blaze_runtime 13, blaze_repo_rules 10, blaze_bzlmod 8, blaze_repo_fetch
+  6, blaze_client 5, blaze_bzlmod_model 3). A site leaves the count in one of three ways only.
+  (A) Unreachable by Java's own code: `unreachable!` naming the Java line that excludes it
+  (granted: `aspect.rs:513`, `bep.rs:1671`, repo_rules `debug_print.rs:191`, client
+  `logging.rs:351`). (B) A stand-in for tests and dev binaries is moved out of product code
+  behind `cfg(test)` or the `testing` feature, not renamed (the 7 in blaze_bzlmod, the 2 in
+  blaze_bzlmod_model `registry.rs`; the two defaults in blaze_packages that the binary
+  always overrides likewise, or `unreachable!` with a test that the override is installed).
+  (C) Not applicable, `jdk-internal`: `dump.rs:152` (object sizes of the Java heap; the
+  command fails as a command-line error with one line, it does not panic) and
+  `server_log.rs:418/:1101/:1295` (java.util.logging configuration properties, Flogger's
+  toString failure path); the text for `docs/not-ported.md` comes with them. Not granted
+  without more: client `archive_utils.rs:168` (port the C++) and `blaze.rs:440/:2181/:1575`
+  (a note with the client's lines first). Text items with identity hashes stay loud to the
+  end. Sites that wait on another crate are routed to the analysis, query, sweep, execution
+  and patch-owner threads. Order: A and B, the portable ones in blaze_packages, the
+  portable ones elsewhere (Gson texts recorded on the oracle first), last the six
+  proxy-authentication sites of blaze_repo_fetch against a local fake proxy on 127.0.0.1.
+  The config thread sorts the `PORT: skipped` rows of its two crates the same way (150 and
+  26). The remote thread has leave for a new test file, one dev-dependency line and 26
+  pointer lines in `blaze_runtime` for StarlarkOptionsParsingTest. Root.
