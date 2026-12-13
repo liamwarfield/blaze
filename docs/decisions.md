@@ -3336,3 +3336,24 @@ Each entry: date, decision, why, who decided.
   Ruling: no code of the restart model starts before a revision passes, the type-only stage
   1 included. Revision 3 goes to the engine owner after its reading for the environment
   finding. Root.
+- 2026-12-12, 21:53. **The cause of N-1 of the rest re-check is located, and it is not an early
+  release.** The engine owner traced it with a debugger on `blaze-084c8c4`
+  (`~/.cache/blaze/work/i3/n1-probe`): on aquery and cquery both sides delete the dirtied
+  nodes before the target is analysed again (Java: AqueryCommand.java:84,
+  QueryCommandUtils.java:77-83, AbstractInMemoryMemoizingEvaluator.java:212-225 and :482;
+  Blaze the same). Java holds no strong reference at that moment either; its old
+  environment survives only because a weak interner entry lives until the collector runs,
+  while Blaze's entry dies with its last holder. On the build path Blaze keeps the old
+  keys already. The depset finding N-1b is unrelated (only the per-command memo).
+  **Ruling** (it replaces "an entry lives exactly as long as its holders" of 20:45): an
+  interned environment with no holder is collected only at Java's explicit `System.gc()`
+  calls at the pin: the idle task (GcAndInternerShrinkingIdleTask.java:52, 10 seconds
+  after a command that kept state), `clean` (CleanCommand.java:308), the evaluator reset
+  after `--nokeep_state_after_build` (SequencedSkyframeExecutor.java:284), Skyfocus. Java's
+  spontaneous collections have no port. Built as `blaze_util::system_gc` (registered
+  sweeps), the two interners holding entries strongly and sweeping those nobody else
+  holds; the patch owner builds it, the server thread calls it at its two sites. The
+  reviewer's series then has a fixed answer (the oracle's old keys) and becomes the test.
+  The finding stays a STOP until the same reviewer role has re-checked it with this
+  evidence at the next checkpoint. The server thread's cross-crate change for the rule-set
+  objects is staged (22 files) and confirmed within its terms. Root.
