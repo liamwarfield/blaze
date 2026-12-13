@@ -63,8 +63,8 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 pushed; 129 `unported!(` and 124 `unimplemented!(` at the commit). It holds the repairs of
 the three STOP reviews of `27a89211` (`docs/reviews/2026-12-12-performance-commits-recheck.md`:
 N-1, depset equality; `…-performance-rest.md`: R-1, R-2, R-5 and Java's environment
-interners; `…-performance-engine-recheck.md`: N-1 to N-4), **none re-checked yet**; R-3
-(query) and R-4 (execution) are not in it. Running: unit `root-suites-driver-1212b` (the
+interners; `…-performance-engine-recheck.md`: N-1 to N-4; R-4, `ArtifactNestedSetKey`, is in it too), **none re-checked yet**; R-3
+(query) is not in it. Running: unit `root-suites-driver-1212b` (the
 suite on 57b's binary in server mode, then one process, then the guard on brotli, re2 and
 workerd in both modes; log `root-runs/suites-driver-1212b.log`); three read-only re-checks
 bound to `084c8c44`; all nine implementers (Cargo waits while the suite runs). The engine's

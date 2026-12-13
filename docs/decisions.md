@@ -3199,3 +3199,9 @@ Each entry: date, decision, why, who decided.
   `guardd-084c8c4`). Cargo waits while the suite runs. The 16 tests of the analysis thread
   that failed before the 20:33 reboot pass on rerun (54 passed, 0 failed, 1 ignored);
   cause not known. Root.
+- 2026-12-12, 21:23. Correction to the entry on checkpoint 57b: **R-4 is in it.** The execution
+  thread's repair of `ArtifactNestedSetKey` (identity equality and hash on the children
+  array, one key for every empty set, a singleton refused with Java's message,
+  `get_direct_dep_keys` in children order, Java's `Debug` text) went into the tree at
+  20:36 to 20:40; the reviewer of the rest is told to re-check it. Only R-3 (query thread) is
+  missing from 57b. Root.
