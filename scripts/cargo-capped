@@ -12,6 +12,8 @@
 #   machine as a DNS query (found by the remote thread, 2026-12-13). Names in /etc/hosts
 #   still resolve. Not for tests that talk to a
 #   server in another unit (the remote worker): that server is not on this loopback.
+# BLAZE_HANG_WATCH_ID (set by scripts/hang-watch) is passed on to Cargo and so to the test
+#   binaries, which is how hang-watch knows the binaries of its own command.
 # Each call re-applies scripts/cpu-cap (two cores stay free for the rest of the machine).
 # While root's measurement run is active (user unit root-suite-5f68157) no Cargo starts: the
 # call waits here, before and after it takes its slot, and goes on when the unit ends.
@@ -46,4 +48,5 @@ exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
   --setenv=CARGO_BUILD_JOBS="$jobs" --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
   --setenv=RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-}" \
   ${BLAZE_TEST_DEPS:+--setenv=BLAZE_TEST_DEPS="$BLAZE_TEST_DEPS"} \
+  ${BLAZE_HANG_WATCH_ID:+--setenv=BLAZE_HANG_WATCH_ID="$BLAZE_HANG_WATCH_ID"} \
   cargo "$@"

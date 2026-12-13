@@ -4,17 +4,20 @@
 # thread of it is dumped (eu-stack, else gdb) into DIR, the test binary is killed (the test run
 # fails, so try-swap-test restores the tree), and the dump paths are printed.
 # Usage: scripts/hang-watch help
-#        scripts/hang-watch [--idle SECS] --dir DIR --match TEXT -- <command...>
+#        scripts/hang-watch [--idle SECS] --dir DIR [--match TEXT] -- <command...>
 #   --idle SECS   silence that counts as a hang (default 180: root's rule, 2026-12-13)
 #   --dir DIR     where the log (hang-watch.log) and the dumps go
-#   --match TEXT  text of the `cargo` command line of this step (e.g. "-p blaze_starlark"):
-#                 cargo-capped runs Cargo in its own systemd unit, so a test binary is taken
-#                 as ours when it is under target/*/deps/ and shares its cgroup with a `cargo`
-#                 process whose command line contains TEXT
+#   --match TEXT  accepted and ignored (it was how a binary was taken as ours until
+#                 2026-12-13, when a wide TEXT matched another thread's Cargo run and its
+#                 test binary was killed while this command only waited for the tree lock)
+# A test binary is ours when it is under target/*/deps/ and its environment holds this run's
+# BLAZE_HANG_WATCH_ID, which scripts/cargo-capped passes into Cargo's unit. So every Cargo run
+# of the command is watched (also the --then runs of a step), no other command's is, and
+# nothing is killed while the command waits for a lock.
 # Exit: the command's status; 4 when a hang was dumped and killed.
 set -uo pipefail
 if [[ "${1:-help}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 idle=180 dir= match=
@@ -27,27 +30,23 @@ while [[ $# -gt 0 ]]; do
     *) echo "hang-watch: unknown option $1 (see: hang-watch help)" >&2; exit 2 ;;
   esac
 done
-[[ -n "$dir" && -n "$match" && $# -gt 0 ]] || { echo "hang-watch: needs --dir, --match and a command" >&2; exit 2; }
+[[ -n "$dir" && $# -gt 0 ]] || { echo "hang-watch: needs --dir and a command" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$dir"
 log=$dir/hang-watch.log
 : > "$log"
+export BLAZE_HANG_WATCH_ID="hw-$$-$(date +%s%N)"
 "$@" > >(tee -a "$log") 2>&1 &
 cmd=$!
 hung=0
 
-# Test binaries of this step: under $repo/target/*/deps/, in the cgroup of a matching cargo.
+# Test binaries of this command: under $repo/target/*/deps/, with our id in the environment.
 our_test_pids() {
-  local p exe cg c
+  local p exe
   for p in /proc/[0-9]*; do
     exe=$(readlink "$p/exe" 2>/dev/null) || continue
     [[ "$exe" == "$repo"/target/*/deps/* ]] || continue
-    cg=$(cat "$p/cgroup" 2>/dev/null) || continue
-    for c in /proc/[0-9]*; do
-      [[ "$(readlink "$c/exe" 2>/dev/null)" == */cargo ]] || continue
-      [[ "$(cat "$c/cgroup" 2>/dev/null)" == "$cg" ]] || continue
-      tr '\0' ' ' < "$c/cmdline" 2>/dev/null | grep -qF -- "$match" && { echo "${p#/proc/}"; break; }
-    done
+    tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qxF -- "BLAZE_HANG_WATCH_ID=$BLAZE_HANG_WATCH_ID" && echo "${p#/proc/}"
   done
 }
 
