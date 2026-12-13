@@ -290,6 +290,15 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
 
 ## Waiting on the user
 
+- **Disk (2026-12-13 00:15)**: /home has about 90 GB free, below the 150 GB line of AGENTS.md.
+  The shared `target/` is at about 106 GB (50 GB of it incremental caches, which regrow within
+  15 minutes of a clean). Root deleted its own old runs. Not root's to delete:
+  `~/.cache/blaze/work/blaze-lite-workerd` (20 GB) and `~/.cache/blaze/work/lattice-perf`
+  (14 GB), not made by this port's threads; the November binary stores `bin-copies`, `int-bin`,
+  `bin-config` (18 GB, earlier waves); and about 13.5 GB of the config thread's own old probe
+  outputs under `~/.cache/blaze/work/config-cluster`, whose deletion that session's permission
+  check refused (root does not delete them in its place; the list is in that thread's report of
+  00:14).
 - Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
 - Whether the vendored starlark-rust crates' own unit tests may be run (the command was
   refused by the permission check; AGENTS.md forbids bare Cargo and a separate target
