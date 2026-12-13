@@ -477,6 +477,15 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   `descriptor.proto`, to replace the older copy bundled with the `protox` crate (finding
   F14, masked: no Blaze output uses the fields that differ).
   Corrected 09:22: the generated file now has eleven inputs and 95 KB (sha256 `3eed19e0…`).
+- For your information, found 2026-12-13 10:23: every test that builds through the
+  `blaze_buildtool_testing` harness has fetched module files from https://bcr.bazel.build/
+  since the harness was written on 2026-11-26 (it used the oracle's real `@bazel_tools` and
+  set no registry; Java's harness gives its modules as local overrides and asks no registry).
+  The requests are those any Bazel build makes; root knows of nothing about you or the project
+  in them but has not read their headers. Since 10:26 every thread's test runs go with
+  `BLAZE_NO_NETWORK=1` (`scripts/cargo-capped`: loopback only), the affected targets are held,
+  and the execution thread ports the Java harness's module setup. A test that still reaches
+  outside under the old way of running will be named here.
 - A tool refused in a thread (2026-12-13): the remote thread's session permission check
   refused that thread's own diagnostic script `scripts/remote/diag-test-run`. Root dropped
   the run and did not run it in the thread's place. It is reopened only if you approve it
