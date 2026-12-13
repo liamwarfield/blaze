@@ -2998,3 +2998,13 @@ Each entry: date, decision, why, who decided.
   both repairs granted as scoped edits; the engine owner's audit of the 19 bare
   `hasErrorEntryForKeyThat` lines (17 ported stricter and passing, one in a test ignored
   for the restart model, one without counterpart, none ignored for the assertion). Root.
+- 2026-12-12, 20:34. **A second reboot at 20:33** (a kernel update) ended the guard started at
+  20:27 after brotli's first record, and every Cargo run, session and unit. Root re-applied
+  the cap (the CPU quota had gone with the reboot), restarted the keeper and the tree
+  watcher, and started the guard again under fresh labels (`guard2-27a8921`,
+  `guardd2-27a8921`, unit `root-guard2-27a8921`), so that no record is forced over the
+  half-made ones of 20:27 (`guard-27a8921`: brotli whole, re2 cut in its build; not used
+  for any figure). The sessions of the nine implementers and the three reviewers came
+  back by themselves. The watcher's last line before the reboot: the whole tree CLEAN
+  (`check --workspace --all-targets`) at 20:30:14, on `31bd5d6a` plus the working tree.
+  Root.
