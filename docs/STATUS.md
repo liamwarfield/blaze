@@ -58,17 +58,25 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
-**2026-12-12 20:30.** Checkpoint 57 is `8e398a20` with `27a89211` (binary
+**2026-12-12 20:59.** Checkpoint 57 is `8e398a20` with `27a89211` (binary
 `root-runs/blaze-27a8921`): the repairs of the two STOP reviews' findings, and the sites and
 tests ported since checkpoint 56. The systemd user manager started no units from 18:29 until
-the machine was rebooted at 20:08 (decisions, 18:38 and 20:30); since then Cargo runs again.
-Running: the guard on checkpoint 57 (`root-guard-27a8921`: brotli, re2, workerd, both modes);
-three read-only reviews bound to `27a89211` (`docs/reviews/2026-12-12-performance-commits-recheck.md`,
-`…-performance-rest.md`, `…-performance-engine-recheck.md`); all nine implementers, who first
-check the edits they wrote without Cargo. Not measured by the suite: it runs on the next
-checkpoint's binary (57b, as soon as the tree is clean; the engine is frozen for it), not on
-`27a89211`. After 57b: the engine-diff review and the review of revision 2 of the restart plan
-(`60ff9325`).
+the machine was rebooted at 20:08; a second reboot at 20:33 (new kernel) cut the first guard
+run. **The three read-only reviews bound to `27a89211` all returned STOP**
+(`docs/reviews/2026-12-12-performance-commits-recheck.md`: F-1..F-9 repaired, new S1 N-1,
+depset equality lost when a memo is cleared after analysis; `…-performance-rest.md`: S1 R-1,
+order of interned exec properties, and R-2..R-5; `…-performance-engine-recheck.md`: S1-1
+repaired, new S1 N-1 and N-2 in the repair of O-1). In the working tree, by the owners' word
+and not yet re-checked by a reviewer: N-1 (analysis; the oracle-backed test is written, its
+run waits on the engine), R-1, R-2 and R-5 in two of three threads; in progress: the engine's
+N-1 and N-2, R-3 (query), R-4 (execution). Running: the guard on checkpoint 57 restarted as
+`root-guard2-27a8921` (labels `guard2-27a8921`, `guardd2-27a8921`; brotli and re2 recorded,
+workerd building); all nine implementers. Not measured by the suite: it runs on the next
+checkpoint's binary (57b, taken when the three blocking repairs are in and the tree checks
+clean), not on `27a89211`. After 57b: three re-checks by the same reviewer roles, then the
+engine-diff review and the review of revision 2 of the restart plan (`60ff9325`).
+**Not pushed:** since the second reboot `gh` cannot read its token, so the commits after
+`31bd5d6a` are on this machine only (see "Waiting on the user").
 
 **Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four
 performance commits on `main` (`d52c52e1`, `43a077f9`, `baab60e9`, `c44eaf05`) and five document
@@ -300,6 +308,9 @@ exact but last.
   (f) Oracle records run in a scope outside the agents' slice (`scripts/oracle/record` wraps
   itself with `systemd-run --scope`; `scripts/cpu-cap` routes services only), so the two-core
   quota has never counted them. Root's fix was taken out again with the stall; open.
+  (g) **Pushing is blocked.** Since the reboot at 20:33 `gh auth status` says the token is
+  invalid (the wallet is locked; `ksshaskpass` cannot ask in this session). `gh auth login`,
+  or unlocking the wallet, restores it; until then root commits locally and pushes nothing.
 
 ## Reviews (docs/reviews/, Fable 5.2, read-only)
 
