@@ -22,6 +22,7 @@ blaze_runtime = { path = "../blaze_runtime" }
 blaze_sky_loading = { path = "../blaze_sky_loading" }
 blaze_sky_top = { path = "../blaze_sky_top", features = ["testing"] }
 blaze_skyframe = { path = "../blaze_skyframe" }
+blaze_util = { path = "../blaze_util" }
 blaze_vfs = { path = "../blaze_vfs" }
 indexmap.workspace = true
 parking_lot.workspace = true

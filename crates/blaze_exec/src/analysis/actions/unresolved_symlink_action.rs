@@ -33,10 +33,7 @@ impl ExecutableAction for UnresolvedSymlinkAction {
                 &e,
                 Some(self),
                 false,
-                Some(create_detailed_exit_code(
-                    &message,
-                    Code::LinkCreationIoException,
-                )),
+                create_detailed_exit_code(&message, Code::LinkCreationIoException),
             ));
         }
 

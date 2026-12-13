@@ -42,16 +42,26 @@ pub fn get_net_io_counters() -> io::Result<HashMap<String, NetIoCounter>> {
 }
 
 /// `getNetIoCountersLinux`, reading `file` (Java: `/proc/net/dev`).
+///
+/// The `IOException` of `Files.readAllLines` is returned with the JDK exception's text
+/// (`<class>: <message>`). The unchecked exceptions Java does not catch (`subList` on a file of
+/// fewer than two lines, `NumberFormatException` from `Long.parseUnsignedLong`) panic.
 // Java: com/google/devtools/build/lib/profiler/SystemNetworkStats.java:67 SystemNetworkStats.getNetIoCountersLinux
 pub fn get_net_io_counters_linux(
     counters_map: &mut HashMap<String, NetIoCounter>,
     file: &str,
 ) -> io::Result<()> {
-    let bytes = std::fs::read(file)?;
-    let text = crate::string_encoding::java_new_string_utf8(&bytes);
+    let text = read_all_lines_text(file)?;
     let lines: Vec<&str> = split_lines(&text);
 
     // skip table header (first 2 lines)
+    // `lines.subList(2, lines.size())` (an ArrayList): `ArrayList.subListRangeCheck`.
+    if lines.len() < 2 {
+        panic!(
+            "java.lang.IllegalArgumentException: fromIndex(2) > toIndex({})",
+            lines.len()
+        );
+    }
     for line in lines.iter().skip(2) {
         let Some(colon_at) = line.find(':') else {
             continue;
@@ -64,14 +74,7 @@ pub fn get_net_io_counters_linux(
             if field.is_empty() {
                 continue;
             }
-            match field.parse::<u64>() {
-                Ok(v) => fields.push(v as i64),
-                Err(_) => {
-                    return Err(io::Error::other(format!(
-                        "NumberFormatException: For input string: \"{field}\""
-                    )));
-                }
-            }
+            fields.push(parse_unsigned_long(field));
         }
         if fields.len() > 9 {
             let bytes_recv = fields[0];
@@ -85,6 +88,82 @@ pub fn get_net_io_counters_linux(
         }
     }
     Ok(())
+}
+
+/// `Long.parseUnsignedLong(s)` (radix 10). A `NumberFormatException` is unchecked and Java's
+/// caller does not catch it, so it panics with the exception's text.
+// Java (JDK): java/lang/Long.java Long.parseUnsignedLong
+fn parse_unsigned_long(s: &str) -> i64 {
+    if let Ok(v) = s.parse::<u64>() {
+        return v as i64;
+    }
+    if s.starts_with('-') {
+        panic!(
+            "java.lang.NumberFormatException: Illegal leading minus sign on unsigned string {s}."
+        );
+    }
+    // Up to 18 characters the JDK calls `Long.parseLong(s, 10)`, whose failure is
+    // `NumberFormatException.forInputString`. `Character.digit` also takes non-ASCII digits,
+    // which `u64::from_str` does not.
+    if s.len() <= 18 && s.is_ascii() {
+        panic!("java.lang.NumberFormatException: For input string: \"{s}\"");
+    }
+    crate::unported!(
+        "Long.parseUnsignedLong (a field longer than 18 characters, or with non-ASCII characters, that is not an unsigned decimal)"
+    )
+}
+
+/// The text `Files.readAllLines(path, UTF_8)` reads, or its `IOException` with the JDK
+/// exception's text as the message.
+///
+/// PORT: opening fails as `UnixException.translateToIOException` does (`NoSuchFileException` and
+/// `AccessDeniedException` carry the path; `ELOOP` adds " or unable to access attributes of
+/// symbolic link"; any other errno is a `FileSystemException` "<path>: <strerror>"), a read error
+/// is a plain `IOException` with the strerror text, and malformed UTF-8 is a
+/// `MalformedInputException` ("Input length = <n>"; the decoder reports the bytes left over when
+/// a sequence is cut off by the end of the file).
+// Java (JDK): java/nio/file/Files.java Files.readAllLines
+fn read_all_lines_text(file: &str) -> io::Result<String> {
+    use crate::io::io_exception_message;
+    use std::io::Read;
+    let path = crate::io::unix_path_normalize(file);
+    let mut f = match std::fs::File::open(file) {
+        Ok(f) => f,
+        Err(e) => {
+            let text = match (e.kind(), e.raw_os_error()) {
+                (io::ErrorKind::NotFound, _) => {
+                    format!("java.nio.file.NoSuchFileException: {path}")
+                }
+                (io::ErrorKind::PermissionDenied, _) => {
+                    format!("java.nio.file.AccessDeniedException: {path}")
+                }
+                (_, Some(libc::ELOOP)) => format!(
+                    "java.nio.file.FileSystemException: {path}: {} or unable to access attributes of symbolic link",
+                    io_exception_message(&e)
+                ),
+                _ => format!(
+                    "java.nio.file.FileSystemException: {path}: {}",
+                    io_exception_message(&e)
+                ),
+            };
+            return Err(io::Error::other(text));
+        }
+    };
+    let mut bytes = Vec::new();
+    if let Err(e) = f.read_to_end(&mut bytes) {
+        return Err(io::Error::other(format!(
+            "java.io.IOException: {}",
+            io_exception_message(&e)
+        )));
+    }
+    let len = bytes.len();
+    String::from_utf8(bytes).map_err(|e| {
+        let e = e.utf8_error();
+        let n = e.error_len().unwrap_or(len - e.valid_up_to());
+        io::Error::other(format!(
+            "java.nio.charset.MalformedInputException: Input length = {n}"
+        ))
+    })
 }
 
 /// `Files.readAllLines`: lines split at `\n`, `\r\n` or `\r`.
@@ -142,6 +221,8 @@ pub struct NetworkMetricsCollector {
 
 static INSTANCE: OnceLock<NetworkMetricsCollector> = OnceLock::new();
 
+const CLASS: &str = "com.google.devtools.build.lib.profiler.NetworkMetricsCollector";
+
 impl NetworkMetricsCollector {
     /// The metrics collector (a static singleton instance). Inactive by default.
     pub fn instance() -> &'static NetworkMetricsCollector {
@@ -167,12 +248,36 @@ impl NetworkMetricsCollector {
     pub fn collect_system_network_usages(&self, delta_nanos: f64) -> Option<SystemNetworkUsages> {
         let mut state = self.state.lock();
         if state.loopback_interface_names.is_none() {
-            // PORT: Java logs a warning (GoogleLogger) when this fails; Blaze has no java.log.
-            state.loopback_interface_names = get_loopback_interface_names().ok();
+            match get_loopback_interface_names() {
+                Ok(names) => state.loopback_interface_names = Some(names),
+                // Java: com/google/devtools/build/lib/profiler/NetworkMetricsCollector.java:59 NetworkMetricsCollector.collectSystemNetworkUsages
+                // PORT: the cause is the SocketException's text (Java prints its trace).
+                Err(e) => crate::server_logger::warning(
+                    CLASS,
+                    "collectSystemNetworkUsages",
+                    "Failed to get loopback interface names",
+                    Some(&format!(
+                        "java.net.SocketException: {}",
+                        crate::io::io_exception_message(&e)
+                    )),
+                ),
+            }
         }
 
-        // PORT: Java logs a warning when this fails.
-        let next_network_io_counters = get_net_io_counters().ok();
+        let next_network_io_counters = match get_net_io_counters() {
+            Ok(counters) => Some(counters),
+            // Java: com/google/devtools/build/lib/profiler/NetworkMetricsCollector.java:67 NetworkMetricsCollector.collectSystemNetworkUsages
+            // PORT: the cause is the IOException's text (Java prints its trace).
+            Err(e) => {
+                crate::server_logger::warning(
+                    CLASS,
+                    "collectSystemNetworkUsages",
+                    "Failed to get Net IO counters",
+                    Some(&e.to_string()),
+                );
+                None
+            }
+        };
 
         if state.previous_network_io_counters.is_none() {
             state.previous_network_io_counters = next_network_io_counters.clone();
@@ -281,4 +386,77 @@ fn calc_value_per_sec(delta_value: i64, delta_nanos: f64) -> f64 {
 // Java: com/google/devtools/build/lib/profiler/NetworkMetricsCollector.java:173 NetworkMetricsCollector.bytesPerSecToMegabitsPerSec
 fn bytes_per_sec_to_megabits_per_sec(bytes_per_sec: f64) -> f64 {
     bytes_per_sec / 1e6 * 8.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(name: &str, bytes: &[u8]) -> String {
+        let dir =
+            std::env::temp_dir().join(format!("blaze-netstats-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dev");
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    const HEADER: &str = "Inter-|   Receive\n face |bytes    packets\n";
+
+    #[test]
+    fn a_missing_file_is_a_no_such_file_exception() {
+        let mut map = HashMap::new();
+        let e = get_net_io_counters_linux(&mut map, "/nonexistent//proc/net/dev").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "java.nio.file.NoSuchFileException: /nonexistent/proc/net/dev"
+        );
+    }
+
+    #[test]
+    fn malformed_utf8_is_a_malformed_input_exception() {
+        let path = write("utf8", format!("{HEADER}lo: \u{e9}").as_bytes());
+        let mut bytes = std::fs::read(&path).unwrap();
+        // A lone continuation byte in place of the two-byte sequence.
+        let at = bytes.len() - 2;
+        bytes.remove(at);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut map = HashMap::new();
+        let e = get_net_io_counters_linux(&mut map, &path).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "java.nio.charset.MalformedInputException: Input length = 1"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "java.lang.NumberFormatException: For input string: \"x1\"")]
+    fn a_field_that_is_not_a_number_is_an_unchecked_number_format_exception() {
+        let path = write(
+            "nfe",
+            format!("{HEADER}  eth0: 1 2 3 4 5 6 7 8 9 x1\n").as_bytes(),
+        );
+        let mut map = HashMap::new();
+        let _ = get_net_io_counters_linux(&mut map, &path);
+    }
+
+    #[test]
+    #[should_panic(expected = "java.lang.IllegalArgumentException: fromIndex(2) > toIndex(1)")]
+    fn a_file_of_one_line_fails_in_sub_list() {
+        let path = write("short", b"Inter-|   Receive\n");
+        let mut map = HashMap::new();
+        let _ = get_net_io_counters_linux(&mut map, &path);
+    }
+
+    #[test]
+    fn counters_are_read_from_fields_zero_one_eight_and_nine() {
+        let path = write(
+            "ok",
+            format!("{HEADER}  eth0: 1 2 3 4 5 6 7 8 9 10 11\nno colon here\n").as_bytes(),
+        );
+        let mut map = HashMap::new();
+        get_net_io_counters_linux(&mut map, &path).unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["eth0"], NetIoCounter::create(9, 1, 10, 2));
+    }
 }

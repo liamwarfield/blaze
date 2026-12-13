@@ -468,9 +468,15 @@ pub fn prepare_repository_functions_with(
         // Both vendoring and the local and remote repo contents cache rely on certain symlinks
         // at predictable locations to allow symlinks in external repos to be portable (in
         // particular, relative).
-        // PORT: the RemoteExternalOverlayFileSystem case is not ported (no remote external
-        // overlay file system).
-        if vendor_directory.is_some() || repo_contents_cache_path.is_some() {
+        // `externalRoot.getFileSystem() instanceof RemoteExternalOverlayFileSystem`: the overlay
+        // (--experimental_remote_repo_contents_cache) registers itself as the materializer when
+        // the runtime creates it as the file system of the output base (blaze_runtime runtime.rs,
+        // RemoteModule.getFileSystemForBuildArtifacts).
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:569 BazelRepositoryModule.beforeCommand
+        if vendor_directory.is_some()
+            || repo_contents_cache_path.is_some()
+            || crate::repository::remote_helpers::remote_repo_materializer().is_some()
+        {
             if let Err(e) = blaze_repo_fetch::fs_utils::ensure_symbolic_link(
                 &external_root
                     .get_child(crate::repository::repository_utils::WORKSPACE_SYMLINK_NAME),

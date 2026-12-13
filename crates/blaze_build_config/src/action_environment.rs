@@ -1,6 +1,9 @@
 //! `ActionEnvironment` (the configuration-level part) and `BazelRuleClassProvider.SHELL_ACTION_ENV`.
 //!
-//! PORT: move `ActionEnvironment` to `blaze_actions` when it exists.
+//! PORT: Java has one class. This is its configuration-level part (the fixed map and the
+//! inherited set, sorted, for content); it holds the action layer's interned instance
+//! (`blaze_actions::ActionEnvironment`, see `actions_environment`), which actions fingerprint
+//! and whose order is Java's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -79,10 +82,12 @@ impl ActionEnvironment {
         &self.actions_environment
     }
 
+    // PORT: content only; iteration order is not Java's (use actions_environment() for order).
     pub fn get_fixed_env(&self) -> &BTreeMap<String, String> {
         &self.fixed_env
     }
 
+    // PORT: content only; iteration order is not Java's (use actions_environment() for order).
     pub fn get_inherited_env(&self) -> &BTreeSet<String> {
         &self.inherited_env
     }

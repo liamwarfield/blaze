@@ -31,6 +31,8 @@ regex.workspace = true
 
 [dev-dependencies]
 blaze_shell = { path = "../blaze_shell" }
+# TerminalSizeMonitor (UiEventHandlerTest.terminalSizeChangeRefreshesProgressBarWithNewWidth).
+blaze_server = { path = "../blaze_server" }
 tempfile.workspace = true
 serde_json.workspace = true
 regex.workspace = true

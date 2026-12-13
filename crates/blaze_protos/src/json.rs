@@ -901,9 +901,31 @@ pub struct JsonParser<'a> {
 fn as_string(json: &serde_json::Value) -> Option<String> {
     match json {
         serde_json::Value::String(s) => Some(s.clone()),
+        // PORT: Gson's `JsonPrimitive.getAsString()` of a number is its source text
+        // (`LazilyParsedNumber`); serde_json (without `arbitrary_precision`) gives the parsed
+        // value's text, so a number written `1e2` reads `100.0` here. Only error texts differ
+        // ("Not an int32 value: 100.0" where Java says "1e2"); the parsed values are the same.
         serde_json::Value::Number(n) => Some(n.to_string()),
         serde_json::Value::Bool(b) => Some(b.to_string()),
         _ => None,
+    }
+}
+
+/// `json.getAsString()` where Java calls it unguarded: an object, an array or null makes Gson
+/// throw (`UnsupportedOperationException` or `IllegalStateException`), which `JsonFormat`
+/// turns into an `InvalidProtocolBufferException`. Gson's texts are not settled yet.
+fn as_string_or_unported(json: &serde_json::Value, site: &str) -> String {
+    match as_string(json) {
+        Some(s) => s,
+        None => unported!(
+            site,
+            "JsonElement.getAsString of a JSON {} (Gson's exception text)",
+            match json {
+                serde_json::Value::Object(_) => "object",
+                serde_json::Value::Array(_) => "array",
+                _ => "null",
+            }
+        ),
     }
 }
 
@@ -1171,7 +1193,7 @@ impl JsonParser<'_> {
         closed: bool,
         full_name: &str,
     ) -> Result<Option<i32>, InvalidProtocolBufferException> {
-        let value = as_string(json).unwrap_or_default();
+        let value = as_string_or_unported(json, "JsonFormat.ParserImpl.parseEnum");
         if let Some(n) = by_name(&value) {
             return Ok(Some(n));
         }
@@ -1247,7 +1269,7 @@ pub(crate) fn parse_any(
             "Missing type url when parsing: {json}"
         )));
     };
-    let type_url = as_string(type_url_element).unwrap_or_default();
+    let type_url = as_string_or_unported(type_url_element, "JsonFormat.ParserImpl.mergeAny");
     let Some(entry) = p.registry.get_descriptor_for_type_url(&type_url)? else {
         return Err(InvalidProtocolBufferException::new(format!(
             "Cannot resolve type: {type_url}"

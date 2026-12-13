@@ -336,6 +336,22 @@ impl QueryHelper {
         }
     }
 
+    /// `setSyscallCache(syscallCache)`: the delegate of the `delegatingSyscallCache` the
+    /// executor reads. For the post-analysis kinds, the `AnalysisTestCase`'s.
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:113 PostAnalysisQueryHelper.setSyscallCache
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:378 SkyframeQueryHelper.setSyscallCache
+    pub fn set_syscall_cache(
+        &mut self,
+        syscall_cache: std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) {
+        if !self.kind.is_post_analysis() {
+            // The loading-only executor of this helper is a BuildViewTestCase's, built with
+            // NO_CACHE; SkyframeQueryHelper's own delegatingSyscallCache is not ported.
+            blaze_util::unported!("SkyframeQueryHelper.setSyscallCache");
+        }
+        self.t.set_syscall_cache(syscall_cache);
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryHelper.java:85 AbstractQueryHelper.setOrderedResults
     pub fn set_ordered_results(&mut self, ordered_results: bool) {
         self.ordered_results = ordered_results;
@@ -890,4 +906,63 @@ where
     let targets = env.create_thread_safe_mutable_set();
     targets.add_all(&callback.get_result());
     Ok((query_eval_result, targets.to_vec()))
+}
+
+/// Java `TestUtils`: helpers shared by the tests.
+pub mod test_utils {
+    use std::io;
+    use std::sync::Arc;
+
+    use blaze_vfs::symlinks::Symlinks;
+    use blaze_vfs::syscall_cache::{DirentTypeWithSkip, SyscallCache, XattrProvider, no_cache};
+    use blaze_vfs::{Dirent, FileStatus, Path, PathFragment};
+
+    /// `makeDisappearingFileCache(path)`: a syscall cache that says `path` (matched as a suffix)
+    /// does not exist when statted, yet is a file by its type.
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:131 TestUtils.makeDisappearingFileCache
+    pub fn make_disappearing_file_cache(path: &str) -> Arc<dyn SyscallCache> {
+        Arc::new(DisappearingFileCache {
+            bad_path: PathFragment::create(path),
+        })
+    }
+
+    /// The anonymous `SyscallCache` of `makeDisappearingFileCache`.
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:133 TestUtils.makeDisappearingFileCache
+    struct DisappearingFileCache {
+        bad_path: PathFragment,
+    }
+
+    impl XattrProvider for DisappearingFileCache {}
+
+    impl SyscallCache for DisappearingFileCache {
+        // Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:135 TestUtils.makeDisappearingFileCache.readdir
+        fn readdir(&self, path: &Path) -> io::Result<Vec<Dirent>> {
+            no_cache().readdir(path)
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:141 TestUtils.makeDisappearingFileCache.statIfFound
+        fn stat_if_found(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<FileStatus>> {
+            if path.as_fragment().ends_with(&self.bad_path) {
+                Ok(None)
+            } else {
+                no_cache().stat_if_found(path, symlinks)
+            }
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:148 TestUtils.makeDisappearingFileCache.getType
+        fn get_type(
+            &self,
+            path: &Path,
+            _symlinks: Symlinks,
+        ) -> io::Result<Option<DirentTypeWithSkip>> {
+            Ok(Some(if path.as_fragment().ends_with(&self.bad_path) {
+                DirentTypeWithSkip::File
+            } else {
+                DirentTypeWithSkip::FilesystemOpSkipped
+            }))
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:155 TestUtils.makeDisappearingFileCache.clear
+        fn clear(&self) {}
+    }
 }

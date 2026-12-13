@@ -441,5 +441,30 @@ fn temporarily_disable_progress() {
 
 // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StderrOnlyTest.terminalSizeChangeRefreshesProgressBarWithNewWidth
 #[test]
-#[ignore = "needs TerminalSizeMonitor (not ported: the terminal width is --terminal_columns)"]
-fn terminal_size_change_refreshes_progress_bar_with_new_width() {}
+fn terminal_size_change_refreshes_progress_bar_with_new_width() {
+    let terminal_size_monitor = blaze_server::terminal_size_monitor::TerminalSizeMonitor::new();
+    let f = create_ui_event_handler(EventKind::Stderr, &curses_options(), false);
+    // The constructor's terminalSizeMonitor.addListener(this::terminalSizeChanged)
+    // (UiEventHandler.java:264); the port leaves the registration to the monitor's holder.
+    let handler = f.handler.clone();
+    terminal_size_monitor.add_listener(Arc::new(move |columns: i32, rows: i32| {
+        handler.terminal_size_changed(columns, rows)
+    }));
+    f.handler.main_repo_mapping_computation_started();
+    f.output.clear();
+
+    terminal_size_monitor.update_terminal_size(/* columns= */ 12, /* rows= */ 24);
+    let flushed = f.output.flushed();
+    assert!(
+        flushed.last().unwrap().contains(CLEAR_PROGRESS_BAR),
+        "{flushed:?}"
+    );
+    f.output.clear();
+
+    terminal_size_monitor.update_terminal_size(/* columns= */ 80, /* rows= */ 24);
+    let flushed = f.output.flushed();
+    assert!(
+        flushed.last().unwrap().matches(CLEAR_PROGRESS_BAR).count() >= 2,
+        "{flushed:?}"
+    );
+}

@@ -108,6 +108,24 @@ fn check_output_data(
     }
 }
 
+impl PartialEq for ActionExecutionValue {
+    /// PORT: Java's `this == obj` shortcut is the structural comparison here (each part equals
+    /// itself); the maps compare as maps (`ImmutableMap.equals`, order-independent).
+    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionValue.java:232 ActionExecutionValue.equals
+    fn eq(&self, other: &Self) -> bool {
+        self.get_all_file_values() == other.get_all_file_values()
+            && self.get_all_tree_artifact_values() == other.get_all_tree_artifact_values()
+            // Objects.equals(getRichArtifactData(), o.getRichArtifactData())
+            && self.get_rich_artifact_data() == other.get_rich_artifact_data()
+            // We use shallowEquals to avoid materializing the nested sets just for
+            // change-pruning. This makes change-pruning potentially less effective, but never
+            // incorrect.
+            && self
+                .get_discovered_modules()
+                .shallow_equals(Some(&other.get_discovered_modules()))
+    }
+}
+
 impl ActionExecutionValue {
     // Java: com/google/devtools/build/lib/skyframe/ActionExecutionValue.java:64 ActionExecutionValue.create
     pub fn create(
@@ -521,6 +539,7 @@ mod action_execution_value_test {
     use blaze_actions::actions::artifact::SpecialArtifactType;
     use blaze_actions::{ActionLookupData, ActionLookupKeyRef, Artifact, ArtifactRoot, RootType};
     use blaze_cmdline::Label;
+    use blaze_collect::{NestedSet, NestedSetBuilder, Order};
     use blaze_exec::actions::action_adapters::artifact_input;
     use blaze_exec::actions::{FileArtifactValue, TreeArtifactValue};
     use blaze_vfs::{DigestHashFunction, FileSystemExt, FileSystemRef, UnixFileSystem};
@@ -603,12 +622,135 @@ mod action_execution_value_test {
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:62 ActionExecutionValueTest.equality
+    ///
+    /// PORT: Guava's `EqualsTester` is `equals_tester` (each member equals the members of its
+    /// group, and no member of another group; hashes are not compared: Blaze never hashes these
+    /// values). The three `outputSymlinks` groups are `equality_fileset_output_groups`. Java adds
+    /// three groups that are bare `ImmutableMap`s of tree values (no `ActionExecutionValue`):
+    /// unequal to every value by type, they test the maps' (and so `TreeArtifactValue`'s)
+    /// equality, which `equals_tester` checks here on the maps themselves.
     #[test]
-    #[ignore = "ActionExecutionValue.equals (the equals of Java's SingleOutputFile, \
-                MultiOutputFile, SingleTree, MultiTree, WithRichData and ModuleDiscovering \
-                subclasses) and discoveredModules are not ported"]
     fn equality() {
-        blaze_util::unported!("ActionExecutionValue.equals");
+        let root = output_root();
+        let value_1_remote = || FileArtifactValue::create_for_remote_file(vec![], 0, 1);
+        let value_2_remote = || FileArtifactValue::create_for_remote_file(vec![], 0, 2);
+        // output(rootRelativePath, generatingAction): ACTION_LOOKUP_DATA_1 or _2.
+        let output_of = |name: &str, index: i32| {
+            let result = output(&root, name);
+            result.set_generating_action_key(ActionLookupData::create(
+                ActionLookupKeyRef::new(NullArtifactOwner),
+                index,
+            ));
+            result
+        };
+        let out = |name: &str| output_of(name, 1);
+        let tree1 = tree(&root, "tree1");
+        let tree_value = |value: FileArtifactValue| {
+            Arc::new(TreeArtifactValue::build(
+                vec![(
+                    artifact_input(&Artifact::create_tree_output_str(&tree1, "file1")),
+                    value,
+                )],
+                None,
+                None,
+            ))
+        };
+        let tree1_value1 = tree_value(value_1_remote());
+        let tree1_value2 = tree_value(value_2_remote());
+        // TreeArtifactValue.empty()
+        let empty = || Arc::new(TreeArtifactValue::build(vec![], None, None));
+
+        let with_artifact_data = |entries: Vec<(Artifact, FileArtifactValue)>| {
+            ActionExecutionValue::create(entries.into_iter().collect(), IndexMap::new(), None)
+        };
+        let with_tree_artifact_data = |entries: Vec<(Artifact, Arc<TreeArtifactValue>)>| {
+            ActionExecutionValue::create(IndexMap::new(), entries.into_iter().collect(), None)
+        };
+        let with_discovered_modules = |modules: NestedSet<Artifact>| {
+            ActionExecutionValue::create(
+                [(out("modules.pcm"), value_1_remote())]
+                    .into_iter()
+                    .collect(),
+                IndexMap::new(),
+                None,
+            )
+            .with_discovered_modules(Some(modules))
+        };
+        let file1_set = || NestedSetBuilder::create(Order::STABLE_ORDER, [out("file1")]);
+
+        equals_tester(&[
+            vec![with_artifact_data(vec![(out("file1"), value_1_remote())])],
+            vec![with_artifact_data(vec![(out("file1"), value_2_remote())])],
+            vec![with_artifact_data(vec![(
+                output_of("file1", 2),
+                value_1_remote(),
+            )])],
+            vec![with_artifact_data(vec![(out("file2"), value_1_remote())])],
+            vec![with_artifact_data(vec![
+                (out("file1"), value_1_remote()),
+                (out("file2"), value_2_remote()),
+            ])],
+            // treeArtifactData
+            vec![with_tree_artifact_data(vec![(tree1.clone(), empty())])],
+            vec![with_tree_artifact_data(vec![(
+                tree(&root, "tree2"),
+                empty(),
+            )])],
+            // discoveredModules
+            vec![
+                with_discovered_modules(file1_set()),
+                with_discovered_modules(file1_set()),
+            ],
+            vec![with_discovered_modules(NestedSetBuilder::create(
+                Order::STABLE_ORDER,
+                [output_of("file1", 2)],
+            ))],
+            vec![with_discovered_modules(
+                NestedSetBuilder::stable_order().add(out("file2")).build(),
+            )],
+            vec![with_discovered_modules(
+                NestedSetBuilder::stable_order()
+                    .add(out("file1"))
+                    .add(out("file2"))
+                    .build(),
+            )],
+            // Does not detect equality for identical sets with different shape.
+            vec![with_discovered_modules(
+                NestedSetBuilder::stable_order()
+                    .add(out("file1"))
+                    .add_transitive(&NestedSetBuilder::create(
+                        Order::STABLE_ORDER,
+                        [out("file2")],
+                    ))
+                    .build(),
+            )],
+        ]);
+        // The bare-map groups.
+        let tree_map = |entries: Vec<(Artifact, Arc<TreeArtifactValue>)>| {
+            entries.into_iter().collect::<IndexMap<_, _>>()
+        };
+        equals_tester(&[
+            vec![tree_map(vec![
+                (tree1.clone(), empty()),
+                (tree(&root, "tree2"), empty()),
+            ])],
+            vec![tree_map(vec![(tree1.clone(), tree1_value1)])],
+            vec![tree_map(vec![(tree1.clone(), tree1_value2)])],
+        ]);
+    }
+
+    /// Guava's `EqualsTester.testEquals` without the hash checks: every member equals itself and
+    /// the members of its group, and no member of another group.
+    fn equals_tester<T: PartialEq + fmt::Debug>(groups: &[Vec<T>]) {
+        for (i, group) in groups.iter().enumerate() {
+            for (j, other) in groups.iter().enumerate() {
+                for a in group {
+                    for b in other {
+                        assert_eq!(a == b, i == j, "group {i} vs group {j}:\n{a:?}\n{b:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// The three `outputSymlinks` equality groups of `equality` (`createWithFilesetOutput` of
@@ -616,7 +758,7 @@ mod action_execution_value_test {
     /// of `equality` is ported. (`serialization`'s fileset value is inside that ignored test.)
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:103 ActionExecutionValueTest.equality
     #[test]
-    #[ignore = "Google-internal: filesets; only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin)"]
+    #[ignore = "skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact; a fileset symlink tree reaching the rich data panics (skyframe_action_executor.rs, SymlinkTreeAction.reconstructRichDataOnActionCacheHit)"]
     fn equality_fileset_output_groups() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:135 ActionExecutionValueTest.serialization
@@ -625,8 +767,10 @@ mod action_execution_value_test {
     fn serialization() {}
 
     /// Package I2: `ActionExecutionValueTest.equality`'s groups of output files, over
-    /// `Key::values_equal`, with local file values (remote values never prune here, see
-    /// `keys::file_values_equal_for_pruning`).
+    /// `Key::values_equal`, with local file values; then the remote values' `equals`, which tests
+    /// the class of its argument only (FileArtifactValue.java:756, :903): a plain remote value
+    /// equals one with materialization data, not the reverse. Before (remote values never
+    /// pruned): the plain remote value was not equal to itself.
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:62 ActionExecutionValueTest.equality
     #[test]
     fn values_equal_of_output_files() {
@@ -655,7 +799,25 @@ mod action_execution_value_test {
             "file1",
             FileArtifactValue::create_for_remote_file(vec![1], 1, 1),
         )]);
-        assert!(!ActionExecutionKey::values_equal(&remote, &remote));
+        let with_materialization_data = with(&[(
+            "file1",
+            FileArtifactValue::create_for_remote_file_with_materialization_data(
+                vec![1],
+                1,
+                1,
+                None,
+                false,
+            ),
+        )]);
+        assert!(ActionExecutionKey::values_equal(&remote, &remote));
+        assert!(ActionExecutionKey::values_equal(
+            &remote,
+            &with_materialization_data
+        ));
+        assert!(!ActionExecutionKey::values_equal(
+            &with_materialization_data,
+            &remote
+        ));
     }
 
     /// Package I2: an output artifact recomputed to equal local metadata prunes its parent; a
@@ -679,7 +841,7 @@ mod action_execution_value_test {
         assert!(parent_rebuilt(key, local(1), local(2)));
         let completion = TargetCompletionKey {
             action_lookup_key: ActionLookupKeyRef::new(NullArtifactOwner),
-            output_groups: vec![],
+            output_groups: Default::default(),
             context_flags: Default::default(),
             will_test: false,
         };

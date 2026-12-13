@@ -258,6 +258,7 @@ pub(crate) fn construct_execution_tool(
             o
         });
     let config = ExecutionToolConfig {
+        bin_tools: env.get_blaze_workspace().get_bin_tools().clone(),
         persistent_action_cache: env.get_blaze_workspace().persistent_action_cache().clone(),
         strategy_policy: env
             .get_invocation_policy()

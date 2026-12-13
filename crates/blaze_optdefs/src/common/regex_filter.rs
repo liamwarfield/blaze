@@ -379,24 +379,14 @@ mod tests {
         assert_excluded(&filter, "d");
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/util/RegexFilterTest.java RegexFilterTest.invalidExpression
     #[test]
-    #[ignore = "the regex crate's error text differs from java.util.regex.PatternSyntaxException"]
     fn invalid_expression() {
         let e = create_filter("*a").unwrap_err();
-        assert!(e.get_message().contains(
-            "Failed to build valid regular expression: Dangling meta character '*' near index"
-        ));
-    }
-
-    // Blaze-specific: the part of invalid_expression the regex crate can reproduce.
-    #[test]
-    fn invalid_expression_prefix() {
-        let e = create_filter("*a").unwrap_err();
-        // PORT: Java's message continues "Dangling meta character '*' near index"; the regex
-        // crate words syntax errors differently.
         assert!(
-            e.get_message()
-                .starts_with("Failed to build valid regular expression: "),
+            e.get_message().contains(
+                "Failed to build valid regular expression: Dangling meta character '*' near index"
+            ),
             "{}",
             e.get_message()
         );

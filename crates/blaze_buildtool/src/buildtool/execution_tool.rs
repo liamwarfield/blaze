@@ -70,6 +70,12 @@ pub struct ExecutionToolConfig {
     pub exec_root: Path,
     /// The install base holding `linux-sandbox`, `process-wrapper` and `embedded_tools`.
     pub install_base: Path,
+    /// `env.getBlazeWorkspace().getBinTools()`: the runtime makes it once
+    /// (`BinTools.forProduction` in `BlazeRuntime.newRuntime`); the modules read it from the
+    /// workspace (StandaloneModule.java:88, AbstractSandboxSpawnRunner.java:88,
+    /// WorkerModule.java:244, ProcessWrapper.java:78).
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:212 BlazeWorkspace.getBinTools
+    pub bin_tools: Arc<BinTools>,
     pub client_env: IndexMap<String, String>,
     pub keep_going: bool,
     pub verbose_failures: bool,
@@ -1014,10 +1020,7 @@ pub fn create_execution(
         }
     };
     let show_subcommands = execution_options.show_subcommands;
-    let bin_tools = Arc::new(
-        BinTools::for_production(config.install_base.clone())
-            .map_err(|e| format!("cannot read the install base: {e}"))?,
-    );
+    let bin_tools = config.bin_tools.clone();
     let env = ExecCommandEnvironment {
         file_system: config.file_system.clone(),
         exec_root: config.exec_root.clone(),

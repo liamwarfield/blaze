@@ -287,7 +287,7 @@ fn mkdir_for_tree_artifact(
                 &e,
                 Some(action_for_failure),
                 false,
-                Some(code),
+                code,
             ),
             Transience::Transient,
         )

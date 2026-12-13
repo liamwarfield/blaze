@@ -11,7 +11,7 @@ use blaze_options::{OptionsClass, OptionsParser, OptionsParsingException, Value}
 use blaze_util::Fingerprint;
 use indexmap::{IndexMap, IndexSet};
 
-use crate::fragment_options_class::{FragmentOptionsClass, fragment_options_class};
+use crate::fragment_options_class::{FragmentOptionsClass, fragment_options_class_of};
 
 // Java: com/google/devtools/build/lib/analysis/config/Scope.java:31 Scope.ScopeType
 /// Type of supported scopes.
@@ -970,7 +970,17 @@ impl BuildOptionsBuilder {
     /// exact same subclass of `FragmentOptions`. The options get preprocessed with
     /// `FragmentOptions.getNormalized`.
     pub fn add_fragment_options<T: OptionsClass>(&mut self, options: &T) -> &mut Self {
-        self.add_fragment_options_dyn(fragment_options_class::<T>(), options)
+        // PORT: Java takes any FragmentOptions subclass; a class handle exists here only for the
+        // classes of the product registry (`fragment_options_class`), so a test-only options class
+        // cannot be added yet.
+        let Some(class) = fragment_options_class_of(T::class()) else {
+            blaze_util::unported!(
+                "BuildOptions.Builder.addFragmentOptions",
+                "a FragmentOptions class outside the product registry: {:?}",
+                T::class()
+            )
+        };
+        self.add_fragment_options_dyn(class, options)
     }
 
     /// `addFragmentOptions` with a class handle.
@@ -989,7 +999,10 @@ impl BuildOptionsBuilder {
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:417 BuildOptions.Builder.getFragmentOptions
     pub fn get_fragment_options<T: OptionsClass>(&mut self) -> Option<&mut T> {
-        let class = fragment_options_class::<T>();
+        // `fragmentOptions.get(key)`: null for a class that was not added. A class outside the
+        // product registry cannot have been added (`add_fragment_options` stops at `unported!`),
+        // so it has none.
+        let class = fragment_options_class_of(T::class())?;
         self.fragment_options
             .iter_mut()
             .find(|(c, _)| *c == class)

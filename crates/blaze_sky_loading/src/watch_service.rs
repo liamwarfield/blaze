@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
+use blaze_vfs::NioFileSystemException;
 use parking_lot::Mutex;
 
 /// `jdk.nio.file.WatchService.maxEventsPerPoll` as Bazel's client sets it.
@@ -160,6 +161,22 @@ fn last_os_error() -> io::Error {
     io::Error::last_os_error()
 }
 
+/// The exception `register` throws for a failed `inotify_add_watch` on `dir`: ENOSPC is
+/// `IOException("User limit of inotify watches reached")` (the string is in the oracle JDK's
+/// `LinuxWatchService$Poller`, work/config-cluster/ioerr-probe/walk2-oracle-jdk.txt); any other
+/// errno is `UnixException.asIOException(dir)`.
+// Java (JDK): java.base/linux/classes/sun/nio/fs/LinuxWatchService.java LinuxWatchService.Poller.implRegister
+fn inotify_add_watch_exception(dir: &str, e: io::Error) -> io::Error {
+    if e.raw_os_error() == Some(libc::ENOSPC) {
+        return NioFileSystemException::new(
+            blaze_vfs::java_exception_class::IO_EXCEPTION,
+            "User limit of inotify watches reached".to_owned(),
+            e.kind(),
+        );
+    }
+    NioFileSystemException::from_errno(dir, &e)
+}
+
 impl WatchService {
     /// `FileSystem.newWatchService()`.
     pub fn new() -> io::Result<WatchService> {
@@ -194,12 +211,22 @@ impl WatchService {
     }
 
     /// `dir.register(watchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)`.
+    ///
+    /// Its failures are the JDK's exceptions (oracle JDK 25.0.2, work/config-cluster/ioerr-probe,
+    /// register-oracle-jdk.txt): the attributes are read following links (a link to a directory
+    /// registers; a missing or dangling path is `NoSuchFileException: <dir>`), a non-directory is
+    /// `NotDirectoryException: <dir>`, and an `inotify_add_watch` failure is translated
+    /// (`AccessDeniedException: <dir>` for an unreadable directory) except ENOSPC.
+    // Java (JDK): java.base/linux/classes/sun/nio/fs/LinuxWatchService.java LinuxWatchService.Poller.implRegister
     pub fn register(&self, dir: &std::path::Path) -> io::Result<WatchKey> {
-        let metadata = std::fs::symlink_metadata(dir)?;
+        let dir_text = dir.display().to_string();
+        let metadata = std::fs::metadata(dir)
+            .map_err(|e| NioFileSystemException::from_errno(&dir_text, &e))?;
         if !metadata.is_dir() {
-            return Err(io::Error::new(
+            return Err(NioFileSystemException::new(
+                NioFileSystemException::NOT_DIRECTORY_EXCEPTION,
+                dir_text,
                 io::ErrorKind::NotADirectory,
-                format!("{}: Not a directory", dir.display()),
             ));
         }
         let c_path = CString::new(dir.as_os_str().as_bytes())
@@ -217,7 +244,7 @@ impl WatchService {
         // SAFETY: a valid descriptor and a NUL-terminated path.
         let wd = unsafe { libc::inotify_add_watch(self.shared.inotify_fd, c_path.as_ptr(), mask) };
         if wd < 0 {
-            return Err(last_os_error());
+            return Err(inotify_add_watch_exception(&dir_text, last_os_error()));
         }
         if let Some(&key) = state.wd_to_key.get(&wd) {
             return Ok(key);
@@ -438,4 +465,59 @@ fn process_events(shared: &Shared, bytes: &[u8]) {
 /// The name of an event as an `OsStr` (for joining with the key's directory).
 pub fn context_as_os_str(event: &WatchEvent) -> Option<&OsStr> {
     event.context.as_deref()
+}
+
+#[cfg(test)]
+mod register_exception_test {
+    use super::*;
+    use blaze_vfs::java_exception_class::vfs_exception_to_string;
+
+    /// `register`'s exceptions as the oracle's JDK prints them
+    /// (work/config-cluster/ioerr-probe/register-oracle-jdk.txt).
+    #[test]
+    fn register_failures_are_the_jdk_exceptions() {
+        let scratch = crate::test_util::Scratch::new();
+        let root = crate::test_util::platform(&scratch.dir("w"));
+        std::fs::create_dir(root.join("regdir")).unwrap();
+        std::fs::write(root.join("regfile"), "").unwrap();
+        std::os::unix::fs::symlink("regdir", root.join("reglink")).unwrap();
+        std::os::unix::fs::symlink("nowhere", root.join("regdangling")).unwrap();
+        let service = WatchService::new().unwrap();
+        let text = |name: &str| match service.register(&root.join(name)) {
+            Ok(_) => "ok".to_owned(),
+            Err(e) => vfs_exception_to_string(&e),
+        };
+        let r = root.display();
+        assert_eq!(text("reglink"), "ok");
+        assert_eq!(
+            text("regfile"),
+            format!("java.nio.file.NotDirectoryException: {r}/regfile")
+        );
+        assert_eq!(
+            text("regmissing"),
+            format!("java.nio.file.NoSuchFileException: {r}/regmissing")
+        );
+        assert_eq!(
+            text("regdangling"),
+            format!("java.nio.file.NoSuchFileException: {r}/regdangling")
+        );
+    }
+
+    #[test]
+    fn inotify_watch_limit_is_a_plain_io_exception() {
+        assert_eq!(
+            vfs_exception_to_string(&inotify_add_watch_exception(
+                "/w/d",
+                io::Error::from_raw_os_error(libc::ENOSPC)
+            )),
+            "java.io.IOException: User limit of inotify watches reached"
+        );
+        assert_eq!(
+            vfs_exception_to_string(&inotify_add_watch_exception(
+                "/w/d",
+                io::Error::from_raw_os_error(libc::EACCES)
+            )),
+            "java.nio.file.AccessDeniedException: /w/d"
+        );
+    }
 }

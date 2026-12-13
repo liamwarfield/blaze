@@ -47,7 +47,7 @@ fn test_additional_info() {
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/ProgressReportingTest.java:94 ProgressReportingTest.testPreparingMessage
 #[test]
-#[ignore = "needs a file system hook in BuildIntegrationTestCase: Java overrides createFileSystem with a UnixFileSystem whose delete of the action's output blocks for 4 s, so that the inactivity watchdog prints \"Preparing:\""]
+#[ignore = "needs a file system hook in BuildIntegrationTestCase: Java overrides createFileSystem with a UnixFileSystem whose delete of the action's output blocks for 4 s, so that the inactivity watchdog prints \"Preparing:\"; waits on exec-6 (the harness's file system hook is not written yet)"]
 fn test_preparing_message() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/ProgressReportingTest.java:128 ProgressReportingTest.testWaitForResources

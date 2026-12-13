@@ -311,6 +311,7 @@ pub fn clone_compiled_file(program: &CompiledFile) -> CompiledFile {
         // of) the original.
         java_tree: std::sync::Mutex::new(None),
         type_checking: program.type_checking,
+        java_function_types: std::sync::Mutex::new(program.java_function_types()),
     }
 }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use blaze_util::string_encoding::internal_to_platform;
 
-use super::rc_file::{ParseError, RcFile, make_canonical, read_file_default};
+use super::rc_file::{ParseError, RcFile, RcFileLog, make_canonical, read_file_default};
 use super::sem_ver::SemVer;
 use super::tokenize::{join_path, split};
 
@@ -578,20 +578,23 @@ pub fn get_and_validate_existing_rc_files(
 }
 
 // Java: src/main/cpp/option_processor.cc:492 ParseRcFile
+/// `log` receives the rc files' BAZEL_LOG(INFO) records ([`RcFile::parse_with_log`]).
 pub fn parse_rc_file(
     workspace: &str,
     rc_file_path: &str,
     build_label: &str,
     sem_ver: Option<&SemVer>,
+    log: &mut Vec<RcFileLog>,
 ) -> Result<RcFile, (ExitCode, String)> {
     assert!(!rc_file_path.is_empty());
-    RcFile::parse(
+    RcFile::parse_with_log(
         rc_file_path,
         workspace,
         build_label,
         sem_ver,
         &read_file_default,
         &make_canonical,
+        log,
     )
     .map_err(|(e, text)| (parse_error_to_exit_code(e), text))
 }
@@ -609,6 +612,18 @@ pub struct OptionProcessor {
     rcstartup_flags: Vec<RcStartupFlag>,
     /// Messages the client logs with BAZEL_LOG(WARNING), in order.
     warnings: Vec<String>,
+    /// The client's log records of the rc file parse, in the C++ order: rc_file.cc's
+    /// BAZEL_LOG(INFO) records and the warnings above.
+    client_log: Vec<ClientLogRecord>,
+}
+
+/// A log record the client writes while `GetRcFiles` reads the rc files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientLogRecord {
+    /// BAZEL_LOG(INFO) in rc_file.cc ([`RcFileLog`]).
+    RcFileInfo(RcFileLog),
+    /// BAZEL_LOG(WARNING) in option_processor.cc: the text of one of [`OptionProcessor::warnings`].
+    Warning(String),
 }
 
 impl OptionProcessor {
@@ -629,11 +644,24 @@ impl OptionProcessor {
             blazerc_and_env_command_args: Vec::new(),
             rcstartup_flags: Vec::new(),
             warnings: Vec::new(),
+            client_log: Vec::new(),
         }
     }
 
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The rc files' log records and the warnings, in the order the C++ client logs them.
+    pub fn client_log(&self) -> &[ClientLogRecord] {
+        &self.client_log
+    }
+
+    /// `BAZEL_LOG(WARNING) << warning`.
+    fn warn(&mut self, warning: String) {
+        self.client_log
+            .push(ClientLogRecord::Warning(warning.clone()));
+        self.warnings.push(warning);
     }
 
     // Java: src/main/cpp/option_processor.cc:80 OptionProcessor::SplitCommandLine
@@ -758,17 +786,21 @@ impl OptionProcessor {
         let mut read_files_canonical_paths: BTreeSet<String> = BTreeSet::new();
         let mut result = Vec::new();
         for top_level_bazelrc_path in &rc_files {
-            let parsed_rc = parse_rc_file(
+            let mut log = Vec::new();
+            let parsed = parse_rc_file(
                 workspace,
                 top_level_bazelrc_path,
                 &self.build_label,
                 sem_ver.as_ref(),
-            )?;
+                &mut log,
+            );
+            self.client_log
+                .extend(log.into_iter().map(ClientLogRecord::RcFileInfo));
+            let parsed_rc = parsed?;
             let sources = parsed_rc.canonical_source_paths();
-            self.warnings.extend(warn_about_duplicate_rc_files(
-                &read_files_canonical_paths,
-                sources,
-            ));
+            for warning in warn_about_duplicate_rc_files(&read_files_canonical_paths, sources) {
+                self.warn(warning);
+            }
             read_files_canonical_paths.extend(sources.iter().cloned());
             result.push(parsed_rc);
         }
@@ -784,7 +816,7 @@ impl OptionProcessor {
         .map_err(bad)?;
         let lost_files = get_lost_files(&old_files, &read_files_canonical_paths);
         if !lost_files.is_empty() {
-            self.warnings.push(format!(
+            self.warn(format!(
                 "The following rc files are no longer being read, please transfer their contents \
                  or import their path into one of the standard rc files:\n{}",
                 lost_files.join("\n")

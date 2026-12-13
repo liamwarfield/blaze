@@ -7,36 +7,20 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use blaze_actions::{ActionLookupData, ActionLookupKeyRef, Artifact};
 use blaze_collect::NestedSet;
 use blaze_skyframe::{FunctionHermeticity, Key, SkyFunctionName, SkyKey};
 
-use blaze_exec::actions::FileArtifactValue;
+use blaze_exec::actions::TreeArtifactValue;
+use blaze_optdefs::fragment::fragment_options::java_string_compare;
 
 use crate::action_execution_value::ActionExecutionValue;
 use crate::artifact_function::ArtifactValue;
 use crate::build_driver_function::BuildDriverValue;
 use crate::completion_function::{AspectCompletionValue, TargetCompletionValue};
 use crate::test_completion_function::TestCompletionValue;
-
-/// `FileArtifactValue.equals` for change pruning: the enum's `==` (each Java subclass's
-/// `equals`), except that a value that is or wraps a remote file is never equal. PORT: Java's
-/// remote `equals` checks the class one way only (a value with materialization data equals a
-/// plain one, not the reverse); the merged variant compares symmetrically and could prune where
-/// Java does not, so it does not prune at all.
-// Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:756 RemoteFileArtifactValue.equals
-fn file_values_equal_for_pruning(old: &FileArtifactValue, new: &FileArtifactValue) -> bool {
-    fn is_remote(value: &FileArtifactValue) -> bool {
-        match value {
-            FileArtifactValue::RemoteFile { .. } => true,
-            FileArtifactValue::ResolvedSymlink { delegate, .. }
-            | FileArtifactValue::Proxy { delegate, .. } => is_remote(delegate),
-            _ => false,
-        }
-    }
-    !is_remote(old) && !is_remote(new) && old == new
-}
 
 /// `SkyFunctions.ACTION_EXECUTION`: an `ActionLookupData` as a key.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -53,29 +37,13 @@ impl Key for ActionExecutionKey {
     const FUNCTION: SkyFunctionName = SkyFunctionName("ACTION_EXECUTION");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:120 SkyFunctions.ACTION_EXECUTION (createSemiHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::SemiHermetic;
-    /// Java: the file values (a map, `FileArtifactValue.equals`), the tree artifact values
-    /// (`TreeArtifactValue.equals`), the rich artifact data (`RunfilesArtifactValue.equals`) and the
-    /// discovered modules (`shallowEquals`). PORT: `TreeArtifactValue` and
-    /// `RunfilesArtifactValue` have no Java-faithful equality yet, so a value with tree artifacts
-    /// or rich artifact data is never equal; the discovered modules are compared with
-    /// `shallowEquals` (the same set object, or both empty). Remote file values are never equal (see
-    /// [`file_values_equal_for_pruning`]). Rust prunes less than Java, never more.
+    /// `old.equals(new)` (`DirtyBuildingState.unchangedFromLastBuild` calls the old value's
+    /// `equals`): the file values, the tree artifact values, the rich artifact data and the
+    /// discovered modules' `shallowEquals`.
+    // Java: com/google/devtools/build/skyframe/DirtyBuildingState.java:218 DirtyBuildingState.unchangedFromLastBuild
     // Java: com/google/devtools/build/lib/skyframe/ActionExecutionValue.java:232 ActionExecutionValue.equals
     fn values_equal(old: &ActionExecutionValue, new: &ActionExecutionValue) -> bool {
-        let (old_files, new_files) = (old.get_all_file_values(), new.get_all_file_values());
-        old.get_all_tree_artifact_values().is_empty()
-            && new.get_all_tree_artifact_values().is_empty()
-            && old.get_rich_artifact_data().is_none()
-            && new.get_rich_artifact_data().is_none()
-            && old
-                .get_discovered_modules()
-                .shallow_equals(Some(&new.get_discovered_modules()))
-            && old_files.len() == new_files.len()
-            && old_files.iter().all(|(artifact, value)| {
-                new_files
-                    .get(artifact)
-                    .is_some_and(|other| file_values_equal_for_pruning(value, other))
-            })
+        old == new
     }
 }
 
@@ -94,20 +62,30 @@ impl Key for ArtifactKey {
     const FUNCTION: SkyFunctionName = SkyFunctionName("ARTIFACT");
     // Java: com/google/devtools/build/lib/actions/Artifact.java:159 Artifact.ARTIFACT (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
-    /// Java: `ArtifactFunction` returns a `FileArtifactValue` (each subclass's `equals`), a
-    /// `TreeArtifactValue` (`TreeArtifactValue.equals`) or a `MissingArtifactValue` (no `equals`:
-    /// identity). PORT: tree values are never equal (no Java-faithful `TreeArtifactValue`
-    /// equality yet), nor are remote file values (see [`file_values_equal_for_pruning`]): Rust
-    /// prunes less than Java, never more.
+    /// `old.equals(new)`: `ArtifactFunction` returns a `FileArtifactValue` (each subclass's
+    /// `equals`), a `TreeArtifactValue` (see [`tree_values_equal`]) or a new
+    /// `MissingArtifactValue` (no `equals`: identity, so never equal to the old one).
     // Java: com/google/devtools/build/lib/skyframe/ArtifactFunction.java:131 ArtifactFunction.compute
     fn values_equal(old: &ArtifactValue, new: &ArtifactValue) -> bool {
         match (old, new) {
-            (ArtifactValue::File(old), ArtifactValue::File(new)) => {
-                file_values_equal_for_pruning(old, new)
-            }
+            (ArtifactValue::File(old), ArtifactValue::File(new)) => old == new,
+            (ArtifactValue::Tree(old), ArtifactValue::Tree(new)) => tree_values_equal(old, new),
             _ => false,
         }
     }
+}
+
+/// `old.equals(new)` of tree values. `MISSING_TREE_ARTIFACT`'s `equals` is identity
+/// (TreeArtifactValue.java:471-473); a regular value's `equals` reads the other value's fields,
+/// the marker's too (no digest, no children, no archived representation, no resolved path),
+/// which Blaze's marker holds as well, so `==` answers it.
+// Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:471 TreeArtifactValue.createMarker
+// Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:399 TreeArtifactValue.equals
+fn tree_values_equal(old: &Arc<TreeArtifactValue>, new: &Arc<TreeArtifactValue>) -> bool {
+    if Arc::ptr_eq(old, &crate::action_execution_value::MISSING_TREE_ARTIFACT) {
+        return Arc::ptr_eq(old, new);
+    }
+    old == new
 }
 
 /// Returns the key for an artifact's value: the artifact itself for source and tree artifacts,
@@ -154,8 +132,9 @@ impl ArtifactNestedSetKey {
         }
     }
 
-    /// Returns the set of artifacts that this key represents: its direct leaves, then the keys of
-    /// its non-leaf children (`getDirectDepKeys`).
+    /// Returns a list of this key's direct dependencies, in the order of its children: an
+    /// Artifact's key for a leaf and an `ArtifactNestedSetKey` for a non-leaf
+    /// (`getDirectDepKeys`).
     // Java: com/google/devtools/build/lib/collect/nestedset/ArtifactNestedSetKey.java:72 ArtifactNestedSetKey.getDirectDepKeys
     pub fn get_direct_dep_keys(&self) -> Vec<SkyKey> {
         use blaze_collect::nestedset::{NestedSetChild, NestedSetChildren};
@@ -267,19 +246,95 @@ pub struct TargetCompletionKey {
     /// `actionLookupKey()` (the `ConfiguredTargetKey`).
     pub action_lookup_key: ActionLookupKeyRef,
     /// `topLevelArtifactContext().outputGroups()` (the requested output groups, in order).
-    pub output_groups: Vec<String>,
+    pub output_groups: OutputGroupSet,
     /// The other components of `topLevelArtifactContext()`.
     pub context_flags: TopLevelArtifactContextFlags,
     /// `willTest()`.
     pub will_test: bool,
 }
 
+/// `TopLevelArtifactContext.outputGroups()`: an `ImmutableSortedSet<String>` (natural order,
+/// `String.compareTo`, which compares UTF-16 code units; no duplicates). The set is made where
+/// Java makes it (BuildRequest.java:412 passes `OutputGroupInfo.determineOutputGroups`'s
+/// `ImmutableSortedSet`); here every key holding the groups holds this type, so two keys Java
+/// holds equal are equal and hash equal.
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactContext.java:30 TopLevelArtifactContext.outputGroups
+// Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:412 BuildRequest.getTopLevelArtifactContext
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:207 OutputGroupInfo.determineOutputGroups
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:213 OutputGroupInfo.determineOutputGroups
+// PORT: stands for Guava's `ImmutableSortedSet<String>` in natural order (`String.compareTo`).
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct OutputGroupSet(Vec<String>);
+
+impl OutputGroupSet {
+    /// `ImmutableSortedSet.copyOf(groups)`: sorted in `String.compareTo` order, duplicates
+    /// removed.
+    pub fn new(groups: impl IntoIterator<Item = String>) -> OutputGroupSet {
+        let mut groups: Vec<String> = groups.into_iter().collect();
+        groups.sort_by(|a, b| java_string_compare(a, b));
+        groups.dedup();
+        OutputGroupSet(groups)
+    }
+}
+
+impl std::ops::Deref for OutputGroupSet {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl IntoIterator for OutputGroupSet {
+    type Item = String;
+    type IntoIter = std::vec::IntoIter<String>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a OutputGroupSet {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl FromIterator<String> for OutputGroupSet {
+    fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> OutputGroupSet {
+        OutputGroupSet::new(iter)
+    }
+}
+
+impl fmt::Debug for OutputGroupSet {
+    /// `AbstractCollection.toString()`: `[a, b]`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}]", self.0.join(", "))
+    }
+}
+
+/// `TopLevelArtifactContext.toString()`: the record's `Name[a=x, b=y]`.
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactContext.java:27 TopLevelArtifactContext
+fn top_level_artifact_context_to_string(
+    output_groups: &OutputGroupSet,
+    flags: &TopLevelArtifactContextFlags,
+) -> String {
+    format!(
+        "TopLevelArtifactContext[runTestsExclusively={}, expandFilesets={}, outputGroups={:?}, forRunCommand={}]",
+        flags.run_tests_exclusively, flags.expand_filesets, output_groups, flags.for_run_command
+    )
+}
+
 impl fmt::Debug for TargetCompletionKey {
+    // AutoValue toString, in the property order of the generated constructor
+    // (TargetCompletionValue.java:59: topLevelArtifactContext, actionLookupKey, willTest).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "TargetCompletionKey{{actionLookupKey={}, topLevelArtifactContext=TopLevelArtifactContext{{outputGroups={:?}}}, willTest={}}}",
-            self.action_lookup_key.0, self.output_groups, self.will_test
+            "TargetCompletionKey{{topLevelArtifactContext={}, actionLookupKey={}, willTest={}}}",
+            top_level_artifact_context_to_string(&self.output_groups, &self.context_flags),
+            self.action_lookup_key.0,
+            self.will_test
         )
     }
 }
@@ -303,7 +358,7 @@ impl Key for TargetCompletionKey {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct AspectCompletionKey {
     /// `topLevelArtifactContext().outputGroups()` (the requested output groups, in order).
-    pub output_groups: Vec<String>,
+    pub output_groups: OutputGroupSet,
     /// The other components of `topLevelArtifactContext()`.
     pub context_flags: TopLevelArtifactContextFlags,
     /// `actionLookupKey()` (the `AspectKey`).
@@ -314,11 +369,11 @@ impl AspectCompletionKey {
     // Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:43 AspectCompletionKey.create
     pub fn create(
         aspect_key: ActionLookupKeyRef,
-        output_groups: Vec<String>,
+        output_groups: impl IntoIterator<Item = String>,
         context_flags: TopLevelArtifactContextFlags,
     ) -> AspectCompletionKey {
         AspectCompletionKey {
-            output_groups,
+            output_groups: OutputGroupSet::new(output_groups),
             context_flags,
             action_lookup_key: aspect_key,
         }
@@ -326,12 +381,14 @@ impl AspectCompletionKey {
 }
 
 impl fmt::Debug for AspectCompletionKey {
-    // AutoValue toString.
+    // AutoValue toString, in the property order of the generated constructor
+    // (AspectCompletionValue.java:45: topLevelArtifactContext, actionLookupKey).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "AspectCompletionKey{{topLevelArtifactContext=TopLevelArtifactContext{{outputGroups={:?}}}, actionLookupKey={}}}",
-            self.output_groups, self.action_lookup_key.0
+            "AspectCompletionKey{{topLevelArtifactContext={}, actionLookupKey={}}}",
+            top_level_artifact_context_to_string(&self.output_groups, &self.context_flags),
+            self.action_lookup_key.0
         )
     }
 }
@@ -364,7 +421,7 @@ pub struct TestCompletionKey {
     /// `configuredTargetKey()`.
     pub configured_target_key: ActionLookupKeyRef,
     /// `topLevelArtifactContext().outputGroups()`.
-    pub output_groups: Vec<String>,
+    pub output_groups: OutputGroupSet,
     /// The other components of `topLevelArtifactContext()`.
     pub context_flags: TopLevelArtifactContextFlags,
     /// `exclusiveTesting()`.
@@ -372,11 +429,16 @@ pub struct TestCompletionKey {
 }
 
 impl fmt::Debug for TestCompletionKey {
+    // AutoValue toString, in the property order of the generated constructor
+    // (TestCompletionValue.java:69: configuredTargetKey, topLevelArtifactContext,
+    // exclusiveTesting).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "TestCompletionKey{{configuredTargetKey={}, exclusiveTesting={}}}",
-            self.configured_target_key.0, self.exclusive_testing
+            "TestCompletionKey{{configuredTargetKey={}, topLevelArtifactContext={}, exclusiveTesting={}}}",
+            self.configured_target_key.0,
+            top_level_artifact_context_to_string(&self.output_groups, &self.context_flags),
+            self.exclusive_testing
         )
     }
 }
@@ -423,7 +485,7 @@ pub struct BuildDriverKey {
     /// `getActionLookupKey()`.
     pub action_lookup_key: ActionLookupKeyRef,
     /// `getTopLevelArtifactContext().outputGroups()`.
-    pub output_groups: Vec<String>,
+    pub output_groups: OutputGroupSet,
     /// The other components of `getTopLevelArtifactContext()`.
     pub context_flags: TopLevelArtifactContextFlags,
     /// `isExplicitlyRequested()`.
@@ -465,7 +527,7 @@ impl BuildDriverKey {
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:72 BuildDriverKey.ofConfiguredTarget
     pub fn of_configured_target(
         action_lookup_key: ActionLookupKeyRef,
-        output_groups: Vec<String>,
+        output_groups: impl IntoIterator<Item = String>,
         context_flags: TopLevelArtifactContextFlags,
         explicitly_requested: bool,
         skip_incompatible_explicit_targets: bool,
@@ -474,7 +536,7 @@ impl BuildDriverKey {
     ) -> BuildDriverKey {
         BuildDriverKey {
             action_lookup_key,
-            output_groups,
+            output_groups: OutputGroupSet::new(output_groups),
             context_flags,
             explicitly_requested,
             skip_incompatible_explicit_targets,
@@ -495,7 +557,7 @@ impl BuildDriverKey {
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:55 BuildDriverKey.ofTopLevelAspect
     pub fn of_top_level_aspect(
         action_lookup_key: ActionLookupKeyRef,
-        output_groups: Vec<String>,
+        output_groups: impl IntoIterator<Item = String>,
         context_flags: TopLevelArtifactContextFlags,
         explicitly_requested: bool,
         skip_incompatible_explicit_targets: bool,
@@ -509,7 +571,7 @@ impl BuildDriverKey {
         );
         BuildDriverKey {
             action_lookup_key,
-            output_groups,
+            output_groups: OutputGroupSet::new(output_groups),
             context_flags,
             explicitly_requested,
             skip_incompatible_explicit_targets,
@@ -669,5 +731,170 @@ mod artifact_nested_set_key_tests {
     #[should_panic(expected = "ArtifactNestedSetKey cannot represent empty or singleton set")]
     fn a_singleton_is_refused() {
         ArtifactNestedSetKey::create(NestedSetBuilder::create(Order::STABLE_ORDER, [source("a")]));
+    }
+}
+
+#[cfg(test)]
+mod completion_key_display_tests {
+    //! The `toString()` of the completion keys: AutoValue's `Name{a=x, b=y}` in constructor
+    //! order, with `TopLevelArtifactContext`'s record form inside (expected strings from the
+    //! Java's forms; the target key's matches the oracle's printed key).
+
+    use std::any::Any;
+    use std::fmt;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use blaze_actions::ActionLookupKeyRef;
+    use blaze_actions::actions::action_lookup::ActionLookupKey;
+    use blaze_cmdline::Label;
+
+    use super::{
+        AspectCompletionKey, OutputGroupSet, TargetCompletionKey, TestCompletionKey,
+        TopLevelArtifactContextFlags,
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct Key(String);
+
+    impl fmt::Display for Key {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "ConfiguredTargetKey{{label={}, config=abc}}", self.0)
+        }
+    }
+
+    impl ActionLookupKey for Key {
+        fn get_label(&self) -> Option<Label> {
+            Some(Label::parse_canonical(&self.0).unwrap())
+        }
+        fn get_configuration_checksum(&self) -> Option<String> {
+            Some("abc".to_string())
+        }
+        fn function_name(&self) -> &'static str {
+            "CONFIGURED_TARGET"
+        }
+        fn key_equals(&self, other: &dyn ActionLookupKey) -> bool {
+            other.as_any().downcast_ref::<Key>() == Some(self)
+        }
+        fn key_hash(&self) -> u64 {
+            let mut h = DefaultHasher::new();
+            self.hash(&mut h);
+            h.finish()
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    fn key() -> ActionLookupKeyRef {
+        ActionLookupKeyRef::new(Key("//foo:bar".to_string()))
+    }
+
+    /// Unsorted on purpose, with a duplicate: the set prints sorted, once each.
+    fn groups() -> Vec<String> {
+        [
+            "default",
+            "_hidden_top_level_INTERNAL_",
+            "_validation",
+            "default",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    const CONTEXT: &str = "TopLevelArtifactContext[runTestsExclusively=false, \
+                           expandFilesets=false, outputGroups=[_hidden_top_level_INTERNAL_, \
+                           _validation, default], forRunCommand=true]";
+
+    fn flags() -> TopLevelArtifactContextFlags {
+        TopLevelArtifactContextFlags {
+            run_tests_exclusively: false,
+            expand_filesets: false,
+            for_run_command: true,
+        }
+    }
+
+    fn hash_of<T: Hash>(t: &T) -> u64 {
+        let mut h = DefaultHasher::new();
+        t.hash(&mut h);
+        h.finish()
+    }
+
+    /// Java's `TopLevelArtifactContext` holds an `ImmutableSortedSet`: the same groups in another
+    /// order, or with a duplicate, make an equal key with an equal hash.
+    #[test]
+    fn output_group_set_is_sorted_and_deduplicated() {
+        let a = TargetCompletionKey {
+            action_lookup_key: key(),
+            output_groups: OutputGroupSet::new(groups()),
+            context_flags: flags(),
+            will_test: false,
+        };
+        let mut reordered = groups();
+        reordered.reverse();
+        reordered.push("_validation".to_string());
+        let b = TargetCompletionKey {
+            action_lookup_key: key(),
+            output_groups: OutputGroupSet::new(reordered),
+            context_flags: flags(),
+            will_test: false,
+        };
+        assert!(a == b);
+        assert_eq!(hash_of(&a), hash_of(&b));
+        assert_eq!(
+            &*a.output_groups,
+            ["_hidden_top_level_INTERNAL_", "_validation", "default"]
+        );
+        // String.compareTo compares UTF-16 code units: U+10000 (a surrogate pair, 0xD800 first)
+        // sorts before U+FF61, unlike UTF-8 byte order.
+        let set = OutputGroupSet::new(["\u{FF61}".to_string(), "\u{10000}".to_string()]);
+        assert_eq!(&*set, ["\u{10000}", "\u{FF61}"]);
+    }
+
+    #[test]
+    fn target_completion_key_to_string() {
+        let k = TargetCompletionKey {
+            action_lookup_key: key(),
+            output_groups: OutputGroupSet::new(groups()),
+            context_flags: flags(),
+            will_test: false,
+        };
+        assert_eq!(
+            format!("{k:?}"),
+            format!(
+                "TargetCompletionKey{{topLevelArtifactContext={CONTEXT}, \
+                 actionLookupKey=ConfiguredTargetKey{{label=//foo:bar, config=abc}}, \
+                 willTest=false}}"
+            )
+        );
+    }
+
+    #[test]
+    fn aspect_completion_key_to_string() {
+        let k = AspectCompletionKey::create(key(), groups(), flags());
+        assert_eq!(
+            format!("{k:?}"),
+            format!(
+                "AspectCompletionKey{{topLevelArtifactContext={CONTEXT}, \
+                 actionLookupKey=ConfiguredTargetKey{{label=//foo:bar, config=abc}}}}"
+            )
+        );
+    }
+
+    #[test]
+    fn test_completion_key_to_string() {
+        let k = TestCompletionKey {
+            configured_target_key: key(),
+            output_groups: OutputGroupSet::new(groups()),
+            context_flags: flags(),
+            exclusive_testing: true,
+        };
+        assert_eq!(
+            format!("{k:?}"),
+            format!(
+                "TestCompletionKey{{configuredTargetKey=ConfiguredTargetKey{{label=//foo:bar, \
+                 config=abc}}, topLevelArtifactContext={CONTEXT}, exclusiveTesting=true}}"
+            )
+        );
     }
 }

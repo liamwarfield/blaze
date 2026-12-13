@@ -234,7 +234,7 @@ impl LtoBackendActionTemplate {
                     message.clone(),
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(make_detailed_exit_code(&message)),
+                    make_detailed_exit_code(&message),
                 ));
             }
         }
@@ -257,7 +257,7 @@ impl LtoBackendActionTemplate {
                 message.clone(),
                 Some(self),
                 /* catastrophe= */ false,
-                Some(make_detailed_exit_code(&message)),
+                make_detailed_exit_code(&message),
             ));
         }
 

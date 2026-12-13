@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use blaze_bep::buildeventstream::artifact_uploader::ReferenceCount;
 use blaze_bep::buildeventstream::build_event_id_util;
 use blaze_bep::buildeventstream::transports::BinaryFormatFileTransport;
 use blaze_bep::buildeventstream::{
@@ -237,6 +238,7 @@ struct TestUploader<F> {
     upload: F,
     may_be_slow: bool,
     releases: AtomicUsize,
+    ref_count: ReferenceCount,
 }
 
 impl<F> TestUploader<F> {
@@ -245,6 +247,7 @@ impl<F> TestUploader<F> {
             upload,
             may_be_slow,
             releases: AtomicUsize::new(0),
+            ref_count: ReferenceCount::new(),
         }
     }
 }
@@ -261,8 +264,14 @@ where
         self.may_be_slow
     }
 
+    fn retain(&self) {
+        self.ref_count.retain();
+    }
+
     fn release(&self) {
         self.releases.fetch_add(1, Ordering::SeqCst);
+        // AbstractReferenceCounted.release; deallocate() is empty.
+        self.ref_count.release();
     }
 }
 

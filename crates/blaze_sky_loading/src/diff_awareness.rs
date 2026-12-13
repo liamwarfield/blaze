@@ -8,6 +8,7 @@
 //! awarenesses read (`LocalDiffAwareness.Options`). `MacOSXFsEventsDiffAwareness` and the Windows
 //! branches are not ported (Linux only).
 
+use blaze_vfs::java_exception_class::vfs_exception_to_string;
 use std::any::Any;
 use std::collections::HashSet;
 use std::path::{Path as OsPath, PathBuf};
@@ -703,7 +704,7 @@ impl WatchServiceDiffAwareness {
                 // subdirectories and find all the new subdirectories and files.
                 changed_paths.extend(
                     self.register_sub_directories_and_return_contents(&path)
-                        .map_err(|e| CollectError::Io(java_io_exception_string(&e)))?,
+                        .map_err(|e| CollectError::Io(vfs_exception_to_string(&e)))?,
                 );
             } else {
                 changed_paths.insert(path);
@@ -735,20 +736,30 @@ impl WatchServiceDiffAwareness {
 
     /// `Files.walkFileTree(start, visitor)` with `WatcherFileVisitor` (no symlinks followed; a
     /// failure to read a directory or its entries is an `IOException`, as
-    /// `SimpleFileVisitor.visitFileFailed` rethrows it).
+    /// `SimpleFileVisitor.visitFileFailed` and `postVisitDirectory` rethrow it). The walker's
+    /// exceptions are the JDK's (`UnixException.asIOException(<path>)`: e.g.
+    /// `java.nio.file.AccessDeniedException: <dir>`), and it opens a directory before calling
+    /// `preVisitDirectory`, so a directory that cannot be opened fails the walk even where the
+    /// visitor would skip it (oracle JDK 25.0.2, work/config-cluster/ioerr-probe,
+    /// walk-oracle-jdk.txt and walk2-oracle-jdk.txt).
+    // Java (JDK): java.base/java/nio/file/FileTreeWalker.java FileTreeWalker.visit
     // Java: com/google/devtools/build/lib/skyframe/WatchServiceDiffAwareness.java:291 WatcherFileVisitor
     fn walk_file_tree(
         &mut self,
         path: &OsPath,
         visited_absolute_paths: &mut HashSet<PathBuf>,
     ) -> std::io::Result<()> {
-        let metadata = std::fs::symlink_metadata(path)?;
+        // FileTreeWalker.getAttributes (NOFOLLOW_LINKS); a failure is visitFileFailed's.
+        let metadata = std::fs::symlink_metadata(path).map_err(|e| nio_exception(path, &e))?;
         if !metadata.is_dir() {
             // WatcherFileVisitor.visitFile
             blaze_util::check_state!(path.is_absolute(), "{}", path.display());
             visited_absolute_paths.insert(path.to_path_buf());
             return Ok(());
         }
+        // FileTreeWalker.visit: Files.newDirectoryStream(dir) before START_DIRECTORY; a failure
+        // is visitFileFailed's.
+        let entries = std::fs::read_dir(path).map_err(|e| nio_exception(path, &e))?;
         // WatcherFileVisitor.preVisitDirectory
         // Java: com/google/devtools/build/lib/skyframe/WatchServiceDiffAwareness.java:314 WatcherFileVisitor.preVisitDirectory
         let path_fragment =
@@ -766,8 +777,10 @@ impl WatchServiceDiffAwareness {
             .register(path)?;
         self.put_key(key, path.to_path_buf());
         visited_absolute_paths.insert(path.to_path_buf());
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
+        for entry in entries {
+            // A failed iteration (DirectoryIteratorException with asIOException(dir)) ends the
+            // directory: postVisitDirectory rethrows it.
+            let entry = entry.map_err(|e| nio_exception(path, &e))?;
             self.walk_file_tree(&entry.path(), visited_absolute_paths)?;
         }
         Ok(())
@@ -783,9 +796,10 @@ enum CollectError {
     Closed(String),
 }
 
-/// `IOException.toString()` of a Java I/O failure.
-fn java_io_exception_string(e: &std::io::Error) -> String {
-    format!("java.io.IOException: {e}")
+/// The JDK's exception for `e`, a failed system call on `path` during the walk
+/// (`UnixException.asIOException(path)`).
+fn nio_exception(path: &OsPath, e: &std::io::Error) -> std::io::Error {
+    blaze_vfs::NioFileSystemException::from_errno(&path.display().to_string(), e)
 }
 
 impl DiffAwareness for WatchServiceDiffAwareness {
@@ -822,7 +836,7 @@ impl DiffAwareness for WatchServiceDiffAwareness {
                 self.close();
                 return Err(BrokenDiffAwarenessException(format!(
                     "Error encountered with local file system watcher {}",
-                    java_io_exception_string(&e)
+                    vfs_exception_to_string(&e)
                 )));
             }
             HashSet::new()

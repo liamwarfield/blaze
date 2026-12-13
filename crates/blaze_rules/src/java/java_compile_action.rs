@@ -786,7 +786,7 @@ impl JavaCompileAction {
             &message,
             Some(self),
             /* catastrophe= */ false,
-            Some(create_failure_detail(message, detailed_code)),
+            create_failure_detail(message, detailed_code),
         )
     }
 

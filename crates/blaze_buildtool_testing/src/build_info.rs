@@ -131,7 +131,7 @@ impl ExecutableAction for DummyWorkspaceStatusAction {
                     &e,
                     Some(self),
                     true,
-                    Some(failure_detail),
+                    failure_detail,
                 ));
             }
         }

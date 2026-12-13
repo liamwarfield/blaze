@@ -508,6 +508,7 @@ fn run_build_with_bep(
             .unwrap_or(1)
     };
     let config = ExecutionToolConfig {
+        bin_tools: env.get_blaze_workspace().get_bin_tools().clone(),
         persistent_action_cache: env.get_blaze_workspace().persistent_action_cache().clone(),
         strategy_policy: env
             .get_invocation_policy()
@@ -1004,11 +1005,17 @@ fn run_build_with_bep(
         auto_output_filter: auto,
         slot,
     });
-    let build_tool = match (&output_filtering_hooks, event_hooks) {
-        (Some(hooks), _) => build_tool.with_build_event_hooks(hooks),
-        (None, Some(hooks)) => build_tool.with_build_event_hooks(hooks),
-        (None, None) => build_tool,
+    let inner_hooks: Option<&dyn blaze_sky_top::build_tool::BuildEventHooks> =
+        match &output_filtering_hooks {
+            Some(hooks) => Some(hooks as _),
+            None => event_hooks,
+        };
+    // The project file's active directories, kept for Skyfocus at the end of the build.
+    let skyfocus_hooks = SkyfocusHooks {
+        inner: inner_hooks,
+        active_directories_matcher: parking_lot::Mutex::new(None),
     };
+    let build_tool = build_tool.with_build_event_hooks(&skyfocus_hooks);
     // BuildTool.buildTargets: BuildStartingEvent. Its subscriber OutputFilteringModule sets the
     // reporter's output filter.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:288 BuildTool.buildTargets
@@ -1115,20 +1122,23 @@ fn run_build_with_bep(
                 .map(|t| t.get_label())
                 .collect();
             let action_cache = env.get_blaze_workspace().persistent_action_cache().get();
-            // reporter.getOutErr().getOutputStream() (the verbose key dump).
-            let mut out: Vec<u8> = Vec::new();
+            // `projectEvaluationResult.activeDirectoriesMatcher()` (BuildTool.java:425).
+            let active_directories_matcher =
+                skyfocus_hooks.active_directories_matcher.lock().clone();
+            // reporter.getOutErr().getOutputStream() (the verbose key dump; run_skyfocus flushes
+            // it as Java closes its PrintStream, SkyframeExecutor.java:4858).
+            let mut out = crate::commands::mobile_install::OutErrStream(
+                env.get_reporter_out_err().get_output_stream().clone(),
+            );
             blaze_sky_top::skyfocus::run_skyfocus(
                 &skyframe_executor,
                 incremental,
                 &top_level_targets,
-                None,
+                active_directories_matcher.as_deref(),
                 reporter.as_ref(),
                 &mut out,
                 action_cache.as_deref(),
             );
-            if !out.is_empty() {
-                let _ = env.get_reporter_out_err().get_output_stream().write(&out);
-            }
         }
     }
     // The ExecutionFinishedEvent of ExecutionTool.unconditionalExecutionPhaseFinalizations is
@@ -3878,6 +3888,91 @@ impl blaze_events::OutputFilter for AutoOutputFilterSlot {
     }
 }
 
+/// The outermost build hooks: keeps the project file's active directories for Skyfocus (which
+/// the command runs at the end of a successful build) and forwards every hook to the others (the
+/// output filter's and the build event stream's, if any).
+// PORT: no Java counterpart. Java passes `projectEvaluationResult.activeDirectoriesMatcher()` to
+// runSkyfocus inside BuildTool.buildTargets (BuildTool.java:425); Blaze runs Skyfocus in the
+// command (see BuildEventHooks::active_directories_matcher in blaze_sky_top build_tool.rs).
+struct SkyfocusHooks<'a> {
+    inner: Option<&'a dyn blaze_sky_top::build_tool::BuildEventHooks>,
+    active_directories_matcher: parking_lot::Mutex<
+        Option<Arc<blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie>>,
+    >,
+}
+
+impl blaze_sky_top::build_tool::BuildEventHooks for SkyfocusHooks<'_> {
+    fn build_starting(&self, request: &BuildRequest) {
+        if let Some(inner) = self.inner {
+            inner.build_starting(request);
+        }
+    }
+
+    fn target_patterns_evaluated(
+        &self,
+        request: &BuildRequest,
+        skyframe_executor: &blaze_sky_top::skyframe_executor::SkyframeExecutor,
+        target_pattern_phase_value: &TargetPatternPhaseValue,
+    ) {
+        if let Some(inner) = self.inner {
+            inner.target_patterns_evaluated(request, skyframe_executor, target_pattern_phase_value);
+        }
+    }
+
+    fn project_evaluated(&self, project_flags_applied: bool) {
+        if let Some(inner) = self.inner {
+            inner.project_evaluated(project_flags_applied);
+        }
+    }
+
+    fn active_directories_matcher(
+        &self,
+        active_directories_matcher: Option<
+            Arc<blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie>,
+        >,
+    ) {
+        if let Some(inner) = self.inner {
+            inner.active_directories_matcher(active_directories_matcher.clone());
+        }
+        *self.active_directories_matcher.lock() = active_directories_matcher;
+    }
+
+    fn ensure_build_info_posted(&self) {
+        if let Some(inner) = self.inner {
+            inner.ensure_build_info_posted();
+        }
+    }
+
+    fn no_analyze(&self) {
+        if let Some(inner) = self.inner {
+            inner.no_analyze();
+        }
+    }
+
+    fn no_execution(&self) {
+        if let Some(inner) = self.inner {
+            inner.no_execution();
+        }
+    }
+
+    fn analysis_complete(
+        &self,
+        request: &BuildRequest,
+        skyframe_executor: &blaze_sky_top::skyframe_executor::SkyframeExecutor,
+        target_pattern_phase_value: &TargetPatternPhaseValue,
+        analysis_result: &blaze_sky_top::build_view::AnalysisResult,
+    ) {
+        if let Some(inner) = self.inner {
+            inner.analysis_complete(
+                request,
+                skyframe_executor,
+                target_pattern_phase_value,
+                analysis_result,
+            );
+        }
+    }
+}
+
 /// `OutputFilteringModule.targetParsingComplete` as a build hook, forwarding every hook to the
 /// build event stream's (if any).
 struct OutputFilteringHooks<'a> {
@@ -4086,7 +4181,7 @@ mod tests {
             }),
             Vec::new(),
             false,
-            Some(source_input_missing()),
+            source_input_missing(),
         )
     }
 
@@ -4173,12 +4268,12 @@ mod tests {
                 None,
                 Vec::new(),
                 false,
-                Some(FailureDetail {
+                FailureDetail {
                     message: "Testing //:fail_test failed: Test failed, aborting".to_owned(),
                     category: Some(Category::TestAction(failure_details::TestAction {
                         code: failure_details::test_action::Code::NoKeepGoingTestFailure as i32,
                     })),
-                }),
+                },
             )
             .with_test_exec_exception_cause_for_testing(),
         )
@@ -4208,7 +4303,7 @@ mod tests {
             None,
             Vec::new(),
             true,
-            Some(source_input_missing()),
+            source_input_missing(),
         );
         let Err(RethrownException::BuildFailed { catastrophic, .. }) =
             process_execution_errors_without_cycles(&result_with_error(catastrophic), false)

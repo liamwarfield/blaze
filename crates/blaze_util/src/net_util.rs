@@ -100,12 +100,24 @@ fn compute_short_host_name() -> String {
     if !lookup_succeeds(&platform_chars(&local)) {
         return "unknown".to_owned();
     }
-    String::from_utf16(&local).unwrap_or_else(|_| {
-        crate::unported!(
-            "NetUtil.computeShortHostName: a host name that decodes to a lone surrogate (a \
-             Rust String cannot hold it)"
-        )
-    })
+    host_name_text(&local)
+}
+
+/// The decoded host name as Blaze holds it. A Java `String` may hold an unpaired surrogate,
+/// which `NewStringUTF` makes from the bytes `ED A0 80`..`ED BF BF` (the oracle's JVM gives
+/// NetUtil a name ending in U+D800 for the host name `blaze-probe-euro-\xed\xa0\x80` when its
+/// lookup succeeds: netutil-probe/run.sh with hosts2); a Rust `String` cannot.
+///
+/// PORT: each unpaired surrogate is held as `?`, the byte every reader of the name writes for
+/// it at the pin (netutil-probe/EncProbe.java, enc-oracle-jdk.txt): `getBytes(UTF_8)` (the
+/// workspace status's BUILD_HOST), `sun.jnu.encoding` ISO-8859-1 (SimpleLogHandler's log file
+/// name) and protobuf-java's string fields (BuildStarted.host, SpawnResult's executor host name)
+/// all give `3F`. Not reproduced: protobuf-java's java.log warning "Converting ill-formed
+/// UTF-16. Your Protocol Buffer will not round trip correctly!" at each such proto write.
+fn host_name_text(local: &[u16]) -> String {
+    char::decode_utf16(local.iter().copied())
+        .map(|c| c.unwrap_or('?'))
+        .collect()
 }
 
 /// JNI `NewStringUTF` of HotSpot (the oracle's JVM): the UTF-16 length is the number of bytes
@@ -212,6 +224,19 @@ mod tests {
         assert_eq!(platform_chars(&[0x78, 0xe9]), b"x\xe9");
         assert_eq!(platform_chars(&[0x78, 0x20ac]), b"x?");
         assert_eq!(platform_chars(&[0x78, 0x0000, 0x79]), b"x");
+    }
+
+    /// The oracle's JVM, host name `blaze-probe-euro-\xed\xa0\x80` with the hosts entry
+    /// `blaze-probe-euro-?`: NetUtil gives a name ending in the unpaired surrogate U+D800, which
+    /// every reader of the name writes as `?` (enc-oracle-jdk.txt).
+    #[test]
+    fn an_unpaired_surrogate_in_the_host_name_is_held_as_a_question_mark() {
+        let local = new_string_utf(b"blaze-probe-euro-\xed\xa0\x80");
+        assert_eq!(local.last(), Some(&0xd800));
+        assert_eq!(platform_chars(&local), b"blaze-probe-euro-?");
+        assert_eq!(host_name_text(&local), "blaze-probe-euro-?");
+        // A pair stays one char.
+        assert_eq!(host_name_text(&[0x78, 0xd83d, 0xde00]), "x\u{1f600}");
     }
 
     /// The oracle's JVM, host name `blaze-probe-utf8-\xc3\xa9` (UTF-8 é) with the hosts entry

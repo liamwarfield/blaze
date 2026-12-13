@@ -1,0 +1,39 @@
+#!/bin/bash
+# usage: probe-preempt blaze|bazel [second-command...]
+#   Preemption (GrpcServerImpl.java:578; in-process: blaze_client platform.rs preemption_target).
+#   Client 1 runs `--preemptible build //:slow` (a genrule sleeping 30 s); 6 s after its action
+#   starts, client 2 (no --preemptible) runs the second command (default `info release`). Prints
+#   both clients' normalized output, exit codes and wall times.
+#   Workspace $WORKDIR/ws35 (WORKDIR default ~/.cache/blaze/work/server-5), output root
+#   $WORKDIR/<side>-preempt-root. MODE=daemon (default) or inprocess; BLAZE_BIN = the Blaze binary.
+#   Servers get --max_idle_secs=60 and are shut down at the end. Local only (shared repository
+#   cache). STARTUP = extra startup options for both clients (e.g. --batch). Run under systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0.
+#   Oracle record: $WORKDIR/preempt-oracle.txt.
+if [ $# -lt 1 ] || [ "$1" = help ]; then sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+set -u
+side=$1; shift; second=("${@:-info}"); [ $# -eq 0 ] && second=(info release)
+D=${WORKDIR:-$HOME/.cache/blaze/work/server-5}; W=$D/ws35; cd $W
+if [ "$side" = blaze ]; then bin=${BLAZE_BIN:-$HOME/.cache/blaze/work/root-runs/blaze-7a01607}; else bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64; fi
+R=$D/$side-preempt-root
+b() { env -i HOME=$HOME PATH=/usr/bin:/bin USER=$USER BLAZE_SERVER_MODE=${MODE:-daemon} $bin --nohome_rc --nosystem_rc --output_user_root=$R --max_idle_secs=60 ${STARTUP:-} "$@"; }
+C="--repository_cache=$HOME/.cache/blaze/repo-cache --color=no --curses=no --jobs=4"
+norm() { sed -E 's#'"$W"'#<WS>#g; s#'"$R"'/[0-9a-f]+#<OB>#g; s#'"$HOME"'#<HOME>#g; s#[0-9]+\.[0-9]+s#<T>s#g; s#pid=[0-9]+#pid=<PID>#g; s#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}#<UUID>#g'; }
+: > MODULE.bazel; rm -f MODULE.bazel.lock bazel-bin bazel-out bazel-testlogs bazel-ws35
+cat > BUILD <<'B'
+genrule(name = "slow", outs = ["slow.out"], cmd = "sleep 30; touch $@")
+B
+b clean --expunge >/dev/null 2>&1
+b info release >/dev/null 2>&1
+t0=$(date +%s.%N)
+b --preemptible build $C //:slow > $D/preempt-$side-1.raw 2>&1 &
+p1=$!
+for i in $(seq 1 120); do grep -q "Executing genrule\|slow.out" $D/preempt-$side-1.raw && break; sleep 0.25; done
+sleep 6
+t2=$(date +%s.%N)
+b "${second[@]}" > $D/preempt-$side-2.raw 2>&1; rc2=$?; t2e=$(date +%s.%N)
+wait $p1; rc1=$?; t1e=$(date +%s.%N)
+echo "=== client 1 (--preemptible build //:slow): rc=$rc1 wall=$(echo "$t1e - $t0" | bc | cut -c1-5)s"
+norm < $D/preempt-$side-1.raw
+echo "=== client 2 (${second[*]}): rc=$rc2 wall=$(echo "$t2e - $t2" | bc | cut -c1-5)s"
+norm < $D/preempt-$side-2.raw
+b shutdown >/dev/null 2>&1

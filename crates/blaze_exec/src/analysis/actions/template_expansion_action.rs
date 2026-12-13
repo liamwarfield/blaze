@@ -32,10 +32,7 @@ pub fn execute_template_expansion(
                 &message,
                 Some(action),
                 /* catastrophe= */ false,
-                Some(failure_detail(
-                    "",
-                    execution_category(Code::LocalTemplateExpansionFailure),
-                )),
+                failure_detail("", execution_category(Code::LocalTemplateExpansionFailure)),
             ))
         }
         Err(ExpandTemplateError::Exec(e)) => Err(ActionExecutionException::from_exec_exception(

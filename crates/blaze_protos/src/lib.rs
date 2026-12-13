@@ -16,6 +16,19 @@
 //! - Map fields are `Vec<XxxEntry>` in insertion order (Java's `MapField` order); keep keys
 //!   unique, as a Java map would.
 
+/// `blaze_util::unported!`, with the same text: a not-yet-ported path fails loudly.
+///
+/// PORT: crate-local because blaze_util depends on blaze_protos, so this crate cannot use
+/// blaze_util's macro. Defined before the modules so they see it.
+macro_rules! unported {
+    ($what:expr) => {
+        panic!("blaze: not ported yet: {}", $what)
+    };
+    ($what:expr, $($arg:tt)+) => {
+        panic!("blaze: not ported yet: {}: {}", $what, format_args!($($arg)+))
+    };
+}
+
 pub mod descriptors;
 pub mod dynamic_message;
 pub mod java;

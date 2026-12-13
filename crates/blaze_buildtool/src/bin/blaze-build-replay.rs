@@ -662,10 +662,10 @@ fn main() -> ExitCode {
         );
         driver_keys.push(BuildDriverKey {
             action_lookup_key: key,
-            output_groups: vec![
+            output_groups: blaze_sky_exec::keys::OutputGroupSet::new([
                 "default".to_string(),
                 "_hidden_top_level_INTERNAL_".to_string(),
-            ],
+            ]),
             context_flags: Default::default(),
             explicitly_requested: true,
             skip_incompatible_explicit_targets: false,
@@ -781,7 +781,19 @@ fn main() -> ExitCode {
             client_env.insert(k.to_string(), v);
         }
     }
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1525 BlazeRuntime.newRuntime
+    // (this tool has no runtime: it makes the BinTools the runtime would, with its failure text
+    // and FILESYSTEM EMBEDDED_BINARIES_ENUMERATION_FAILURE's exit code, 36).
+    let bin_tools =
+        match blaze_exec::exec::bin_tools::BinTools::for_production(install_base.clone()) {
+            Ok(bin_tools) => Arc::new(bin_tools),
+            Err(e) => {
+                eprintln!("ERROR: Cannot enumerate embedded binaries: {e}");
+                return ExitCode::from(36);
+            }
+        };
     let config = ExecutionToolConfig {
+        bin_tools,
         persistent_action_cache: Arc::new(
             blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder::new(),
         ),

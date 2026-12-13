@@ -520,11 +520,10 @@ fn compute_platform_mapping(
         if let Err(e) = std::io::Read::read_to_end(&mut stream, &mut bytes) {
             // FileInputStream.read: an IOException whose message is the strerror text
             // (JNU_ThrowIOExceptionWithLastError, "Read error" without one).
-            let text = e.to_string();
-            let message = match text.rfind(" (os error ") {
-                Some(i) if e.raw_os_error().is_some() => text[..i].to_owned(),
-                _ if e.raw_os_error().is_none() => "Read error".to_owned(),
-                _ => text,
+            let message = if e.raw_os_error().is_some() {
+                blaze_util::io::io_exception_message(&e)
+            } else {
+                "Read error".to_owned()
             };
             return Err(io_exception(format!("java.io.IOException: {message}")));
         }

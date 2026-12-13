@@ -2309,6 +2309,28 @@ impl BuildViewTestCase {
         self.state().executor.get_evaluator().clone()
     }
 
+    /// Returns the sorted list of all rule classes available in builtins, following the logic of
+    /// `bazel info build-language`.
+    ///
+    /// `include_macro_wrapped_rules`: if true, include rule classes for rules wrapped in macros.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:729 BuildViewTestCase.getBuiltinRuleClasses
+    pub fn get_builtin_rule_classes(
+        &mut self,
+        include_macro_wrapped_rules: bool,
+    ) -> Vec<Arc<blaze_packages::rule_class::RuleClass>> {
+        // new SkyFunctionEnvironmentForTesting(reporter, skyframeExecutor).getValue(key):
+        // skyframeExecutor.evaluateSkyKeys(reporter, [key], keepGoing=true).
+        let key = blaze_sky_loading::starlark_builtins::StarlarkBuiltinsKey::key(false);
+        let result = self.evaluate(&[SkyKey::new(key.clone())], /* keep_going= */ true);
+        // checkNotNull(env.getValue(StarlarkBuiltinsValue.key()))
+        let builtins = result.get(&key).expect("NullPointerException");
+        blaze_sky_loading::rule_class_utils::get_builtin_rule_classes(
+            &builtins,
+            self.skyframe_executor().get_rule_class_provider(),
+            include_macro_wrapped_rules,
+        )
+    }
+
     /// Evaluates `keys` in the current evaluator (Java `SkyframeExecutorTestUtils.evaluate`).
     pub fn evaluate(&mut self, keys: &[SkyKey], keep_going: bool) -> EvaluationResult {
         let handler = self.event_handler();

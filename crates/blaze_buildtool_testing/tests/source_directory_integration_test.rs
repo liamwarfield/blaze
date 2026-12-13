@@ -505,7 +505,14 @@ fn crossing_repo_package_collision_does_not_fail() {
     );
 }
 
-// Java: @Ignore("TODO(#25834)") at the pin.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SourceDirectoryIntegrationTest.java:207 SourceDirectoryIntegrationTest.emptyDirReplacedWithIdenticalSymlink_doesNotInvalidateAction
 #[test]
-#[ignore = "@Ignore(\"TODO(#25834)\") in Java at the pin"]
-fn empty_dir_replaced_with_identical_symlink_does_not_invalidate_action() {}
+#[ignore = "ignored in Java: @Ignore TODO(#25834)"]
+fn empty_dir_replaced_with_identical_symlink_does_not_invalidate_action() {
+    let mut t = set_up();
+    let d = source_dir(&t);
+    let dir = d.join("subdir/nested2");
+    delete(&dir);
+    symlink("nested", &dir);
+    assert_not_invalidated_by_build(&mut t);
+}

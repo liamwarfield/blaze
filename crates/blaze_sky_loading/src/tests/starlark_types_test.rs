@@ -167,7 +167,6 @@ fn dynamic_type_checking_does_not_run_by_default() {
 
 // Java: StarlarkTypesTest.dynamicTypeCheckingDoesRunWithTypeCheckingFlag
 #[test]
-#[ignore = "waits on the interpreter's runtime type-check hook (starlark-rust patch owner)"]
 fn dynamic_type_checking_does_run_with_type_checking_flag() {
     let mut t = PackageLoadingTestCase::new();
     t.set_build_language_options(&[

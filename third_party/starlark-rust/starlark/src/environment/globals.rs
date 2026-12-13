@@ -163,6 +163,9 @@ pub struct GlobalsBuilder {
     /// FIXME(JakobDegen): This should probably be removed. Having a docstring on a `GlobalsBuilder`
     /// doesn't really make sense, because there's no way good way to combine multiple docstrings.
     docstring: Option<String>,
+    /// BLAZE PATCH 0101: the Java receiver class name the functions registered now get
+    /// (`java_receiver`, `namespace`).
+    java_receiver: Option<String>, // BLAZE PATCH 0101
 }
 
 impl Globals {
@@ -267,6 +270,7 @@ impl GlobalsBuilder {
             variables: SymbolMap::new(),
             namespace_fields: Vec::new(),
             docstring: None,
+            java_receiver: None, // BLAZE PATCH 0101
         }
     }
 
@@ -310,7 +314,10 @@ impl GlobalsBuilder {
         f: impl FnOnce(&mut GlobalsBuilder),
     ) {
         self.namespace_fields.push(SmallMap::new());
+        // BLAZE PATCH 0101: a namespace is a Java module object; its functions are its methods.
+        let outer = self.java_receiver.replace(name.to_owned()); // BLAZE PATCH 0101
         f(self);
+        self.java_receiver = outer; // BLAZE PATCH 0101
         let fields = self.namespace_fields.pop().unwrap();
         self.set_inner(
             name,
@@ -318,6 +325,16 @@ impl GlobalsBuilder {
             doc_hidden,
         );
     }
+
+    /// BLAZE PATCH 0101: registers what `f` adds as methods of the Java class whose
+    /// `@StarlarkBuiltin` name is `receiver` (Java's `Starlark.addMethods(env, object)` of an
+    /// annotated class, Starlark.java:1064: each function a `BuiltinFunction` of that object), so
+    /// `values::function::java_builtin_key` gives `(Some(receiver), name)` for them.
+    pub fn java_receiver(&mut self, receiver: &str, f: impl FnOnce(&mut GlobalsBuilder)) { // BLAZE PATCH 0101
+        let outer = self.java_receiver.replace(receiver.to_owned()); // BLAZE PATCH 0101
+        f(self); // BLAZE PATCH 0101
+        self.java_receiver = outer; // BLAZE PATCH 0101
+    } // BLAZE PATCH 0101
 
     /// A fluent API for modifying [`GlobalsBuilder`] and returning the result.
     pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
@@ -400,6 +417,7 @@ impl GlobalsBuilder {
             NativeFunction {
                 function: NativeFunc(f, sig),
                 name: name.to_owned(),
+                java_receiver: self.java_receiver.clone(), // BLAZE PATCH 0101
                 speculative_exec_safe: components.speculative_exec_safe,
                 as_type: as_type.as_ref().map(|x| x.0.dupe()),
                 ty: ty
@@ -485,7 +503,16 @@ impl GlobalsStatic {
         let globals = self.globals();
         out.heap.add_reference(globals.heap());
         for (name, value) in globals.0.variables.iter() {
-            out.set_inner(name.as_str(), value.value, value.doc_hidden)
+            // BLAZE PATCH 0101: the module's functions were made in its own builder, without the
+            // caller's Java receiver (`java_receiver` scope, namespace): a copy carries it.
+            let v = match (&out.java_receiver, crate::values::ValueLike::downcast_ref::<NativeFunction>(value.value.to_value())) { // BLAZE PATCH 0101
+                (Some(receiver), Some(f)) if f.java_receiver.is_none() => { // BLAZE PATCH 0101
+                    let f = f.with_java_receiver(receiver); // BLAZE PATCH 0101
+                    out.heap.alloc(f) // BLAZE PATCH 0101
+                } // BLAZE PATCH 0101
+                _ => value.value, // BLAZE PATCH 0101
+            }; // BLAZE PATCH 0101
+            out.set_inner(name.as_str(), v, value.doc_hidden) // BLAZE PATCH 0101
         }
         out.docstring = globals.0.docstring.clone();
     }

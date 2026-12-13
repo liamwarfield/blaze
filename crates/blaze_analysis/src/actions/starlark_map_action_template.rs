@@ -442,7 +442,7 @@ impl StarlarkMapActionTemplate {
             &message_with_stack,
             Some(self),
             /* catastrophe= */ true,
-            Some(make_detailed_exit_code(&message_with_stack)),
+            make_detailed_exit_code(&message_with_stack),
         ))
     }
 }

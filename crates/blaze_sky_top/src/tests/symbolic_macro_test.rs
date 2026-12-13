@@ -12,7 +12,7 @@ use blaze_analysis::test::analysis_failure_info::AnalysisFailureInfo;
 use blaze_cmdline::{Label, PackageIdentifier};
 use blaze_packages::macros::MacroInstance;
 use blaze_packages::package::Package;
-use blaze_packages::rule_class::{RuleClass, RuleClassType};
+use blaze_packages::rule_class::RuleClassType;
 use blaze_packages::starlark_defs::builtin_providers::ANALYSIS_FAILURE_INFO;
 use blaze_packages::target::RuleOrMacroInstance;
 use blaze_packages::types::{AttrValue, Type};
@@ -260,19 +260,6 @@ fn string_attr(rule: &dyn RuleOrMacroInstance, name: &str) -> Option<String> {
         None => None,
         Some(other) => panic!("ClassCastException: {name} is {other:?}"),
     }
-}
-
-/// `getBuiltinRuleClasses(includeMacroWrappedRules)`: the sorted list of all rule classes
-/// available in builtins, following the logic of `bazel info build-language`.
-///
-/// PORT: `RuleClassUtils.getBuiltinRuleClasses` is ported in
-/// `blaze_runtime::commands::info::build_language`, a crate that depends on this one.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:729 BuildViewTestCase.getBuiltinRuleClasses
-fn get_builtin_rule_classes(
-    _t: &mut BuildViewTestCase,
-    _include_macro_wrapped_rules: bool,
-) -> Vec<Arc<RuleClass>> {
-    blaze_util::unported!("BuildViewTestCase.getBuiltinRuleClasses")
 }
 
 /// Truth `containsMatch("computation took 1\\d{3} steps, but --max_computation_steps=100")`.
@@ -2021,7 +2008,6 @@ my_macro(name = "abc")
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:1749 SymbolicMacroTest.inheritAttrs_fromAnyNativeRule
 #[test]
-#[ignore = "waits on BuildViewTestCase.getBuiltinRuleClasses: RuleClassUtils.getBuiltinRuleClasses is in blaze_runtime, which depends on blaze_sky_top"]
 fn inherit_attrs_from_any_native_rule() {
     let mut t = BuildViewTestCase::new();
     // Ensure that a symbolic macro can inherit attributes from (and thus, can conveniently wrap)
@@ -2040,7 +2026,7 @@ fn inherit_attrs_from_any_native_rule() {
     // * a new AttributeValueSource or a new attribute type is introduced, and symbolic macros
     // cannot inherit an attribute with a default with this source or of such a type (to fix, add
     // a check for it in MacroClass#forceDefaultToNone).
-    for rule_class in get_builtin_rule_classes(&mut t, false) {
+    for rule_class in t.get_builtin_rule_classes(/* include_macro_wrapped_rules= */ false) {
         if rule_class
             .get_attribute_provider()
             .get_attributes()

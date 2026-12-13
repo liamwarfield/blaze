@@ -179,6 +179,36 @@ pub struct NioFileSystemException {
 }
 
 impl NioFileSystemException {
+    /// `java.nio.file.AccessDeniedException` (`UnixException.translateToIOException`, EACCES).
+    pub const ACCESS_DENIED_EXCEPTION: &'static str = "java.nio.file.AccessDeniedException";
+    /// `java.nio.file.NoSuchFileException` (`UnixException.translateToIOException`, ENOENT).
+    pub const NO_SUCH_FILE_EXCEPTION: &'static str = "java.nio.file.NoSuchFileException";
+    /// `java.nio.file.FileAlreadyExistsException` (`UnixException.translateToIOException`,
+    /// EEXIST).
+    pub const FILE_ALREADY_EXISTS_EXCEPTION: &'static str =
+        "java.nio.file.FileAlreadyExistsException";
+    /// `java.nio.file.FileSystemException` (`UnixException.translateToIOException`, any other
+    /// errno).
+    pub const FILE_SYSTEM_EXCEPTION: &'static str = "java.nio.file.FileSystemException";
+    /// `java.nio.file.NotDirectoryException`: not a translation of an errno; thrown with the path
+    /// as the message where the JDK checks the attributes itself (`LinuxWatchService` register of
+    /// a non-directory).
+    pub const NOT_DIRECTORY_EXCEPTION: &'static str = "java.nio.file.NotDirectoryException";
+
+    /// An exception of the JDK's file system layer with the given class (one of the constants
+    /// above, or `java_exception_class::IO_EXCEPTION`) and `getMessage()`, for a failure the JDK
+    /// reports without `UnixException.translateToIOException` (a check of its own, or an errno it
+    /// names itself), carried as the inner error of an [`io::Error`] of the given kind.
+    pub fn new(class_name: &'static str, message: String, kind: io::ErrorKind) -> io::Error {
+        io::Error::new(
+            kind,
+            NioFileSystemException {
+                class_name,
+                message,
+            },
+        )
+    }
+
     /// The exception for `e`, a failed system call on `file`:
     /// `AccessDeniedException` (EACCES), `NoSuchFileException` (ENOENT),
     /// `FileAlreadyExistsException` (EEXIST), with the file as the message; otherwise
@@ -186,30 +216,26 @@ impl NioFileSystemException {
     /// attributes of symbolic link").
     // Java (JDK): java.base/sun/nio/fs/UnixException.java:83 UnixException.translateToIOException
     // Java (JDK): java.base/java/nio/file/FileSystemException.java:118 FileSystemException.getMessage
-    fn from_errno(file: &str, e: &io::Error) -> io::Error {
+    ///
+    /// `UnixException.translateToIOException(file, null)` (`UnixException.asIOException(file)`).
+    pub fn from_errno(file: &str, e: &io::Error) -> io::Error {
         let (class_name, message) = match e.raw_os_error() {
-            Some(libc::EACCES) => ("java.nio.file.AccessDeniedException", file.to_owned()),
-            Some(libc::ENOENT) => ("java.nio.file.NoSuchFileException", file.to_owned()),
-            Some(libc::EEXIST) => ("java.nio.file.FileAlreadyExistsException", file.to_owned()),
+            Some(libc::EACCES) => (Self::ACCESS_DENIED_EXCEPTION, file.to_owned()),
+            Some(libc::ENOENT) => (Self::NO_SUCH_FILE_EXCEPTION, file.to_owned()),
+            Some(libc::EEXIST) => (Self::FILE_ALREADY_EXISTS_EXCEPTION, file.to_owned()),
             Some(libc::ELOOP) => (
-                "java.nio.file.FileSystemException",
+                Self::FILE_SYSTEM_EXCEPTION,
                 format!(
                     "{file}: {} or unable to access attributes of symbolic link",
                     strerror(e)
                 ),
             ),
             _ => (
-                "java.nio.file.FileSystemException",
+                Self::FILE_SYSTEM_EXCEPTION,
                 format!("{file}: {}", strerror(e)),
             ),
         };
-        io::Error::new(
-            e.kind(),
-            NioFileSystemException {
-                class_name,
-                message,
-            },
-        )
+        Self::new(class_name, message, e.kind())
     }
 
     /// The Java class of `e` if it is a `java.nio.file` exception.

@@ -16,7 +16,7 @@ impl ExecutableAction for FailAction {
             self.get_error_message(),
             Some(self),
             false,
-            Some(self.get_failure_detail().clone()),
+            self.get_failure_detail().clone(),
         ))
     }
 }

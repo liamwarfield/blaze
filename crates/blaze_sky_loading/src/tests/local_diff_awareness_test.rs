@@ -441,3 +441,99 @@ fn recreated_path_of_renamed_directory_does_not_lose_the_moved_one() {
     f.touch("b/sub/x.txt");
     f.wait_for(&["b/sub/x.txt"]);
 }
+
+/// Sets the mode of `path` for the life of the guard; the mode 0o755 comes back on drop.
+struct ModeGuard(PathBuf);
+
+impl ModeGuard {
+    fn set(path: PathBuf, mode: u32) -> ModeGuard {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        ModeGuard(path)
+    }
+}
+
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// The first view's error text for the fixture's watch root.
+fn first_view_error(f: &mut Fixture) -> String {
+    match f.local_diff.get_current_view(&options(true)) {
+        Ok(_) => panic!("the first view succeeded"),
+        Err(e) => e.0,
+    }
+}
+
+// Blaze-only: the watcher's IOException is the JDK's exception, with its class and path (oracle
+// JDK 25.0.2, work/config-cluster/ioerr-probe/walk-oracle-jdk.txt: "noread => java.nio.file.
+// AccessDeniedException: <dir>").
+#[test]
+fn unreadable_directory_breaks_the_watcher_with_the_jdk_exception() {
+    let mut f = Fixture::new();
+    f.mkdir("noread/inner");
+    let _mode = ModeGuard::set(f.p("noread"), 0o000);
+    assert_eq!(
+        first_view_error(&mut f),
+        format!(
+            "Error encountered with local file system watcher \
+             java.nio.file.AccessDeniedException: {}",
+            f.p("noread").display()
+        )
+    );
+}
+
+// Blaze-only: a directory that lists but does not let its entries be read fails on the entry
+// (walk-oracle-jdk.txt: "noexec => java.nio.file.AccessDeniedException: <dir>/inner").
+#[test]
+fn unsearchable_directory_fails_on_its_entry() {
+    let mut f = Fixture::new();
+    f.mkdir("noexec/inner");
+    let _mode = ModeGuard::set(f.p("noexec"), 0o600);
+    assert_eq!(
+        first_view_error(&mut f),
+        format!(
+            "Error encountered with local file system watcher \
+             java.nio.file.AccessDeniedException: {}",
+            f.p("noexec/inner").display()
+        )
+    );
+}
+
+// Blaze-only: the walker opens a directory before preVisitDirectory, so an unreadable directory
+// the visitor would skip still fails the walk (walk2-oracle-jdk.txt: "skiproot => java.nio.file.
+// AccessDeniedException: <root>/ignme", where the visitor skips ignme).
+#[test]
+fn unreadable_ignored_directory_still_breaks_the_watcher() {
+    let mut f = Fixture::new();
+    let ignored = f.test_case_ignored_dir.clone();
+    let _mode = ModeGuard::set(ignored.clone(), 0o000);
+    assert_eq!(
+        first_view_error(&mut f),
+        format!(
+            "Error encountered with local file system watcher \
+             java.nio.file.AccessDeniedException: {}",
+            ignored.display()
+        )
+    );
+}
+
+// Blaze-only: a missing watch root (walk-oracle-jdk.txt: "missing => java.nio.file.
+// NoSuchFileException: <path>").
+#[test]
+fn missing_watch_root_breaks_the_watcher_with_no_such_file() {
+    let mut f = Fixture::new();
+    let root = f.test_case_root.clone();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        first_view_error(&mut f),
+        format!(
+            "Error encountered with local file system watcher \
+             java.nio.file.NoSuchFileException: {}",
+            root.display()
+        )
+    );
+}

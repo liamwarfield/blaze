@@ -257,7 +257,7 @@ fn create_command_line_exception(
         &e.message,
         Some(action),
         /* catastrophe= */ false,
-        Some(detail),
+        detail,
     )
 }
 
@@ -609,14 +609,8 @@ pub fn to_action_execution_exception(
         .unwrap_or_else(|| panic!("NullPointerException: {}", e.message));
     // new SpawnActionExecutionException(this, message, action, code, getSpawnResult()):
     // super(message, e, action, e.isCatastrophic(), code)
-    ActionExecutionException::with_cause(
-        message,
-        &e.message,
-        Some(action),
-        e.catastrophe,
-        Some(code),
-    )
-    .with_spawn_result(e.get_spawn_result().clone())
+    ActionExecutionException::with_cause(message, &e.message, Some(action), e.catastrophe, code)
+        .with_spawn_result(e.get_spawn_result().clone())
 }
 
 #[cfg(test)]

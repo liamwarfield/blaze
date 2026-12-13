@@ -1271,7 +1271,7 @@ impl TestRunnerAction {
                 unrunnable_reason.clone(),
                 Some(self),
                 /* catastrophe= */ false,
-                Some(failure_detail),
+                failure_detail,
             ));
         }
 

@@ -615,3 +615,121 @@ fn every_element_type_of_one_depset_has_the_depset_identity() {
     assert_ne!(e_strings.identity(), d.identity());
     assert_ne!(e.identity(), d.identity());
 }
+
+/// `name`'s depset converted to strings, cached (`getSet`) or not.
+fn strings_of(
+    m: &starlark::environment::FrozenModule,
+    name: &str,
+    cached: bool,
+) -> blaze_collect::NestedSet<String> {
+    let v = m.get(name).unwrap();
+    let d = Depset::from_value(v.value()).unwrap();
+    let mut f = |x: starlark::values::Value| -> starlark::Result<String> {
+        Ok(x.unpack_str().unwrap().to_owned())
+    };
+    if cached {
+        d.to_nested_set_cached(&mut f).unwrap()
+    } else {
+        d.to_nested_set(&mut f).unwrap()
+    }
+}
+
+/// `name`'s elements as Starlark lists them.
+fn starlark_list(m: &starlark::environment::FrozenModule, name: &str) -> Vec<String> {
+    let v = m.get(name).unwrap();
+    Depset::from_value(v.value())
+        .unwrap()
+        .to_list()
+        .unwrap()
+        .into_iter()
+        .map(|x| x.unpack_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Review N-9 (docs/reviews/2026-12-13-performance-commits-recheck5.md): a children array that
+/// holds one nested array twice converts with it twice. Java adds each transitive member's array
+/// as it comes (NestedSet.java:236), so `depset(transitive = [d, e])`, `e` another order over `d`'s
+/// array, has children `[A, A]`. Before the repair the conversion's builder kept one and the set
+/// took `A` itself as its children.
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:236 NestedSet.<init>
+#[test]
+fn depset_holding_one_array_twice_converts_with_it_twice() {
+    use blaze_collect::nestedset::{NestedSetChild, NestedSetChildren};
+    let m = exec(
+        "d = depset(['a', 'b'])\n\
+         e = depset(transitive = [d], order = 'postorder')\n\
+         z = depset(transitive = [d, e])\n",
+    )
+    .unwrap();
+    for cached in [true, false] {
+        let z = strings_of(&m, "z", cached);
+        let NestedSetChildren::Array(entries) = z.children() else {
+            panic!("z's children are not an array (cached: {cached})");
+        };
+        let ids: Vec<usize> = entries
+            .iter()
+            .map(|entry| match entry {
+                NestedSetChild::Set(s) => s.node_id(),
+                NestedSetChild::Leaf(e) => panic!("leaf {e} in z's array (cached: {cached})"),
+            })
+            .collect();
+        assert_eq!(ids.len(), 2, "cached: {cached}");
+        assert_eq!(ids[0], ids[1], "cached: {cached}");
+        if cached {
+            assert_eq!(ids[0], strings_of(&m, "d", true).node_id());
+        }
+        assert_eq!(z.to_list().to_vec(), starlark_list(&m, "z"));
+    }
+    // Every order: the converted set lists what the depset lists.
+    for order in ["default", "postorder", "preorder", "topological"] {
+        let m = exec(&format!(
+            "d = depset(['a', 'b'], order = '{order}')\n\
+             e = depset(transitive = [d])\n\
+             z = depset(['c'], transitive = [d, e, depset(['b', 'f'], order = '{order}')], order = '{order}')\n"
+        ))
+        .unwrap();
+        for cached in [true, false] {
+            assert_eq!(
+                strings_of(&m, "z", cached).to_list().to_vec(),
+                starlark_list(&m, "z"),
+                "{order}, cached: {cached}"
+            );
+        }
+    }
+}
+
+/// Review N-10 (same report): a depset over the array of a depset of an incompatible order
+/// converts. `depset()` checks only its direct transitive members (Order.java:185-187), so `z`
+/// (postorder) may hold the array of `x` (preorder) through `y` (default order); Java's set was
+/// made when the depset was. Before the repair every conversion panicked with "Order mismatch:
+/// preorder != postorder".
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:253 NestedSet.<init>
+#[test]
+fn depset_over_the_array_of_an_incompatible_order_converts() {
+    let m = exec(
+        "x = depset(['a', 'b'], order = 'preorder')\n\
+         y = depset(transitive = [x])\n\
+         z = depset(transitive = [y], order = 'postorder')\n\
+         w = depset(['c'], transitive = [y], order = 'postorder')\n",
+    )
+    .unwrap();
+    for name in ["z", "w"] {
+        for cached in [true, false] {
+            assert_eq!(
+                strings_of(&m, name, cached).to_list().to_vec(),
+                starlark_list(&m, name),
+                "{name}, cached: {cached}"
+            );
+        }
+        let v = m.get(name).unwrap();
+        let filtered = Depset::from_value(v.value())
+            .unwrap()
+            .to_nested_set_filtered_cached(&mut |x| Ok(Some(x.unpack_str().unwrap().to_owned())))
+            .unwrap();
+        assert_eq!(
+            filtered.to_list().to_vec(),
+            starlark_list(&m, name),
+            "{name}, filtered"
+        );
+    }
+}

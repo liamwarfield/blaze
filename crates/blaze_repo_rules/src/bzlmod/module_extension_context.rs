@@ -95,7 +95,8 @@ impl ModuleExtensionContext {
         static_env_vars: &BTreeMap<String, Option<String>>,
         static_repo_mapping_entries: &[(RepositoryName, String, RepositoryName)],
     ) -> (StarlarkBaseExternalContext, ModuleExtensionContext) {
-        // PORT: RepositoryRemoteExecutor is not ported (remote execution of repository rules).
+        // The RepositoryRemoteExecutor is the caller's (`with_remote_executor` on the returned
+        // base context: the SingleExtensionEvalFunction's, set by BazelRepositoryModule.java:664).
         let mut base = StarlarkBaseExternalContext::new(
             working_directory,
             directories,

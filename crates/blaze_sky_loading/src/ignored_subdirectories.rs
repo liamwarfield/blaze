@@ -383,18 +383,7 @@ fn check_nio_unix_path(input: &str) -> Result<(), String> {
     }
     // UnixPath.normalizeAndCheck / normalize: runs of '/' collapse to one, a trailing '/' is
     // dropped (except for the root).
-    let mut normalized = String::with_capacity(input.len());
-    let mut prev_slash = false;
-    for c in input.chars() {
-        if c == '/' && prev_slash {
-            continue;
-        }
-        prev_slash = c == '/';
-        normalized.push(c);
-    }
-    if normalized.len() > 1 && normalized.ends_with('/') {
-        normalized.pop();
-    }
+    let normalized = blaze_util::io::unix_path_normalize(input);
     if normalized.chars().any(|c| c as u32 > 0xff) {
         return Err(format!(
             "Malformed input or input contains unmappable characters: {}",

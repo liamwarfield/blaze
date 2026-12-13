@@ -106,8 +106,10 @@ impl BlazeCommandResult {
         Self::new(DetailedExitCode::success(), None, true)
     }
 
-    /// PORT: Java takes a `Crash` (`lib/bugreport`, not ported) and uses only its
-    /// `getDetailedExitCode()`; the caller passes that.
+    /// PORT: Java takes a `Crash` and uses only its `getDetailedExitCode()`. `Crash` is ported in
+    /// `blaze_runtime` (`bugreport.rs`), above this crate, so it cannot be named here:
+    /// `blaze_runtime::command::create_shutdown(&Crash)` has Java's signature and passes the
+    /// crash's exit code to this constructor.
     // Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:111 BlazeCommandResult.createShutdown
     pub fn create_shutdown(crash_detailed_exit_code: DetailedExitCode) -> Self {
         Self::new(crash_detailed_exit_code, None, true)

@@ -121,6 +121,13 @@ pub trait BlazeCommand: Send + Sync {
 ///
 /// PORT: Java's `BlazeCommandResult` is in `lib/runtime`; it lives in `blaze_server`, below this
 /// crate, because `GrpcServerImpl` needs it (decision D3), and is re-exported here so that no
-/// caller changes. `createShutdown(Crash)` there takes the crash's `DetailedExitCode`.
+/// caller changes. `createShutdown(Crash)` is [`create_shutdown`] below.
 // Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:36 BlazeCommandResult
 pub use blaze_server::BlazeCommandResult;
+
+/// `BlazeCommandResult.createShutdown(Crash)`: the result that shuts the server down after a
+/// crash, with the crash's [`DetailedExitCode`](crate::exit_code::DetailedExitCode).
+// Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:111 BlazeCommandResult.createShutdown
+pub fn create_shutdown(crash: &crate::bugreport::Crash) -> BlazeCommandResult {
+    BlazeCommandResult::create_shutdown(crash.get_detailed_exit_code().clone())
+}

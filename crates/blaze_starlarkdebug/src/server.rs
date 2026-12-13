@@ -278,12 +278,10 @@ impl StarlarkDebugServer {
 /// `Throwable.toString()` of the `IOException` Java's `Socket.close()` throws for `e`: the class
 /// and the operating system's message (Rust's ` (os error N)` suffix left out).
 fn java_io_exception_line(e: &io::Error) -> String {
-    let text = e.to_string();
-    let message = match text.rfind(" (os error ") {
-        Some(i) if text.ends_with(')') => &text[..i],
-        _ => &text,
-    };
-    format!("java.io.IOException: {message}")
+    format!(
+        "java.io.IOException: {}",
+        blaze_util::io::io_exception_message(e)
+    )
 }
 
 impl Debugger for StarlarkDebugServer {

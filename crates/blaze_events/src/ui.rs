@@ -715,8 +715,10 @@ impl UiEventHandler {
             }
             self.terminal.flush()
         })();
-        // PORT: Java logs "IO Error writing to output stream" at WARNING.
-        let _ = result;
+        // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:962 UiEventHandler.testSummary
+        if let Err(e) = result {
+            log_io_warning("testSummary", "IO Error writing to output stream", &e);
+        }
     }
 
     /// `refresh()`, for the `@Subscribe` methods whose only effect on the handler is a refresh
@@ -799,8 +801,10 @@ impl UiEventHandler {
             }
             Ok(())
         })();
-        // PORT: Java logs "IO Error updating terminal size" at WARNING; logging is not ported.
-        let _ = result;
+        // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:302 UiEventHandler.terminalSizeChanged
+        if let Err(e) = result {
+            log_io_warning("terminalSizeChanged", "IO Error updating terminal size", &e);
+        }
     }
 
     /// Disables progress, clearing the progress bar if it is currently shown. Returns false if
@@ -856,8 +860,14 @@ impl UiEventHandler {
             }
             Ok(())
         })();
-        // PORT: Java logs "IO Error writing to output stream" at WARNING; logging is not ported.
-        let _ = result;
+        // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:363 UiEventHandler.flushStdOutStdErrBuffers
+        if let Err(e) = result {
+            log_io_warning(
+                "flushStdOutStdErrBuffers",
+                "IO Error writing to output stream",
+                &e,
+            );
+        }
         did_flush
     }
 
@@ -1088,8 +1098,10 @@ impl UiEventHandler {
                 None => run(&mut self.state.lock()),
             }
         })();
-        // PORT: Java logs "IO Error writing to output stream" at WARNING; logging is not ported.
-        let _ = result;
+        // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:578 UiEventHandler.handleInternal
+        if let Err(e) = result {
+            log_io_warning("handleInternal", "IO Error writing to output stream", &e);
+        }
     }
 
     /// `handle(event)` for a caller that already holds the state (Java's re-entrant monitor).
@@ -1200,8 +1212,10 @@ impl UiEventHandler {
             }
             self.terminal.flush()
         })();
-        // PORT: Java logs "IO Error writing to output stream" at WARNING.
-        let _ = result;
+        // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:766 UiEventHandler.completeBuild
+        if let Err(e) = result {
+            log_io_warning("completeBuild", "IO Error writing to output stream", &e);
+        }
     }
 
     /// `@Subscribe noBuild(NoBuildEvent)`; `show_progress` is `event.showProgress()`.
@@ -1264,8 +1278,10 @@ impl UiEventHandler {
                     Some(st) => run(st),
                     None => run(&mut self.state.lock()),
                 };
-                // PORT: Java logs "IO Error writing to output stream" at WARNING.
-                let _ = result;
+                // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:1015 UiEventHandler.doRefresh
+                if let Err(e) = result {
+                    log_io_warning("doRefresh", "IO Error writing to output stream", &e);
+                }
             }
         } else {
             // We skipped an update due to rate limiting. If this however, turned
@@ -1388,8 +1404,10 @@ impl UiEventHandler {
             self.terminal.reset_terminal()?;
             self.terminal.flush()
         })();
-        // PORT: Java logs "IO Error writing to user terminal" at WARNING.
-        let _ = result;
+        // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:803 UiEventHandler.afterCommand
+        if let Err(e) = result {
+            log_io_warning("afterCommand", "IO Error writing to user terminal", &e);
+        }
     }
 
     /// Stop the update thread and wait for it to terminate. As the update thread might have to
@@ -1477,6 +1495,23 @@ impl EventHandler for UiEventHandler {
     fn handle(&self, event: &Event) {
         self.handle_with_state(event, None);
     }
+}
+
+/// `logger.atWarning().withCause(e).log(message)` of `UiEventHandler`, method `method`.
+///
+/// PORT: the cause is the `IOException`'s `toString()`, the class and the strerror text. The
+/// server's client streams (`GrpcServerImpl.RpcOutputStream`) throw none, so the record is
+/// written only for a failing local stream.
+fn log_io_warning(method: &str, message: &str, e: &io::Error) {
+    blaze_util::server_logger::warning(
+        "com.google.devtools.build.lib.runtime.UiEventHandler",
+        method,
+        message,
+        Some(&format!(
+            "java.io.IOException: {}",
+            blaze_util::io::io_exception_message(e)
+        )),
+    );
 }
 
 #[cfg(test)]
@@ -1806,5 +1841,156 @@ mod tests {
             ),
             "blah.txt:4:2"
         );
+    }
+
+    /// A stream whose writes and flushes fail (ENOSPC), for the IOException branches.
+    struct FailingOutputStream;
+
+    impl OutputStream for FailingOutputStream {
+        fn write(&self, _bytes: &[u8]) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        }
+
+        fn flush(&self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        }
+    }
+
+    /// A state tracker with no activities that draws nothing (`terminalSizeChanged` asks it for
+    /// `setTargetWidth` and the progress bar).
+    struct EmptyStateTracker;
+
+    impl UiStateTrackerView for EmptyStateTracker {
+        fn write_progress_bar(
+            &self,
+            _terminal_writer: &mut dyn AnsiTerminalWriter,
+            _short_version: bool,
+            _timestamp: Option<&str>,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+        fn has_activities(&self) -> bool {
+            false
+        }
+        fn progress_bar_time_dependent(&self) -> bool {
+            false
+        }
+        fn set_target_width(&self, _target_width: i32) {}
+        fn set_build_complete(&self) {}
+        fn build_complete(&self, _success: bool) -> Event {
+            unreachable!("not called by these tests")
+        }
+        fn analysis_complete(&self) -> String {
+            unreachable!("not called by these tests")
+        }
+        fn main_repo_mapping_computation_started(&self) {}
+        fn build_started(&self) {}
+    }
+
+    type Record = (
+        blaze_util::server_logger::Level,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+
+    static RECORDS: std::sync::Mutex<Vec<Record>> = std::sync::Mutex::new(Vec::new());
+
+    fn capture(
+        level: blaze_util::server_logger::Level,
+        class: &str,
+        method: &str,
+        message: &str,
+        cause: Option<&str>,
+    ) {
+        RECORDS.lock().unwrap().push((
+            level,
+            class.to_owned(),
+            method.to_owned(),
+            message.to_owned(),
+            cause.map(str::to_owned),
+        ));
+    }
+
+    fn assert_logged(method: &str, message: &str) {
+        let records = RECORDS.lock().unwrap();
+        let expected = (
+            blaze_util::server_logger::Level::Warning,
+            "com.google.devtools.build.lib.runtime.UiEventHandler".to_owned(),
+            method.to_owned(),
+            message.to_owned(),
+            Some("java.io.IOException: No space left on device".to_owned()),
+        );
+        assert!(
+            records.contains(&expected),
+            "{expected:?} not in {records:?}"
+        );
+    }
+
+    /// "IO Error writing to output stream" (UiEventHandler.java:578, handleInternal). The other
+    /// sites with this message (testSummary:962, flushStdOutStdErrBuffers:363,
+    /// completeBuild:766, doRefresh:1015) log through the same `log_io_warning`.
+    #[test]
+    fn a_failed_write_of_an_event_logs_io_error_writing_to_output_stream() {
+        blaze_util::server_logger::set_sink(capture);
+        let out_err = OutErr::create(
+            Arc::new(FailingOutputStream),
+            Arc::new(DiscardingOutputStream),
+        );
+        let handler = UiEventHandler::new(
+            out_err,
+            &UiEventHandlerOptions::default(),
+            /* quiet= */ false,
+            Arc::new(ManualClock::default()),
+            /* workspacePathFragment= */ None,
+        );
+        handler.set_build_running(true);
+        handler.handle(&Event::of(EventKind::Stdout, "hello\n"));
+        assert_logged("handleInternal", "IO Error writing to output stream");
+    }
+
+    /// "IO Error updating terminal size" (UiEventHandler.java:302, terminalSizeChanged).
+    #[test]
+    fn a_failed_redraw_after_a_resize_logs_io_error_updating_terminal_size() {
+        blaze_util::server_logger::set_sink(capture);
+        let out_err = OutErr::create(
+            Arc::new(DiscardingOutputStream),
+            Arc::new(FailingOutputStream),
+        );
+        let options = UiEventHandlerOptions {
+            use_cursor_control: true,
+            ..UiEventHandlerOptions::default()
+        };
+        let handler = Arc::new(UiEventHandler::new(
+            out_err,
+            &options,
+            /* quiet= */ false,
+            Arc::new(ManualClock::default()),
+            /* workspacePathFragment= */ None,
+        ));
+        handler.set_state_tracker(Arc::new(EmptyStateTracker));
+        handler.set_build_running(true);
+        handler.terminal_size_changed(123, 40);
+        assert_logged("terminalSizeChanged", "IO Error updating terminal size");
+    }
+
+    /// "IO Error writing to user terminal" (UiEventHandler.java:803, afterCommand).
+    #[test]
+    fn a_failed_terminal_reset_after_the_command_logs_io_error_writing_to_user_terminal() {
+        blaze_util::server_logger::set_sink(capture);
+        let out_err = OutErr::create(
+            Arc::new(DiscardingOutputStream),
+            Arc::new(FailingOutputStream),
+        );
+        let handler = UiEventHandler::new(
+            out_err,
+            &UiEventHandlerOptions::default(),
+            /* quiet= */ false,
+            Arc::new(ManualClock::default()),
+            /* workspacePathFragment= */ None,
+        );
+        handler.after_command();
+        assert_logged("afterCommand", "IO Error writing to user terminal");
     }
 }

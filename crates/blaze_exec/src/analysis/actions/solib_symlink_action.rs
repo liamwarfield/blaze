@@ -32,10 +32,7 @@ impl ExecutableAction for SolibSymlinkAction {
                 &e,
                 Some(self),
                 false,
-                Some(create_detailed_exit_code(
-                    &message,
-                    Code::LinkCreationIoException,
-                )),
+                create_detailed_exit_code(&message, Code::LinkCreationIoException),
             ));
         }
 
@@ -53,10 +50,7 @@ impl ExecutableAction for SolibSymlinkAction {
                 &e,
                 Some(self),
                 false,
-                Some(create_detailed_exit_code(
-                    &message,
-                    Code::LinkLogIoException,
-                )),
+                create_detailed_exit_code(&message, Code::LinkLogIoException),
             ));
         }
         maybe_inject_metadata(self, ctx);

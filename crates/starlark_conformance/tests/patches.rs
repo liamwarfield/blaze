@@ -6153,3 +6153,85 @@ fn patch_0100_java_builtin_key() {
         );
     }
 }
+
+mod java_receiver_fns {
+    use starlark::environment::GlobalsBuilder;
+    use starlark::starlark_module;
+    use starlark::values::none::NoneType;
+
+    #[starlark_module]
+    pub fn top(builder: &mut GlobalsBuilder) {
+        fn top_fn() -> anyhow::Result<NoneType> {
+            Ok(NoneType)
+        }
+    }
+
+    #[starlark_module]
+    pub fn glob(builder: &mut GlobalsBuilder) {
+        fn glob_fn() -> anyhow::Result<NoneType> {
+            Ok(NoneType)
+        }
+    }
+
+    #[starlark_module]
+    pub fn encode(builder: &mut GlobalsBuilder) {
+        fn encode_fn() -> anyhow::Result<NoneType> {
+            Ok(NoneType)
+        }
+    }
+
+    #[starlark_module]
+    pub fn after(builder: &mut GlobalsBuilder) {
+        fn after_fn() -> anyhow::Result<NoneType> {
+            Ok(NoneType)
+        }
+    }
+}
+
+/// Patch 0101: a builtin function keeps its Java receiver class however it is reached (Java's
+/// BUILD `glob` and `native.glob` are one `BuiltinFunction` of `StarlarkNativeModule`,
+/// StarlarkNativeModule.java:88, StarlarkGlobalsImpl.java:77, BazelStarlarkEnvironment.java:281);
+/// a namespace's functions are its methods; a function outside both is a global.
+#[test]
+fn patch_0101_java_receiver() {
+    use starlark::values::function::java_builtin_key;
+    let (mut builder, _, _) = dialect::bazel_universe_builder();
+    starlark::environment::LibraryExtension::StructType.add(&mut builder);
+    java_receiver_fns::top(&mut builder);
+    builder.java_receiver("native", |b| {
+        java_receiver_fns::glob(b);
+        b.namespace("inner", java_receiver_fns::encode);
+    });
+    builder.namespace("proto", java_receiver_fns::encode);
+    java_receiver_fns::after(&mut builder);
+    let globals = builder.build();
+    let src = "a = top_fn\nb = glob_fn\nc = struct(g = glob_fn).g\nd = proto.encode_fn\n\
+               e = inner.encode_fn\nf = after_fn\n";
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    let key = |r: Option<&str>, n: &str| Some((r.map(str::to_owned), n.to_owned()));
+    let expected = [
+        ("a", key(None, "top_fn")),
+        ("b", key(Some("native"), "glob_fn")),
+        ("c", key(Some("native"), "glob_fn")),
+        ("d", key(Some("proto"), "encode_fn")),
+        ("e", key(Some("inner"), "encode_fn")),
+        ("f", key(None, "after_fn")),
+    ];
+    let frozen = Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.eval_module(ast, &globals).unwrap();
+        drop(e);
+        for (name, k) in &expected {
+            assert_eq!(&java_builtin_key(module.get(name).unwrap()), k, "{name}");
+        }
+        module.freeze()
+    })
+    .unwrap();
+    for (name, k) in &expected {
+        assert_eq!(
+            &java_builtin_key(frozen.get(name).unwrap().value()),
+            k,
+            "frozen {name}"
+        );
+    }
+}

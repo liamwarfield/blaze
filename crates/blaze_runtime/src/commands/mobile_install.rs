@@ -263,7 +263,7 @@ fn do_mobile_install(
 
 /// An `OutputStream` of the command's `OutErr` as the `java.io.OutputStream` the child's
 /// output is copied to.
-struct OutErrStream(Arc<dyn blaze_events::io::OutputStream>);
+pub(crate) struct OutErrStream(pub(crate) Arc<dyn blaze_events::io::OutputStream>);
 
 impl std::io::Write for OutErrStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {

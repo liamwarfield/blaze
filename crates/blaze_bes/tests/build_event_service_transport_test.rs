@@ -1096,6 +1096,7 @@ impl BuildEvent for BuildEventWithFiles {
 struct RecordingUploader {
     upload: Box<dyn Fn(&HashMap<Path, LocalFile>, usize) -> PathConverterFuture + Send + Sync>,
     calls: Mutex<Vec<HashMap<Path, LocalFile>>>,
+    ref_count: blaze_bep::buildeventstream::artifact_uploader::ReferenceCount,
 }
 
 impl BuildEventArtifactUploader for RecordingUploader {
@@ -1110,6 +1111,17 @@ impl BuildEventArtifactUploader for RecordingUploader {
 
     fn may_be_slow(&self) -> bool {
         false
+    }
+
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
+    fn retain(&self) {
+        self.ref_count.retain();
+    }
+
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.release
+    // (`deallocate()` is empty in the test's BuildEventArtifactUploaderWithRefCounting).
+    fn release(&self) {
+        self.ref_count.release();
     }
 }
 
@@ -1166,6 +1178,7 @@ fn test_file_upload() {
             PathConverterFuture::immediate(Box::new(MapPathConverter(conversion)))
         }),
         calls: Mutex::new(Vec::new()),
+        ref_count: Default::default(),
     });
     let transport = f.new_transport_with(true, Duration::ZERO, uploader.clone());
     transport.send_build_event(&f.started);
@@ -1228,6 +1241,7 @@ fn test_file_upload_with_duplicate_paths() {
     let uploader = Arc::new(RecordingUploader {
         upload: Box::new(|_, _| PathConverterFuture::immediate(Box::new(FileUriPathConverter))),
         calls: Mutex::new(Vec::new()),
+        ref_count: Default::default(),
     });
     let transport = f.new_transport_with(true, Duration::ZERO, uploader.clone());
     transport.send_build_event(&with_files);
@@ -1255,6 +1269,7 @@ fn test_file_upload_fails() {
             }
         }),
         calls: Mutex::new(Vec::new()),
+        ref_count: Default::default(),
     });
     let transport = f.new_transport_with(true, Duration::ZERO, uploader.clone());
     transport.send_build_event(&f.started);

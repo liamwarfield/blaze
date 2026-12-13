@@ -1,12 +1,74 @@
-//! The path converters of `lib/util/OptionsUtils.java`. Their values are
-//! `blaze_options::Foreign<PathFragment>` (Java `PathFragment`).
+//! `lib/util/OptionsUtils.java`: the option-list renderings and the path converters. The
+//! converters' values are `blaze_options::Foreign<PathFragment>` (Java `PathFragment`).
 
+use blaze_options::parsed::ParsedOptionRef;
 use blaze_options::{
-    ConversionContext, Converter, Foreign, OptionsParsingException, Value, converter::non_null,
+    ConversionContext, Converter, Foreign, OptionsParser, OptionsParsingException, Value,
+    converter::non_null,
 };
+use blaze_shell::util::shell_escaper::ShellEscaper;
 use blaze_vfs::PathFragment;
 
 type ConvResult = Result<Option<Value>, OptionsParsingException>;
+
+/// Returns a string representation of the non-hidden specified options; option values are
+/// shell-escaped.
+// Java: com/google/devtools/build/lib/util/OptionsUtils.java:36 OptionsUtils.asShellEscapedString
+pub fn as_shell_escaped_string(options_list: impl IntoIterator<Item = ParsedOptionRef>) -> String {
+    let mut result = String::new();
+    for option in options_list {
+        if option.is_hidden() {
+            continue;
+        }
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        result.push_str(&option.get_canonical_form_with_value_escaper(ShellEscaper::escape_string));
+    }
+    result
+}
+
+/// Returns a string representation of the non-hidden explicitly or implicitly specified options;
+/// option values are shell-escaped.
+// Java: com/google/devtools/build/lib/util/OptionsUtils.java:54 OptionsUtils.asShellEscapedString
+pub fn as_shell_escaped_string_of_result(options: &OptionsParser) -> String {
+    as_shell_escaped_string(options.as_complete_list_of_parsed_options())
+}
+
+/// Return a representation of the non-hidden specified options, as a list of string. No
+/// escaping is done.
+// Java: com/google/devtools/build/lib/util/OptionsUtils.java:62 OptionsUtils.asArgumentList
+pub fn as_argument_list(options_list: impl IntoIterator<Item = ParsedOptionRef>) -> Vec<String> {
+    options_list
+        .into_iter()
+        .filter(|option| !option.is_hidden())
+        .map(|option| option.get_canonical_form())
+        .collect()
+}
+
+/// Return a representation of the non-hidden specified options, as a list of string. No
+/// escaping is done.
+// Java: com/google/devtools/build/lib/util/OptionsUtils.java:77 OptionsUtils.asArgumentList
+pub fn as_argument_list_of_result(options: &OptionsParser) -> Vec<String> {
+    as_argument_list(options.as_complete_list_of_parsed_options())
+}
+
+/// Returns a string representation of the non-hidden explicitly or implicitly specified options,
+/// filtering out any sensitive options; option values are shell-escaped. (Java ignores
+/// `options`.)
+// Java: com/google/devtools/build/lib/util/OptionsUtils.java:85 OptionsUtils.asFilteredShellEscapedString
+pub fn as_filtered_shell_escaped_string(
+    _options: &OptionsParser,
+    options_list: impl IntoIterator<Item = ParsedOptionRef>,
+) -> String {
+    as_shell_escaped_string(options_list)
+}
+
+/// [`as_filtered_shell_escaped_string`] of all of `options`' parsed options.
+// Java: com/google/devtools/build/lib/util/OptionsUtils.java:94 OptionsUtils.asFilteredShellEscapedString
+pub fn as_filtered_shell_escaped_string_of_result(options: &OptionsParser) -> String {
+    as_filtered_shell_escaped_string(options, options.as_complete_list_of_parsed_options())
+}
 
 // Java: com/google/devtools/build/lib/util/OptionsUtils.java:98 OptionsUtils.PathFragmentConverter
 /// Converter from String to PathFragment.
@@ -207,21 +269,155 @@ mod tests {
 
     // Java tests: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java
 
-    #[test]
-    #[ignore = "needs OptionsUtils.asShellEscapedString (not part of the options transcription)"]
-    fn as_string_of_explicit_options() {}
+    use blaze_options::{OptionsClass, PriorityCategory, options};
 
-    #[test]
-    #[ignore = "needs OptionsUtils.asShellEscapedString (not part of the options transcription)"]
-    fn as_string_of_explicit_options_correct_sorting_by_priority() {}
+    options! {
+        // Java: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java OptionsUtilsTest.IntrospectionExample
+        pub struct IntrospectionExample {
+            #[option(name = "alpha", documentation_category = UNCATEGORIZED,
+                     effect_tags = [NO_OP], default_value = "alpha")]
+            pub alpha: String,
+            #[option(name = "beta", documentation_category = UNCATEGORIZED,
+                     effect_tags = [NO_OP], default_value = "beta")]
+            pub beta: String,
+            #[option(name = "gamma", documentation_category = UNDOCUMENTED,
+                     effect_tags = [NO_OP], default_value = "gamma")]
+            pub gamma: String,
+            #[option(name = "delta", documentation_category = UNDOCUMENTED,
+                     effect_tags = [NO_OP], default_value = "delta")]
+            pub delta: String,
+            #[option(name = "echo", metadata_tags = [HIDDEN], documentation_category = UNDOCUMENTED,
+                     effect_tags = [NO_OP], default_value = "echo")]
+            pub echo: String,
+        }
+    }
 
-    #[test]
-    #[ignore = "needs OptionsUtils.asShellEscapedString (not part of the options transcription)"]
-    fn as_string_of_explicit_options_with_booleans() {}
+    options! {
+        // Java: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java OptionsUtilsTest.BooleanOpts
+        pub struct BooleanOpts {
+            #[option(name = "b_one", documentation_category = UNCATEGORIZED,
+                     effect_tags = [NO_OP], default_value = "true")]
+            pub b_one: bool,
+            #[option(name = "b_two", documentation_category = UNCATEGORIZED,
+                     effect_tags = [NO_OP], default_value = "false")]
+            pub b_two: bool,
+        }
+    }
 
+    fn parser(classes: &[&'static blaze_options::OptionsClassInfo]) -> OptionsParser {
+        OptionsParser::builder()
+            .options_classes(classes)
+            .build()
+            .unwrap()
+    }
+
+    fn command_line(parser: &mut OptionsParser, priority: PriorityCategory, args: &[&str]) {
+        parser
+            .parse_with_priority(priority, None, args.iter().map(|a| a.to_string()).collect())
+            .unwrap();
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java OptionsUtilsTest.asStringOfExplicitOptions
     #[test]
-    #[ignore = "needs OptionsUtils.asShellEscapedString (not part of the options transcription)"]
-    fn as_string_of_explicit_options_multiple_options_are_multiple_times() {}
+    fn as_string_of_explicit_options() {
+        let mut parser = parser(&[IntrospectionExample::class()]);
+        parser
+            .parse(&["--alpha=no", "--gamma=no", "--echo=no"])
+            .unwrap();
+        assert_eq!(
+            as_shell_escaped_string_of_result(&parser),
+            "--alpha=no --gamma=no"
+        );
+        assert_eq!(
+            as_argument_list_of_result(&parser),
+            ["--alpha=no", "--gamma=no"]
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java OptionsUtilsTest.asStringOfExplicitOptionsCorrectSortingByPriority
+    #[test]
+    fn as_string_of_explicit_options_correct_sorting_by_priority() {
+        let mut parser = parser(&[IntrospectionExample::class()]);
+        command_line(&mut parser, PriorityCategory::COMMAND_LINE, &["--alpha=no"]);
+        command_line(
+            &mut parser,
+            PriorityCategory::COMPUTED_DEFAULT,
+            &["--beta=no"],
+        );
+        assert_eq!(
+            as_shell_escaped_string_of_result(&parser),
+            "--beta=no --alpha=no"
+        );
+        assert_eq!(
+            as_argument_list_of_result(&parser),
+            ["--beta=no", "--alpha=no"]
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java OptionsUtilsTest.asStringOfExplicitOptionsWithBooleans
+    #[test]
+    fn as_string_of_explicit_options_with_booleans() {
+        let mut parser = parser(&[BooleanOpts::class()]);
+        command_line(
+            &mut parser,
+            PriorityCategory::COMMAND_LINE,
+            &["--b_one", "--nob_two"],
+        );
+        assert_eq!(
+            as_shell_escaped_string_of_result(&parser),
+            "--b_one --nob_two"
+        );
+        assert_eq!(
+            as_argument_list_of_result(&parser),
+            ["--b_one", "--nob_two"]
+        );
+
+        let mut parser = parser_for_booleans();
+        command_line(
+            &mut parser,
+            PriorityCategory::COMMAND_LINE,
+            &["--b_one=true", "--b_two=0"],
+        );
+        let opts = parser.get_options::<BooleanOpts>().unwrap();
+        assert!(opts.b_one);
+        assert!(!opts.b_two);
+        assert_eq!(
+            as_shell_escaped_string_of_result(&parser),
+            "--b_one --nob_two"
+        );
+        assert_eq!(
+            as_argument_list_of_result(&parser),
+            ["--b_one", "--nob_two"]
+        );
+    }
+
+    fn parser_for_booleans() -> OptionsParser {
+        parser(&[BooleanOpts::class()])
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/OptionsUtilsTest.java OptionsUtilsTest.asStringOfExplicitOptionsMultipleOptionsAreMultipleTimes
+    #[test]
+    fn as_string_of_explicit_options_multiple_options_are_multiple_times() {
+        let mut parser = parser(&[IntrospectionExample::class()]);
+        command_line(
+            &mut parser,
+            PriorityCategory::COMMAND_LINE,
+            &["--alpha=one"],
+        );
+        command_line(
+            &mut parser,
+            PriorityCategory::COMMAND_LINE,
+            &["--alpha=two"],
+        );
+        assert_eq!(
+            as_shell_escaped_string_of_result(&parser),
+            "--alpha=one --alpha=two"
+        );
+        assert_eq!(
+            as_argument_list_of_result(&parser),
+            ["--alpha=one", "--alpha=two"]
+        );
+    }
 
     fn convert_list(input: &str) -> Vec<PathFragment> {
         PathFragmentListConverter.convert_list(input)

@@ -58,7 +58,7 @@ pub fn register_select(builder: &mut GlobalsBuilder) {
 // Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:86 StarlarkNativeModule.initializeBindings
 // Java: net/starlark/java/eval/Starlark.java:1065 Starlark.addMethods
 pub fn register_native_module_functions(builder: &mut GlobalsBuilder) {
-    starlark_native_module::starlark_native_module(builder);
+    builder.java_receiver("native", starlark_native_module::starlark_native_module);
 }
 
 /// A Starlark error carrying `e`'s message (Java `new EvalException(e)` /

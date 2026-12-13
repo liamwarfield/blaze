@@ -48,10 +48,7 @@ impl ExecutableAction for BuildInfoFileWriteAction {
                     &super::io_exception_to_string(&e),
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(failure_detail(
-                        &message,
-                        execution_category(Code::SourceInputIoException),
-                    )),
+                    failure_detail(&message, execution_category(Code::SourceInputIoException)),
                 ));
             }
         };
@@ -85,10 +82,10 @@ impl ExecutableAction for BuildInfoFileWriteAction {
                     "interrupted",
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(failure_detail(
+                    failure_detail(
                         "interrupted",
                         execution_category(Code::NonActionExecutionFailure),
-                    )),
+                    ),
                 ));
             }
         };
@@ -121,10 +118,10 @@ fn non_action_failure(
         &cause,
         Some(action),
         /* catastrophe= */ false,
-        Some(failure_detail(
+        failure_detail(
             &message,
             execution_category(Code::NonActionExecutionFailure),
-        )),
+        ),
     )
 }
 

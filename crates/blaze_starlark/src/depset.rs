@@ -96,6 +96,7 @@ use crate::structs::DeeplyImmutable;
 use crate::structs::is_immutable;
 use crate::thread::ThreadContext;
 
+use blaze_collect::nestedset::NestedSetChild;
 use blaze_collect::nestedset::{empty_set_identity, new_set_identity};
 
 fn err(msg: String) -> starlark::Error {
@@ -937,37 +938,35 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         if let Some(s) = memo.get(&key) {
             return Ok(s.clone());
         }
-        let mut b = NestedSetBuilder::new_builder(self.order);
-        match &self.children {
-            DepsetChildren::Empty => {}
+        let s = match &self.children {
+            DepsetChildren::Empty => self.order.empty_set(),
             DepsetChildren::Leaf(v) => {
+                let mut b = NestedSetBuilder::new_builder(self.order);
                 b.add(f(v.to_value())?);
+                b.build_new_object()
             }
-            _ => {
-                // One node of the Java DAG. Every entry is re-added as a transitive member, in
-                // array order (LINK_ORDER's builder reverses its transitive list, so add those
-                // reversed): singleton sets are hoisted back to leaves at the same positions and
-                // arrays stay arrays, so the rebuilt children array is identical.
+            DepsetChildren::Shared(owner) => {
+                let owner_set = Depset::from_value(owner.to_value())
+                    .unwrap()
+                    .to_nested_set_memo(f, memo)?;
+                NestedSet::over_children_of(self.order, self.depth, &owner_set)
+            }
+            DepsetChildren::Array(_) => {
                 let (_, array) = self.array().unwrap();
-                let mut parts = Vec::with_capacity(array.len());
+                let mut entries = Vec::with_capacity(array.len());
                 for c in array {
-                    parts.push(match c {
-                        ChildRef::Leaf(e) => NestedSetBuilder::create(self.order, [f(e)?]),
-                        ChildRef::Array(d) => {
-                            Depset::from_value(d).unwrap().to_nested_set_memo(f, memo)?
-                        }
+                    entries.push(match c {
+                        ChildRef::Leaf(e) => NestedSetChild::Leaf(f(e)?),
+                        ChildRef::Array(d) => NestedSetChild::Set(
+                            Depset::from_value(d).unwrap().to_nested_set_memo(f, memo)?,
+                        ),
                     });
                 }
-                if self.order == Order::LINK_ORDER {
-                    parts.reverse();
-                }
-                for p in &parts {
-                    b.add_transitive(p);
-                }
+                NestedSet::over_array_entries(self.order, self.depth, entries)
             }
-        }
+        };
         // Route (b): a new object named with the depset's identity.
-        let s = b.build_new_object().with_identity(self.identity);
+        let s = s.with_identity(self.identity);
         memo.insert(key, s.clone());
         Ok(s)
     }
@@ -975,9 +974,12 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// [`DepsetGen::to_nested_set`] that keeps the result in the depset node
     /// ([`NestedSetCache`]), so that one depset node always converts to the same `NestedSet` node
     /// (Java: a `Depset` wraps one `NestedSet` object and `getSet` returns it; sub-depsets share
-    /// their `Object[]`). A node whose children are another depset's array
-    /// ([`DepsetChildren::Shared`]) is rebuilt around that depset's set, as the Java constructor
-    /// dereferences a lone nested array.
+    /// their `Object[]`). The node is made over its own array, entry by entry in order, with the
+    /// arrays of the converted sub-depsets ([`NestedSet::over_array_entries`]); a node whose
+    /// children are another depset's array ([`DepsetChildren::Shared`]) is a new object over that
+    /// depset's converted children ([`NestedSet::over_children_of`]), as the Java constructor
+    /// dereferences a lone nested array. Neither deduplicates entries or checks orders: Java made
+    /// the array once, when the depset was made (review 2026-12-13, N-9 and N-10).
     // W4-analysis: needed by blaze_analysis::rule::depsets (Depset.getSet identity reaches
     // aquery through ActionGraphDump's KnownNestedSets).
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
@@ -988,43 +990,36 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         if let Some(s) = self.sets.get::<E>() {
             return Ok(s);
         }
-        let mut b = NestedSetBuilder::new_builder(self.order);
-        match &self.children {
-            DepsetChildren::Empty => {}
+        let s = match &self.children {
+            DepsetChildren::Empty => self.order.empty_set(),
             DepsetChildren::Leaf(v) => {
+                let mut b = NestedSetBuilder::new_builder(self.order);
                 b.add(f(v.to_value())?);
+                b.build_new_object()
             }
             DepsetChildren::Shared(owner) => {
                 let owner_set = Depset::from_value(owner.to_value())
                     .unwrap()
                     .to_nested_set_cached(f)?;
-                b.add_transitive(&owner_set);
+                NestedSet::over_children_of(self.order, self.depth, &owner_set)
             }
             DepsetChildren::Array(_) => {
-                // As in to_nested_set_memo.
                 let (_, array) = self.array().unwrap();
-                let mut parts = Vec::with_capacity(array.len());
+                let mut entries = Vec::with_capacity(array.len());
                 for c in array {
-                    parts.push(match c {
-                        ChildRef::Leaf(e) => NestedSetBuilder::create(self.order, [f(e)?]),
-                        ChildRef::Array(d) => {
-                            Depset::from_value(d).unwrap().to_nested_set_cached(f)?
-                        }
+                    entries.push(match c {
+                        ChildRef::Leaf(e) => NestedSetChild::Leaf(f(e)?),
+                        ChildRef::Array(d) => NestedSetChild::Set(
+                            Depset::from_value(d).unwrap().to_nested_set_cached(f)?,
+                        ),
                     });
                 }
-                if self.order == Order::LINK_ORDER {
-                    parts.reverse();
-                }
-                for p in &parts {
-                    b.add_transitive(p);
-                }
+                NestedSet::over_array_entries(self.order, self.depth, entries)
             }
-        }
+        };
         // Route (b): a new object named with the depset's identity (a wrap returned its set
         // above).
-        Ok(self
-            .sets
-            .put(b.build_new_object().with_identity(self.identity)))
+        Ok(self.sets.put(s.with_identity(self.identity)))
     }
 
     /// Like [`DepsetGen::to_nested_set_cached`], keeping only elements for which `f` returns
@@ -1055,7 +1050,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                     .unwrap()
                     .to_nested_set_filtered_cached(f)?;
                 if !owner_set.is_empty() {
-                    b.add_transitive(&owner_set);
+                    b.add_transitive(&with_order(self.order, owner_set));
                 }
             }
             DepsetChildren::Array(_) => {
@@ -1073,7 +1068,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                                 .unwrap()
                                 .to_nested_set_filtered_cached(f)?;
                             if !sub.is_empty() {
-                                parts.push(sub);
+                                parts.push(with_order(self.order, sub));
                             }
                         }
                     }
@@ -1087,6 +1082,21 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
             }
         }
         Ok(self.sets.put(b.build()))
+    }
+}
+
+/// `set` with `order`, a new object over its children when the orders differ. A filtered part
+/// may come from a depset whose order is incompatible with the node's (a node may hold the array
+/// of a depset of any order; `depset()` checks only its direct transitive members, Order.java:185);
+/// once added to the node's builder it expands in the node's order, as Java's expansion of the
+/// node walks the nested arrays in the outer set's order, so the part is given that order first.
+///
+/// PORT: no Java counterpart (the filtered conversion is Blaze's, performance, d52c52e1).
+fn with_order<E: Clone>(order: Order, set: NestedSet<E>) -> NestedSet<E> {
+    if set.get_order() == order {
+        set
+    } else {
+        NestedSet::over_children_of(order, set.get_approx_depth(), &set)
     }
 }
 

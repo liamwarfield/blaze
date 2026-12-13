@@ -214,18 +214,164 @@ fn active_directories_can_be_automatically_derived_using_top_level_target_packag
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:126 SkyfocusIntegrationTest.activeDirectories_canBeAutomaticallyDerivedUsingProjectFile
 #[test]
-#[ignore = "PROJECT.scl project files are not ported (BuildTool.buildTargets fails loudly on project file options; the active directories matcher is always empty)"]
-fn active_directories_can_be_automatically_derived_using_project_file() {}
+fn active_directories_can_be_automatically_derived_using_project_file() {
+    let mut t = set_up();
+    t.write_project_scl_definition(
+        "test/project_proto.scl",
+        /* also_write_build_file= */ true,
+    );
+    t.add_options(&["--experimental_enable_scl_dialect"]);
+
+    t.write("hello/x.txt", &["x"]);
+    t.write("hello/world/y.txt", &["y"]);
+    t.write(
+        "hello/BUILD",
+        &[r#"genrule(
+    name = "target",
+    srcs = ["x.txt", "world/y.txt", "//somewhere/else:files"],
+    outs = ["out"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+
+    // Files under //somewhere/else will be included because of this PROJECT.scl file.
+    t.write(
+        "hello/PROJECT.scl",
+        &[r#"load("//test:project_proto.scl", "project_pb2")
+project = project_pb2.Project.create(
+  project_directories = [ "hello", "somewhere/else", "not/used" ],
+)"#],
+    );
+
+    t.write("somewhere/else/file.txt", &["some content"]);
+    t.write(
+        "somewhere/else/BUILD",
+        &[r#"filegroup(name = "files", srcs = ["file.txt"])"#],
+    );
+
+    // Even though the PROJECT.scl file specified //not/used, this is not a dependency of
+    // the focused target, hence it's not part of the active directories.
+    t.write("not/used/BUILD", &[]);
+
+    build_target(&mut t, &["//hello:target"]);
+    t.assert_contains_event("automatically deriving active directories");
+    assert_eq!(
+        active_directories_strings(&t),
+        strings(&[
+            "hello",
+            "hello/PROJECT.scl",
+            "hello/BUILD",
+            "hello/x.txt",
+            "hello/world",
+            "hello/world/y.txt",
+            "somewhere/else",
+            "somewhere/else/BUILD",
+            "somewhere/else/file.txt",
+        ])
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:180 SkyfocusIntegrationTest.activeDirectories_ignoresTopLevelPackageDirectoriesWhenUsingProjectFile
 #[test]
-#[ignore = "PROJECT.scl project files are not ported (BuildTool.buildTargets fails loudly on project file options; the active directories matcher is always empty)"]
-fn active_directories_ignores_top_level_package_directories_when_using_project_file() {}
+fn active_directories_ignores_top_level_package_directories_when_using_project_file() {
+    let mut t = set_up();
+    t.write_project_scl_definition(
+        "test/project_proto.scl",
+        /* also_write_build_file= */ true,
+    );
+    t.add_options(&["--experimental_enable_scl_dialect"]);
+
+    t.write("hello/x.txt", &["x"]);
+    t.write(
+        "hello/BUILD",
+        &[r#"genrule(
+    name = "target",
+    srcs = ["x.txt", "//somewhere/else:files"],
+    outs = ["out"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+    t.write(
+        "hello/PROJECT.scl",
+        &[r#"load("//test:project_proto.scl", "project_pb2")
+project = project_pb2.Project.create(
+  project_directories = ["somewhere/else"],
+)"#],
+    );
+    t.write("somewhere/else/file.txt", &["some content"]);
+    t.write(
+        "somewhere/else/BUILD",
+        &[r#"filegroup(name = "files", srcs = ["file.txt"])"#],
+    );
+
+    build_target(&mut t, &["//hello:target"]);
+    t.assert_contains_event("automatically deriving active directories");
+    assert_eq!(
+        active_directories_strings(&t),
+        strings(&[
+            "somewhere/else",
+            "somewhere/else/BUILD",
+            "somewhere/else/file.txt",
+        ])
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:218 SkyfocusIntegrationTest.activeDirectories_projectFileCanHandleExcludedDirectories
 #[test]
-#[ignore = "PROJECT.scl project files are not ported (BuildTool.buildTargets fails loudly on project file options; the active directories matcher is always empty)"]
-fn active_directories_project_file_can_handle_excluded_directories() {}
+fn active_directories_project_file_can_handle_excluded_directories() {
+    let mut t = set_up();
+    t.write_project_scl_definition(
+        "test/project_proto.scl",
+        /* also_write_build_file= */ true,
+    );
+    t.add_options(&["--experimental_enable_scl_dialect"]);
+
+    t.write("hello/x.txt", &["x"]);
+    t.write("hello/world/y.txt", &["y"]);
+    t.write("hello/world/again/z.txt", &["z"]);
+    t.write(
+        "hello/BUILD",
+        &[r#"genrule(
+    name = "target",
+    srcs = ["x.txt", "world/y.txt", "world/again/z.txt", "//somewhere/else:files"],
+    outs = ["out"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+
+    t.write(
+        "hello/PROJECT.scl",
+        &[r#"load("//test:project_proto.scl", "project_pb2")
+project = project_pb2.Project.create(
+  project_directories = [
+      "hello", # included
+      "-hello/world", # excluded
+      "hello/world/again", # included
+      "-somewhere/else", # excluded
+  ],
+)"#],
+    );
+
+    t.write("somewhere/else/file.txt", &["some content"]);
+    t.write(
+        "somewhere/else/BUILD",
+        &[r#"filegroup(name = "files", srcs = ["file.txt"])"#],
+    );
+
+    build_target(&mut t, &["//hello:target"]);
+    t.assert_contains_event("automatically deriving active directories");
+    assert_eq!(
+        active_directories_strings(&t),
+        strings(&[
+            "hello",
+            "hello/PROJECT.scl",
+            "hello/BUILD",
+            "hello/x.txt",
+            "hello/world/again",
+            "hello/world/again/z.txt",
+        ])
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:270 SkyfocusIntegrationTest.activeDirectories_skyfocusDoesNotRunIfDerivedActiveDirectoriesIsUnchanged
 #[test]
@@ -564,7 +710,7 @@ fn active_directories_derived_active_directories_builds_for_target_then_rdep() {
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:681 SkyfocusIntegrationTest.activeDirectories_sharedDepBetweenTwoTopLevelTargetsIsKept
 #[test]
-#[ignore = "needs getAllConfiguredTargets / getConfiguredTarget / SkyframeExecutorTestUtils.getExistingConfiguredTarget over the kept graph, which BuildIntegrationTestCase (blaze_buildtool_testing) does not have"]
+#[ignore = "needs getAllConfiguredTargets / getConfiguredTarget / SkyframeExecutorTestUtils.getExistingConfiguredTarget over the kept graph, which BuildIntegrationTestCase (blaze_buildtool_testing) does not have; waits on exec-6 (the harness accessors are not written yet)"]
 fn active_directories_shared_dep_between_two_top_level_targets_is_kept() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:752 SkyfocusIntegrationTest.activeDirectories_configChangesAreHandledWithDerivedactiveDirectories

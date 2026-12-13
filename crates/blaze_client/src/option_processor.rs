@@ -194,15 +194,27 @@ pub fn parse_options_with_logging(
                     format!("Looking for the following rc files: {}", rc_files.join(",")),
                 );
             }
-            // PORT: rc_file.cc's INFO logs ("Parsing the RcFile ...", optional import skips)
-            // are not emitted: blaze_options' RcFile does not report them.
-            for warning in option_processor.warnings() {
-                bazel_log(
-                    LogLevel::Warning,
-                    OPTION_PROCESSOR_CC,
-                    warning_line(warning),
-                    warning,
-                );
+            // rc_file.cc's BAZEL_LOG(INFO) records and option_processor.cc's warnings, in the
+            // C++ order.
+            for record in option_processor.client_log() {
+                match record {
+                    blaze_options::rc::option_processor::ClientLogRecord::RcFileInfo(info) => {
+                        bazel_log(
+                            LogLevel::Info,
+                            "src/main/cpp/rc_file.cc",
+                            info.line,
+                            &info.text,
+                        )
+                    }
+                    blaze_options::rc::option_processor::ClientLogRecord::Warning(warning) => {
+                        bazel_log(
+                            LogLevel::Warning,
+                            OPTION_PROCESSOR_CC,
+                            warning_line(warning),
+                            warning,
+                        )
+                    }
+                }
             }
         }
     }

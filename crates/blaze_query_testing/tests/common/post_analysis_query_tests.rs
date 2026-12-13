@@ -1185,3 +1185,33 @@ simple_rule(name = "dep")
     let result = t.eval_result("//test:dep");
     assert_eq!(result.labels.len(), 2, "{:?}", result.labels);
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1008 PostAnalysisQueryTest.inconsistentSkyQueryIncremental
+pub fn inconsistent_sky_query_incremental(t: &mut AbstractQueryTest) {
+    t.helper.set_syscall_cache(
+        blaze_query_testing::test_utils::make_disappearing_file_cache("bar/BUILD"),
+    );
+    t.helper.turn_off_fail_fast();
+    t.write_file("foo/BUILD", &[]);
+    t.write_file("bar/BUILD", &[]);
+    t.helper.set_universe_scope("//bar/...");
+    let target_parsing_exception = t.eval_throws_target_parsing_exception("set()");
+    assert_eq!(
+        super::package_loading_code(&target_parsing_exception.failure_detail),
+        Some(
+            blaze_protos::failure_details::package_loading::Code::TransientInconsistentFilesystemError
+                as i32
+        ),
+        "{target_parsing_exception:?}"
+    );
+    t.helper.set_universe_scope("//foo/...");
+    let query_exception = t.eval_throws("bar", false);
+    assert_eq!(
+        super::target_patterns_code(&query_exception.failure_detail),
+        Some(
+            blaze_protos::failure_details::target_patterns::Code::CannotDetermineTargetFromFilename
+                as i32
+        ),
+        "{query_exception:?}"
+    );
+}

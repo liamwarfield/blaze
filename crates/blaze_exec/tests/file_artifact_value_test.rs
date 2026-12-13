@@ -530,3 +530,48 @@ fn add_to_fingerprint_file_with_digest_not_equal_to_file_with_only_mtime() {
     assert!(value2.get_digest().is_some());
     assert_ne!(f1, f2);
 }
+
+/// Not a Java test: the remote values' `equals` tests the class of its argument only. A plain
+/// `RemoteFileArtifactValue` equals one with materialization data (it is an instance of
+/// `RemoteFileArtifactValue`); the subclass equals only its own class. Before: both directions
+/// were equal (the merged variant compared digest, size and location index only).
+// Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:756 RemoteFileArtifactValue.equals
+// Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:903 RemoteFileArtifactValueWithMaterializationData.equals
+#[test]
+fn remote_equals_tests_the_class_of_its_argument_only() {
+    let digest = to_bytes("00112233445566778899AABBCCDDEEFF");
+    let plain = FileArtifactValue::create_for_remote_file(digest.clone(), 1, 1);
+    let with_materialization_data =
+        FileArtifactValue::create_for_remote_file_with_materialization_data(
+            digest.clone(),
+            1,
+            1,
+            Some(1),
+            false,
+        );
+    assert!(plain == plain.clone());
+    assert!(with_materialization_data == with_materialization_data.clone());
+    assert!(plain == with_materialization_data);
+    assert!(with_materialization_data != plain);
+    // The delegating values compare their delegates the same way
+    // (ResolvedSymlinkArtifactValue.equals: delegate.equals(that.delegate)).
+    let path = PathFragment::create("/some/path");
+    assert!(
+        FileArtifactValue::create_from_existing_with_resolved_path(plain.clone(), path.clone())
+            == FileArtifactValue::create_from_existing_with_resolved_path(
+                with_materialization_data.clone(),
+                path.clone()
+            )
+    );
+    assert!(
+        FileArtifactValue::create_from_existing_with_resolved_path(
+            with_materialization_data,
+            path.clone()
+        ) != FileArtifactValue::create_from_existing_with_resolved_path(plain, path)
+    );
+    // A different digest, size or location index is unequal in both classes.
+    assert!(
+        FileArtifactValue::create_for_remote_file(digest.clone(), 1, 1)
+            != FileArtifactValue::create_for_remote_file(digest, 1, 2)
+    );
+}

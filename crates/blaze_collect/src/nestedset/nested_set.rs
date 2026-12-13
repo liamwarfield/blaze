@@ -500,6 +500,66 @@ impl<E> NestedSet<E> {
         }
     }
 
+    /// A new set object of `order` over an array that a depset holds: Java's constructor
+    /// `NestedSet(order, depth, children)` with the `Object[]` the depset's set was made with.
+    /// `entries` are the array's entries in order; a `Set` entry stands for its children array
+    /// (Java: a nested `Object[]`, of at least two entries). Entries are neither deduplicated nor
+    /// checked for order: Java made the array once, when the depset was made, adding each
+    /// transitive member's array as it came (NestedSet.java:227-237, `children[n++] = a` at :236),
+    /// so one array may appear twice, and an array may belong to a set of any order.
+    ///
+    /// PORT: a depset's array lives on the Starlark heap; a conversion rebuilds it here with the
+    /// converted elements and the arrays of the converted sub-depsets.
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:168 NestedSet.<init>
+    pub fn over_array_entries(
+        order: Order,
+        depth: i32,
+        entries: Vec<NestedSetChild<E>>,
+    ) -> NestedSet<E> {
+        // PORT: Blaze's invariant, no Java check: a depset node over an array holds at least two
+        // entries (with fewer it is empty, a leaf or a dereferenced set, NestedSet.java:257-259).
+        assert!(
+            entries.len() >= 2,
+            "a depset array has at least two entries: {}",
+            entries.len()
+        );
+        let children: Vec<Children<E>> = entries
+            .into_iter()
+            .map(|entry| match entry {
+                NestedSetChild::Leaf(e) => Children::Leaf(e),
+                NestedSetChild::Set(set) => match set.get_children() {
+                    Children::Array(a) if a.len() >= 2 => Children::Array(ThinChildren::clone(a)),
+                    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:233 NestedSet.<init>
+                    Children::Array(a) => panic!("AssertionError: {}", a.len()),
+                    // PORT: Blaze's invariant, no Java check: a nested array of a depset converts
+                    // to an array (Java's entry is the `Object[]` itself, not a set).
+                    Children::Empty | Children::Leaf(_) => {
+                        panic!("a nested depset array converts to an array of two or more")
+                    }
+                },
+            })
+            .collect();
+        Self::with_children(
+            order,
+            depth,
+            Children::Array(ThinChildren::from_vec(children)),
+        )
+    }
+
+    /// A new set object of `order` over the children of `other`: Java's constructor when it
+    /// wraps exactly one other set ("dereference it", NestedSet.java:253-256), whose children it
+    /// takes whatever that set's order. No order check.
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:253 NestedSet.<init>
+    pub fn over_children_of(order: Order, depth: i32, other: &NestedSet<E>) -> NestedSet<E>
+    where
+        E: Clone,
+    {
+        if other.is_empty() {
+            return order.empty_set();
+        }
+        Self::with_children(order, depth, other.get_children().clone())
+    }
+
     /// Clears the cached list representation to free up memory when no other traversal of the
     /// NestedSet is expected.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:288 NestedSet.clearCachedListRepresentation

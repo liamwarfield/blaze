@@ -171,10 +171,7 @@ fn maybe_verify_target_is_executable(
                         message.clone(),
                         Some(action),
                         false,
-                        Some(create_detailed_exit_code(
-                            &message,
-                            Code::ExecutableInputNotFile,
-                        )),
+                        create_detailed_exit_code(&message, Code::ExecutableInputNotFile),
                     ));
                 }
             };
@@ -190,10 +187,7 @@ fn maybe_verify_target_is_executable(
                     message.clone(),
                     Some(action),
                     false,
-                    Some(create_detailed_exit_code(
-                        &message,
-                        Code::ExecutableInputIsNot,
-                    )),
+                    create_detailed_exit_code(&message, Code::ExecutableInputIsNot),
                 ));
             }
             Ok(())
@@ -210,10 +204,7 @@ fn maybe_verify_target_is_executable(
                 &e,
                 Some(action),
                 false,
-                Some(create_detailed_exit_code(
-                    &message,
-                    Code::ExecutableInputCheckIoException,
-                )),
+                create_detailed_exit_code(&message, Code::ExecutableInputCheckIoException),
             ))
         }
     }
@@ -258,10 +249,7 @@ fn update_input_mtime_if_needed(
             &e,
             Some(action),
             false,
-            Some(create_detailed_exit_code(
-                &message,
-                Code::LinkTouchIoException,
-            )),
+            create_detailed_exit_code(&message, Code::LinkTouchIoException),
         )
     })
 }
@@ -308,10 +296,7 @@ impl ExecutableAction for SymlinkAction {
                 &e,
                 Some(self),
                 false,
-                Some(create_detailed_exit_code(
-                    &message,
-                    Code::LinkCreationIoException,
-                )),
+                create_detailed_exit_code(&message, Code::LinkCreationIoException),
             ));
         }
 
@@ -331,10 +316,7 @@ impl ExecutableAction for SymlinkAction {
                 &e,
                 Some(self),
                 false,
-                Some(create_detailed_exit_code(
-                    &message,
-                    Code::LinkLogIoException,
-                )),
+                create_detailed_exit_code(&message, Code::LinkLogIoException),
             ));
         }
 

@@ -3,8 +3,10 @@
 //! both sorted) and the action layer's (`blaze_actions::ActionEnvironment`).
 //!
 //! Java has one class; `BuildConfigurationValue.getActionEnvironment()` returns the object that
-//! actions fingerprint. The configuration's environment is built by `ActionEnvironment.split`
-//! (sorted keys), so the converted value iterates in the same order.
+//! actions fingerprint. The configuration's environment holds the action layer's instance that
+//! `ActionEnvironment.split` interned when it was made, and the conversion returns that
+//! instance: its order is the order of the first equal environment interned, not the sorted
+//! order of the configuration's own maps (review N-7, 2026-12-13).
 
 use std::sync::Arc;
 

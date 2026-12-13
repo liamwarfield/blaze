@@ -1732,12 +1732,7 @@ impl CppCompileAction {
             &message,
             failure_details::cpp_compile::Code::CommandGenerationFailure,
         );
-        ActionExecutionException::new(
-            message,
-            Some(self),
-            /* catastrophe= */ false,
-            Some(code),
-        )
+        ActionExecutionException::new(message, Some(self), /* catastrophe= */ false, code)
     }
 
     /// A `blaze_cc_features` include-check exception as the execution layer's
@@ -1754,7 +1749,7 @@ impl CppCompileAction {
             }
         };
         let detail = create_failure_detail(&e.message, code);
-        ActionExecutionException::new(e.message, Some(self), e.catastrophe, Some(detail))
+        ActionExecutionException::new(e.message, Some(self), e.catastrophe, detail)
     }
 
     /// Returns the list of additional inputs found by dependency discovery, during action
@@ -2049,7 +2044,7 @@ impl CppCompileAction {
                     message,
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(code),
+                    code,
                 ));
             }
         };
@@ -2217,7 +2212,7 @@ impl CppCompileAction {
                     message,
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(code),
+                    code,
                 ));
             }
         }
@@ -2369,7 +2364,7 @@ impl CppCompileAction {
                 message,
                 Some(self),
                 /* catastrophe= */ false,
-                Some(code),
+                code,
             ));
         }
         let mut dependencies = stdout_deps;
@@ -2446,7 +2441,7 @@ impl CppCompileAction {
                     message,
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(code),
+                    code,
                 ));
             }
         };
@@ -2642,7 +2637,7 @@ impl CppCompileAction {
                     &e,
                     Some(self),
                     false,
-                    Some(code),
+                    code,
                 ))
             }
         }
@@ -2706,7 +2701,7 @@ impl CppCompileAction {
                 &e,
                 Some(self),
                 false,
-                Some(code),
+                code,
             ));
         }
         Ok(())

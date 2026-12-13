@@ -781,7 +781,7 @@ pub(crate) fn catch_crash(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(exec)).map_err(|payload| {
         let crash = Crash::from_panic(payload.as_ref());
         BugReport::handle_crash(&crash, CrashContext::keep_alive().with_args(args));
-        crate::command::BlazeCommandResult::create_shutdown(crash.get_detailed_exit_code().clone())
+        crate::command::create_shutdown(&crash)
     })
 }
 
@@ -820,9 +820,7 @@ pub(crate) fn catch_command_crash(
             }
             let crash = Crash::from_panic(payload.as_ref());
             BugReport::handle_crash(&crash, CrashContext::keep_alive().with_args(args));
-            Err(crate::command::BlazeCommandResult::create_shutdown(
-                crash.get_detailed_exit_code().clone(),
-            ))
+            Err(crate::command::create_shutdown(&crash))
         }
     }
 }

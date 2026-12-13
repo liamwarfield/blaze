@@ -1396,7 +1396,7 @@ fn lost_input_with_rewinding_disabled() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:165 RewindingTest.buildingParentFoundUndoneChildNotToleratedWithoutRewinding
 #[test]
-#[ignore = "its listener acts on the GET_BATCH(PREFETCH) of //foo:dep when //foo:top restarts, then verifies the BugReporter mock's handleCrash; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens (the custom bug reporter itself is ported: set_custom_bug_reporter_and_reinitialize)"]
+#[ignore = "its listener acts on the GET_BATCH(PREFETCH) of //foo:dep when //foo:top restarts, then verifies the BugReporter mock's handleCrash; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens (the custom bug reporter itself is ported: set_custom_bug_reporter_and_reinitialize); waits on the engine owner (blaze_skyframe): its evaluator has no Skyframe restarts"]
 fn building_parent_found_undone_child_not_tolerated_without_rewinding() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:170 RewindingTest.dependentActionsReevaluated
@@ -1744,7 +1744,7 @@ fn interrupted_during_rewind_stops_normally() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:202 RewindingTest.failureDuringRewindStopsNormally
 #[test]
-#[ignore = "asserts BuildFailedException.getMessage() (null with --keep_going, the failing action's error otherwise); Blaze's build command keeps that exception as BuildToolError::BuildFailed { message } inside the command and the fixture's command result carries only the exit code and the FailureDetail (blaze_runtime command result, not this fixture's crate)"]
+#[ignore = "asserts BuildFailedException.getMessage() (null with --keep_going, the failing action's error otherwise); Blaze's build command keeps that exception as BuildToolError::BuildFailed { message } inside the command and the fixture's command result carries only the exit code and the FailureDetail (blaze_runtime command result, not this fixture's crate); waits on the server thread (blaze_runtime command result)"]
 fn failure_during_rewind_stops_normally() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:219 RewindingTest.intermediateActionRewound
@@ -2073,7 +2073,7 @@ fn nondeterministic_action_rewound() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:234 RewindingTest.parallelTrackSharedActionsRewound
 #[test]
-#[ignore = "its listener orders the shared actions on ADD_EXTERNAL_DEP events; Blaze's blocking evaluator has no external deps (Java's Environment.dependOnFuture, with which a shared action waits for the other execution and restarts; here it waits on its thread), so the event never happens"]
+#[ignore = "its listener orders the shared actions on ADD_EXTERNAL_DEP events; Blaze's blocking evaluator has no external deps (Java's Environment.dependOnFuture, with which a shared action waits for the other execution and restarts; here it waits on its thread), so the event never happens; waits on the engine owner (blaze_skyframe): its evaluator has no external deps (dependOnFuture)"]
 fn parallel_track_shared_actions_rewound() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:239 RewindingTest.treeFileArtifactRewound
@@ -2818,7 +2818,7 @@ fn generated_header_rewound_lost_in_input_discovery() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:299 RewindingTest.generatedHeaderRewound_lostInActionExecution
 #[test]
-#[ignore = "its expected spawns come from Java's mock C++ tools (Compiling tools/cpp/malloc.cc, tools/cpp/linkextra.cc); the fixture builds with the real @bazel_tools C++ toolchain"]
+#[ignore = "its expected spawns come from Java's mock C++ tools (Compiling tools/cpp/malloc.cc, tools/cpp/linkextra.cc); the fixture builds with the real @bazel_tools C++ toolchain; waits on the real-file-system crosstool of the mock C++ setup (BazelMockCcSupport.java:78 link_extra_lib/malloc, unported at blaze_sky_top testing/mock_cc_support.rs:897; MockCcSupport.java:218 writeToolchainsForRealFilesystemTools, unported at :662) and on the fixture running that setup instead of the real @rules_cc toolchain; not yet assigned (root assigns)"]
 fn generated_header_rewound_lost_in_action_execution() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:305 RewindingTest.generatedTransitiveHeaderRewound_lostInInputDiscovery
@@ -2828,7 +2828,7 @@ fn generated_transitive_header_rewound_lost_in_input_discovery() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:311 RewindingTest.generatedTransitiveHeaderRewound_lostInActionExecution
 #[test]
-#[ignore = "its expected spawns come from Java's mock C++ tools (Compiling tools/cpp/malloc.cc, tools/cpp/linkextra.cc); the fixture builds with the real @bazel_tools C++ toolchain"]
+#[ignore = "its expected spawns come from Java's mock C++ tools (Compiling tools/cpp/malloc.cc, tools/cpp/linkextra.cc); the fixture builds with the real @bazel_tools C++ toolchain; waits on the real-file-system crosstool of the mock C++ setup (BazelMockCcSupport.java:78 link_extra_lib/malloc, unported at blaze_sky_top testing/mock_cc_support.rs:897; MockCcSupport.java:218 writeToolchainsForRealFilesystemTools, unported at :662) and on the fixture running that setup instead of the real @rules_cc toolchain; not yet assigned (root assigns)"]
 fn generated_transitive_header_rewound_lost_in_action_execution() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:317 RewindingTest.doneToDirtyDepForNodeInError
@@ -2962,7 +2962,7 @@ impl CountDownLatch {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:322 RewindingTest.flakyActionFailsAfterRewind_raceWithIndirectConsumer_undoneDuringInputChecking
 #[test]
-#[ignore = "its listener waits on the GET_BATCH(PREFETCH) of the ArtifactNestedSetKey when :top2 restarts after finding it undone; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens and the listener's latch would never open"]
+#[ignore = "its listener waits on the GET_BATCH(PREFETCH) of the ArtifactNestedSetKey when :top2 restarts after finding it undone; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens and the listener's latch would never open; waits on the engine owner (blaze_skyframe): its evaluator has no Skyframe restarts"]
 fn flaky_action_fails_after_rewind_race_with_indirect_consumer_undone_during_input_checking() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:328 RewindingTest.discoveredCppModuleLost

@@ -1111,7 +1111,7 @@ impl InfoItem for BuildLanguageInfoItem {
         let builtins = Self::load_starlark_builtins(env, &executor)?;
         Ok(crate::info_item::print_bytes(
             super::build_language::get_build_language_definition(
-                &super::build_language::get_builtin_rule_classes(
+                &blaze_sky_loading::rule_class_utils::get_builtin_rule_classes(
                     &builtins,
                     executor.get_rule_class_provider(),
                     /* include_macro_wrapped_rules= */ true,

@@ -574,6 +574,29 @@ fn typed_accessors_answer_for_a_test_options_class() {
     );
 }
 
+// Builder.getFragmentOptions of a class that was not added is null; a test options class
+// outside the product registry was never added.
+#[test]
+fn builder_get_fragment_options_of_a_test_options_class_is_absent() {
+    let mut builder = BuildOptions::builder();
+    assert!(builder.get_fragment_options::<DummyTestOptions>().is_none());
+}
+
+// Builder.addFragmentOptions takes any FragmentOptions class in Java; a class outside the
+// product registry is not ported.
+#[test]
+#[should_panic(
+    expected = "blaze: not ported yet: BuildOptions.Builder.addFragmentOptions: a FragmentOptions class outside the product registry"
+)]
+fn builder_add_fragment_options_of_a_test_options_class_is_unported() {
+    let options = BuildOptions::of(
+        &build_config_options(),
+        &parser_for(&build_config_options()),
+    );
+    let dummy = options.get::<DummyTestOptions>().unwrap().clone();
+    BuildOptions::builder().add_fragment_options(&dummy);
+}
+
 // BuildOptionsView.get of a test class that is not allowed fails the check.
 #[test]
 #[should_panic(expected = "IllegalArgumentException")]

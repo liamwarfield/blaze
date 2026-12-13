@@ -301,7 +301,7 @@ impl LtoBackendAction {
                 message,
                 Some(self),
                 false,
-                Some(code),
+                code,
             ));
         }
         Ok(bitcode_inputs.build())
@@ -506,7 +506,7 @@ impl ExecutableAction for LtoBackendAction {
                     &e,
                     Some(self),
                     false,
-                    Some(code),
+                    code,
                 ));
             }
         };
@@ -536,7 +536,7 @@ impl ExecutableAction for LtoBackendAction {
                     message,
                     Some(self),
                     false,
-                    Some(code),
+                    code,
                 ));
             }
             if seen.insert(exec_path.clone()) {

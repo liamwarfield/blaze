@@ -562,7 +562,7 @@ impl SimpleLogHandler {
 
     // Java: com/google/devtools/build/lib/util/SimpleLogHandler.java:642 SimpleLogHandler.getLocalHostnameFirstComponent
     pub fn get_local_hostname_first_component() -> String {
-        let mut name = get_cached_short_host_name();
+        let mut name = blaze_util::net_util::get_cached_short_host_name();
         if name.parse::<std::net::IpAddr>().is_err() {
             // Keep only the first component of the name.
             if let Some(first_dot) = name.find('.') {
@@ -999,43 +999,6 @@ fn user_name() -> String {
             std::ffi::CStr::from_ptr(pwd.pw_name).to_bytes(),
         ))
         .into_owned()
-    }
-}
-
-/// `NetUtil.getCachedShortHostName()`: `InetAddress.getLocalHost().getHostName()`, i.e. the name
-/// from `gethostname(2)` if the name service can resolve it, else "unknown".
-// Java: com/google/devtools/build/lib/util/NetUtil.java:39 NetUtil.getCachedShortHostName
-fn get_cached_short_host_name() -> String {
-    static HOSTNAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOSTNAME.get_or_init(compute_short_host_name).clone()
-}
-
-// Java: com/google/devtools/build/lib/util/NetUtil.java:67 NetUtil.computeShortHostName
-fn compute_short_host_name() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most buf.len() bytes.
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
-    if rc != 0 {
-        return "unknown".to_string();
-    }
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    // StringEncoding.platformToInternal(InetAddress.getLocalHost().getHostName()).
-    let local =
-        platform_to_internal(std::os::unix::ffi::OsStrExt::from_bytes(&buf[..len])).into_owned();
-    // InetAddress.getLocalHost() resolves the name and throws UnknownHostException when it
-    // cannot ("localhost" is special-cased to the loopback address).
-    if local == "localhost" {
-        return local;
-    }
-    use std::net::ToSocketAddrs;
-    // The resolver takes the platform string (bytes); a name that is not UTF-8 cannot be
-    // resolved here and is "unknown", as an unresolvable name is in Java.
-    let Ok(platform_name) = std::str::from_utf8(&buf[..len]) else {
-        return "unknown".to_string();
-    };
-    match (platform_name, 0u16).to_socket_addrs() {
-        Ok(_) => local,
-        Err(_) => "unknown".to_string(),
     }
 }
 

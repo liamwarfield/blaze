@@ -369,10 +369,20 @@ impl ProjectKey {
     }
 }
 
+/// `Object.toString()`: Key has no `toString`, and its `hashCode()` is `Objects.hashCode(
+/// projectFile)` (the label's hash code), so the text is fixed: the oracle prints
+/// `com.google.devtools.build.lib.skyframe.ProjectValue$Key@58f3ffc7` for
+/// `//sky/proj:PROJECT.scl` in every run (work/config-cluster/skyfocus-probe).
+// Java (JDK): java/lang/Object.java Object.toString
+// Java: com/google/devtools/build/lib/skyframe/ProjectValue.java:220 ProjectValue.Key.hashCode
 impl fmt::Debug for ProjectKey {
-    // PORT: Java's Key has no toString (Object.toString); the label identifies it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ProjectValue.Key{{projectFile={}}}", self.project_file)
+        use blaze_query_engine::java_concurrent_hash_map::JavaHashCode;
+        write!(
+            f,
+            "com.google.devtools.build.lib.skyframe.ProjectValue$Key@{:x}",
+            self.project_file.java_hash_code() as u32
+        )
     }
 }
 
@@ -965,4 +975,20 @@ pub fn register(builder: EvaluatorBuilder) -> EvaluatorBuilder {
     builder
         .typed_function::<ProjectFilesLookupKey, _>(project_files_lookup_function)
         .typed_function::<ProjectKey, _>(compute)
+}
+
+#[cfg(test)]
+mod project_key_to_string_test {
+    /// The oracle's verbose Skyfocus dump line (work/config-cluster/skyfocus-probe/
+    /// oracle-proj-verbose.out): `PROJECT:com.google.devtools.build.lib.skyframe.ProjectValue$Key@58f3ffc7`.
+    #[test]
+    fn project_key_prints_object_to_string_with_the_label_hash() {
+        let key = super::ProjectKey::new(
+            blaze_cmdline::Label::parse_canonical("//sky/proj:PROJECT.scl").unwrap(),
+        );
+        assert_eq!(
+            format!("{key:?}"),
+            "com.google.devtools.build.lib.skyframe.ProjectValue$Key@58f3ffc7"
+        );
+    }
 }

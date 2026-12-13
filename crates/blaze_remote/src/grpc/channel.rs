@@ -1778,16 +1778,7 @@ fn unix_connect_error(e: &io::Error, path: &std::path::Path) -> UnixConnectError
             },
         ));
     }
-    let strerror = match e.raw_os_error() {
-        Some(code) => {
-            let text = io::Error::from_raw_os_error(code).to_string();
-            match text.rfind(" (os error ") {
-                Some(i) => text[..i].to_string(),
-                None => text,
-            }
-        }
-        None => e.to_string(),
-    };
+    let strerror = blaze_util::io::io_exception_message(e);
     UnixConnectError(io::Error::new(
         e.kind(),
         crate::common::errors::JavaException {
@@ -1926,16 +1917,7 @@ fn annotated_connect_exception(
     host: &str,
     address: Option<std::net::SocketAddr>,
 ) -> io::Error {
-    let strerror = match os_error.raw_os_error() {
-        Some(code) => {
-            let text = io::Error::from_raw_os_error(code).to_string();
-            match text.rfind(" (os error ") {
-                Some(i) => text[..i].to_string(),
-                None => text,
-            }
-        }
-        None => os_error.to_string(),
-    };
+    let strerror = blaze_util::io::io_exception_message(os_error);
     let message = match address {
         Some(address) => format!(
             "finishConnect(..) failed: {strerror}: {}",

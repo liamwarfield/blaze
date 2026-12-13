@@ -974,13 +974,14 @@ fn description_or_null(status: &Status) -> String {
     }
 }
 
-/// `IOException.getMessage()` of an upload failure.
+/// `IOException.getMessage()` of an upload failure; an OS error (a failed read of the file) is
+/// the JDK's, its `strerror` text alone.
 fn io_exception_message(e: &std::io::Error) -> String {
     match e.get_ref().and_then(|r| {
         r.downcast_ref::<blaze_bep::buildeventstream::artifact_uploader::JavaThrowable>()
     }) {
         Some(java) => java.to_string(),
-        None => e.to_string(),
+        None => blaze_util::io::io_exception_message(e),
     }
 }
 
@@ -1012,5 +1013,21 @@ impl BuildEventContext for UploaderContext<'_> {
     }
     fn get_file_mode_for_output_group(&self, output_group: &str) -> OutputGroupFileMode {
         self.output_group_modes.get_mode(output_group)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `IOException.getMessage()` of a failed read of a local file: the JDK's text for EISDIR,
+    /// "Is a directory" (io_util.c readBytes, `JNU_ThrowIOExceptionWithLastError`), without
+    /// std's " (os error 21)".
+    #[test]
+    fn io_exception_message_of_an_os_error_is_its_strerror_text() {
+        assert_eq!(
+            io_exception_message(&std::io::Error::from_raw_os_error(21)),
+            "Is a directory"
+        );
     }
 }

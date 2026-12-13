@@ -488,10 +488,15 @@ impl RegularRunnableExtension {
                     &self.static_env_vars,
                     &prepared.static_repo_mapping_entries,
                 );
-                let base = base.with_process_wrapper_options(
-                    services.process_wrapper_kill_delay,
-                    services.process_wrapper_graceful_sigterm,
-                );
+                let base = base
+                    .with_process_wrapper_options(
+                        services.process_wrapper_kill_delay,
+                        services.process_wrapper_graceful_sigterm,
+                    )
+                    // new ModuleExtensionContext(..., repositoryRemoteExecutor, ...): the executor
+                    // BazelRepositoryModule.beforeCommand gives both functions (:662, :664).
+                    // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:396 RegularRunnableExtension.runInternal
+                    .with_remote_executor(services.remote_executor.clone());
                 let execute_wasm = starlark_semantics.experimental_repository_ctx_execute_wasm;
                 let module_ctx = ModuleCtx {
                     extension_id: extension_id.to_string(),
@@ -546,7 +551,9 @@ impl RegularRunnableExtension {
                                 // A cancelled evaluation is Java's InterruptedException, which
                                 // passes through runInternal.
                                 // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:260 RegularRunnableExtension.runInternal
-                                None if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled => {
+                                None if e.kind
+                                    == blaze_starlark::error::EvalErrorKind::Cancelled =>
+                                {
                                     return Err(BodyError::Interrupted(Interrupted));
                                 }
                                 None => return Err(BodyError::Eval(e)),

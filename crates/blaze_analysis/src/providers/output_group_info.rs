@@ -8,6 +8,7 @@ use allocative::Allocative;
 use blaze_actions::Artifact;
 use blaze_actions::analysis::starlark::starlark_file::artifact_from_value;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
+use blaze_optdefs::fragment::fragment_options::java_string_compare;
 use blaze_packages::starlark_defs::builtin_providers::{BuiltinProviderId, OUTPUT_GROUP_INFO};
 use blaze_starlark::structs::DeeplyImmutable;
 use indexmap::IndexMap;
@@ -254,14 +255,17 @@ impl OutputGroupInfo {
         })
     }
 
-    /// Determines the output groups to build based on the flags.
+    /// Determines the output groups to build based on the flags: distinct names in Java's
+    /// `ImmutableSortedSet` order (`String.compareTo`, UTF-16 code units).
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:211 OutputGroupInfo.determineOutputGroups
     pub fn determine_output_groups(
         default_output_groups: &BTreeSet<String>,
         output_groups: &[String],
         validation_mode: ValidationMode,
         should_run_tests: bool,
-    ) -> BTreeSet<String> {
+    ) -> Vec<String> {
+        // PORT: Java's `Sets.newHashSet()`; the set's own order is not observable (it is sorted
+        // on return).
         let mut current: BTreeSet<String> = BTreeSet::new();
         // If all of the requested output groups start with "+" or "-", then these are added or
         // subtracted to the set of default output groups. If any of them don't start with "+" or
@@ -296,7 +300,10 @@ impl OutputGroupInfo {
         if should_run_tests {
             current.insert(DEFAULT.to_owned());
         }
-        current
+        // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:262 OutputGroupInfo.determineOutputGroups
+        let mut sorted: Vec<String> = current.into_iter().collect();
+        sorted.sort_by(|a, b| java_string_compare(a, b));
+        sorted
     }
 
     /// Returns an `OutputGroupInfo` with a single group.
@@ -506,11 +513,10 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
         names.sort();
         for name in names {
             name.hash(hasher);
-            // Depset.hashCode is the identity of the group's nested set (Depset.java:553). The
-            // set's node is hashed directly: the group's depset is the one made from that node
-            // (`depsets::nested_set_to_depset`), so equal groups hash alike, and the hash does
-            // not depend on a depset made for it alone, which a later command makes again.
-            self.get_output_group(name).node_id().hash(hasher);
+            // Depset.hashCode is the identity of the group's nested set (Depset.java:553): the
+            // set's identity token, which the group's depset has too
+            // (`depsets::nested_set_to_depset`).
+            self.get_output_group(name).identity().hash(hasher);
         }
         Ok(())
     }
@@ -601,6 +607,13 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// Java's `ImmutableSortedSet` of the names: distinct, in `String.compareTo` order.
+    fn java_sorted(v: &[&str]) -> Vec<String> {
+        let mut out: Vec<String> = sorted(v).into_iter().collect();
+        out.sort_by(|a, b| java_string_compare(a, b));
+        out
+    }
+
     #[test]
     fn determine_output_groups_override_defaults() {
         let out = OutputGroupInfo::determine_output_groups(
@@ -609,7 +622,7 @@ mod tests {
             ValidationMode::Off,
             false,
         );
-        assert_eq!(out, sorted(&["foo"]));
+        assert_eq!(out, java_sorted(&["foo"]));
     }
 
     #[test]
@@ -620,7 +633,7 @@ mod tests {
             ValidationMode::Off,
             false,
         );
-        assert_eq!(out, sorted(&["a", "b", "c", "foo"]));
+        assert_eq!(out, java_sorted(&["a", "b", "c", "foo"]));
     }
 
     #[test]
@@ -631,7 +644,7 @@ mod tests {
             ValidationMode::Off,
             false,
         );
-        assert_eq!(out, sorted(&["a", "c"]));
+        assert_eq!(out, java_sorted(&["a", "c"]));
     }
 
     #[test]
@@ -642,14 +655,14 @@ mod tests {
             ValidationMode::OutputGroup,
             false,
         );
-        assert_eq!(out, sorted(&["a", VALIDATION]));
+        assert_eq!(out, java_sorted(&["a", VALIDATION]));
         let out = OutputGroupInfo::determine_output_groups(
             &sorted(&["a"]),
             &groups(&[]),
             ValidationMode::Aspect,
             false,
         );
-        assert_eq!(out, sorted(&["a", VALIDATION_TOP_LEVEL]));
+        assert_eq!(out, java_sorted(&["a", VALIDATION_TOP_LEVEL]));
     }
 
     #[test]
@@ -660,7 +673,31 @@ mod tests {
             ValidationMode::Off,
             true,
         );
-        assert_eq!(out, sorted(&["foo", DEFAULT]));
+        assert_eq!(out, java_sorted(&["foo", DEFAULT]));
+    }
+
+    /// `String.compareTo` orders by UTF-16 code units: a name with a character above U+FFFF
+    /// (a surrogate pair, 0xD800..0xDBFF first) sorts before one with a character in
+    /// U+E000..U+FFFF, the reverse of the UTF-8 byte order.
+    #[test]
+    fn determine_output_groups_sorts_as_java_string_compare_to() {
+        // Collected, so the test also runs against a set return type.
+        let out: Vec<String> = OutputGroupInfo::determine_output_groups(
+            &sorted(&[]),
+            &groups(&["g\u{FF21}", "g\u{1F600}", "g\u{E000}"]),
+            ValidationMode::Off,
+            false,
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(
+            out,
+            vec![
+                "g\u{1F600}".to_owned(),
+                "g\u{E000}".to_owned(),
+                "g\u{FF21}".to_owned()
+            ]
+        );
     }
 
     #[test]

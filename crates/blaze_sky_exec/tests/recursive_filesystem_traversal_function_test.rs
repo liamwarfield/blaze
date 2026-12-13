@@ -36,7 +36,8 @@ use blaze_skyframe::{
 };
 use blaze_starlark::StarlarkSemantics;
 use blaze_vfs::{
-    DigestHashFunction, FileSystemExt, Path, PathFragment, Root, RootedPath, UnixFileSystem,
+    DigestHashFunction, FileSystemExt, FileSystemRef, Path, PathFragment, Root, RootedPath,
+    UnixFileSystem,
 };
 use indexmap::IndexMap;
 
@@ -172,8 +173,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
+        Fixture::with_file_system(|fs| fs)
+    }
+
+    /// `createFileSystem()`: the test's file system around the real one.
+    fn with_file_system(wrap: impl FnOnce(FileSystemRef) -> FileSystemRef) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let fs = wrap(UnixFileSystem::create(DigestHashFunction::Sha256));
         let root = fs.get_path(dir.path().to_str().unwrap());
         let workspace = root.get_child("workspace");
         for d in ["workspace", "output_base", "install_base"] {
@@ -846,9 +852,53 @@ fn test_regular_file_state_value_without_digest() {
 #[ignore = "not applicable (root, 2026-12-04, dead at the pin): withDigest of a HasDigest.ByteStringDigest is only reached for generated roots (not ported)"]
 fn test_with_digest_byte_string_digest() {}
 
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunctionTest.java:1085 RecursiveFilesystemTraversalFunctionTest.testGracefullyHandlesInconsistentFilesystem
 #[test]
-#[ignore = "needs a file system that reports a file and then fails to read it"]
-fn test_gracefully_handles_inconsistent_filesystem() {}
+fn test_gracefully_handles_inconsistent_filesystem() {
+    // createFileSystem(): a DelegateFileSystem whose statIfFound answers null for the paths in
+    // pathsToPretendDontExist (RecursiveFilesystemTraversalFunctionTest.java:121-132).
+    // PORT: the hook answers every stat of the path as not found, Java's override only
+    // statIfFound; the traversal stats files through statIfFound.
+    let paths_to_pretend_dont_exist: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+    let pretend = paths_to_pretend_dont_exist.clone();
+    let f = Fixture::with_file_system(move |fs| {
+        blaze_vfs::testing::FaultInjectingFileSystem::new(
+            fs,
+            blaze_vfs::testing::Hooks {
+                stat: Some(Box::new(move |path, _follow_symlinks| {
+                    pretend.lock().iter().any(|p| p == path).then(|| {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            format!("{path} (No such file or directory)"),
+                        ))
+                    })
+                })),
+                ..Default::default()
+            },
+        ) as FileSystemRef
+    });
+    // scratch.dir("parent"); scratch.file("parent/child")
+    let child_artifact = f.source_artifact("parent/child");
+    let child = f.create_file(&f.rooted_path(&child_artifact), "");
+    paths_to_pretend_dont_exist
+        .lock()
+        .push(child.as_path().get_path_string().to_owned());
+    // pkgRoot(parentOf(rootedPath(childArtifact)))
+    let parent_artifact = f.source_artifact("parent");
+
+    let e = f.eval(&f.request(&parent_artifact)).unwrap_err();
+    assert_eq!(
+        e.get_type(),
+        RecursiveFilesystemTraversalExceptionType::InconsistentFilesystem
+    );
+    // Java's workspace is /workspace: "We were previously told [/workspace]/[parent/child] was
+    // an existing file but".
+    let expected = format!(
+        "We were previously told [{}]/[parent/child] was an existing file but",
+        f.workspace.get_path_string()
+    );
+    assert!(e.get_message().contains(&expected), "{}", e.get_message());
+}
 
 /// ArtifactFunction.createSourceValue for a source directory: a hashed directory value over
 /// the root-relative names and digests of the files under it.

@@ -141,6 +141,13 @@ impl ActionEventRecorder {
         self.recorded.lock().action_rewinding_stats_posts.clone()
     }
 
+    /// The descriptions of the actions of the recorded `CachedActionEvent`s, in order.
+    /// PORT: not in Java's recorder (it records them for `assertEvents` only); Blaze's
+    /// across-commands tests read them (an "action cache hit" of the process summary).
+    pub fn get_cached_action_events(&self) -> Vec<String> {
+        self.recorded.lock().cached_action_events.clone()
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/testutil/ActionEventRecorder.java:135 ActionEventRecorder.clear
     pub fn clear(&self) {
         *self.recorded.lock() = Recorded::default();

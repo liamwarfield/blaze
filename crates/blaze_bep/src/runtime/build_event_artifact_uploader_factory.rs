@@ -91,11 +91,13 @@ impl BuildEventArtifactUploaderFactoryMapBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buildeventstream::artifact_uploader::PathConverterFuture;
+    use crate::buildeventstream::artifact_uploader::{PathConverterFuture, ReferenceCount};
 
     struct Named(&'static str);
 
-    struct NamedUploader(&'static str);
+    /// A test uploader; Java's test fakes are `AbstractReferenceCounted` with an empty
+    /// `deallocate()`.
+    struct NamedUploader(&'static str, ReferenceCount);
 
     impl BuildEventArtifactUploader for NamedUploader {
         fn upload(
@@ -107,11 +109,17 @@ mod tests {
         fn may_be_slow(&self) -> bool {
             self.0 != "local"
         }
+        fn retain(&self) {
+            self.1.retain();
+        }
+        fn release(&self) {
+            self.1.release();
+        }
     }
 
     impl BuildEventArtifactUploaderFactory for Named {
         fn create(&self) -> Arc<dyn BuildEventArtifactUploader> {
-            Arc::new(NamedUploader(self.0))
+            Arc::new(NamedUploader(self.0, ReferenceCount::new()))
         }
     }
 

@@ -701,7 +701,7 @@ impl ActionExecutionFunction {
                         rewinding_failed_exception.get_message().to_owned(),
                         Some(action.as_ref()),
                         /* catastrophe= */ false,
-                        Some(rewinding_failed_exception.get_failure_detail()),
+                        rewinding_failed_exception.get_failure_detail(),
                     ),
                     &e.file_out_err,
                     ErrorTiming::AFTER_EXECUTION,
@@ -998,7 +998,7 @@ impl ActionExecutionFunction {
                                 message,
                                 Some(action_for_error),
                                 false,
-                                Some(code),
+                                code,
                             ),
                         )
                         .into());
@@ -1733,7 +1733,8 @@ impl<'a> ActionExecutionFunctionExceptionHandler<'a> {
                 first_action_execution_exception.is_catastrophe(),
                 first_action_execution_exception
                     .get_failure_detail()
-                    .cloned(),
+                    .cloned()
+                    .expect("an ActionExecutionException carries a failure detail"),
             ));
         }
 
@@ -1785,7 +1786,9 @@ impl<'a> ActionExecutionFunctionExceptionHandler<'a> {
             Some(FailedActionInfo::of(self.action)),
             root_causes,
             /* catastrophe= */ false,
-            code.get_failure_detail().cloned(),
+            code.get_failure_detail()
+                .cloned()
+                .expect("createSourceErrorCodeAndMessage's code carries a failure detail"),
         );
         self.skyframe_action_executor
             .print_error(ex.get_message(), self.action, None);
@@ -2949,14 +2952,27 @@ mod timestamp_builder_tests {
                 .and_then(|mut s| s.read_to_string(&mut content))
                 .is_err()
             {
-                return Err(blaze_exec::actions::ActionExecutionException::new(
-                    format!(
-                        "failed to read modmap input: {}",
-                        self.read.get_exec_path_string()
+                let message = format!(
+                    "failed to read modmap input: {}",
+                    self.read.get_exec_path_string()
+                );
+                // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1698 CppCompileAction.discoverInputs
+                let code = blaze_protos::failure_details::FailureDetail {
+                    message: message.clone(),
+                    category: Some(
+                        blaze_protos::failure_details::failure_detail::Category::CppCompile(
+                            blaze_protos::failure_details::CppCompile {
+                                code: blaze_protos::failure_details::cpp_compile::Code::ModmapInputFileReadFailure
+                                    as i32,
+                            },
+                        ),
                     ),
+                };
+                return Err(blaze_exec::actions::ActionExecutionException::new(
+                    message,
                     Some(self),
                     false,
-                    None,
+                    code,
                 ));
             }
             *self.read_content.lock() = Some(content);

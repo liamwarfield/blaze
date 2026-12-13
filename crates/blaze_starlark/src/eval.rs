@@ -126,6 +126,21 @@ pub struct CompiledFile {
     /// a [`resolve`] that parses again (the kept tree already taken: a second resolve of a
     /// compiled file Skyframe kept) runs the type pass as the first did.
     pub type_checking: bool,
+    /// The type pass's function types (Java `Resolver.Function.getFunctionType()` of each `def`
+    /// and `lambda`), set when the file is resolved with type syntax ([`compile_and_resolve`],
+    /// [`resolve`]); the evaluator checks calls against them (starlark-rust patch 0098, Java
+    /// `StarlarkFunction.ArgumentProcessor.call`, StarlarkFunction.java:548-582).
+    pub java_function_types: std::sync::Mutex<Option<Arc<crate::type_checker::JavaTypes>>>,
+}
+
+impl CompiledFile {
+    /// [`CompiledFile::java_function_types`]' value.
+    pub fn java_function_types(&self) -> Option<Arc<crate::type_checker::JavaTypes>> {
+        self.java_function_types
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 impl std::fmt::Debug for CompiledFile {
@@ -224,21 +239,41 @@ fn java_resolve(
 fn java_type_errors(
     parsed: &crate::syntax::java::ParsedFile,
     bindings: &crate::syntax::java::resolver::ResolvedBindings,
-) -> Vec<SyntaxError> {
+) -> (
+    Vec<SyntaxError>,
+    Option<Arc<crate::type_checker::JavaTypes>>,
+) {
     if !parsed.options.resolve_type_syntax {
-        return Vec::new();
+        return (Vec::new(), None);
     }
-    let (errors, _) =
+    let (errors, annotations) =
         crate::syntax::java::type_resolver::annotate_file(&parsed.statements, bindings, &|o| {
             parsed.locs.location(o).to_string()
         });
-    errors
+    let errors = errors
         .into_iter()
         .map(|e| SyntaxError {
             location: parsed.locs.location(e.offset),
             message: e.message,
         })
-        .collect()
+        .collect();
+    // Each def's and lambda's type, kept on its resolved function (the evaluator reads it as
+    // StarlarkFunction does, StarlarkFunction.java:97).
+    // Java: net/starlark/java/syntax/TypeResolver.java:237 TypeResolver.setType
+    let types = crate::type_checker::JavaTypes(
+        annotations
+            .function_types
+            .into_iter()
+            .map(|(offset, t)| {
+                (
+                    offset as u32,
+                    Arc::new(crate::type_checker::JavaCallable(t))
+                        as Arc<dyn starlark::eval::JavaFunctionType>,
+                )
+            })
+            .collect(),
+    );
+    (errors, Some(Arc::new(types)))
 }
 
 /// A resolver module in which every valid name is predeclared: the resolver's errors that do
@@ -329,11 +364,16 @@ pub fn compile_and_resolve(
     if !errors.is_empty() {
         return Err(EvalError::syntax(errors));
     }
-    let type_errors = java_type_errors(&parsed, &bindings);
+    let (type_errors, function_types) = java_type_errors(&parsed, &bindings);
     if !type_errors.is_empty() {
         return Err(EvalError::syntax(type_errors));
     }
-    compile_starlark_rust(kind, options, file_name, source)
+    let compiled = compile_starlark_rust(kind, options, file_name, source)?;
+    *compiled
+        .java_function_types
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = function_types;
+    Ok(compiled)
 }
 
 /// starlark-rust's parse and Blaze's remaining checks of a file Java's front end accepts.
@@ -370,6 +410,7 @@ fn compile_starlark_rust(
         build_facts,
         java_tree: std::sync::Mutex::new(None),
         type_checking: options.type_checking,
+        java_function_types: std::sync::Mutex::new(None),
     })
 }
 
@@ -422,7 +463,11 @@ pub fn resolve(compiled: &CompiledFile, globals: &Globals) -> Result<(), EvalErr
     if !errors.is_empty() {
         return Err(EvalError::syntax(errors));
     }
-    let type_errors = java_type_errors(&parsed, &bindings);
+    let (type_errors, function_types) = java_type_errors(&parsed, &bindings);
+    *compiled
+        .java_function_types
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = function_types;
     if type_errors.is_empty() {
         Ok(())
     } else {
@@ -739,6 +784,7 @@ pub fn exec_module(
     ctx: &ThreadContext,
     opts: &EvalOptions,
 ) -> Result<FrozenModule, EvalError> {
+    let java_function_types = compiled.java_function_types();
     let ast = compiled.ast;
     let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
     crate::debug::register_predeclared(&debug_file_name, globals);
@@ -756,6 +802,10 @@ pub fn exec_module(
             {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
+                // starlark-rust patch 0098: the dynamic checks of calls to this file's functions.
+                if let Some(types) = &java_function_types {
+                    eval.set_java_function_types(Some(&**types));
+                }
                 let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
                     eval.eval_module(ast, globals)
                 });
@@ -787,12 +837,17 @@ pub fn exec_module_discard(
     if crate::debug::debugger().is_some() {
         exec_module(compiled, globals, loads, ctx, opts).map(|_| ())
     } else {
+        let java_function_types = compiled.java_function_types();
         let ast = compiled.ast;
         let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
         let run = AssertUnwindSafe(|| {
             Module::with_temp_heap(|module| {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
+                // starlark-rust patch 0098: the dynamic checks of calls to this file's functions.
+                if let Some(types) = &java_function_types {
+                    eval.set_java_function_types(Some(&**types));
+                }
                 let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
                     eval.eval_module(ast, globals)
                 });
@@ -816,6 +871,7 @@ pub fn exec_module_with_extra_value(
     opts: &EvalOptions,
     extra_value: impl for<'v> FnOnce(&Module<'v>) -> Value<'v>,
 ) -> Result<FrozenModule, EvalError> {
+    let java_function_types = compiled.java_function_types();
     let ast = compiled.ast;
     let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
     crate::debug::register_predeclared(&debug_file_name, globals);
@@ -835,6 +891,10 @@ pub fn exec_module_with_extra_value(
             {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
+                // starlark-rust patch 0098: the dynamic checks of calls to this file's functions.
+                if let Some(types) = &java_function_types {
+                    eval.set_java_function_types(Some(&**types));
+                }
                 let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
                     eval.eval_module(ast, globals)
                 });

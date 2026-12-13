@@ -131,6 +131,11 @@ pub(crate) struct NativeFunction {
     #[derivative(Debug = "ignore")]
     pub(crate) function: NativeFunc,
     pub(crate) name: String,
+    /// BLAZE PATCH 0101: the `@StarlarkBuiltin` name of the Java class whose method this function
+    /// is (Java's `BuiltinFunction` holds the receiver object, BuiltinFunction.java:59), set by
+    /// `GlobalsBuilder::java_receiver` or `GlobalsBuilder::namespace`; `None` for a global
+    /// function of a class without that annotation.
+    pub(crate) java_receiver: Option<String>, // BLAZE PATCH 0101
     /// `.type` attribute and a type when this function is used in type expression.
     #[starlark_pagable(pagable)]
     pub(crate) as_type: Option<Ty>,
@@ -144,6 +149,23 @@ pub(crate) struct NativeFunction {
     #[starlark_pagable(pagable)]
     pub(crate) special_builtin_function: Option<SpecialBuiltinFunction>,
 }
+
+impl NativeFunction {
+    /// BLAZE PATCH 0101: this function with the Java receiver class `receiver` (for
+    /// `GlobalsStatic::populate` into a builder inside a `java_receiver` scope or a namespace).
+    pub(crate) fn with_java_receiver(&self, receiver: &str) -> NativeFunction { // BLAZE PATCH 0101
+        NativeFunction { // BLAZE PATCH 0101
+            function: NativeFunc(self.function.0, self.function.1.clone()), // BLAZE PATCH 0101
+            name: self.name.clone(), // BLAZE PATCH 0101
+            java_receiver: Some(receiver.to_owned()), // BLAZE PATCH 0101
+            as_type: self.as_type.clone(), // BLAZE PATCH 0101
+            ty: self.ty.clone(), // BLAZE PATCH 0101
+            speculative_exec_safe: self.speculative_exec_safe, // BLAZE PATCH 0101
+            docs: self.docs.clone(), // BLAZE PATCH 0101
+            special_builtin_function: self.special_builtin_function, // BLAZE PATCH 0101
+        } // BLAZE PATCH 0101
+    } // BLAZE PATCH 0101
+} // BLAZE PATCH 0101
 
 impl AllocFrozenValue for NativeFunction {
     fn alloc_frozen_value(self, heap: &FrozenHeap) -> FrozenValue {
@@ -852,9 +874,13 @@ pub(crate) fn java_positional_index(function: Value, name: &str) -> Option<usize
 /// name)` for a method bound to a value, the receiver being the value's type name (the // BLAZE PATCH 0100
 /// `@StarlarkBuiltin` name, as patch 0058's `java_param_types.tsv` keys its rows); `None` for // BLAZE PATCH 0100
 /// values that are not a builtin function or bound method. // BLAZE PATCH 0100
+/// BLAZE PATCH 0101: a function registered as a method of a Java class (`java_receiver`, a
+/// namespace) gives `(Some(class name), name)` however it is reached: Java's BUILD `glob` and
+/// `native.glob` are one `BuiltinFunction` of `StarlarkNativeModule` (StarlarkNativeModule.java:88,
+/// StarlarkGlobalsImpl.java:77, BazelStarlarkEnvironment.java:281).
 pub fn java_builtin_key<'v>(function: Value<'v>) -> Option<(Option<String>, String)> { // BLAZE PATCH 0100
     if let Some(f) = function.downcast_ref::<NativeFunction>() { // BLAZE PATCH 0100
-        return Some((None, f.name.clone())); // BLAZE PATCH 0100
+        return Some((f.java_receiver.clone(), f.name.clone())); // BLAZE PATCH 0101
     } // BLAZE PATCH 0100
     if let Some(m) = function.downcast_ref::<BoundMethod<'v>>() { // BLAZE PATCH 0100
         return Some((Some(m.this.get_type().to_owned()), m.method.name.clone())); // BLAZE PATCH 0100

@@ -321,7 +321,12 @@ struct Marking {
 /// kept rdep, and only the kept deps are removed afterwards, so a file reached downwards before
 /// the upward traversal marks it stays in the set (review 2026-12-04 rechecks-55, R3-1: the
 /// files of generated repositories). Blaze runs the tasks on one thread taking them from the top
-/// of the same stack, which is Java's order with one pool thread. The sets keep the order in
+/// of the same stack, which is Java's order with one pool thread. Java's set therefore depends on
+/// thread timing (SkyframeFocuser.java:254-262 reads `keptRdeps` while other threads add to it):
+/// on one case of the Skyfocus probe of 2026-12-13 the oracle's set had 82, 78, 80, 78 and 83
+/// keys in five runs (work/config-cluster/skyfocus-probe: oracle-flag-verbose.out,
+/// oracle-flag-deps.out, oracle-flag-rep{1,2,3}.out), and its 83 equals Blaze's
+/// (blaze-flag-verbose.out); the keys that vary are files of an external repository. The sets keep the order in
 /// which keys were first added (Java's concurrent sets have no order; only
 /// `--experimental_skyfocus_dump_keys=verbose` prints them).
 // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:212 AbstractQueueVisitor.<init>

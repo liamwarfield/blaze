@@ -81,6 +81,7 @@ pub mod project_function;
 pub mod recursive_pkg;
 pub mod repo_file;
 pub mod repos;
+pub mod rule_class_utils;
 pub mod simple_target_pattern_matcher;
 pub mod sky_functions;
 pub mod skyframe_executor;

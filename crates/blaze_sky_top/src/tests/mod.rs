@@ -35,6 +35,7 @@ mod java_path_mapping_oracle_test;
 mod java_runtime_test;
 mod java_starlark_api_test;
 mod kept_graph_references_test;
+mod native_module_dir_oracle_test;
 mod path_mappers_test;
 mod platform_configuration_api_test;
 mod platform_info_api_test;

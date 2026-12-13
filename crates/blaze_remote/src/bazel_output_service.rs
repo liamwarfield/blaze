@@ -162,11 +162,7 @@ fn file_artifact_locator(digest: &Digest) -> Any {
 /// is the cause's `toString()` (the error's text); a file system error has its reason without
 /// Rust's " (os error N)".
 fn java_message(e: &io::Error) -> String {
-    let message = e.to_string();
-    match message.find(" (os error ") {
-        Some(i) => message[..i].to_string(),
-        None => message,
-    }
+    blaze_util::io::io_exception_message(e)
 }
 
 /// `String.length()`: the UTF-16 length.

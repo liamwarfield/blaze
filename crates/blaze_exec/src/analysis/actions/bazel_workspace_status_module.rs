@@ -165,7 +165,7 @@ fn create_execution_exception(
         &e,
         Some(action),
         false,
-        Some(create_detailed_code(&message, detailed_code)),
+        create_detailed_code(&message, detailed_code),
     )
 }
 
@@ -289,10 +289,7 @@ impl ExecutableAction for BazelWorkspaceStatusAction {
                 &e,
                 Some(self),
                 true,
-                Some(create_detailed_code(
-                    &message,
-                    Code::ContentUpdateIoException,
-                )),
+                create_detailed_code(&message, Code::ContentUpdateIoException),
             ));
         }
         Ok(ActionResult::empty())

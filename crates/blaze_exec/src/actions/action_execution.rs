@@ -170,7 +170,9 @@ pub struct ActionExecutionException {
     action: Option<FailedActionInfo>,
     root_causes: Vec<RootCause>,
     catastrophe: bool,
-    failure_detail: Option<FailureDetail>,
+    /// The `DetailedExitCode`'s failure detail (Java: never null, `checkNotNull` in each
+    /// constructor).
+    failure_detail: FailureDetail,
     /// This is an `AlreadyReportedActionExecutionException`: the error was already shown.
     already_reported: bool,
     /// `getCause() instanceof TestExecException`.
@@ -205,10 +207,10 @@ impl ActionExecutionException {
         message: impl Into<String>,
         action: Option<&dyn Action>,
         catastrophe: bool,
-        failure_detail: Option<FailureDetail>,
+        failure_detail: FailureDetail,
     ) -> ActionExecutionException {
         let action = action.map(FailedActionInfo::of);
-        let root_causes = Self::root_causes_from_action(action.as_ref(), failure_detail.as_ref());
+        let root_causes = Self::root_causes_from_action(action.as_ref(), &failure_detail);
         ActionExecutionException {
             message: message.into(),
             cause: None,
@@ -231,7 +233,7 @@ impl ActionExecutionException {
         cause: &dyn fmt::Display,
         action: Option<&dyn Action>,
         catastrophe: bool,
-        failure_detail: Option<FailureDetail>,
+        failure_detail: FailureDetail,
     ) -> ActionExecutionException {
         let mut e = Self::new(message, action, catastrophe, failure_detail);
         e.cause = Some(cause.to_string());
@@ -245,7 +247,7 @@ impl ActionExecutionException {
         action: Option<FailedActionInfo>,
         root_causes: Vec<RootCause>,
         catastrophe: bool,
-        failure_detail: Option<FailureDetail>,
+        failure_detail: FailureDetail,
     ) -> ActionExecutionException {
         ActionExecutionException {
             message: message.into(),
@@ -265,7 +267,7 @@ impl ActionExecutionException {
     // Java: com/google/devtools/build/lib/actions/ActionExecutionException.java:106 ActionExecutionException.rootCausesFromAction
     fn root_causes_from_action(
         action: Option<&FailedActionInfo>,
-        failure_detail: Option<&FailureDetail>,
+        failure_detail: &FailureDetail,
     ) -> Vec<RootCause> {
         match action {
             Some(a) => match &a.owner_label {
@@ -273,7 +275,7 @@ impl ActionExecutionException {
                     exec_path: a.primary_output.clone(),
                     label: label.clone(),
                     configuration_checksum: a.configuration_checksum.clone(),
-                    failure_detail: failure_detail.cloned(),
+                    failure_detail: Some(failure_detail.clone()),
                 })],
                 None => Vec::new(),
             },
@@ -300,8 +302,33 @@ impl ActionExecutionException {
             action_subtask.map(|s| format!("{s}: ")).unwrap_or_default(),
             exception.get_message_for_action_execution_exception()
         );
-        let code =
-            exception.get_failure_detail(&format!("{} failed: {}", action.describe(), message));
+        let detail_message = format!("{} failed: {}", action.describe(), message);
+        let code = match exception {
+            // PORT: Java's InterruptedException is not an ActionExecutionException. Blaze
+            // carries it in this type (`ActionExecutionException` with `interrupted` set, made
+            // only here from `ExecException::Interrupted`), which takes Java's detail for an
+            // interrupt (root's ruling, 2026-12-13). No reader looks at the detail:
+            // `rg -n '\.is_interrupted\(\)' crates` gives two product callers,
+            // blaze_sky_exec skyframe_action_executor.rs (the execute and discoverInputs
+            // results), and both turn the exception into `ExecutionFailure::Interrupted` before
+            // anything reads it.
+            // Java: com/google/devtools/build/lib/util/InterruptedFailureDetails.java:30 InterruptedFailureDetails.detailedExitCode
+            ExecException::Interrupted => FailureDetail {
+                message: detail_message,
+                category: Some(
+                    blaze_protos::failure_details::failure_detail::Category::Interrupted(
+                        blaze_protos::failure_details::Interrupted {
+                            code: blaze_protos::failure_details::interrupted::Code::Interrupted
+                                as i32,
+                        },
+                    ),
+                ),
+            },
+            // Java: com/google/devtools/build/lib/exec/SpawnExecException.java:69 SpawnExecException.getFailureDetail
+            _ => exception
+                .get_failure_detail(&detail_message)
+                .expect("NullPointerException: SpawnExecException.getFailureDetail (checkNotNull)"),
+        };
         // LostInputsExecException.fromExecException: a LostInputsActionExecutionException.
         let mut e = Self::with_cause(
             message,
@@ -413,8 +440,10 @@ impl ActionExecutionException {
     }
 
     /// `getDetailedExitCode().getFailureDetail()`.
+    // PORT: always `Some` (Java's detailed exit code is never null); the `Option` stays until
+    // its callers are changed with it.
     pub fn get_failure_detail(&self) -> Option<&FailureDetail> {
-        self.failure_detail.as_ref()
+        Some(&self.failure_detail)
     }
 
     /// Returns true if the error should be shown.

@@ -101,7 +101,7 @@ impl DebugServerTransport {
             // an IOException is expected when the client disconnects -- no need to log an error
             return;
         }
-        let message = format!("Error parsing debug request: {e}");
+        let message = parsing_error_message(e);
         self.post_event(&event_helper::error(&message));
         self.event_handler.handle(&Event::error(message));
     }
@@ -118,9 +118,8 @@ impl DebugServerTransport {
         let mut stream = self.event_stream.lock();
         let bytes = event.encode_length_delimited_to_vec();
         if let Err(e) = stream.write_all(&bytes).and_then(|()| stream.flush()) {
-            self.event_handler.handle(&Event::error(format!(
-                "Failed to send debug event to client: {e}"
-            )));
+            self.event_handler
+                .handle(&Event::error(send_failure_message(&e)));
         }
     }
 
@@ -175,4 +174,69 @@ pub fn read_delimited<M: Message + Default>(stream: &mut impl Read) -> io::Resul
     M::decode(buffer.as_slice())
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+}
+
+/// The error text of [`DebugServerTransport::handle_parsing_error`]: `e.getMessage()` of the
+/// `IOException` of the request's read. The JDK's socket read gives "Connection reset" for a
+/// reset connection (NioSocketImpl.implRead turns the ConnectionResetException of the native
+/// read into `new SocketException("Connection reset")`; shown on the oracle's JDK 25.0.2,
+/// debugger-fix/ioerr/probe/oracle-jdk.txt); any other operating-system error gives the
+/// strerror text.
+// Java: com/google/devtools/build/lib/starlarkdebug/server/DebugServerTransport.java:107 DebugServerTransport.handleParsingError
+fn parsing_error_message(e: &io::Error) -> String {
+    let text = if e.kind() == io::ErrorKind::ConnectionReset && e.raw_os_error().is_some() {
+        // Java (JDK): java.base/share/classes/sun/nio/ch/NioSocketImpl.java NioSocketImpl.implRead
+        "Connection reset".to_owned()
+    } else {
+        blaze_util::io::io_exception_message(e)
+    };
+    format!("Error parsing debug request: {text}")
+}
+
+/// The error text of [`DebugServerTransport::post_event`]: `e.getMessage()` of the socket's
+/// `IOException`: the JDK's socket write gives the strerror text ("Broken pipe", "Connection
+/// reset by peer"; shown on the oracle's JDK 25.0.2, debugger-fix/ioerr/probe/oracle-jdk.txt).
+// Java: com/google/devtools/build/lib/starlarkdebug/server/DebugServerTransport.java:121 DebugServerTransport.postEvent
+fn send_failure_message(e: &io::Error) -> String {
+    format!(
+        "Failed to send debug event to client: {}",
+        blaze_util::io::io_exception_message(e)
+    )
+}
+
+#[cfg(test)]
+mod io_message_tests {
+    use super::{parsing_error_message, send_failure_message};
+    use std::io;
+
+    #[test]
+    fn send_failure_prints_the_os_message_without_the_error_number() {
+        // EPIPE: the peer has gone (the JVM, like Blaze, ignores SIGPIPE).
+        assert_eq!(
+            send_failure_message(&io::Error::from_raw_os_error(32)),
+            "Failed to send debug event to client: Broken pipe"
+        );
+        // ECONNRESET on the write: strerror's text.
+        assert_eq!(
+            send_failure_message(&io::Error::from_raw_os_error(104)),
+            "Failed to send debug event to client: Connection reset by peer"
+        );
+    }
+
+    #[test]
+    fn parsing_error_prints_the_os_message_without_the_error_number() {
+        // ECONNRESET on the read: the JDK's own text, not strerror's "Connection reset by peer".
+        assert_eq!(
+            parsing_error_message(&io::Error::from_raw_os_error(104)),
+            "Error parsing debug request: Connection reset"
+        );
+        // A message that is not an operating-system error stays as it is.
+        assert_eq!(
+            parsing_error_message(&io::Error::new(
+                io::ErrorKind::InvalidData,
+                "CodedInputStream encountered a malformed varint."
+            )),
+            "Error parsing debug request: CodedInputStream encountered a malformed varint."
+        );
+    }
 }

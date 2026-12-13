@@ -125,6 +125,20 @@ impl FilteringPolicy {
     }
 }
 
+/// `Object.toString()` of a singleton filtering policy without its own `toString`: the class name
+/// and `hashCode()`, which `AbstractFilteringPolicy` fixes as `getClass().getSimpleName()
+/// .hashCode()`. The oracle prints `com.google.devtools.build.lib.pkgcache.FilteringPolicies$
+/// FilterManual@7dab797e` in every run (work/config-cluster/skyfocus-probe).
+// Java (JDK): java/lang/Object.java Object.toString
+// Java: com/google/devtools/build/lib/pkgcache/FilteringPolicies.java:56 FilteringPolicies.AbstractFilteringPolicy.hashCode
+fn singleton_policy_to_string(f: &mut fmt::Formatter<'_>, simple_name: &str) -> fmt::Result {
+    write!(
+        f,
+        "com.google.devtools.build.lib.pkgcache.FilteringPolicies${simple_name}@{:x}",
+        blaze_util::profiler::java_hash_order::string_hash_code(simple_name) as u32
+    )
+}
+
 // Java: com/google/devtools/build/lib/pkgcache/FilteringPolicies.java:80 FilteringPolicies.NoFilter.toString
 // Java: com/google/devtools/build/lib/pkgcache/FilteringPolicies.java:169 FilteringPolicies.AndFilteringPolicy.toString
 impl fmt::Debug for FilteringPolicy {
@@ -132,10 +146,10 @@ impl fmt::Debug for FilteringPolicy {
         match self {
             FilteringPolicy::NoFilter => f.write_str("[]"),
             FilteringPolicy::And(x, y) => write!(f, "and_filter({:?}, {:?})", x, y),
-            // PORT: Java prints Object.toString() (class name and identity hash) for these.
-            FilteringPolicy::FilterManual => f.write_str("FilterManual"),
-            FilteringPolicy::FilterTests => f.write_str("FilterTests"),
-            FilteringPolicy::RulesOnly => f.write_str("RulesOnly"),
+            // Object.toString() of the singletons, whose hashCode() is their simple class name's.
+            FilteringPolicy::FilterManual => singleton_policy_to_string(f, "FilterManual"),
+            FilteringPolicy::FilterTests => singleton_policy_to_string(f, "FilterTests"),
+            FilteringPolicy::RulesOnly => singleton_policy_to_string(f, "RulesOnly"),
             // Java: com/google/devtools/build/lib/skyframe/TargetExcludingFilteringPolicy.java:40 TargetExcludingFilteringPolicy.toString
             FilteringPolicy::ExcludedTargets(excluded_single_targets) => write!(
                 f,
@@ -1355,4 +1369,28 @@ fn output_file_generating_rule_class(output_file: &OutputFile) -> String {
         .get_generating_rule()
         .get_rule_class()
         .to_owned()
+}
+
+#[cfg(test)]
+mod filtering_policy_to_string_test {
+    use super::FilteringPolicy;
+
+    /// FilterManual is the oracle's verbose Skyfocus dump text (work/config-cluster/
+    /// skyfocus-probe/oracle-noproj-verbose.out, `filteringPolicy=...FilterManual@7dab797e`);
+    /// the other two are `String.hashCode` of their simple names.
+    #[test]
+    fn singleton_policies_print_object_to_string() {
+        assert_eq!(
+            format!("{:?}", FilteringPolicy::FilterManual),
+            "com.google.devtools.build.lib.pkgcache.FilteringPolicies$FilterManual@7dab797e"
+        );
+        assert_eq!(
+            format!("{:?}", FilteringPolicy::FilterTests),
+            "com.google.devtools.build.lib.pkgcache.FilteringPolicies$FilterTests@2dbca569"
+        );
+        assert_eq!(
+            format!("{:?}", FilteringPolicy::RulesOnly),
+            "com.google.devtools.build.lib.pkgcache.FilteringPolicies$RulesOnly@fbc9a923"
+        );
+    }
 }

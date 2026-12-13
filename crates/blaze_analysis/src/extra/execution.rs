@@ -117,7 +117,7 @@ impl ExecutableAction for ExtraAction {
                     &e.message,
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(detail),
+                    detail,
                 ));
             }
             Err(GetSpawnError::Interrupted) => {
@@ -231,7 +231,7 @@ impl ExecutableAction for PseudoAction {
             message,
             Some(self),
             /* catastrophe= */ false,
-            Some(detail),
+            detail,
         ))
     }
 }

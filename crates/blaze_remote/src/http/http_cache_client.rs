@@ -2147,11 +2147,7 @@ fn io_from_repo_fetch(e: &IoException) -> io::Error {
 
 /// The message the JDK gives a socket error (`strerror` without Rust's " (os error N)").
 fn java_io_message(e: &io::Error) -> String {
-    let message = e.to_string();
-    match message.find(" (os error ") {
-        Some(i) => message[..i].to_string(),
-        None => message,
-    }
+    blaze_util::io::io_exception_message(e)
 }
 
 /// `java.net.UnknownHostException` of a host that does not resolve.

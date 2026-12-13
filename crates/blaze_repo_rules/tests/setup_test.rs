@@ -942,3 +942,39 @@ fn process_wrapper_options_come_from_local_execution_options() {
     );
     assert!(functions.services.process_wrapper_graceful_sigterm);
 }
+
+/// Stand-in for the output base's `RemoteExternalOverlayFileSystem`
+/// (--experimental_remote_repo_contents_cache): only its presence matters to `beforeCommand`.
+struct NeverMaterializes;
+
+impl blaze_repo_rules::repository::remote_helpers::RemoteRepoMaterializer for NeverMaterializes {
+    fn ensure_materialized(
+        &self,
+        _repo: &blaze_cmdline::RepositoryName,
+        _reporter: &dyn blaze_events::ExtendedEventHandler,
+    ) -> std::io::Result<()> {
+        unreachable!("beforeCommand does not materialize repositories")
+    }
+}
+
+/// With the output base on the remote external overlay and neither a vendor directory nor a
+/// repo contents cache, `beforeCommand` still links the workspace under `external/`.
+/// PORT: no Java counterpart (Java has no unit test of beforeCommand); the expected listing is
+/// the oracle's (~/.cache/blaze/work/server-5/overlay-symlink.txt from
+/// scripts/repo-setup/probe-overlay-symlink: `external/_main -> <workspace>` after `info` with the
+/// startup option --experimental_remote_repo_contents_cache and --repo_contents_cache=).
+// Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:569 BazelRepositoryModule.beforeCommand
+#[test]
+fn remote_external_overlay_links_the_workspace_under_external() {
+    let scratch = Scratch::new();
+    let command = Command::new(&scratch);
+    blaze_repo_rules::repository::remote_helpers::set_remote_repo_materializer(Some(Arc::new(
+        NeverMaterializes,
+    )));
+    let result = command.prepare(&["--repository_cache=", "--repo_contents_cache="]);
+    blaze_repo_rules::repository::remote_helpers::set_remote_repo_materializer(None);
+    let functions = result.unwrap();
+    assert_eq!(path_string(&functions.repo_contents_cache_path), None);
+    let link = scratch.output_base.join("external").join("_main");
+    assert_eq!(std::fs::read_link(&link).unwrap(), scratch.workspace);
+}

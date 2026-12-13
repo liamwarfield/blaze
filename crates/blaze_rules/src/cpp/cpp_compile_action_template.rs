@@ -229,7 +229,7 @@ impl CppCompileActionTemplate {
             &cause_message,
             Some(self),
             /* catastrophe= */ false,
-            Some(make_detailed_exit_code(cause_message)),
+            make_detailed_exit_code(cause_message),
         )
     }
 }
@@ -307,7 +307,7 @@ impl ActionTemplate for CppCompileActionTemplate {
                     message.clone(),
                     Some(self),
                     /* catastrophe= */ false,
-                    Some(make_detailed_exit_code(&message)),
+                    make_detailed_exit_code(&message),
                 )
                 .into());
             }

@@ -543,3 +543,116 @@ fn depset_converted_for_args_and_a_holder_is_one_identity() {
     let mut t = review_probe_workspace();
     assert_eq!(review_probe_line(&mut t, 4), "[True, 1]");
 }
+
+/// The workspace of the probe for depset re-check 5's N-9 and N-10
+/// (docs/reviews/2026-12-13-performance-commits-recheck5.md): `r.bzl` and `BUILD` verbatim from
+/// `~/.cache/blaze/work/ea-8/n9-oracle/ws/`, whose `oracle.txt` (Bazel 9.3.2) gives the expected
+/// lines below.
+fn n9_probe_workspace() -> BuildIntegrationTestCase {
+    let t = BuildIntegrationTestCase::new();
+    t.write(
+        "r.bzl",
+        &[
+            r#"def _n9_impl(ctx):"#,
+            r#"    d = depset(ctx.files.srcs)"#,
+            r#"    e = depset(transitive = [d], order = "postorder")"#,
+            r#"    z = depset(transitive = [d, e])"#,
+            r#"    out = ctx.actions.declare_file(ctx.label.name + ".out")"#,
+            r#"    args = ctx.actions.args()"#,
+            r#"    args.add_all(z)"#,
+            r#"    ctx.actions.run_shell("#,
+            r#"        inputs = z,"#,
+            r#"        outputs = [out],"#,
+            r#"        arguments = [args],"#,
+            r#"        command = "touch " + out.path,"#,
+            r#"        mnemonic = "NineProbe","#,
+            r#"    )"#,
+            r#"    return [DefaultInfo(files = depset([out]))]"#,
+            r#""#,
+            r#"n9 = rule(_n9_impl, attrs = {"srcs": attr.label_list(allow_files = True)})"#,
+            r#""#,
+            r#"def _n10_impl(ctx):"#,
+            r#"    x = depset(ctx.files.srcs, order = "preorder")"#,
+            r#"    y = depset(transitive = [x])"#,
+            r#"    z = depset(transitive = [y], order = "postorder")"#,
+            r#"    return [DefaultInfo(files = z)]"#,
+            r#""#,
+            r#"n10 = rule(_n10_impl, attrs = {"srcs": attr.label_list(allow_files = True)})"#,
+        ],
+    );
+    t.write("a.txt", &["a"]);
+    t.write("b.txt", &["b"]);
+    t.write(
+        "BUILD",
+        &[
+            r#"load(":r.bzl", "n10", "n9")"#,
+            r#""#,
+            r#"n9(name = "n9", srcs = ["a.txt", "b.txt"])"#,
+            r#""#,
+            r#"n10(name = "n10", srcs = ["a.txt", "b.txt"])"#,
+        ],
+    );
+    t
+}
+
+/// `<command> --color=no --curses=no [extra...] <target>` with the shared repository cache: its
+/// stdout, after asserting success.
+fn n9_dispatch(
+    t: &mut BuildIntegrationTestCase,
+    command: &str,
+    extra: &[&str],
+    target: &str,
+) -> String {
+    let repository_cache = format!(
+        "--repository_cache={}/.cache/blaze/repo-cache",
+        std::env::var("HOME").expect("HOME")
+    );
+    let mut args = vec![
+        command,
+        repository_cache.as_str(),
+        "--color=no",
+        "--curses=no",
+    ];
+    args.extend_from_slice(extra);
+    args.push(target);
+    let result = t.dispatch(&args).clone();
+    assert!(result.is_success(), "{:?}", result.get_failure_detail());
+    t.out_err().out_as_latin1()
+}
+
+/// N-9: `z = depset(transitive = [d, e])`, `e` another order over `d`'s array, is the set of
+/// children `[A, A]` (NestedSet.java:236). aquery prints it as its own set over `A`'s set, and the
+/// action key digests it. Oracle (`oracle.txt`): set 1 `{"transitiveDepSetIds": [2]}` over set 2
+/// `{"directArtifactIds": [1, 2]}`, `ActionKey: 63f6f8f9...`. Before the repair the action's
+/// input set was `A` itself (one set).
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:236 NestedSet.<init>
+#[test]
+fn depset_holding_one_array_twice_is_its_own_set_in_aquery() {
+    let mut t = n9_probe_workspace();
+    let json = n9_dispatch(&mut t, "aquery", &["--output=jsonproto"], "//:n9");
+    let start = json.find("\"depSetOfFiles\": [").expect("depSetOfFiles");
+    let end = start + json[start..].find("\n  }],").expect("end of depSetOfFiles");
+    assert_eq!(
+        &json[start..end],
+        "\"depSetOfFiles\": [{\n    \"id\": 2,\n    \"directArtifactIds\": [1, 2]\n  }, {\n    \"id\": 1,\n    \"transitiveDepSetIds\": [2]"
+    );
+    assert!(json.contains("\"inputDepSetIds\": [1],"), "{json}");
+    let text = n9_dispatch(&mut t, "aquery", &["--output=text"], "//:n9");
+    assert!(
+        text.contains(
+            "  ActionKey: 63f6f8f904cfb761451ac97b503a0d614e245631606b82231100c751fb6cae85\n"
+        ),
+        "{text}"
+    );
+}
+
+/// N-10: `z` (postorder) over the array of `x` (preorder) through `y` (default order) builds:
+/// `depset()` checks only its direct transitive members (Order.java:185-187). Oracle
+/// (`oracle.txt`): `build //:n10` exits 0. Before the repair the conversion for `DefaultInfo`
+/// panicked ("Order mismatch: preorder != postorder").
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:253 NestedSet.<init>
+#[test]
+fn depset_over_the_array_of_an_incompatible_order_builds() {
+    let mut t = n9_probe_workspace();
+    n9_dispatch(&mut t, "build", &[], "//:n10");
+}

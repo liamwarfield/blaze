@@ -284,8 +284,16 @@ impl<'v> StarlarkValue<'v> for FactsValue {
     }
 
     // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:163 Facts.debugPrint
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:181 Facts.getStarlarkType
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_starlark::printer::DebugPrintFn(facts_debug_print));
+        // TODO: Use Mapping instead of dict when available.
+        demand.provide_value(blaze_starlark::type_checker::DeclaredStarlarkType(
+            blaze_starlark::types::dict(
+                blaze_starlark::types::StarlarkType::Str,
+                blaze_starlark::types::StarlarkType::Any,
+            ),
+        ));
     }
 
     // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:132 Facts.getIndex
@@ -342,5 +350,27 @@ fn facts_methods(builder: &mut MethodsBuilder) {
         #[starlark(default = NoneType)] default: Value<'v>,
     ) -> starlark::Result<Value<'v>> {
         Ok(this.dict().get_str(key).unwrap_or(default))
+    }
+}
+
+#[cfg(test)]
+mod facts_value_tests {
+    use super::*;
+
+    /// `Starlark.type`-level static type of a `Facts` value: `dict[str, Any]` whatever it holds.
+    // PORT: no Java counterpart (the sweep thread's S2 row, 2026-12-13); the expected type is
+    // Facts.java:181's `Types.dict(Types.STR, Types.ANY)`.
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:181 Facts.getStarlarkType
+    #[test]
+    fn the_starlark_type_of_facts_is_dict_of_str_to_any() {
+        let heap = FrozenHeap::new();
+        let facts = heap.alloc(FactsValue::new(Facts::empty(), &heap));
+        assert_eq!(
+            blaze_starlark::type_checker::type_of(facts.to_value()),
+            blaze_starlark::types::dict(
+                blaze_starlark::types::StarlarkType::Str,
+                blaze_starlark::types::StarlarkType::Any,
+            )
+        );
     }
 }

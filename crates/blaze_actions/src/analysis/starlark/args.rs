@@ -708,7 +708,7 @@ impl FrozenMutableArgs {
 /// passed to `args.add_all(..., map_each = ...)`) into `NestedSet<ArgValue>` without rebuilding
 /// shared transitive sub-DAGs (`O(N^2)` -> `O(N)`) and without creating `FrozenHeap` reference
 /// cycles. Released at command end (`build_arena::end_command`) via
-/// [`blaze_util::build_arena::ArenaSlot`]; not cleared earlier, as it carries identities.
+/// [`blaze_util::build_arena::ArenaSlot`]; a pure cache (its sets carry their depsets' tokens).
 // PORT: no Java counterpart (performance, c44eaf05).
 // PORT: the `NestedSet<ArgValue>` a depset gives carries the depset's identity token
 // (`blaze_starlark::depset`, routes (a) to (e)), also a transitive child taken from this memo, so

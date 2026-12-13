@@ -1,6 +1,7 @@
 //! Port of `BuildEventArtifactUploader` and `LocalFilesArtifactUploader`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc;
 
 use blaze_vfs::Path;
@@ -240,13 +241,76 @@ pub trait BuildEventArtifactUploader: Send + Sync {
     // transport fails the event on a failed one, as `Futures.allAsList` does.
     // PORT: skipped (rust-idiom): remote uploads are resolved values: BuildEventArtifactUploader.waitForRemoteUploads
 
-    /// `ReferenceCounted.retain()`.
+    /// `ReferenceCounted.retain()`. Abstract in Java (every uploader is a `ReferenceCounted`).
     // Java: io/netty/util/ReferenceCounted.java ReferenceCounted.retain
-    fn retain(&self) {}
+    fn retain(&self);
 
-    /// `ReferenceCounted.release()`: the last release frees the uploader's resources.
+    /// `ReferenceCounted.release()`: the last release frees the uploader's resources. Abstract in
+    /// Java.
     // Java: io/netty/util/ReferenceCounted.java ReferenceCounted.release
-    fn release(&self) {}
+    fn release(&self);
+}
+
+/// The reference count of an `io.netty.util.AbstractReferenceCounted`: it starts at 1;
+/// `retain` and `release` at a count of 0 throw `IllegalReferenceCountException`.
+// Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted
+#[derive(Debug)]
+pub struct ReferenceCount(AtomicI32);
+
+impl Default for ReferenceCount {
+    fn default() -> Self {
+        ReferenceCount::new()
+    }
+}
+
+impl ReferenceCount {
+    /// A count of 1 (`AbstractReferenceCounted`'s initial `refCnt`).
+    pub fn new() -> Self {
+        ReferenceCount(AtomicI32::new(1))
+    }
+
+    /// `refCnt()`.
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.refCnt
+    pub fn ref_cnt(&self) -> i32 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// `retain()`.
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
+    pub fn retain(&self) {
+        let mut ref_cnt = self.0.load(Ordering::SeqCst);
+        loop {
+            if ref_cnt <= 0 {
+                panic!("IllegalReferenceCountException: refCnt: {ref_cnt}, increment: 1");
+            }
+            match self
+                .0
+                .compare_exchange(ref_cnt, ref_cnt + 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return,
+                Err(actual) => ref_cnt = actual,
+            }
+        }
+    }
+
+    /// `release()`: whether this release brought the count to 0 (the caller then calls its
+    /// `deallocate()`).
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.release
+    pub fn release(&self) -> bool {
+        let mut ref_cnt = self.0.load(Ordering::SeqCst);
+        loop {
+            if ref_cnt <= 0 {
+                panic!("IllegalReferenceCountException: refCnt: {ref_cnt}, decrement: 1");
+            }
+            match self
+                .0
+                .compare_exchange(ref_cnt, ref_cnt - 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return ref_cnt == 1,
+                Err(actual) => ref_cnt = actual,
+            }
+        }
+    }
 }
 
 /// The context of a streaming upload (`BuildEventArtifactUploader.UploadContext`): the stream to
@@ -286,6 +350,17 @@ impl BuildEventArtifactUploader for LocalFilesArtifactUploader {
     fn may_be_slow(&self) -> bool {
         false
     }
+
+    // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
+    // PORT: declared deviation (to be repaired): Java's uploader is an AbstractReferenceCounted
+    // whose deallocate() does nothing, so only a retain or release at a count of 0 (a caller's
+    // bug) shows; this unit struct is built by value at sites in other crates and keeps no
+    // count ([`ReferenceCount`] is the port of that count).
+    fn retain(&self) {}
+
+    // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:39 LocalFilesArtifactUploader.deallocate
+    // PORT: see `retain`: no count, and deallocate() is empty in Java.
+    fn release(&self) {}
 }
 
 // Java: com/google/devtools/build/lib/buildeventstream/LocalFilesArtifactUploader.java:53 LocalFilesArtifactUploader.PathConverterImpl
@@ -302,5 +377,36 @@ impl PathConverter for PathConverterImpl {
             return None;
         }
         FileUriPathConverter.apply(path)
+    }
+}
+
+#[cfg(test)]
+mod reference_count_tests {
+    use super::ReferenceCount;
+
+    #[test]
+    fn the_last_release_reports_deallocation() {
+        let count = ReferenceCount::new();
+        count.retain();
+        assert_eq!(count.ref_cnt(), 2);
+        assert!(!count.release());
+        assert!(count.release());
+        assert_eq!(count.ref_cnt(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "IllegalReferenceCountException: refCnt: 0, decrement: 1")]
+    fn a_release_past_zero_throws() {
+        let count = ReferenceCount::new();
+        count.release();
+        count.release();
+    }
+
+    #[test]
+    #[should_panic(expected = "IllegalReferenceCountException: refCnt: 0, increment: 1")]
+    fn a_retain_at_zero_throws() {
+        let count = ReferenceCount::new();
+        count.release();
+        count.retain();
     }
 }

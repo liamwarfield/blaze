@@ -1028,7 +1028,7 @@ impl SkyframeActionExecutor {
             };
             (message, failure_detail)
         };
-        ActionExecutionException::new(message, Some(action), false, Some(failure_detail))
+        ActionExecutionException::new(message, Some(action), false, failure_detail)
     }
 
     /// A `LostInputsActionExecutionException` leaving the executor: with `--rewind_lost_inputs`
@@ -1716,8 +1716,7 @@ impl SkyframeActionExecutor {
             // Fail the build instead.
             let message = format!("{} is not up-to-date", action.pretty_print());
             let code = create_detailed_exit_code(&message, execution::Code::ActionNotUpToDate);
-            let e =
-                ActionExecutionException::new(message, Some(action.as_ref()), false, Some(code));
+            let e = ActionExecutionException::new(message, Some(action.as_ref()), false, code);
             self.reporter.handle(&Event::error(e.get_message()));
             return Err(e.into());
         }
@@ -2809,14 +2808,26 @@ impl SkyframeActionExecutor {
         }
         if let Some(symlink_tree_action) = action.as_any().downcast_ref::<SymlinkTreeAction>() {
             // Java: com/google/devtools/build/lib/analysis/actions/SymlinkTreeAction.java:229 SymlinkTreeAction.reconstructRichDataOnActionCacheHit
-            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
-            check_state!(!symlink_tree_action.get_primary_output().is_fileset());
+            // PORT: skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact.
+            if symlink_tree_action.get_primary_output().is_fileset() {
+                unreachable!(
+                    "fileset output {}: no rule class at the pin sets the FILESET output kind \
+                     (RuleClass.java:1517 RuleClass.Builder.setOutputFileKind)",
+                    symlink_tree_action.get_primary_output()
+                );
+            }
             return None;
         }
         if let Some(symlink_action) = action.as_any().downcast_ref::<SymlinkAction>() {
             // Java: com/google/devtools/build/lib/analysis/actions/SymlinkAction.java:210 SymlinkAction.reconstructRichDataOnActionCacheHit
-            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
-            check_state!(!symlink_action.is_fileset());
+            // PORT: skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact.
+            if symlink_action.is_fileset() {
+                unreachable!(
+                    "fileset symlink {}: no rule class at the pin sets the FILESET output kind \
+                     (RuleClass.java:1517 RuleClass.Builder.setOutputFileKind)",
+                    symlink_action.get_primary_output()
+                );
+            }
             return None;
         }
         None
@@ -2906,14 +2917,14 @@ impl SkyframeActionExecutor {
                         &e,
                         Some(action),
                         /* catastrophe= */ false,
-                        Some(blaze_protos::failure_details::FailureDetail {
+                        blaze_protos::failure_details::FailureDetail {
                             message: e.message.clone(),
                             category: Some(
                                 blaze_protos::failure_details::failure_detail::Category::IncludeScanning(
                                     *e.get_error(),
                                 ),
                             ),
-                        }),
+                        },
                     )),
                 ))
             }
@@ -3082,10 +3093,8 @@ impl SkyframeActionExecutor {
     ) -> ActionExecutionException {
         let code = create_detailed_exit_code(message, detailed_code);
         let ex = match cause {
-            None => ActionExecutionException::new(message, Some(action), false, Some(code)),
-            Some(c) => {
-                ActionExecutionException::with_cause(message, c, Some(action), false, Some(code))
-            }
+            None => ActionExecutionException::new(message, Some(action), false, code),
+            Some(c) => ActionExecutionException::with_cause(message, c, Some(action), false, code),
         };
         let mut report_message = ex.get_message().to_string();
         if let Some(c) = cause {
@@ -3285,7 +3294,7 @@ fn setup_action_fs_file_out_err(
             &e,
             Some(action),
             false,
-            Some(code),
+            code,
         ));
     }
     Ok(())
@@ -5270,7 +5279,7 @@ fn close_context<T>(
                 &e,
                 Some(action.as_ref()),
                 /* catastrophe= */ false,
-                Some(code),
+                code,
             )
             .into())
         }
@@ -6836,12 +6845,29 @@ mod action_input_map_tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:305 ActionInputMapTest.getMetadata_artifactWithTreeFileExecPath_returnsNull
     #[test]
-    #[ignore = "needs ActionsTestUtil.createArtifactWithExecPath (a derived artifact at a tree file's exec path)"]
     fn get_metadata_artifact_with_tree_file_exec_path_returns_null() {
-        unimplemented!(
-            "not ported: ActionInputMapTest.getMetadata_artifactWithTreeFileExecPath_returnsNull"
-        )
+        let map = new_map();
+        let tree = tree_artifact("tree");
+        let tree_file = Artifact::create_tree_output_str(&tree, "file");
+        map.put_tree_artifact(&tree, tree_value(&[(&tree_file, test_metadata(1))]));
+        // ActionsTestUtil.createArtifactWithExecPath(artifactRoot, treeFile.getExecPath()): an
+        // output root, so DerivedArtifact.create(root, execPath, NULL_ARTIFACT_OWNER)
+        // (ActionsTestUtil.java:274). The owner plays no part in the lookup; the tree's owner
+        // stands for NULL_ARTIFACT_OWNER.
+        let artifact = Artifact::create_derived_artifact(
+            tree.get_root().clone(),
+            tree_file.get_exec_path().clone(),
+            tree.get_action_lookup_key().clone(),
+        );
+
+        // Even though we could match the artifact by exec path, it was not registered as a nested
+        // artifact -- only the tree file was.
+        assert_eq!(
+            map.action_input_map_get_input_metadata_checked(&artifact_input(&artifact)),
+            None
+        );
     }
 
     #[test]

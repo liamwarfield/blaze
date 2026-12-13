@@ -526,6 +526,13 @@ impl SkyframeActionGraph<'_> {
         }
         let generating_action_key = artifact.get_generating_action_key();
         let lookup_key = generating_action_key.get_action_lookup_key();
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2713 SkyframeExecutor.getGeneratingAction
+        // `synchronized (valueLookupLock)` around the owner's evaluation (reentrant, as Java's
+        // monitor).
+        let _lock = self
+            .skyframe_executor
+            .get_package_manager()
+            .value_lookup_lock();
         let graph = self.skyframe_executor.get_walkable_graph();
         let actions = owner_actions(&*graph, lookup_key)?;
         Some(actions[generating_action_key.get_action_index() as usize].clone())

@@ -26,7 +26,7 @@
 //! | fileArtifactMaterializedAsSymlinkToFileArtifact (400)                | existing  | pass |
 //! | treeArtifactMaterializedAsSymlinkToNonArtifact (452)                 | existing  | pass |
 //! | treeArtifactMaterializedAsSymlinkToAnotherTreeArtifact (483)         | existing  | pass |
-//! | getMetadataFromFilesetMapping (534)                                  | here      | ignored: Google-internal, filesets (root's ruling, 2026-12-04) |
+//! | getMetadataFromFilesetMapping (534)                                  | here      | skipped (dead-at-pin) (root's ruling, 2026-12-13) |
 //! | omitRegularArtifact (554)                                            | here      | pass |
 //! | omitTreeArtifact (574)                                               | here      | pass |
 //! | outputArtifactNotPreviouslyInjectedInExecutionMode (595)             | here      | pass |
@@ -766,7 +766,7 @@ fn inject_remote_tree_artifact_metadata() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:534 ActionOutputMetadataStoreTest.getMetadataFromFilesetMapping
 #[test]
-#[ignore = "Google-internal: filesets; only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin)"]
+#[ignore = "skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact; a fileset input reaching the input map panics (action_execution_function.rs, ActionInputMapHelper.addToMap)"]
 fn get_metadata_from_fileset_mapping() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:554 ActionOutputMetadataStoreTest.omitRegularArtifact

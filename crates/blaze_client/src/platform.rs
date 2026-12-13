@@ -1150,6 +1150,11 @@ pub fn acquire_lock(
 
         // SAFETY: fd is open.
         unsafe { libc::close(fd) };
+        // PORT: in the default (server in process) mode this poll also stands for the server's
+        // command lock (BlazeCommandDispatcher.java:253 `commandLock.wait(500)`, woken at once by
+        // the finishing command's `commandLock.notify()`, :336): a waiting command starts up to
+        // 500 ms after the lock is released, where the oracle's server starts it at once (timing
+        // only; root's ruling, 2026-12-13). With --batch it is the oracle's own poll.
         try_sleep(500);
     }
 }

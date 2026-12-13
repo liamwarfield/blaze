@@ -156,7 +156,7 @@ pub enum FileArtifactValue {
         /// PORT: Java's value is one mutable object that the file system, Skyframe and the
         /// prefetcher share; the cell is shared by the clones of this value instead.
         // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:831 RemoteFileArtifactValueWithMaterializationData.proxy
-        contents_proxy: NotInEquality<Option<Arc<Mutex<Option<FileContentsProxy>>>>>,
+        contents_proxy: MaterializationData,
         /// `RemoteFileArtifactValueWithMaterializationData.materializedAsToplevelOutput`: the
         /// file was materialized in the local file system as a requested top-level output
         /// without its generating action having been re-executed. `None` for a plain
@@ -198,6 +198,41 @@ pub enum FileArtifactValue {
         resolved_path: Option<PathFragment>,
     },
 }
+
+/// `RemoteFileArtifactValueWithMaterializationData.proxy` (`Some`), or `None` for a plain
+/// `RemoteFileArtifactValue`: the merged `RemoteFile` variant's record of which of the two Java
+/// classes it is, compared as their `equals` test the class of the argument. The proxy itself is
+/// not compared.
+///
+/// `self == other` is Java's `self.equals(other)` (the derived `PartialEq` of
+/// [`FileArtifactValue`] compares `self`'s fields as the receiver, as do the `==` of `Vec`,
+/// `IndexMap`, `Option`, `Box` and `Arc`, as Guava's maps and lists call `equals` on their own
+/// elements): `RemoteFileArtifactValue.equals` accepts any `RemoteFileArtifactValue`, the
+/// subclass with materialization data only its own class. So a plain value equals one with
+/// materialization data and not the reverse.
+///
+/// PORT: the relation is not symmetric, as Java's is not; `Eq` holds only as the marker the
+/// derived `Eq` of `FileArtifactValue` needs (`FileArtifactValue` is never hashed).
+// Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:756 RemoteFileArtifactValue.equals
+// Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:903 RemoteFileArtifactValueWithMaterializationData.equals
+#[derive(Clone, Debug)]
+pub struct MaterializationData(pub Option<Arc<Mutex<Option<FileContentsProxy>>>>);
+
+// PORT: skipped, FileArtifactValue is not hashed in Blaze (no Hash impl; no hash map or set holds
+// one, nor a Hash-deriving type): RemoteFileArtifactValue.hashCode (FileArtifactValue.java:771)
+// RemoteFileArtifactValueWithMaterializationData.hashCode (:918); both hash digest, size and
+// location index only, never the class, so they agree with the one-sided equals.
+impl PartialEq for MaterializationData {
+    // PORT: deliberately not symmetric, as Java's equals is not (FileArtifactValue.java:756
+    // RemoteFileArtifactValue.equals tests `o instanceof RemoteFileArtifactValue`, :903
+    // RemoteFileArtifactValueWithMaterializationData.equals tests its own class): do not "fix".
+    fn eq(&self, other: &Self) -> bool {
+        // `o instanceof RemoteFileArtifactValueWithMaterializationData` when `this` is one.
+        !(self.0.is_some() && other.0.is_none())
+    }
+}
+
+impl Eq for MaterializationData {}
 
 /// A field that `equals` does not compare (Java's `TreeArtifactCompositeFileArtifactValue.equals`
 /// compares the digest and the resolved path only; the remote values' `equals` compares digest,
@@ -322,7 +357,7 @@ impl FileArtifactValue {
             FileArtifactValue::RegularFile { proxy, .. } => *proxy,
             // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:873 RemoteFileArtifactValueWithMaterializationData.getContentsProxy
             FileArtifactValue::RemoteFile {
-                contents_proxy: NotInEquality(Some(cell)),
+                contents_proxy: MaterializationData(Some(cell)),
                 ..
             } => *cell.lock(),
             FileArtifactValue::ResolvedSymlink { delegate, .. } => delegate.get_contents_proxy(),
@@ -340,7 +375,7 @@ impl FileArtifactValue {
     pub fn set_contents_proxy(&self, proxy: FileContentsProxy) {
         match self {
             FileArtifactValue::RemoteFile {
-                contents_proxy: NotInEquality(Some(cell)),
+                contents_proxy: MaterializationData(Some(cell)),
                 ..
             } => *cell.lock() = Some(proxy),
             // Java: FileArtifactValue.java:987 ResolvedSymlinkArtifactValue.setContentsProxy
@@ -380,7 +415,7 @@ impl FileArtifactValue {
         match self {
             FileArtifactValue::RemoteFile {
                 expiration_time_millis,
-                contents_proxy: NotInEquality(Some(_)),
+                contents_proxy: MaterializationData(Some(_)),
                 ..
             } => {
                 // toEpochMilli: null is -1.
@@ -559,7 +594,7 @@ impl FileArtifactValue {
             location_index,
             expiration_time_millis: NotInEquality(ExpirationTime::new(None)),
             in_memory_output: NotInEquality(false),
-            contents_proxy: NotInEquality(None),
+            contents_proxy: MaterializationData(None),
             materialized_as_toplevel_output: NotInEquality(None),
         }
     }
@@ -579,7 +614,7 @@ impl FileArtifactValue {
             location_index,
             expiration_time_millis: NotInEquality(ExpirationTime::new(expiration_time_millis)),
             in_memory_output: NotInEquality(in_memory_output),
-            contents_proxy: NotInEquality(Some(Arc::new(Mutex::new(None)))),
+            contents_proxy: MaterializationData(Some(Arc::new(Mutex::new(None)))),
             materialized_as_toplevel_output: NotInEquality(Some(Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ))),

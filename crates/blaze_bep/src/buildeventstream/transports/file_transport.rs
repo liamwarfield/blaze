@@ -175,12 +175,14 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
             Ok(_) if event.remote_upload_failure().is_some() => {
                 let mut state = shared.writer.lock();
                 // ExecutionException.getMessage(): the IOException's toString().
+                let e_message = format!(
+                    "java.io.IOException: {}",
+                    event.remote_upload_failure().expect("checked")
+                );
                 Self::exit_failure_with(
                     &mut state,
-                    format!(
-                        "java.io.IOException: {}",
-                        event.remote_upload_failure().expect("checked")
-                    ),
+                    format!("java.util.concurrent.ExecutionException: {e_message}"),
+                    e_message,
                     "BES_FILE_WRITE_IO_ERROR",
                 );
                 return;
@@ -188,9 +190,19 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
             Ok(converter) => converter,
             Err(failure) => {
                 let mut state = shared.writer.lock();
+                let e_message = failure.get_message();
                 Self::exit_failure_with(
                     &mut state,
-                    failure.get_message(),
+                    match failure {
+                        // `buildEventF.get()` throws the CancellationException itself.
+                        UploadFailure::Cancelled => {
+                            format!("java.util.concurrent.CancellationException: {e_message}")
+                        }
+                        UploadFailure::Failed(_) => {
+                            format!("java.util.concurrent.ExecutionException: {e_message}")
+                        }
+                    },
+                    e_message,
                     match failure {
                         UploadFailure::Cancelled => "BES_FILE_WRITE_CANCELED",
                         UploadFailure::Failed(_) => "BES_FILE_WRITE_IO_ERROR",
@@ -242,8 +254,16 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
         if let Some(mut out) = state.out.take()
             && let Err(e) = out.flush()
         {
-            // Java logs "Failed to close BEP file output stream." and still completes.
-            let _ = e;
+            // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:164 SequentialWriter.run
+            blaze_util::server_logger::severe(
+                SEQUENTIAL_WRITER_CLASS,
+                "run",
+                "Failed to close BEP file output stream.",
+                Some(&format!(
+                    "java.io.IOException: {}",
+                    blaze_util::io::io_exception_message(&e)
+                )),
+            );
         }
         drop(state);
         shared.uploader.release();
@@ -253,21 +273,41 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
     /// alone (`blaze_util::io::io_exception_message`).
     // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:173 SequentialWriter.exitFailure
     fn exit_failure(state: &mut WriterState, e: &std::io::Error) {
+        let e_message = blaze_util::io::io_exception_message(e);
         Self::exit_failure_with(
             state,
-            blaze_util::io::io_exception_message(e),
+            format!("java.io.IOException: {e_message}"),
+            e_message,
             "BES_FILE_WRITE_IO_ERROR",
         );
     }
 
-    /// `exitFailure(e)` with `e.getMessage()` and the code `getBuildProgressCode(e)` gives.
+    /// `exitFailure(e)` with `e.toString()` (the cause of the log record), `e.getMessage()` and
+    /// the code `getBuildProgressCode(e)` gives.
     // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:173 SequentialWriter.exitFailure
-    fn exit_failure_with(state: &mut WriterState, e_message: String, code: &'static str) {
+    fn exit_failure_with(
+        state: &mut WriterState,
+        e_to_string: String,
+        e_message: String,
+        code: &'static str,
+    ) {
         let message = format!("Unable to write all BEP events to file due to '{e_message}'");
+        // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:193 SequentialWriter.exitFailure
+        blaze_util::server_logger::severe(
+            SEQUENTIAL_WRITER_CLASS,
+            "exitFailure",
+            &message,
+            Some(&e_to_string),
+        );
         state.failure = Some(TransportCloseError { message, code });
         state.out = None;
     }
 }
+
+/// The log site class of `SequentialWriter`'s records (`GoogleLogger.forEnclosingClass()` of
+/// `FileTransport`, called from the nested class).
+const SEQUENTIAL_WRITER_CLASS: &str =
+    "com.google.devtools.build.lib.buildeventstream.transports.FileTransport$SequentialWriter";
 
 struct FileTransportContext<'a> {
     path_converter: Box<dyn PathConverter>,
@@ -529,5 +569,58 @@ mod tests {
             "Unable to write all BEP events to file due to 'No space left on device'"
         );
         assert_eq!(failure.code, "BES_FILE_WRITE_IO_ERROR");
+    }
+
+    type Record = (
+        blaze_util::server_logger::Level,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+
+    static RECORDS: std::sync::Mutex<Vec<Record>> = std::sync::Mutex::new(Vec::new());
+
+    fn capture(
+        level: blaze_util::server_logger::Level,
+        class: &str,
+        method: &str,
+        message: &str,
+        cause: Option<&str>,
+    ) {
+        RECORDS.lock().unwrap().push((
+            level,
+            class.to_owned(),
+            method.to_owned(),
+            message.to_owned(),
+            cause.map(str::to_owned),
+        ));
+    }
+
+    /// `exitFailure` logs its message at SEVERE with the exception as the cause
+    /// (FileTransport.java:193 `logger.atSevere().withCause(e).log("%s", message)`).
+    #[test]
+    fn exit_failure_logs_the_message_with_the_exception_as_its_cause() {
+        blaze_util::server_logger::set_sink(capture);
+        let mut state = WriterState {
+            out: None,
+            failure: None,
+        };
+        FileTransport::<BinaryFormatSerializer>::exit_failure(
+            &mut state,
+            &std::io::Error::from_raw_os_error(28),
+        );
+        let records = RECORDS.lock().unwrap();
+        assert!(
+            records.contains(&(
+                blaze_util::server_logger::Level::Severe,
+                SEQUENTIAL_WRITER_CLASS.to_owned(),
+                "exitFailure".to_owned(),
+                "Unable to write all BEP events to file due to 'No space left on device'"
+                    .to_owned(),
+                Some("java.io.IOException: No space left on device".to_owned()),
+            )),
+            "{records:?}"
+        );
     }
 }

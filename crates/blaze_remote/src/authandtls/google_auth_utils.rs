@@ -1094,14 +1094,8 @@ pub fn new_google_credentials_from_file(
         Ok(creds) => Ok(creds as Arc<dyn Credentials>),
         Err(e) => Err(io_exception(format!(
             "Failed to init auth credentials: {}",
-            {
-                // e.getMessage()
-                let message = e.to_string();
-                match message.find(" (os error ") {
-                    Some(i) => message[..i].to_string(),
-                    None => message,
-                }
-            }
+            // e.getMessage()
+            blaze_util::io::io_exception_message(&e)
         ))),
     }
 }

@@ -392,7 +392,7 @@ impl JavaHeaderCompileAction {
             })),
             ..Default::default()
         };
-        ActionExecutionException::with_cause(message, &message, Some(self), false, Some(detail))
+        ActionExecutionException::with_cause(message, &message, Some(self), false, detail)
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaHeaderCompileAction.java:137 JavaHeaderCompileAction.afterExecute

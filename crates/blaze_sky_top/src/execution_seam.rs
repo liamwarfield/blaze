@@ -1636,7 +1636,7 @@ pub fn build_driver_keys(
         // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:72 BuildDriverKey.ofConfiguredTarget
         build_driver_ct_keys.insert(BuildDriverKey {
             action_lookup_key: ActionLookupKeyRef::new(ct_key),
-            output_groups: output_groups.to_vec(),
+            output_groups: blaze_sky_exec::keys::OutputGroupSet::new(output_groups.iter().cloned()),
             context_flags,
             explicitly_requested: explicit_target_patterns.contains(&label),
             skip_incompatible_explicit_targets,
