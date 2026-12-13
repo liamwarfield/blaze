@@ -58,16 +58,17 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
-**2026-12-12 18:40.** Checkpoint 57 is `8e398a20` with `27a89211` (binary
+**2026-12-12 20:30.** Checkpoint 57 is `8e398a20` with `27a89211` (binary
 `root-runs/blaze-27a8921`): the repairs of the two STOP reviews' findings, and the sites and
-tests ported since checkpoint 56. Not measured: neither suite nor guard has run on it, because
-the systemd user manager has started no new unit since about 18:29 (see "Waiting on the user",
-(e)); all Cargo, records, suite and guard wait on that. Two read-only reviews bound to
-`27a89211` were started at 18:39 and **failed to start** (new agent sessions time out while
-the manager is stalled); they are to be started again as new tasks, with the engine's
-re-check (its owner confirms `27a89211` holds the S1-1 and S4 repairs) and the review of
-revision 2 of the restart plan. The driver for suite then guard is ready (`root-runs/suites-driver-1212a.sh`; the guard
-script still has to pass `--no-scope`, see decisions).
+tests ported since checkpoint 56. The systemd user manager started no units from 18:29 until
+the machine was rebooted at 20:08 (decisions, 18:38 and 20:30); since then Cargo runs again.
+Running: the guard on checkpoint 57 (`root-guard-27a8921`: brotli, re2, workerd, both modes);
+three read-only reviews bound to `27a89211` (`docs/reviews/2026-12-12-performance-commits-recheck.md`,
+`…-performance-rest.md`, `…-performance-engine-recheck.md`); all nine implementers, who first
+check the edits they wrote without Cargo. Not measured by the suite: it runs on the next
+checkpoint's binary (57b, as soon as the tree is clean; the engine is frozen for it), not on
+`27a89211`. After 57b: the engine-diff review and the review of revision 2 of the restart plan
+(`60ff9325`).
 
 **Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four
 performance commits on `main` (`d52c52e1`, `43a077f9`, `baab60e9`, `c44eaf05`) and five document
@@ -291,12 +292,11 @@ exact but last.
   under GPL-2.0 with the Classpath exception; its tests, and the cgroup reading in
   `blaze_optdefs/src/common/container.rs` with its tests, come from GPL-2.0-only files (JDK
   tests, HotSpot).
-  (e) **The systemd user manager starts no new unit since about 18:29.** `uresourced` (PID
-  5221) calls `SetUnitProperties` on `t3code.service` about 1,270 times a second and the
-  manager never serves its job queue. Root's attempt to stop that daemon was refused by the
-  permission classifier. To clear it: `systemctl --user kill uresourced.service` (it stays
-  stopped until the next login). Root made two `daemon-reload`s and a test scope just before;
-  whether they set it off is not shown.
+  (e) The systemd user manager started no new unit from about 18:29 until the reboot at
+  20:08: `uresourced` called `SetUnitProperties` on `t3code.service` about 1,270 times a
+  second and the manager never served its job queue. Root had made two `daemon-reload`s and
+  a test scope just before; whether they set it off is not shown, and root does not repeat
+  them. If it happens again: `systemctl --user kill uresourced.service`.
   (f) Oracle records run in a scope outside the agents' slice (`scripts/oracle/record` wraps
   itself with `systemd-run --scope`; `scripts/cpu-cap` routes services only), so the two-core
   quota has never counted them. Root's fix was taken out again with the stall; open.

@@ -2972,3 +2972,29 @@ Each entry: date, decision, why, who decided.
   the new tool `scripts/restart-inventory`; its estimate 44 to 61 owner days plus 11 of
   its own. No restart-model code exists. The engine-diff review and the plan review need
   a commit that holds the four files and revision 2: the next checkpoint. Root.
+- 2026-12-12, 20:28. **The stall ended with a reboot of the machine at 20:08** (the user's);
+  units start in milliseconds again. Lost with it: every session, server and unit; nothing
+  in the tree. Root re-applied the CPU and memory cap, restarted the keeper and the tree
+  watcher, and found the tree broken by edits written without Cargo during the stall:
+  the patch owner's new third argument of `configure_resource_manager` at two call sites
+  (`blaze_buildtool` `execution_tool.rs:820`, `blaze_remote` `blaze-remote-replay.rs:402`),
+  both mended by root (one argument each, as the owner's own binaries pass it), and the
+  analysis thread's `build_view.rs:1075`, mended by it (`check -p blaze_sky_top --tests`
+  clean, its word). Rule given to all nine: an edit that has not been checked is staged
+  outside the tree. **Changed by root:** the suite is not run on `27a89211` but on the
+  next checkpoint's binary (57b), taken as soon as the tree is clean; the implementers
+  have two hours of unchecked work and the suite would hold their Cargo for another hour,
+  while 57b is needed anyway to bind the engine-diff review (the engine is frozen for
+  it). Started at 20:27: the guard on `27a89211` (`root-guard-27a8921`, the record tool
+  with `--no-scope` so that it stays in the agents' slice), and three reviews as new
+  tasks bound to `27a89211`: the re-check of F-1 to F-9, the first review of the files
+  not reached, the re-check of the engine's S1-1, S4s and O-1 (high effort). Earlier
+  reports now recorded: the analysis thread's limiter tests (two ported on `DropDecider`,
+  the full-GC one not applicable) and part A of `getArtifactsToBuild` with three tests
+  un-ignored, all to be checked now; its diagnosis of the remote thread's two
+  `expand_location` findings (neither in the expander: the test rule context does not
+  forward its stored events as Java's anonymous `StoredEventHandler` subclass does,
+  `BuildViewTestCase.java:826-835`; the test module carries no `BazelModuleContext`),
+  both repairs granted as scoped edits; the engine owner's audit of the 19 bare
+  `hasErrorEntryForKeyThat` lines (17 ported stricter and passing, one in a test ignored
+  for the restart model, one without counterpart, none ignored for the assertion). Root.
