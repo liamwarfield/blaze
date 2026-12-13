@@ -4170,3 +4170,78 @@ Each entry: date, decision, why, who decided.
   bzlmod key printers. Unported sites in the tree at 06:17: 70 `unported!(` (87 at 57h).
   `target/` cleaned at 06:24 (99 to 137 GB free). Root's slip, a fourth time: two messages
   at 06:23 said "06:24 by `date`" without a read. Root.
+- 2026-12-13, 07:55. **A one-at-a-time queue for cross-crate steps; a second hang in the
+  engine; corrections to the 06:30 entry; rulings since.** No checkpoint since 57h
+  (`040f6142`); steps 1 to 3 of the engine wiring are in the tree, step 4 is out. Since
+  06:27 every step that touches a crate other than its thread's own goes one at a time at
+  root's word, generated from the tree at swap time, reported with start and end times; the
+  crates under everything (`blaze_util`, `blaze_vfs`, `blaze_starlark`, `blaze_collect`,
+  the vendored starlark-rust) need the word even from their owner. Root had not told four
+  threads of the rule until each ran a step beside another's turn; nothing needed undoing.
+  Correction to the 06:30 entry: F-2 has no user-visible effect. `Depset.of` returns the
+  order's shared empty depset for any empty set (Depset.java:161-165), so the element type
+  Java's comment speaks of cannot be observed; an oracle probe by the server thread shows
+  it (records under its work directory, read by root). F-2 is closed by that evidence and a
+  small step (the depset test ported; `schemafulProvider_optimizeField` stays ignored as
+  not applicable, storage form). Root's ruling of 06:30 was wrong. Two hangs on the tree
+  with the engine steps: (1) `rewinding_test`'s
+  `action_template_expansion_rewound_sibling_actions_re_execute_concurrently` hangs with
+  and without the execution thread's change (5 of 8 actions at a barrier): the fork-join
+  pool's push wakes only idle workers and a worker that takes one task of a burst does not
+  signal on; the fix is staged (8 lines and tests). (2) the remote thread's port of
+  StarlarkExecGroupTest at eight test threads: eight evaluations wait for quiescence with
+  no pool worker alive. The staged fix does not cover it. The engine owner's reading: a
+  worker died of a panic that escaped its task and its queued tasks were dropped; in a test
+  binary nobody installs the uncaught-exception handler (the server does), so the death is
+  only printed into captured output. Thread refusal is ruled out as unlikely (std's stack
+  request maps without touching; 8 pools of 200 are inside every count limit read on this
+  machine). The figure "120-400 threads" in the doc comment of
+  `MERGED_EVALUATION_MAX_THREADS` was never measured and concerned `fork`, not threads; the
+  comment is corrected. Rulings: a test-only handler that writes the panic to stderr and
+  aborts, installed only if none is set, in the evaluator's tests, in BuildViewTestCase
+  and in BuildIntegrationTestCase (class (B) stand-ins, each by its owner); a bound on
+  stack size or workers, if the evidence asks for one, is a marked deviation ruled on with
+  numbers (Java: 1 MiB stacks, parallelism 200; Blaze: 256 MiB since the first commit,
+  unmeasured); a pool growing to its parallelism is the JDK's behaviour and stays. No
+  checkpoint is cut on a tree where a ported Java test hangs. Order of the queue: the
+  execution thread's S1 step (in the tree since 07:13, its `rewinding_test` slow, about
+  two minutes a case), one diagnostic run of the hanging class by the remote thread, the
+  pool fix, the harness seam, then the staged steps of the sweep, analysis, engine,
+  config, query, server and patch threads. Other rulings since 06:30: SpawnIncludeScanner
+  is not ported (rules_cc sets `grep_includes` only outside Bazel); `shouldParseRemotely`
+  is, with an error of Blaze's own choice (`NO_USABLE_STRATEGY_FOUND`, exit 1) where Java
+  would run the spawn. Ambiguous Starlark types in a ClassCastException line print a
+  marker, not a guessed class. RxFutures (an adapter between two Java async libraries) is
+  not applicable; the two behaviours its tests pin (cancellation reaches the source; a
+  cancelled source is an error) must each be shown and tested in the port.
+  `getFilteredExecutionInfo` moves to `blaze_packages` where Java has it. Two
+  `blaze_analysis` copies of `Dict.cast` print a text Java never prints for a non-dict
+  ("for X, got T, want dict" for "got T for 'X', want dict"; Dict.java:659-665); the
+  analysis thread corrects them. `type(proto)` is "namespace" in Blaze and "proto" in
+  Bazel (oracle probe by the patch owner): an S1, a type of its own in `blaze_packages`.
+  The query thread found and repaired two S1s where query output cannot be written (Java
+  buffers 16 KiB and always flushes in `finally`; Blaze did neither); its expected lines
+  come from reading the Java, and an oracle recording with stdout on `/dev/full` is taken
+  for the next checkpoint binary. Protobuf: the sweep thread ported feature resolution
+  from protobuf-java 33.4 with a test judged by protobuf-java's own answers (2,089 lines
+  agree); the oracle built protoc 33.4 from the repository cache with downloads blocked.
+  F14 (the pool's `descriptor.proto` is the `protox` crate's older copy) is masked and
+  unreachable from any output; its repair waits for the user's answer on licences. F15:
+  the oracle binary's `google.rpc` classes come from Maven `proto-google-common-protos`
+  2.51.0, not from the pin's googleapis source; `error_details.proto` follows the binary.
+  A generated descriptor set of the nine protobuf test protos (73 KB, no comments, with a
+  provenance file) may enter the repository as a test input; the nine sources are not
+  copied until the user answers. The JDK-derived number parsing in `blaze_protos::jdk` is
+  listed under licences. Accepted from owners' focused runs, not verified by root: the
+  analysis thread's BUILD-thread `analysis_test` repair, the patch owner's
+  EmptyRuleConfiguredTargetFactory, the config thread's four `unreachable!` sites and half
+  of A10, the remote thread's reference counts, lease-extension repair and handler tests,
+  the sweep thread's F10 to F12, hex floats and the upload-complete event, the query
+  thread's `blaze_packages` sites and target-utilities tests. First complete sitting of
+  `blaze_sky_top`'s library tests through `scripts/test-by-module` (07:05-07:08, tree
+  `bb056c9f` plus uncommitted changes): 2,128 tests in 107 modules, 1,934 passed, 1
+  failed, 193 ignored; the failure is routed (two listings, one real gap in
+  `type_checker.rs`). Unported sites in the tree at 07:55: 68 `unported!(` (87 at 57h),
+  112 `unimplemented!(`, 5 BLAZE GAP ignores, 922 `#[ignore` lines. Root's slips: the
+  wrong F-2 ruling; one site routed to two threads at once (the query thread landed
+  first, the patch owner rebased); the queue rule not sent to all threads. Root.
