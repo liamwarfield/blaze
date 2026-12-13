@@ -3268,3 +3268,22 @@ Each entry: date, decision, why, who decided.
   `docs/not-ported.md`; `dump --memory` fails by Java's own failure path (exit 7), not as
   a command-line error; ruling on the three in-process client sites: no panic reachable
   from a command line, behaviour of the nearest C++ state, a test each. Root.
+- 2026-12-12, 21:35. **Review, second re-check of the engine: PASS at `084c8c44`**
+  (`docs/reviews/2026-12-12-performance-engine-recheck2.md`; by reading, no probe: every
+  changed path needs a `Reset`). N-1 to N-4 repaired, the four new tests test what they
+  claim, the pin of the O-1 test repairs the test. Open, not blocking, all reachable only
+  with action rewinding, owed at the next unfreeze of the engine: OPEN-1 (S2; worse than
+  the owner thought on two routes: a panic at `evaluator.rs:2857` on the `Reset` route
+  and in `set_value`'s check on the throw route without keep_going); N-5 (S2, new: the
+  restart on `Rewound` does not check that the node's other deps signalled; with one dep
+  `Rewound` and another `InCycle` a check fails where Java leaves the node to the cycle
+  detector); O-2 (older than the performance commits, S1 by effect, by reading only: a
+  waiter registered under one claim can be woken by another claim's publication before
+  the first signal arrives, and crashes with "Has unsignaled deps"; the report names the
+  test that would decide it). The engine stays frozen for the engine-diff review, which
+  starts now with the review of revision 2 of the restart plan. The analysis thread's
+  design for N-1b is accepted: a process-wide table keyed weakly by the native set's node,
+  entries holding a weak reference to the depset's frozen heap; it needs a weak
+  `FrozenHeapRef` in the interpreter (about 25 lines, the patch owner's next patch). The
+  Args memo (N-2 of that review) stays S2, masked, with the argument written at the memo.
+  Root.
