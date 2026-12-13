@@ -3437,3 +3437,25 @@ Each entry: date, decision, why, who decided.
   blaze_sky_top (`skyframe_build_view.rs`, `skyframe_executor.rs`) the analysis thread's.
   Root.
 - 2026-12-12, 22:10. **Clock correction**: the two entries above labelled 22:16 and 22:25 were written at about 22:09 and 22:10 (`date`); root had not read the clock for them. Their content stands. Root.
+- 2026-12-12, 22:16. **Restart plan, revision 3: PASS**, bound to `43ffe9b6`
+  (`docs/reviews/2026-12-12-restart-plan-r3.md`). P1-1 is answered: section 2.2 is Java's
+  order and the restartable path needs no take-back. Owed in the plan's text: N-6 (the
+  async flag's ERROR belongs where BuildRequestOptions is processed) and N-7 (the grant
+  under `blaze_util/src/concurrent/` must cover `concurrent.rs` itself, which holds no code
+  of AbstractQueueVisitor, only skip lines) before stage 0 starts; N-1 (a blocking function
+  deferring onto a restartable dep is not specified; the reviewer's form: such a lookup is
+  the plain blocking request, so no take-back exists for a restartable dep) and N-2 (the
+  plan must name the engine-diff STOP, cut stage 0 on the repaired engine, and test the
+  clean-marked cached-error dep in mixed mode) before stage 0b; N-5 before the fork-join
+  pool lands; N-3 (`sites` misses requests through `blaze_repo_rules::SkyEnv`,
+  `base_external_context.rs:1584`) before stage 4; N-4, N-8, N-9, N-10 in the same
+  revision. **Root's decisions**: stage 0 is cut into 0a (executors and pools under the
+  blocking engine) and 0b (restartable path and mixed mode), as N-9. The engine owner's
+  order is: NEW-1 of the engine-diff review and its open items first (they gate checkpoint
+  57c), then the plan's revision 4 with N-1 to N-10, which root checks against the report
+  (the reviewer role re-checks only if N-1 is answered with take-back rules for a
+  restartable dep), then stage 0a. The grant of 22:25 is widened as N-7 says: the engine
+  owner also edits `crates/blaze_util/src/concurrent.rs` (module lines, header, skip
+  lines); the sweep thread keeps the rest of blaze_util. The restart model's cost (85 to
+  123 owner thread-days, 10 to 16 reviewer days; the NEW-1 repair is outside it) stays
+  listed for the user in STATUS; work starts without waiting, by the standing goal. Root.
