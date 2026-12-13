@@ -58,6 +58,18 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**Resumed 2026-12-12 16:50.** While the port was paused, another agent of the user's made four
+performance commits on `main` (`d52c52e1`, `43a077f9`, `baab60e9`, `c44eaf05`) and five document
+commits (README, `LICENSE`, `NOTICE`); `main` is `aad6e198`. They are merged into the working
+tree with the uncommitted work of the pause; the merged tree compiles. Not yet measured by the
+suite or the guard, not yet reviewed: a binary of `aad6e198` is being built for both, and two
+reviews bound to `aad6e198` are running (`docs/reviews/2026-12-12-performance-engine.md`,
+`docs/reviews/2026-12-12-performance-commits.md`). One S1 found so far by the analysis thread
+(the lazy `ctx.files` struct in `==` and `+`), being repaired. The engine diff frozen on 12-04
+is void; the engine owner answers the paused reviews' provisional findings before a new
+freeze. All nine implementers run again (brief: `~/.cache/blaze/work/root-runs/briefs/neon-1212.md`).
+The record below is the state at the pause, kept for the order of what was waiting.
+
 **Paused 2026-12-04 07:45 (the user's weekly quota is exhausted). State at the pause:**
 - `main` holds documents only since checkpoint 56 (`2e043e0`). The working tree (439 changed
   paths, unreviewed, may not compile) is saved as a snapshot commit `178c4314` under the local

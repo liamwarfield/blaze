@@ -2502,3 +2502,47 @@ Each entry: date, decision, why, who decided.
   analysis thread fixed S2-1, ran nine of the ten tests whose blockers had gone, and
   brought `BuildViewTest` to 52 passing with 6 ignored (focused runs); the sweep thread
   installed `scripts/ignored-tests` (1,515 at `2e043e0`, as the audit). Root.
+- 2026-12-12, 16:50. **Resumed** on the user's word ("continue", with the note that another
+  agent, "neon", made performance passes meanwhile). What root found: nine new commits on
+  `main` after `5416a39b`, pushed: four performance commits (`d52c52e1`, `43a077f9`,
+  `baab60e9`, `c44eaf05`; 136 files, +8,578 -2,478, in 20 crates, 18 files of the engine)
+  and five of README, `docs/porting-status.md`, an Apache-2.0 `LICENSE` and a `NOTICE`.
+  They were made by the user's other agent, not by one of root's threads, and went in
+  without the suite, the guard or a reviewer. The same working tree still holds the
+  uncommitted work of the pause (snapshot `178c4314`): 43 files carry both changes, 27 of
+  them equal to a clean three-way merge, 9 differing by a few lines, 7 merged by hand
+  (among them the engine's `environment.rs` and `value_with_metadata.rs`). Eleven more
+  files were edited on 12-06 outside any commit, and
+  `crates/blaze/tests/override_unknown_repository_test.rs` was deleted. The merged tree
+  compiles (`check --workspace --all-targets`, 16:53, 0 errors). Root.
+- 2026-12-12, 17:02. Rulings on the performance commits. (1) The data layout they bring
+  stays (the user had them made): shared `Arc`s, interned, boxed and compact storage, the
+  fast hasher, jemalloc, ThinLTO, lazy values; no implementer takes one back. (2) Behaviour
+  is still Java's: a result, an observable order, an error text or the moment of an error
+  changed by them is a finding like any other. (3) Functions they add without a Java
+  counterpart are not sites. (4) They are measured and reviewed after the fact: a binary of
+  `aad6e198` from a clean checkout for the suite and for the guard with workerd, and two
+  read-only reviews bound to `aad6e198` (the engine's 18 files, high effort,
+  `docs/reviews/2026-12-12-performance-engine.md`; everything else, medium,
+  `docs/reviews/2026-12-12-performance-commits.md`). (5) The frozen engine diff of 12-04
+  and the binary `blaze57r` are void, since the engine changed under them; the engine
+  owner first checks its D-1 and D-2 fixes in the merged engine, answers the provisional
+  findings of the two paused reviews (F-1 to F-7; the plan's S1 candidates), and only
+  then is the engine frozen and reviewed again. (6) The brief for implementers is
+  `~/.cache/blaze/work/root-runs/briefs/neon-1212.md`. All nine implementers were told to
+  continue from their STATE.md with that brief first. Root.
+- 2026-12-12, 17:02. First reports after the resume. Server thread: its work in the
+  hand-merged files of `blaze_packages` is intact; the extra_keywords step, the `set_loads`
+  callers, 40 duplicates, 30 `SequencedSkyframeExecutorTest` placeholders, the tuple
+  attribute value and `command_line_path_factory.rs` on the ported matcher were done before
+  the pause; a finding for the loading crate (progress line "1 packages loaded" at an
+  interrupt where Java has 0: `done_read_package` is called before the BUILD file executes;
+  Java `PackageFunction.java:1253-1259`), assigned to the configuration thread together
+  with bringing back the deleted test. Analysis thread: one finding in the performance
+  commits, **S1**: the lazy `ctx.files` struct is not a struct for `struct(..) == ctx.files`
+  (False; Java True, `StructImpl.java:98`) nor for `struct(..) + ctx.files` (unsupported
+  operand; Java concatenates, `StarlarkInfoNoSchema.binaryOp`); repair assigned to it as
+  one scoped step into `blaze_starlark`'s struct code; no other difference found in its
+  hand-merged files. Disk: 91 GB free at the resume; seven finished agents' run
+  directories of November, cited by no live document, deleted (111 GB); the four largest
+  owners asked to prune their own. Root.
