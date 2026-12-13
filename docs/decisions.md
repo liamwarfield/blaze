@@ -2658,3 +2658,34 @@ Each entry: date, decision, why, who decided.
   10 ignored (ruled not applicable). Server thread: the profile's task names of three
   commands in a row equal the oracle's (920/918, 826/826, 288/287; the differences are
   JVM-only entries and one identity hash that is the execution thread's). Root.
+- 2026-12-12, 17:42. **Ruling, changing root's approval of earlier today: the JDK XML
+  scanner's buffer arithmetic is not ported** (category `jdk-internal`). The patch owner
+  stopped as told when the size was known: 800 to 1,000 lines porting the control flow of
+  two JDK-internal classes (`XMLEntityScanner`'s buffer methods and the fragment scanner's
+  call order). The difference it would remove: for a malformed `test.xml` (an undecodable
+  byte after the root end tag), the JDK keeps a token in progress across the end of its
+  buffer, so its next read is a few bytes shorter (measured on the JDK of this machine:
+  reads [41, 8233) then 8,190 bytes); when the bad byte falls inside that shift Java keeps
+  the per-test-case detail and Blaze drops it. Blaze's reader already follows the JDK's
+  chunking otherwise (60 boundary documents pass). This is the JDK's code, not Bazel's,
+  and the user's rule of 12-03 is that such parts are not ported. The one ignored test
+  gets the ruled reason; the reader gets a PORT paragraph with the exact difference and
+  the harness path (`~/.cache/blaze/work/debugger-fix/xerces-harness/`); a row goes into
+  `docs/not-ported.md`. The audit's S1 candidate is thereby answered by a ruling, not by
+  a fix: the auditor's re-check is told so, and the user may reverse it. Root.
+- 2026-12-12, 17:42. Reports. Patch owner (focused runs of `blaze_exec` on the working
+  tree): `file_artifact_value_test.rs:265` right; Java's `ExecutorService` seam of the
+  dynamic strategy ported (`ThreadPerTask`, `SingleThread`),
+  `no_deadlock_with_single_threaded_executor` ported and passing; the sandbox warn-once
+  test passes; `PartialEq`/`Eq`/`Hash` for `TreeArtifactValue` and `RunfilesArtifactValue`;
+  `FileArtifactValueTest` whole (25 passed, 0 ignored), `TreeArtifactValueTest` 20 passed,
+  8 ignored (ruled); dynamic strategy 25 and 17 passed; sandbox 11 passed. Server thread:
+  `SkyframeExecutor::notify_command_complete` ported (six statements in Java's order,
+  three of them no-ops with evidence lines: `ChangedFilesMessage` has no subscriber at the
+  pin, Blaze's glob matching has no pattern cache (confirmed by the configuration thread),
+  the merged supplier lives on the per-command request), one guard at every creation of an
+  executor, the graph-stats event once per command; BEP of `fetch`, a failing and an
+  interrupted build carries the graph metrics as the oracle's; F-6 thereby closed on the
+  port side. Server thread's own read of the files of `blaze_packages` the reviewer did not
+  reach: no difference found (compact attribute container keeps Java's rule of
+  `RuleOrMacroInstance.java:410-428`; sorted target map in the old order). Root.

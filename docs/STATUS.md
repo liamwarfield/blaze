@@ -264,6 +264,18 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
 Answered on 2026-12-03 (docs/decisions.md): old runs may be deleted (done, 135 GB free); the
 JVM-bound suite functions leave the denominator (next harness batch, audited); console text
 exact but last.
+- **New 2026-12-12.** (a) Two reviews of the other agent's performance commits returned STOP
+  (`docs/reviews/2026-12-12-performance-commits.md`, `…-performance-engine.md`): one S1 in the
+  engine (a helper thread can write into a stack frame its parent has left), one S1 and three
+  S2 outside it; all assigned and being repaired in the tree, none yet re-checked. Root kept the
+  commits' data layout and ruled their memory limiter a facility of its own (flags honoured, no
+  identity-carrying cache dropped during analysis). Reverse if you see it differently.
+  (b) Root ruled the JDK XML scanner's buffer arithmetic not ported (a difference only for a
+  malformed `test.xml` with a bad byte in a window of a few bytes); 800 to 1,000 lines otherwise.
+  (c) An implementer fetched seven Xerces source files from the public OpenJDK repository
+  without asking first (no project data in the requests); the rule was repeated to all.
+  (d) The new `NOTICE` names Bazel and starlark-rust but not the OpenJDK-derived parts; the
+  licence question above is still yours.
 
 ## Reviews (docs/reviews/, Fable 5.2, read-only)
 
