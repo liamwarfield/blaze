@@ -4070,3 +4070,61 @@ Each entry: date, decision, why, who decided.
   in this file are from `date`. Next: the exit-code swap and the threads' queued swaps, then
   checkpoint 57h before the engine owner's first real swap, with the guard; the suite in both
   modes on the engine-wiring checkpoint. Root.
+
+- **2026-12-13 05:56, checkpoint 57h is `75845a51` with `040f6142`; its guard and the review of N-9 and N-10.**
+  The tree was copied at 05:15:36 with both Cargo slots held; workspace check clean at the
+  first attempt, reuse-check ok, pushed; binary `root-runs/blaze-040f614` (sha256
+  99cb10ad58c5ff38…); 87 `unported!(` and 112 `unimplemented!(` at the commit (git grep over
+  `crates`). It adds to 57g what the entry of 04:45 lists as landed after 57g's copy, and:
+  the exit-code change (56 sites, 23 files), the depset conversion over the node's own array
+  entries (N-9, N-10), the sweep's scan repairs that landed by 05:08 (network metrics
+  warnings and crashes, the BEP file transport's and the UI handler's log lines, the
+  uploader's retain and release as required methods with `blaze_bep`'s `ReferenceCount`, the
+  JSON `unported!` sites, rc_file.cc's INFO lines, `OptionsUtils`' shell escaping), the
+  io-message row of `blaze_remote`, `blaze_bes`, `blaze_build_config`, `blaze_sky_loading` and
+  `blaze_starlarkdebug`, key printers with Java's computed hashes (`ProjectValue.Key`, the
+  filtering policies), exec-6's value equality (remote file values with Java's asymmetry,
+  FileArtifactValue.java:756 and :903; pruning as `old == new`). Not in 57h (landed after the
+  copy): `EnableAnalysisScope` and `evaluate_sky_keys` with its callers, the target-pattern
+  failure detail (PackageLoading TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR,
+  TargetPatternFunction.java:163 and :168) and `TargetPatternEvaluatorIOTest`, the debugger's
+  truncated-read text, the module crates' stand-in panics and `unreachable!` sites, the
+  `type_checker.rs` sites, `createReadWriteByteChannel` as a required method, the counted
+  `LocalFilesArtifactUploader`, the failure-detail getter and `ActionFailed`'s detail as
+  non-optional, `StarlarkRuleTransitionProviderTest` (51 passed, 3 ignored of 54) and
+  `BuildOptionDetailsTest`. Guard on 57h (`guard-040f614`, `guardd-040f614`, 05:30 to 05:51):
+  one process 145,498 matching, 58 allowed, of 145,505; server mode 145,504, 56 allowed, of
+  145,507; both 39 rows, 7 gained, 0 regressed against `referee4` (PASS; the same numbers as
+  57f and 57g). No suite was run on 57h; the suite in both modes goes on the engine-wiring
+  checkpoint. Review (Fable, read-only, with its own probe of five targets against the
+  oracle): PASS at `040f6142`, `docs/reviews/2026-12-13-depset-conversion-n9-n10.md`; N-9 and
+  N-10 repaired; one S2, T-1 (the test named for the filtered conversion returns the cached
+  set and never reaches `with_order`), with the analysis thread. Findings since 04:45, with
+  their owners: (1) a rule class made by `testing.analysis_test` in a BUILD thread holds
+  cells that are never filled, because a BUILD module is discarded, not frozen; analysis
+  panics and the handle can outlive its heap (S1; the analysis thread freezes such a BUILD
+  module and keeps its heap with the package, with an assertion that a discarded module made
+  no pending value; found by the remote thread's port of the transition test class). (2)
+  `testing.analysis_test` runs inside a symbolic macro where Java refuses it
+  (StarlarkTestingModule.java:71-77; same step). (3) The option value's Java class comes from
+  a closed list that leaves out test fragments (config thread; the declared field type names
+  it). (4) TARGET_COMPLETION never requests the package and asks for the configuration first
+  (TargetCompletor.java:113; exec-6, with a grant for `execution_seam.rs`'s request; from the
+  config thread's Skyfocus dumps, which otherwise match the oracle on seven cases; the
+  verification set's size is Java's thread timing, 78 to 83 on the oracle). (5) The overlay
+  links of `BazelRepositoryModule.beforeCommand` were made in the executor's setup, which
+  `info` never reaches (server thread, staged). (6) `blaze_client`'s
+  `exec_server_in_process_mode_fails_as_with_a_running_server` fails (exit 2 for 36), not
+  among the suite's functions (server thread). (7) `remote_lease_extension_test` hung twice
+  for exec-6 (remote thread checks). Rulings: Blaze's default client, with the server in
+  process, stands for Bazel's server mode, so `--preemptible` preempts there; an explicit
+  `--batch` behaves as the oracle's `--batch` (no preemption; probed, it does). A tree does
+  not carry failing tests: a ported test that shows a fault is `#[ignore = "BLAZE GAP …;
+  owner …"]` with its body unchanged, and the owner un-ignores it with the repair. The
+  checkpoint script refuses a tree with leftover `*.swaptest.*` backups (a killed step leaves
+  an unjudged file). The engine owner has the word for step 1 of the wiring; from its real
+  swap no checkpoint is cut until step 4 and its measurements are in; it measures against
+  57h's binary and against a binary built from the tree just before its swap. Root's slip,
+  again: several messages to the threads between 05:20 and 05:45 carried times marked "by
+  date" that were not read from the clock and ran up to nine minutes ahead; this file's
+  times are read from `date`. Root.

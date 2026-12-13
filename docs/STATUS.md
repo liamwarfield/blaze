@@ -58,6 +58,24 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 05:56.** **Checkpoint 57h is `75845a51` with `040f6142`** (binary
+`root-runs/blaze-040f614`; tree copied 05:15:36; 87 `unported!(`, 112 `unimplemented!(` at the
+commit). Guard: one process 145,498 matching, 58 allowed, of 145,505; server mode 145,504, 56
+allowed, of 145,507; 0 regressed in both. No suite on 57h. The depset conversion review (N-9,
+N-10): PASS at `040f6142`. Details and the list of what is and is not in 57h:
+`docs/decisions.md`, entry of 05:56.
+- **Engine wiring**: the engine owner has the word for step 1's real swap. From that swap
+  until its step 4 and measurements: no checkpoint. Then guard, suite in both modes, a new
+  engine review (Fable).
+- **Open S1 findings in the tree** (owners in the decisions entry): the BUILD-thread
+  `analysis_test` cells, the target-completion deps, the overlay links at `beforeCommand`, the
+  option value's Java class, one failing `blaze_client` test, a hanging
+  `remote_lease_extension_test` to confirm.
+- **`unported!` work in progress**: config thread (six sites in `blaze_build_config`,
+  `blaze_sky_loading`, `blaze_rules`, then three in the `blaze_sky_top` harness), patch owner
+  (lists for six in `blaze_packages` and ten in `blaze_analysis`), server thread
+  (`mod_command.rs:577`), query thread (the builtin stub lists).
+
 **2026-12-13 04:45.** **57g (`a2f0ed0b`) is measured and reviewed** (details: `docs/decisions.md`,
 entry of 04:45). Guard: one process 145,498 matching, 58 allowed, of 145,505; server mode
 145,504, 56 allowed, of 145,507; 39 rows, 7 gained, 0 regressed against `referee4` in both.
