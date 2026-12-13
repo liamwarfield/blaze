@@ -160,6 +160,12 @@ same option names, defaults, converters, tags and help text.
   `env.register_dependencies`, `env.depend_on_future`, `SkyframeLookupResult::query_dep`; also
   absent: `EvaluationProgressReceiver`, `SkyFunction.Reset`, partial reevaluation, the per-key
   keep_going predicate, `EventFilter` (see `crates/blaze_skyframe/src/lib.rs`, "Not ported").
+  Also absent, added 2026-12-13 from the audit of ignored tests: `env.getParallelEvaluationExecutor`
+  (stage 0b of `docs/skyframe-restart.md`) and `ConcurrentSkyFunctionEnvironment` (stage 2, with
+  GLOBS): state machines run one after the other today; parallel, interruptible invalidation
+  (`InvalidatingNodeVisitor`, `EagerInvalidator`; stage 0b): invalidation is sequential and runs
+  to completion today. None of these is "not applicable"; each stays open under the port of the
+  restart model.
 
 ## Tests
 
