@@ -3027,3 +3027,23 @@ Each entry: date, decision, why, who decided.
   failed, 118 ignored with the four frozen files as they are. Pushing has failed since
   the second reboot (`gh` cannot read its token); commits from `f04fd7f8` on are local
   until the user signs in again. Root.
+- 2026-12-12, 20:37. **Review of the files the first review had not reached: STOP at
+  `27a89211`** (`docs/reviews/2026-12-12-performance-rest.md`). Blocking R-1 (S1):
+  `intern_exec_properties` (`blaze_actions/src/actions/action_owner.rs:106-131`) compares
+  maps without order, so a target gets another target's exec-property order and a wrong
+  action key (Java fingerprints each owner's own order, `ActionKeyComputer.java:56`);
+  shown by probe (an `aquery` action key that differs from the oracle's). The same fault
+  as F-5, in an interner F-5 did not name; assigned to the patch owner, with a read of
+  every other interner in its crates. S2: R-2 the syscall cache is bounded since the
+  performance commits where Java's is not (after an eviction one build can see two
+  answers for one path); **ruled: behaviour, not layout; Java's unbounded cache is
+  restored**, sweep thread. R-3 `CcCompilationContextData::same_as` ignores the sets'
+  order; query thread. R-4 `ArtifactNestedSetKey`: beside the known equality, the order
+  of `get_direct_dep_keys` and the `Debug` text (older than the performance commits);
+  execution thread, in its staged step. R-5 none of the about 25 interners and helpers
+  the commits added carries the `// PORT: no Java counterpart` line and one sits under
+  another item's `// Java:` marker; each owner marks its own. Read without finding:
+  `CpuBoundPermit` (no change of order, no new deadlock), the body of
+  `CppCompileAction`, `blaze_cc_features`, the command-line interner, `file_value.rs`.
+  With N-1 (the entry above) the next checkpoint waits for two repairs: N-1 and R-1.
+  Root.
