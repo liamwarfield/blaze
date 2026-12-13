@@ -102,8 +102,9 @@ by adding.
 | 0095 | applied | Java `StarlarkThread.checkInterrupt`: the thread's interrupt status checked at every call, `for` and comprehension iteration, function body and file top level (one atomic load); a set status ends the evaluation as an interrupt (`Evaluation cancelled`) and is cleared; the status read through the embedder's `register_java_thread_interrupt` |
 | 0096 | applied | Java's argument processing of a call where the builtin itself decides otherwise: a host callable names its Java `ArgumentProcessor` (`StarlarkValue::java_argument_processor`: a `selfCall` builtin's parameters, a delegate such as a provider's `init`, or `RawArgumentProcessor`'s refusal of positionals), used by 0089's check and on its call's failure; a documented builtin's own error is replaced by Java's first argument error from its annotations; an explicit `None` that Java's annotation does not allow is rejected before the call |
 | 0097 | applied | `FrozenHeapRef::downgrade` and `WeakFrozenHeapRef` (`upgrade`, `is_alive`): a weak reference to a frozen heap, for an embedder memo that must not keep its values alive (Java's identity that lives as long as the set) |
-| 0098 | applied | Java's dynamic type checks under `--experimental_starlark_type_checking`: each default value of a `def` with a static type when it runs, each argument the call binds, the return value (`eval::JavaFunctionType`/`JavaFunctionTypes` from the embedder, `Evaluator::set_java_function_types`) |
+| 0098 | applied | Java's dynamic type checks under `--experimental_starlark_type_checking`: each default value of a `def` with a static type when it runs, each argument the call binds, the return value (`eval::JavaFunctionType`/`JavaFunctionTypes` from the embedder, `Evaluator::set_java_function_types`); a def's type for `TypeChecker.type` (TypeChecker.java:150, StarlarkFunction.java:96: `DefModule::def_java_function_type`) |
 | 0099 | applied | `repr`/`str` of a range as Java's `RangeList.repr`: `range(0, 3)` for `range(3)` (two arguments when the step is 1, else three) |
+| 0100 | applied | `values::function::java_builtin_key`: the `(receiver, name)` of a builtin function or bound method, the key of Java's `MethodDescriptor` whose `getStarlarkType` `BuiltinFunction.getStarlarkType` returns (BuiltinFunction.java:59), as `java_param_types.tsv` keys it |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -2038,6 +2039,15 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   (`TypeAnnotations.function_types`) and implements `JavaFunctionType` with
   `type_checker::is_value_subtype_of` / `type_of`.
 - Tests: `patch_0098_dynamic_type_checks`, `patch_0098_no_checks_without_the_flag`.
+- Amendment (2026-12-13, for blaze_starlark's `type_checker::type_of` of a function value): Java's
+  `TypeChecker.type(value)` (net/starlark/java/eval/TypeChecker.java:150) reads
+  `getStarlarkType()`, which for a `def` or `lambda` is its static type
+  (StarlarkFunction.java:96: `rfn.getFunctionType()`, `Types.ANY` when null). `DefModule::
+  def_java_function_type(value)` returns the `JavaFunctionType` the evaluator stored for it
+  (`Some(None)` without one, `None` for other values); `JavaFunctionType` has `std::any::Any` as
+  a supertrait, so the embedder downcasts it to its own type and reads the `CallableType`. A
+  builtin's type (`BuiltinFunction.getStarlarkType`, BuiltinFunction.java:59, from its method
+  descriptor) is not starlark-rust's to give. Test: `patch_0098_def_java_function_type`.
 
 ## 0099 — repr of a range
 
@@ -2049,3 +2059,19 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   blaze-084c8c4, 2026-12-12.
 - Fix: `types/range/range_type.rs` `Display for Range` drops the one-argument form.
 - Test: `patch_0099_range_repr` (the probe's nine forms, from the oracle).
+
+## 0100 — the descriptor key of a builtin function value
+
+- Gap: Java's `TypeChecker.type(value)` (net/starlark/java/eval/TypeChecker.java:150) of a builtin
+  function or bound method is `BuiltinFunction.getStarlarkType()` (BuiltinFunction.java:59), the
+  callable type of its `MethodDescriptor` (MethodDescriptor.java:135-192 `buildStarlarkType`,
+  :390), which Java finds by the receiver's class and the method's name. An embedder that holds
+  those types in a table (generated from Bazel's annotations) could not tell which builtin a
+  function value is: `NativeFunction` and `BoundMethod` are private, and a bound method's
+  receiver is not reachable.
+- Fix: `values/types/function.rs` `pub fn java_builtin_key(value)`: `(None, name)` for a
+  `NativeFunction`, `(Some(type of the bound value), name)` for a `BoundMethod` (live or frozen),
+  `None` for other values. The receiver is the value's type name, the `@StarlarkBuiltin` name that
+  patch 0058's `java_param_types.tsv` (and `java_builtin_binding`) key their rows by.
+- Test: `patch_0100_java_builtin_key` (a global builtin, methods of a list and a string, live and
+  after freezing, a `def` and an int).
