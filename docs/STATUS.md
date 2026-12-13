@@ -469,6 +469,13 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   (`unittest.proto` and seven others, from the repository cache, headers intact) into
   `crates/blaze_protos/proto-test/` as test inputs for 81 ignored text-format tests; not yet
   done. Say if they should stay out of the repository.
+  Since 07:55: the nine sources stay out until you answer. What root has allowed in their
+  place is one generated file, a descriptor set made by a protoc 33.4 that the oracle built
+  from the repository cache (73 KB, no comments or licence text, with a provenance file
+  and a README naming protobuf's BSD-3-Clause licence), read by tests only; it is staged,
+  not yet in the tree. One more file waits on the same answer: protobuf 33.4's own
+  `descriptor.proto`, to replace the older copy bundled with the `protox` crate (finding
+  F14, masked: no Blaze output uses the fields that differ).
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration
