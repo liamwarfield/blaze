@@ -4938,3 +4938,64 @@ Each entry: date, decision, why, who decided.
   `--bytecode_optimizers`. The repeat rounds of the rewinding tests restarted at 14:10:45
   with their scratch on disk (rounds 6 to 50). Disk: a clean at 14:23 gave 124 GB free.
   Root.
+- 2026-12-13, 14:49. **Checkpoint 57k; two findings withdrawn; new re-checks started.**
+  **57k** = `2c8eca08` (code) with `af022309` (review responses, patch list, probe tools,
+  proxy recordings); the tree was copied at 14:37:31; binary
+  `~/.cache/blaze/work/root-runs/blaze-af02230` (sha256 begins `220b60556356d1db`);
+  `--workspace --all-targets` checks from the clean copy; `reuse-check: ok`. Against 57j's
+  code commit `e9959782`: 567 files, +22,376/-1,580. `unported!(` lines at `2c8eca08`: 38.
+  In it: the execution-pool routing ("fix5"), N1's repair (the action's permit given back
+  across waits), the engine owner's class A sites and the rest of `AbstractQueueVisitor`,
+  NTLM proxy authentication, the JDK comment rewrites (seven crates, then
+  `xml_stream_reader.rs`), the crash halt in-process (all sides exit 37) and the split of a
+  crash's causes from its text, interpreter patches 0085 (amended) and 0103, the profile
+  lanes step, the config thread's combined step, test ports of repo-tests-1 (to b4) and
+  exec-tests-1. Not in it (landed after the copy): the kept-graph harness step 1
+  (14:38:55), the configuration hash fix (14:39:36), the downloader's SOCKS step
+  (14:41:40), repo-tests-1's b5, the engine owner's invalidation step. Known about the
+  commit: `scripts/proxy/classify` exits 1 on it (62 recordings, 2 not consumed: the two
+  SOCKS recordings are in, their test step is not); no Cargo test is affected.
+  Guard on 57k: queued behind one probe of the server thread; result in the next entry.
+  Suite in both modes: after the guard.
+  **Withdrawn (root's S1 of 14:24 was wrong).** The empty `FAILED: ` line is printed by the
+  oracle too (5 of 20 runs; Blaze 2 of 20): a race between the failure's event and the
+  progress bar's refresh (`UiEventHandler.java:715-731`, `:993`, `:999`, `:1007-1011`).
+  Which extension a lockfile error names is timing on both sides as well
+  (`AbstractParallelEvaluator.java:511-524`). Neither is a finding; the server thread's
+  counts are its record.
+  **Closed since 14:24.** The configuration hash S1: fixed by the config thread (a range
+  value prints as Java's list, `[0, 1, 2]`; expected checksums from the oracle); one
+  `unported!("RangeList.toString")` stands for a range without owner
+  (`blaze_analysis` `config/transitions.rs:1296`, with the analysis thread). The profile
+  lanes S2: closed by probe (4 lanes and 90 events on both sides). The crash's cause
+  chain: causes are kept apart from the text now; one S2 row stays with the engine owner
+  (the engine carries a cause only as text, `wrap_crash`, `evaluator.rs`).
+  **Open, with owners.** Engine: "Crashes detected" (`AbstractParallelEvaluator.java:923-927`),
+  S1. Server thread: profile event counts differ (560/536, 9/3, 7/5); the `IPipe` port.
+  Execution thread: the harness teardown that leaks scratch under `/tmp`
+  (`BuildIntegrationTestCase.java:437`); root reaped again at 14:10 and at about 14:23
+  (`scripts/reap-tmp-scratch --delete --finish`; log
+  `~/.cache/blaze/work/root-runs/reap-tmp-scratch.log`). N1's probe with C++20 modules at
+  `--jobs=1` was not run: the machine has no clang (`clang-scan-deps`), and the oracle
+  fails at the aggregate-ddi action with gcc.
+  **Rulings since 14:24.** Digest with SHA-3, SHAKE or MD2 (`jdk_http_auth.rs`, the `:530`
+  site) is reachable from a proxy's challenge and is ported, from FIPS 202 and RFC 1319,
+  not from JDK source. The NFC site (`:841`): the crate's tables are Unicode 18 and JDK 25
+  has 16; the port splits at the 68 code points that differ, with expectations from
+  `scripts/jdk-probe`. SOCKS4 with an unresolved name is ported (root's row of `0f520b3c`
+  said not applicable; the row is corrected in this commit). The `Garbage Collector`
+  profile lane (`PostGCMemoryUseRecorder.java:194`) is added to the 2026-12-04 row. Three
+  client tests that pass and were ignored only by a "run with --ignored" convention are to
+  be un-ignored; the list of others like them is asked of repo-tests-1.
+  **Reviews.** Plan revision 8 (sha256 `01a46320...`, the resume enqueued where Java
+  enqueues the parent, slots lent) is with the plan reviewer since about 14:40. Started
+  14:48 on `af022309`: engine re-check 2 (N1's repair, fix5, N2's order part, which is open
+  and ends at stage 5a) and JDK-skew re-check 3 (N4, N5, F8, F9.2). Briefs:
+  `~/.cache/blaze/work/root-runs/briefs/recheck-57k-*.md`. Three Fable agents run; no
+  fourth until one ends.
+  **Licence list, added today** (JDK-following ports, for the user's open question): NTLM
+  in `jdk_http_auth.rs` and `socket_transport.rs`;
+  `blaze_remote/src/util/thread_pool_executor.rs`.
+  Repeat rounds: unit a 50 of 50 clean; unit b (rewinding) rounds 1 to 15 clean, stopped
+  at 14:45:38 for the suite, 16 to 50 after it. Disk: 88 GB free at 14:47; a clean is
+  queued. Root.

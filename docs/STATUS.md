@@ -58,6 +58,13 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 14:49.** **Checkpoint 57k is cut and pushed: `2c8eca08` with `af022309`,
+binary `root-runs/blaze-af02230`, 38 `unported!(` lines.** Its guard is queued (unit
+`root-guard-af02230`, started by `root-runs/guard-af02230-start.sh` once no probe server is
+alive); the suite in both modes follows the guard. Running on `af022309`: engine re-check 2
+and JDK-skew re-check 3; plan revision 8 is with the plan reviewer. The `FAILED: ` S1 of
+14:24 is withdrawn (the oracle prints it too). Details: `docs/decisions.md`, entry of 14:49.
+
 **2026-12-13 14:24.** **Plan revision 7: STOP on N-25** (a parked frame resumes one
 task late at one thread); N-21 is answered and most of stage 0b's mixed-mode groundwork is
 released on checkpoint 57k's commit. N1's repair is in the tree (13:57:48); 57k is cut on
