@@ -26,7 +26,8 @@ the NN-th <response> of the list; the last one repeats. A <response> is one of:
                 Other methods: "HTTP/1.1 200 OK" with the 6-byte body "hello\\n".
   407:<schemes> "HTTP/1.1 407 Proxy Authentication Required" with one Proxy-Authenticate header
                 per scheme; <schemes> is a '+'-separated list of the names basic, basicutf8, digest,
-                digest256, digestnononce, negotiate, ntlm, ntlm2, ntlm2big, ntlm2oem, ntlmbad (for example
+                digest256, digestnononce, digest-<ALG> (ALG one of MD2, SHA3-256,
+                SHA3-512, SHAKE128-256, SHAKE256-512), digestutf8, negotiate, ntlm, ntlm2, ntlm2big, ntlm2oem, ntlmbad (for example
                 407:digest+basic); an empty list ("407:") sends no Proxy-Authenticate header.
                 Content-Length: 0, the connection
                 stays open (Connection/Proxy-Connection: keep-alive) for the client's next try.
@@ -40,6 +41,8 @@ The Proxy-Authenticate values are:
   digest     Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=MD5
   digest256  Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=SHA-256
   digestnononce  Digest realm="blaze-proxy", qop="auth", algorithm=SHA-256 (no nonce)
+  digest-<ALG>  digest256 with algorithm=<ALG>, for the ALG names above
+  digestutf8 digest256 with charset=UTF-8 after the algorithm
   negotiate  Negotiate
   ntlm       NTLM
   ntlm2      NTLM <a fixed NTLM CHALLENGE_MESSAGE (type 2, MS-NLMP 2.2.1.2), base64>: flags
@@ -83,6 +86,8 @@ SCHEMES = {
     "basicutf8": 'Basic realm="blaze-proxy", charset="UTF-8"',
     "digest256": 'Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", algorithm=SHA-256',
     "digestnononce": 'Digest realm="blaze-proxy", qop="auth", algorithm=SHA-256',
+    "digestutf8": 'Digest realm="blaze-proxy", nonce="0123456789abcdef", qop="auth", '
+                  'algorithm=SHA-256, charset=UTF-8',
     "negotiate": "Negotiate",
     "ntlm": "NTLM",
     "ntlm2": ntlm_type2(True),
@@ -90,6 +95,9 @@ SCHEMES = {
     "ntlmbad": "NTLM %%%%",
     "ntlm2big": ntlm_type2(True, 0x7FFFFFFC),
 }
+for _alg in ("MD2", "SHA3-256", "SHA3-512", "SHAKE128-256", "SHAKE256-512"):
+    SCHEMES["digest-" + _alg] = ('Digest realm="blaze-proxy", nonce="0123456789abcdef", '
+                                 'qop="auth", algorithm=' + _alg)
 
 lock = threading.Lock()
 counter = {"request": 0, "conn": 0}
@@ -200,6 +208,11 @@ def selftest():
     nonce = text("407:digestnononce")
     st.check("digestnononce has a realm and no nonce",
              'realm="blaze-proxy"' in nonce and "nonce" not in nonce.replace("digestnononce", ""))
+    for alg in ("MD2", "SHA3-256", "SHA3-512", "SHAKE128-256", "SHAKE256-512"):
+        st.check("digest-" + alg + " is digest256 with algorithm=" + alg,
+                 SCHEMES["digest-" + alg] == SCHEMES["digest256"].replace("SHA-256", alg))
+    st.check("digestutf8 is digest256 with charset=UTF-8",
+             SCHEMES["digestutf8"] == SCHEMES["digest256"] + ", charset=UTF-8")
     big = base64.b64decode(SCHEMES["ntlm2big"][5:])
     ok = base64.b64decode(SCHEMES["ntlm2"][5:])
     st.check("ntlm2big: target info at 0x7ffffffc, length 0x12, its end past 2^31",

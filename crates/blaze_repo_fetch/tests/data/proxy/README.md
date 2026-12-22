@@ -261,3 +261,72 @@ The NullPointerException messages are the JVM's own text and are taken from thes
 gives the length back. The copy then starts past the end of the message, which `NTLM.Reader`
 reports as its NTLMException. No type 3 is sent, the first attempt fails with "Authentication
 failure" and is retried, and the retry's type 2 gets no answer.
+
+## Added 2026-12-22 (remote-9): Digest with the other algorithms of the JDK's provider
+
+`407:digest-<ALG>,ok` (scripts/proxy/fake-proxy: digest256 with `algorithm=<ALG>`), proxy URL
+`http://user:pass@127.0.0.1:PORT`, one download of `http://origin.example/f`. MD5 and SHA-1 are the
+only disabled digests, so the JDK answers each of these with that algorithm.
+
+| scenario | algorithm | requests (connections) | Proxy-Authorization | result |
+|---|---|---|---|---|
+| http-407digest-sha3-256 | SHA3-256 | 2 (2) | Bazel's Basic; then Digest SHA3-256 | 200 |
+| http-407digest-sha3-512 | SHA3-512 | 2 (2) | Bazel's Basic; then Digest SHA3-512 | 200 |
+| http-407digest-shake128 | SHAKE128-256 | 2 (2) | Bazel's Basic; then Digest SHAKE128-256 (32 bytes) | 200 |
+| http-407digest-shake256 | SHAKE256-512 | 2 (2) | Bazel's Basic; then Digest SHAKE256-512 (64 bytes) | 200 |
+| http-407digest-md2 | MD2 | 2 (2) | Bazel's Basic; then Digest MD2 | 200 |
+
+Their `stderr.txt` is empty (no WARNING or Error line).
+
+## Added 2026-12-22 (remote-9): Digest with charset=UTF-8 (NFC)
+
+`407:digestutf8,ok` (scripts/proxy/fake-proxy: digest256 with `charset=UTF-8`). The user name
+in the proxy URL is percent-encoded UTF-8 and is not in NFC; with charset=UTF-8 the JDK hashes
+the NFC form of `user:realm:` (DigestAuthentication.encode), and writes the header's
+`username` as it is, in ISO-8859-1 (`?` for each combining mark).
+
+| scenario | user (proxy URL) | NFC hashed | `username` | requests (connections) | result |
+|---|---|---|---|---|---|
+| http-407digestutf8-decomposed | `e%CC%81user` | `éuser` | `e?user` | 2 (2) | 200 |
+| http-407digestutf8-reorder | `a%CC%81%CC%A3user` | `ạ́user` | `a??user` | 2 (2) | 200 |
+
+Their `stderr.txt` is empty. Blaze's NFC is of Unicode 18.0 and the JDK's of 16.0; the two
+recordings hold no character where they differ (docs/not-ported.md).
+
+## Added 2026-12-22 (remote-9): host names that are not UTF-8 or not ASCII
+
+`407:ntlm,407:ntlm2,ok` as `http-407ntlm2-ok`, recorded with `PROXY_RUN_PRIVATE_NET=1` and
+`PROXY_RUN_HOSTNAME_HEX` (the machine's host name as bytes, set in the namespace; in
+`run-environment.txt`). Only nss-myhostname can find a name there, and it finds the machine's
+name only. The test takes the expected workstation name from the oracle's type 3.
+
+| scenario | host name bytes | type 3 workstation | requests (connections) | result |
+|---|---|---|---|---|
+| http-407ntlm2-host-latin1 | `68 e9 73 74` | `hést` | 3 (2) | 200 |
+| http-407ntlm2-host-utf8 | `68 c3 a9 73 74` | `localhost` | 3 (2) | 200 |
+| http-407ntlm2-host-euro | `68 e2 82 ac 73 74` | `localhost` | 3 (2) | 200 |
+| http-407ntlm2-host-surrogate | `68 ed a0 80 73 74` | `localhost` | 3 (2) | 200 |
+| http-407ntlm2-host-nul | `68 c0 80 73 74` | `localhost` | 3 (2) | 200 |
+
+Their `stderr.txt` is empty.
+
+### Follow-up of 2026-12-22: invalid byte patterns, and hosts entries
+
+The same scenario; some recordings add `PROXY_RUN_HOSTS_NAME_HEX` (a hosts file in the
+namespace naming these bytes, so a decoded name that is not the machine's can be found and seen
+in the type 3).
+
+| scenario | host name bytes | hosts entries | type 3 workstation |
+|---|---|---|---|
+| http-407ntlm2-host-cut | `68 73 74 e2` | none | `hstâ` |
+| http-407ntlm2-host-utf8-hosts | `68 c3 a9 73 74` | `68 e9 73 74` | `hést` |
+| http-407ntlm2-host-cont | `68 80 73 74` | none | `localhost` |
+| http-407ntlm2-host-cont-hosts | `68 80 73 74` | `h?st`, `hst`, `h??st` | `localhost` |
+| http-407ntlm2-host-cont-trunc | `68 80 73 74` | `68 80 73` | `h\u0080s` |
+| http-407ntlm2-host-four | `68 f0 9f 98 80 73 74` | none | `localhost` |
+| http-407ntlm2-host-four-hosts | `68 f0 9f 98 80 73 74` | `h?st` to `h????st`, `hst`, `68 f0 3f 3f 3f 73 74`, `68 f0 73 74` | `localhost` |
+| http-407ntlm2-host-four-trunc | `68 f0 9f 98 80 73 74` | `68 f0 9f 98` | `hð\u009f\u0098` |
+
+The JVM makes a String of one unit per byte that is not a continuation byte and reads the units
+from the start, so a continuation byte read as its own unit pushes the last bytes out
+(`-cont-trunc`, `-four-trunc`). All requests: 3 (2 connections), 200. `stderr.txt` empty.

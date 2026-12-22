@@ -41,6 +41,15 @@
 # sets the name, and a nested `unshare --user --map-user=<uid> --map-group=<gid>`, so it runs as
 # the same user; it stays in the unit (same cgroup and slice). The name resolves through
 # nss-myhostname, without a lookup leaving the machine.
+# PROXY_RUN_HOSTNAME_HEX=<hex> (optional, 1 to 64 bytes as lower-case hex pairs): the same with any
+# bytes as the host name (the kernel takes any; `hostname` would refuse them), for a name that is
+# not UTF-8 or not ASCII. Not together with PROXY_RUN_HOSTNAME. Use it with PROXY_RUN_PRIVATE_NET,
+# so a lookup of such a name stays in the namespace.
+# PROXY_RUN_HOSTS_NAME_HEX=<hex>[,<hex>...] (optional, each 1 to 64 bytes as lower-case hex
+# pairs, only with PROXY_RUN_PRIVATE_NET=1): the namespace's /etc/hosts is replaced (a bind
+# mount) by a file that maps localhost and each of these names to 127.0.0.1, written to
+# <out-dir>/hosts; for a lookup of a name that is not the host name, which only the hosts file
+# can find there.
 # PROXY_RUN_PRIVATE_NET=1 (optional): the binary and the fake proxy run together in a network
 # namespace of their own whose only interface is loopback (`unshare --map-root-user --uts --net
 # --mount`, unprivileged, inside the same unit and slice; then the nested `unshare --user` as
@@ -156,6 +165,61 @@ try:
     rc, _, log = fh.run_tool(me, ["oracle", out] + args)
     del os.environ["PROXY_RUN_HOSTNAME"]
     st.check("a PROXY_RUN_HOSTNAME that is not a plain name is refused", rc == 2, "exit %s" % rc)
+    for hx, why in (("68e", "odd length"), ("68E9", "upper case"), ("68" * 65, "65 bytes")):
+        os.environ["PROXY_RUN_PRIVATE_NET"] = "1"
+        os.environ["PROXY_RUN_HOSTNAME_HEX"] = hx
+        rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+        del os.environ["PROXY_RUN_PRIVATE_NET"]
+        del os.environ["PROXY_RUN_HOSTNAME_HEX"]
+        st.check("a PROXY_RUN_HOSTNAME_HEX of %s is refused" % why, rc == 2, "exit %s" % rc)
+    os.environ["PROXY_RUN_HOSTNAME_HEX"] = "68e97374"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTNAME_HEX"]
+    st.check("PROXY_RUN_HOSTNAME_HEX without PROXY_RUN_PRIVATE_NET is refused", rc == 2,
+             "exit %s" % rc)
+    os.environ["PROXY_RUN_PRIVATE_NET"] = "1"
+    os.environ["PROXY_RUN_HOSTNAME"] = "blazehost"
+    os.environ["PROXY_RUN_HOSTNAME_HEX"] = "68e97374"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTNAME_HEX"]
+    del os.environ["PROXY_RUN_HOSTNAME"]
+    st.check("PROXY_RUN_HOSTNAME with PROXY_RUN_HOSTNAME_HEX is refused", rc == 2,
+             "exit %s" % rc)
+    os.environ["PROXY_RUN_HOSTNAME_HEX"] = "68e97374"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_PRIVATE_NET"]
+    del os.environ["PROXY_RUN_HOSTNAME_HEX"]
+    code = open(os.path.join(out, "exit-code")).read().strip() if os.path.exists(
+        os.path.join(out, "exit-code")) else None
+    st.check("a run under PROXY_RUN_HOSTNAME_HEX records exit 0 and the name",
+             rc == 0 and code == "0" and "hostname-hex 68e97374\n" in open(
+                 os.path.join(out, "binary.txt")).read(), "exit %s, exit-code %s" % (rc, code))
+    os.environ["PROXY_RUN_HOSTS_NAME_HEX"] = "68e97374"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTS_NAME_HEX"]
+    st.check("PROXY_RUN_HOSTS_NAME_HEX without PROXY_RUN_PRIVATE_NET is refused", rc == 2,
+             "exit %s" % rc)
+    os.environ["PROXY_RUN_PRIVATE_NET"] = "1"
+    os.environ["PROXY_RUN_HOSTS_NAME_HEX"] = "68E9"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTS_NAME_HEX"]
+    st.check("a PROXY_RUN_HOSTS_NAME_HEX of upper case is refused", rc == 2, "exit %s" % rc)
+    os.environ["PROXY_RUN_HOSTS_NAME_HEX"] = "68e97374,"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTS_NAME_HEX"]
+    st.check("a PROXY_RUN_HOSTS_NAME_HEX with an empty name is refused", rc == 2, "exit %s" % rc)
+    os.environ["PROXY_RUN_HOSTS_NAME_HEX"] = "68e97374,687374"
+    rc, _, log = fh.run_tool(me, ["oracle", out] + args)
+    del os.environ["PROXY_RUN_HOSTS_NAME_HEX"]
+    del os.environ["PROXY_RUN_PRIVATE_NET"]
+    code = open(os.path.join(out, "exit-code")).read().strip() if os.path.exists(
+        os.path.join(out, "exit-code")) else None
+    hosts = open(os.path.join(out, "hosts"), "rb").read() if os.path.exists(
+        os.path.join(out, "hosts")) else None
+    st.check("a run under PROXY_RUN_HOSTS_NAME_HEX records exit 0 and its hosts file",
+             rc == 0 and code == "0" and hosts is not None
+             and hosts.endswith(b"\n127.0.0.1 h\xe9st\n127.0.0.1 hst\n"),
+             "exit %s, hosts %r" % (rc, hosts))
     os.environ["PROXY_RUN_PRIVATE_NET"] = "1"
     os.environ["PROXY_RUN_HOSTNAME"] = "blazehost"
     rc, _, log = fh.run_tool(me, ["oracle", out] + args)
@@ -181,16 +245,42 @@ finally:
 sys.exit(st.finish())
 PYEOF
 fi
-if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+if [[ $# -lt 5 || $1 == help ]]; then sed -n '2,72p' "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
 bin=$1; out=$2; url=$3; shift 3
 pvars=()
 while [[ $# -gt 0 && $1 =~ ^(HTTPS_PROXY|HTTP_PROXY|https_proxy|http_proxy)= ]]; do
   pvars+=("$1"); shift
 done
-if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,61p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
+if [[ ${#pvars[@]} -eq 0 || $# -eq 0 ]]; then sed -n '2,72p' "$0" | sed 's/^# \{0,1\}//'; exit 2; fi
 responses=$1; shift; extra=("$@")
 if [[ -n ${PROXY_RUN_HOSTNAME:-} && ! $PROXY_RUN_HOSTNAME =~ ^[a-z][a-z0-9-]*$ ]]; then
   echo "PROXY_RUN_HOSTNAME must match [a-z][a-z0-9-]*: $PROXY_RUN_HOSTNAME" >&2; exit 2
+fi
+if [[ -n ${PROXY_RUN_HOSTNAME_HEX:-} ]]; then
+  if [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then
+    echo "PROXY_RUN_HOSTNAME and PROXY_RUN_HOSTNAME_HEX do not go together" >&2; exit 2
+  fi
+  if [[ ! $PROXY_RUN_HOSTNAME_HEX =~ ^([0-9a-f]{2}){1,64}$ ]]; then
+    echo "PROXY_RUN_HOSTNAME_HEX must be 1 to 64 bytes as lower-case hex: $PROXY_RUN_HOSTNAME_HEX" >&2
+    exit 2
+  fi
+  if [[ ${PROXY_RUN_PRIVATE_NET:-} != 1 ]]; then
+    echo "PROXY_RUN_HOSTNAME_HEX needs PROXY_RUN_PRIVATE_NET=1" >&2; exit 2
+  fi
+fi
+# The host name as hex, for the setter inside the namespace (either form gives the same bytes).
+hn_hex=${PROXY_RUN_HOSTNAME_HEX:-}
+if [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then
+  hn_hex=$(printf '%s' "$PROXY_RUN_HOSTNAME" | od -An -tx1 | tr -d ' \n')
+fi
+if [[ -n ${PROXY_RUN_HOSTS_NAME_HEX:-} ]]; then
+  if [[ ! $PROXY_RUN_HOSTS_NAME_HEX =~ ^([0-9a-f]{2}){1,64}(,([0-9a-f]{2}){1,64})*$ ]]; then
+    echo "PROXY_RUN_HOSTS_NAME_HEX must be names of 1 to 64 bytes as lower-case hex, comma-separated: $PROXY_RUN_HOSTS_NAME_HEX" >&2
+    exit 2
+  fi
+  if [[ ${PROXY_RUN_PRIVATE_NET:-} != 1 ]]; then
+    echo "PROXY_RUN_HOSTS_NAME_HEX needs PROXY_RUN_PRIVATE_NET=1" >&2; exit 2
+  fi
 fi
 if [[ -n ${PROXY_RUN_PRIVATE_NET:-} && $PROXY_RUN_PRIVATE_NET != 1 ]]; then
   echo "PROXY_RUN_PRIVATE_NET must be 1 or unset: $PROXY_RUN_PRIVATE_NET" >&2; exit 2
@@ -252,16 +342,31 @@ wrap=()
 if [[ ${PROXY_RUN_PRIVATE_NET:-} == 1 ]]; then
   echo "private network namespace (loopback only), proxy port $port" >> "$out/binary.txt"
   if [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then echo "hostname $PROXY_RUN_HOSTNAME" >> "$out/binary.txt"; fi
-  # $0 host name or empty, $1 proxy tool, $2 port, $3 log dir, $4 its spec, $5 port file; then
-  # the binary and its arguments. The fake proxy dies with the unit.
+  if [[ -n ${PROXY_RUN_HOSTNAME_HEX:-} ]]; then
+    echo "hostname-hex $PROXY_RUN_HOSTNAME_HEX" >> "$out/binary.txt"
+  fi
+  hosts=
+  if [[ -n ${PROXY_RUN_HOSTS_NAME_HEX:-} ]]; then
+    hosts=$out/hosts
+    { printf '127.0.0.1 localhost\n::1 localhost\n'
+      for h in ${PROXY_RUN_HOSTS_NAME_HEX//,/ }; do
+        printf '127.0.0.1 '; printf '%s' "$h" | /usr/bin/xxd -r -p; printf '\n'
+      done; } > "$hosts"
+    echo "hosts-name-hex $PROXY_RUN_HOSTS_NAME_HEX" >> "$out/binary.txt"
+  fi
+  # $0 host name or empty, $1 proxy tool, $2 port, $3 log dir, $4 its spec, $5 port file, $6 the
+  # hosts file or empty; then the binary and its arguments. The fake proxy dies with the unit.
   wrap=(/usr/bin/unshare --map-root-user --uts --net --mount /bin/sh -c "$privnet_setup"'
-if [ -n "$0" ]; then /usr/bin/hostname "$0"; fi
+if [ -n "$0" ]; then
+  /usr/bin/python3 -I -c "import socket, sys; socket.sethostname(bytes.fromhex(sys.argv[1]))" "$0"
+fi
+if [ -n "$6" ]; then /usr/bin/mount --bind "$6" /etc/hosts; fi
 "$1" "$2" "$3" "$4" > "$5" &
 i=0; while [ ! -s "$5" ] && [ $i -lt 50 ]; do /usr/bin/sleep 0.1; i=$((i+1)); done
 if [ ! -s "$5" ]; then echo "proxy/run: the fake proxy did not start" >&2; exit 2; fi
-shift 5
+shift 6
 exec /usr/bin/unshare --user --map-user='"$(id -u)"' --map-group='"$(id -g)"' -- "$@"' \
-    "${PROXY_RUN_HOSTNAME:-}" "${ptool[0]}" "$port" "$log" "${ptool[1]}" "$out/proxy.port")
+    "$hn_hex" "${ptool[0]}" "$port" "$log" "${ptool[1]}" "$out/proxy.port" "$hosts")
 elif [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then
   echo "hostname $PROXY_RUN_HOSTNAME" >> "$out/binary.txt"
   wrap=(/usr/bin/unshare --map-root-user --uts /bin/sh -c \
