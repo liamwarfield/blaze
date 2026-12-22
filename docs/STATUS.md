@@ -58,6 +58,19 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-22 12:10.** **New priority from the user: every `unported!(` (32) and
+`unimplemented!(` (103, all `blaze_skyframe` test stubs) goes first; exact output match is no
+longer the golden standard (nothing is broken on purpose).** All threads stopped on the weekly
+usage limit on 2026-12-13 at about 17:10 and nothing ran until today. **Checkpoint 57l is cut
+and pushed: `ffc12710` with `21b28879`, binary `root-runs/blaze-21b2887`.** Its guard and the
+server-mode suite run now (`root-runs/chain-1222.sh`, log `chain-1222.log`); no Cargo, no probe
+until they end. Open: the parallelism regression at overlap 0 since 57k (engine owner); `s2b`
+(analysis); whole-crate test runs of the config, analysis, server and query crates. Threads are
+restarted at most four at a time, on their sites only: analysis (10), server (7), remote (4),
+engine (4 and the 103 stubs), then config (2), execution (1), query (1 and `dump.rs`), and the
+generated JSON site in `blaze_protos`. Reviews not started and deferred: plan erratum 11, skew
+re-check 4, engine re-check 3. Details: `docs/decisions.md`, entry of 2026-12-22 12:10.
+
 **2026-12-13 15:52.** **Server-mode suite on 57k: valid, 2,866 of 2,871 baseline functions
 retained** (lost: the four X.509-v1 TLS functions and one GitHub read timeout in
 `starlark_repository_test`, to be rerun). Guard on 57k PASS in both modes, equal to 57j.

@@ -5121,3 +5121,77 @@ Each entry: date, decision, why, who decided.
   **Counts** (sweep thread, 15:4x): `unported!(` 39 in the tree, 38 at HEAD: REAL 19,
   unported-not-A 4, A 2, A-candidate 1, B 8, not a site 5, to classify 0.
   `/tmp`: 6% of inodes at 15:50. Disk: 124 GB free at 15:50, a clean started 15:51. Root.
+- 2026-12-22, 12:10. **The user's decision: `unported!`/`unimplemented!` to zero is the top priority; exact output match is no longer the golden standard. Checkpoint 57l cut after a nine-day pause.**
+  **The user (2026-12-22, verbatim):** "Let's steer away from the exact output match for now (by
+  that I mean don't use it as the golden standard, but also don't intentionally mess something up
+  without good reason). I'm not sure if exact formatting actually what we want, but I would like
+  to get rid of all the unimplemented in the codebase as the top priority."
+  **Root's reading, until the user says otherwise:** (1) work is ordered by the count of
+  `unported!(` and `unimplemented!(` in `crates/`: 32 and 103 at 57l, the 103 all ignored test
+  stubs in `blaze_skyframe/src/tests/` (55 + 26 + 19 + 2 + 1). The 32 by crate: sky_top 10 (one
+  in the product, `build_tool.rs:1168`; nine in the test harness), skyframe 6 (`dump.rs` :93 and
+  :415; `addExternalDep`; `registerDependencies`, `getState`, `dependOnFuture`), repo_rules 5,
+  repo_fetch 4 (`jdk_http_auth.rs`), packages 2, and one each in build_config, config, exec,
+  protos (generated JSON code), query_testing. (2) A site that makes no sense to port (JVM-only)
+  is removed with a row in `docs/not-ported.md`, as the user ruled on 2026-12-03; it is not left
+  as a macro call. (3) Findings that are only an exact order, format or text difference are
+  listed, not blocking, and get no thread or reviewer pass of their own for now: engine
+  re-check 2's N2 (action order at one thread), the config `toString` forms, the profile event
+  counts (N-35), the thread-name and crash-text rows, the console text. Nothing is made to
+  differ on purpose. (4) The guard and the suites stay as regression checks. (5) A reviewer's
+  STOP on such a finding stays on file as written; root does not overrule it, the user changed
+  what blocks.
+  **The pause.** On 2026-12-13 at about 17:10 every thread failed on the account's weekly usage
+  limit (reset 2026-12-17); nothing ran until 2026-12-22 12:02. The machine was rebooted in
+  between; `scripts/cpu-cap apply` was run again at 12:03. The tree was whole: 256 changed paths,
+  no `*.swap*` backup, no process left. From here at most four implementer threads run at once
+  and one reviewer at a time (root's choice, to make the week's budget last).
+  **Checkpoint 57l:** `ffc12710` with `21b28879`, pushed at 12:07; binary
+  `root-runs/blaze-21b2887` (sha256 `45ad5b16e038a44b...`); the commit checks and builds from a
+  clean checkout; `reuse-check: ok`. It holds everything landed on 2026-12-13 after 57k's copy.
+  Its guard (both modes) started 12:08:58 and the suite in server mode follows
+  (`root-runs/chain-1222.sh`); the one-process suite is run at a later quiet time.
+  **Landed on 2026-12-13 after the 15:52 entry** (each through `try-swap`/`try-swap-test`):
+  engine: invalidation 15:52:38, crash tests 16:06:53 (both pass on the engine as it was, so the
+  engine part of the proxy-URL hang is withdrawn), thread-peak counter 16:19:17, N3 with the
+  one-key refusal 16:55:23 (`HandedOff::Dropped` had made the requester compute a refused key
+  since `2c8eca08`), stubs 16:59:14; `blaze_skyframe --lib` 589/0/113. Server: `uridec` 15:54:29,
+  `aps` 16:08:31, `ipipe` 16:13:42, `unp` 16:22:49 (its `debug_print.rs:179` change in
+  repo_rules has no test yet). Remote: N4b 15:57:20, s14 16:10:45 (fair, interruptible download
+  semaphore released on unwind; the spawn-cache guard's panic path has no test), s15 16:39:37, X
+  16:53:34 (downloader `unported!(` 8 to 4; 69 proxy recordings: 43 full, 26 prefix). Config:
+  `n4b` 15:55:17, `regex_filter.rs:65-66` 16:12:51 (by grant), `frz` 16:21:08, the
+  `debug_print.rs` guard 17:05:43. Analysis: `s2a` 16:02:45, `sk` 16:11:13 (`s2b` not landed:
+  its harness lacked Java's drop at SkyframeExecutor.java:4480 and three counts are off by 5).
+  Execution: s4 16:04:32, sandbox tests fail as Java 16:12:07, l2 16:20:32, shutdown-hook names
+  16:40:02 (row in `docs/not-ported.md`). Query: exit-code name with the rewordings 16:18:12,
+  the replaced hash-map test 16:39:49, `tab2` 16:57:59 (a test in `blaze_sky_top`; the owner's
+  yes came afterwards; two threads signed "ea-8", the patch owner now signs by its role). Patch
+  owner: ActionOwner 16:16:39, CommandLineLimits 16:23:42, guard-test repair 17:03:11.
+  Repo-tests: fixture cleanup 16:58:41. Files changed after 17:05 that no report covers
+  (`blaze_packages`, `blaze_runtime`, `blaze_sky_loading` at 17:10, `blaze_skyframe/src/dump.rs`
+  at 17:12) are in 57l as landed steps; their owners report them when woken.
+  **JDK wording:** every owner reworded; the sweep thread's whole-tree run 2 (16:22:56 snapshot,
+  2,727 `.rs` against 5,640 `.java`) reads 0 rows as copied (run 1: 48 in 13 files). Skew
+  re-check 4 has not run. The wording is still in pushed history (the user's question).
+  **Whole-crate test runs (new duty of 2026-12-13,** because a `blaze_query_engine` lib test
+  failed unseen from 2026-12-04: added `6b605377`, failing since `5350d393`, not in the gate's
+  baseline of 2026-11-18; replaced 16:39:49**):** sweep's seven crates 2,492/0/44; remote's two
+  1,078/0/10; `blaze_skyframe` 589/0/113; patch owner's six 831/1/52 (the one a guard test's
+  false positive on a test-only file of 57j, repaired); execution's four 2,097/1/77; root:
+  `blaze_collect` 113/0/13, `blaze_rules` 119/0/1. Not run before the pause: the config,
+  analysis, server and query threads' crates.
+  **Regression (open, engine owner):** `blaze_buildtool_testing --test skymeld_parallelism_test
+  many_top_level_targets_keep_the_jobs_parallel_at_overlap_0` fails: 30 top-level targets,
+  `--jobs=8`, wall time 3.29 s at 57i, 6.35 s at 57j, 24.5 s at 57k and after; a thread dump
+  (`~/.cache/blaze/work/exec-6/par/gdb-j8-n30.txt`) shows one spawn running, 15 engine threads
+  idle, nobody on the meter. It came with the execution-pool routing change of 57k.
+  **Withdrawn:** the "possible S1" in the client (three clients on one output base): the test's
+  fixture kept its output root, so later runs were action-cache hits and the test waited for
+  files never made; the lock handling matched Java (blaze_util_posix.cc:700-757,
+  BlazeCommandDispatcher.java:238-262). Thirteen runs of it queued in one message held both
+  Cargo slots and, with a queued clean holding the tree lock, stalled every step from about
+  16:20 to 16:50; root cancelled that turn. Disk: the incremental cache in `target/` regrows
+  about 2 GB a minute under ten threads; `root-runs/disk-watch.sh` repeats the quiet clean below
+  95 GB. A slip on record: the query thread ran a glob `rm` on its own empty stage directory.
+  Root.
