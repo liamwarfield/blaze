@@ -38,7 +38,9 @@ use blaze_util::string_encoding::latin1_encode_lossy;
 
 use crate::errors::IoException;
 
+mod md2;
 mod md4;
+mod sha3;
 
 /// `"Java/" + System.getProperty("java.version")`: the `User-Agent` the JDK writes on a
 /// `CONNECT` (`http.agent` is not set by Bazel). The version is the oracle's embedded JDK, as
@@ -540,16 +542,28 @@ fn message_digest(name: &str) -> Option<fn(&[u8]) -> Vec<u8>> {
              authentication re-enabled by http.auth.digest.reEnabledAlgorithms"
         ),
         // A proxy's challenge reaches these (`algorithm=SHA3-256`): not disabled by default.
-        "MD2" | "SHA3-224" | "SHA3-256" | "SHA3-384" | "SHA3-512" | "SHAKE128-256"
-        | "SHAKE256-512" => {
-            blaze_util::unported!(
-                "MessageDigest.getInstance",
-                "{name} for Digest authentication"
-            )
-        }
+        // Java: sun/security/provider/SunEntries.java:240 SunEntries.<init> (JDK 25.0.1)
+        "MD2" => |b| md2::md2(b).to_vec(),
+        // Java: sun/security/provider/SunEntries.java:259 SunEntries.<init> (JDK 25.0.1)
+        "SHA3-224" => |b| sha3::sha3(28, b),
+        "SHA3-256" => |b| sha3::sha3(32, b),
+        "SHA3-384" => |b| sha3::sha3(48, b),
+        "SHA3-512" => |b| sha3::sha3(64, b),
+        // The output lengths are the names' (256 and 512 bits).
+        // Java: sun/security/provider/SunEntries.java:267 SunEntries.<init> (JDK 25.0.1)
+        "SHAKE128-256" => |b| sha3::shake128(b, 32),
+        "SHAKE256-512" => |b| sha3::shake256(b, 64),
         _ => return None,
     };
     Some(f)
+}
+
+/// `MessageDigest.getInstance(name).digest(input)` as lower-case hex, for a Digest algorithm
+/// this module answers with (`None` for a name it does not know). For tests that check recorded
+/// and sent Digest answers: a recorded answer of the oracle checks these functions.
+pub fn digest_hex(name: &str, input: &[u8]) -> Option<String> {
+    let md = message_digest(name)?;
+    Some(md(input).iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// `DigestAuthentication`: the JDK's answer to a Digest challenge (RFC 2617, RFC 7616).
@@ -868,14 +882,13 @@ fn compute_userhash(digest: &str, user: &str, realm: &str, utf8: bool) -> Option
 // Java: sun/net/www/protocol/http/DigestAuthentication.java:707 DigestAuthentication.encode (JDK 25.0.1)
 fn encode(src: &str, passwd: Option<&str>, md: fn(&[u8]) -> Vec<u8>, utf8: bool) -> String {
     let mut bytes = if utf8 {
-        // Normalizer.normalize(src, Normalizer.Form.NFC): ASCII is its own NFC.
-        if !src.is_ascii() {
-            blaze_util::unported!(
-                "Normalizer.normalize",
-                "NFC of a non-ASCII Digest string with charset=UTF-8"
-            );
-        }
-        src.as_bytes().to_vec()
+        // Normalizer.normalize(src, Normalizer.Form.NFC).
+        // PORT: deviation (root, 2026-12-22): the NFC tables are unicode-normalization's, of
+        // Unicode 18.0.0; the JDK's (ICU data) are of Unicode 16.0. The two differ only for a
+        // string with a character new in Unicode 17 or 18 (68 of them take part in
+        // normalisation); a test asserts the crate's version, so a change of it is seen.
+        use unicode_normalization::UnicodeNormalization as _;
+        src.nfc().collect::<String>().into_bytes()
     } else {
         // String.getBytes(ISO_8859_1): `?` for a char above U+00FF.
         latin1_encode_lossy(src).into_owned()
@@ -1492,10 +1505,14 @@ pub struct JvmNetState {
     digest_statics: OnceLock<DigestStatics>,
     /// Initialised by the first NTLM answer (`NTLMAuthentication`'s class initialisation).
     ntlm_statics: OnceLock<NtlmStatics>,
-    /// The host name [`Self::local_host_name`] gives instead of the machine's (tests).
-    local_host_name: Mutex<Option<String>>,
+    /// What `gethostname` gives instead of the machine's name, with a resolver that knows that
+    /// name only (tests).
+    local_host_name: Mutex<Option<Vec<u8>>>,
     /// Host names [`Self::is_unresolvable_host`] reports as unknown to the resolver (tests).
     unresolvable_hosts: Mutex<HashSet<String>>,
+    /// Names the resolver of [`Self::set_local_host_name`] finds besides the machine's (a hosts
+    /// file; tests).
+    resolvable_host_names: Mutex<Vec<Vec<u8>>>,
     /// `Authenticator.getDefault()` as ProxyHelper sets it: the proxy credentials.
     default_authenticator: Mutex<Option<PasswordAuthentication>>,
     /// `AuthCacheImpl`: proxy answers by (host, port, realm, scheme) and, for preemptive use, by
@@ -1531,7 +1548,7 @@ impl JvmNetState {
     }
 
     /// `System.getProperty`: a system property set at run time (or given to a test).
-    fn system_property(&self, key: &str) -> Option<String> {
+    pub(crate) fn system_property(&self, key: &str) -> Option<String> {
         self.system_properties.lock().unwrap().get(key).cloned()
     }
 
@@ -1613,10 +1630,25 @@ impl JvmNetState {
         })
     }
 
-    /// Makes [`Self::local_host_name`] give `name`: for tests that replay recordings made on a
-    /// machine with that host name (`scripts/proxy/run` with `PROXY_RUN_HOSTNAME`).
+    /// Makes [`Self::local_host_name`] see `name` as the machine's host name, which the resolver
+    /// knows and no other: for tests that replay recordings made on a machine with that host
+    /// name (`scripts/proxy/run` with `PROXY_RUN_HOSTNAME`), where nss-myhostname resolves it.
     pub fn set_local_host_name(&self, name: &str) {
-        *self.local_host_name.lock().unwrap() = Some(name.to_string());
+        self.set_local_host_name_bytes(name.as_bytes());
+    }
+
+    /// [`Self::set_local_host_name`] with any bytes as the name (`PROXY_RUN_HOSTNAME_HEX`).
+    pub fn set_local_host_name_bytes(&self, name: &[u8]) {
+        *self.local_host_name.lock().unwrap() = Some(name.to_vec());
+    }
+
+    /// Makes the resolver of [`Self::set_local_host_name`] find `name` too: for recordings made
+    /// with a hosts entry for it (`scripts/proxy/run` with `PROXY_RUN_HOSTS_NAME_HEX`).
+    pub fn add_resolvable_host_name_bytes(&self, name: &[u8]) {
+        self.resolvable_host_names
+            .lock()
+            .unwrap()
+            .push(name.to_vec());
     }
 
     /// Makes the resolver not know `host`: for tests that replay recordings of a name that did
@@ -1634,44 +1666,70 @@ impl JvmNetState {
     }
 
     /// `InetAddress.getLocalHost().getHostName()`, or "localhost" when `getLocalHost` throws
-    /// (`NTLMAuthentication.init`): the name `gethostname` gives ("localhost" if it fails), as
-    /// long as the resolver knows it; a name it cannot resolve gives "localhost".
+    /// (`NTLMAuthentication.init`).
+    ///
+    /// The name `gethostname` gives ("localhost" if it fails) becomes a String as JNI's
+    /// `NewStringUTF` makes one ([`new_string_utf`]). "localhost" is answered at once; any other
+    /// name is looked up as the platform encoding gives it (ISO-8859-1 in Bazel's server, `?` for
+    /// a char above U+00FF), and the answer is the name itself if the lookup finds it, else
+    /// "localhost". The recordings `http-407ntlm2-host-*` (host names that are not UTF-8 or not
+    /// ASCII) show it: the byte 0xE9 alone gives "hést", which the lookup finds as the same
+    /// bytes; the UTF-8 bytes of "é" give U+00E9 too, whose lookup bytes are not the machine's
+    /// name, so "localhost".
     ///
     /// PORT: the JDK keeps the answer for five seconds; it is asked again here each time, which
     /// gives the same name.
     // Java: java/net/InetAddress.java:1780 InetAddress.getLocalHost (JDK 25.0.1)
     // Java: sun/net/www/protocol/http/ntlm/NTLMAuthentication.java:136 NTLMAuthentication.init (JDK 25.0.1)
     fn local_host_name(&self) -> String {
-        if let Some(name) = self.local_host_name.lock().unwrap().clone() {
-            return name;
-        }
-        let mut buf = [0u8; 1025];
-        // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
-        let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-        if rc != 0 {
+        let recorded = self.local_host_name.lock().unwrap().clone();
+        let bytes = match &recorded {
+            Some(name) => name.clone(),
+            None => {
+                let mut buf = [0u8; 1025];
+                // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
+                let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+                if rc != 0 {
+                    return "localhost".to_string();
+                }
+                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                buf[..end].to_vec()
+            }
+        };
+        let name = new_string_utf(&bytes);
+        // InetAddress.java:1790: the loopback address, named "localhost".
+        if name.iter().copied().eq("localhost".encode_utf16()) {
             return "localhost".to_string();
         }
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-        let Ok(name) = std::str::from_utf8(&buf[..end]) else {
-            blaze_util::unported!(
-                "Inet6AddressImpl.getLocalHostName",
-                "a host name that is not UTF-8"
-            )
+        // InetAddress.java:1796 getAllByName0, then PlatformResolver.lookupByName (:1126): a NUL
+        // is refused before the lookup (`validate`, :1880). Whatever fails is an
+        // UnknownHostException: "localhost". The fallback of getAddressesFromNameService (:1714,
+        // a name equal to "localhost" ignoring case) gives the loopback address, which is named
+        // "localhost" as well (Inet6AddressImpl.java:125 and :129), so it needs no case here.
+        if name.contains(&0) {
+            return "localhost".to_string();
+        }
+        let lookup: Vec<u8> = name
+            .iter()
+            .map(|&u| if u <= 0xFF { u as u8 } else { b'?' })
+            .collect();
+        let found = match &recorded {
+            Some(machine_name) => {
+                lookup == *machine_name
+                    || self.resolvable_host_names.lock().unwrap().contains(&lookup)
+            }
+            None => host_name_resolves(&lookup),
         };
-        if !name.is_ascii() {
-            blaze_util::unported!(
-                "Inet6AddressImpl.getLocalHostName",
-                "a host name that is not ASCII"
-            );
+        if !found {
+            return "localhost".to_string();
         }
-        if name == "localhost" {
-            return name.to_string();
-        }
-        use std::net::ToSocketAddrs as _;
-        let resolves = (name, 0u16)
-            .to_socket_addrs()
-            .is_ok_and(|mut addrs| addrs.next().is_some());
-        if resolves { name } else { "localhost" }.to_string()
+        // A lone surrogate (from a modified-UTF-8 sequence for one) is found only under its
+        // lookup byte `?` (a hosts entry or DNS name made for that). The type 3 writes the name
+        // with `String.getBytes`, which replaces a lone surrogate: U+FFFD in UTF-16LE
+        // (String.java:877, :909; UnicodeEncoder.java:53) and `?` in ISO-8859-1
+        // (String.java:1047); U+FFFD in its place writes the same bytes both ways.
+        // Java: com/sun/security/ntlm/NTLM.java:244 NTLM.Writer.writeSecurityBuffer (JDK 25.0.1)
+        String::from_utf16_lossy(&name)
     }
 
     /// `StaticProperty.userName()` (`System.getProperty("user.name")` read at JVM start): a
@@ -2030,9 +2088,149 @@ impl JvmNetState {
     }
 }
 
+/// The UTF-16 units of the String JNI's `NewStringUTF` makes of `bytes` (modified UTF-8 by the
+/// JNI specification), as the JVM of the oracle makes it. The String gets one unit for each byte
+/// that is not a continuation byte (`10xxxxxx`); the units are read from the start, and reading
+/// stops when there are that many: one byte below 0x80; two bytes `110xxxxx 10xxxxxx` (`C0 80` is
+/// U+0000); three bytes `1110xxxx 10xxxxxx 10xxxxxx` (a surrogate is one unit of its own); any
+/// other byte is one unit of its own value. A continuation byte that is read as a unit of its own
+/// therefore pushes the last bytes out of the String.
+///
+/// PORT: the native `getLocalHostName` and HotSpot's decoder have no Java source here; this
+/// follows the recordings `http-407ntlm2-host-*` (oracle, 2026-12-22), which pin:
+/// - a lead byte without its continuation bytes is its own value: 0xE9 before ASCII (`-latin1`:
+///   "hést" sent), 0xE2 at the end (`-cut`: "hstâ" sent);
+/// - `C3 A9` is U+00E9 (`-utf8-hosts`: "hést" sent, found through a hosts entry; `-utf8`: the
+///   lookup of the machine's name fails);
+/// - a lone continuation byte is its own value and the name loses its last byte (`68 80 73 74`
+///   gives "h\u{80}s": `-cont-trunc`, found through a hosts entry; `-cont` and `-cont-hosts`:
+///   "localhost");
+/// - a lead byte from 0xF0 and the bytes after it are their own values, and the name loses as
+///   many bytes as follow the lead (`68 F0 9F 98 80 73 74` gives "h\u{f0}\u{9f}\u{98}":
+///   `-four-trunc`; `-four` and `-four-hosts`: "localhost").
+///
+/// Only the outcome "localhost" is recorded for three bytes `E2 82 AC` (`-euro`), a surrogate
+/// `ED A0 80` (`-surrogate`) and `C0 80` (`-nul`); their units here are the specification's. Not
+/// recorded: three bytes whose third is not a continuation byte (read as the lead's own value).
+fn new_string_utf(bytes: &[u8]) -> Vec<u16> {
+    let length = bytes.iter().filter(|&&b| b & 0xC0 != 0x80).count();
+    let cont = |i: usize| bytes.get(i).is_some_and(|&b| b & 0xC0 == 0x80);
+    let mut units = Vec::with_capacity(length);
+    let mut i = 0;
+    while units.len() < length {
+        let b = bytes[i];
+        if b & 0xE0 == 0xC0 && cont(i + 1) {
+            units.push((u16::from(b & 0x1F) << 6) | u16::from(bytes[i + 1] & 0x3F));
+            i += 2;
+        } else if b & 0xF0 == 0xE0 && cont(i + 1) && cont(i + 2) {
+            units.push(
+                (u16::from(b & 0x0F) << 12)
+                    | (u16::from(bytes[i + 1] & 0x3F) << 6)
+                    | u16::from(bytes[i + 2] & 0x3F),
+            );
+            i += 3;
+        } else {
+            units.push(u16::from(b));
+            i += 1;
+        }
+    }
+    units
+}
+
+/// Whether the system resolver finds `host` (the lookup bytes of a host name), asked with
+/// `getaddrinfo` and the hints Rust's `ToSocketAddrs` gives (any family, stream sockets).
+fn host_name_resolves(host: &[u8]) -> bool {
+    let Ok(host) = std::ffi::CString::new(host) else {
+        return false;
+    };
+    // SAFETY: a zeroed addrinfo is a valid hints value (no flags, no family restriction).
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = libc::AF_UNSPEC;
+    hints.ai_socktype = libc::SOCK_STREAM;
+    let mut res: *mut libc::addrinfo = std::ptr::null_mut();
+    // SAFETY: `host` is a NUL-terminated string, `hints` and `res` are valid for the call, and a
+    // result list is freed once.
+    unsafe {
+        let rc = libc::getaddrinfo(host.as_ptr(), std::ptr::null(), &hints, &mut res);
+        if rc != 0 {
+            return false;
+        }
+        let found = !res.is_null();
+        libc::freeaddrinfo(res);
+        found
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The decoding of a host name: modified UTF-8, and a byte that starts no sequence as its
+    /// own unit (the recorded `h\xe9st`).
+    #[test]
+    fn new_string_utf_decodes_host_names_as_recorded() {
+        assert_eq!(
+            new_string_utf(b"h\xe9st"),
+            "hést".encode_utf16().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            new_string_utf(b"h\xc3\xa9st"),
+            "hést".encode_utf16().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            new_string_utf(b"h\xe2\x82\xacst"),
+            "h€st".encode_utf16().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            new_string_utf(b"h\xed\xa0\x80st"),
+            vec![0x68, 0xD800, 0x73, 0x74]
+        );
+        assert_eq!(new_string_utf(b"h\xc0\x80st"), vec![0x68, 0, 0x73, 0x74]);
+        assert_eq!(new_string_utf(b"hst\xe2"), vec![0x68, 0x73, 0x74, 0xE2]);
+        assert_eq!(new_string_utf(b"h\x80st"), vec![0x68, 0x80, 0x73]);
+        assert_eq!(
+            new_string_utf(b"h\xf0\x9f\x98\x80st"),
+            vec![0x68, 0xF0, 0x9F, 0x98]
+        );
+    }
+
+    /// `encode` with charset=UTF-8 hashes the NFC form: the inputs and the JDK's NFC of them
+    /// (scripts/jdk-probe `nfc` on the oracle's JDK 25.0.2, 2026-12-22): a composition, a
+    /// reordering of combining marks before composing, and a Hangul syllable.
+    #[test]
+    fn encode_with_utf8_hashes_the_nfc_form() {
+        use sha2::Digest as _;
+        let md: fn(&[u8]) -> Vec<u8> = |b| sha2::Sha256::digest(b).to_vec();
+        let hex = |b: &[u8]| -> String { md(b).iter().map(|x| format!("{x:02x}")).collect() };
+        for (input, jdk) in [
+            ("e\u{301}user", "\u{e9}user"),
+            ("a\u{301}\u{323}user", "\u{1ea1}\u{301}user"),
+            ("\u{1100}\u{1161}\u{11a8}", "\u{ac01}"),
+        ] {
+            assert_eq!(
+                encode(input, None, md, true),
+                hex(jdk.as_bytes()),
+                "{input:?}"
+            );
+        }
+        // The password is not normalised.
+        assert_eq!(
+            encode("u:", Some("e\u{301}"), md, true),
+            hex("u:e\u{301}".as_bytes())
+        );
+    }
+
+    /// The NFC tables are of Unicode 18.0.0 (the declared deviation in `encode`; the JDK's are
+    /// of 16.0). With a character new in 17 or 18 the JDK's NFC differs, for example (the same
+    /// probe): `e\u{301}\u{323}\u{1acf}\u{323}\u{301}\u{e9}` gives
+    /// `\u{1eb9}\u{301}\u{1acf}\u{323}\u{301}\u{e9}`, `\u{5d1}\u{5bc}\u{5b0}\u{5c8}\u{5b0}\u{5bc}\u{fb31}`
+    /// gives `\u{5d1}\u{5b0}\u{5bc}\u{5c8}\u{5b0}\u{5bc}\u{5d1}\u{5bc}`, and
+    /// `\u{627}\u{654}\u{64e}\u{10efa}\u{655}\u{650}\u{623}` gives
+    /// `\u{623}\u{64e}\u{10efa}\u{650}\u{655}\u{623}`.
+    #[test]
+    fn nfc_tables_are_of_unicode_18() {
+        assert_eq!(unicode_normalization::UNICODE_VERSION, (18, 0, 0));
+    }
 
     #[test]
     fn challenge_parameters_are_found_ignoring_case() {

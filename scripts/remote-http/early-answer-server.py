@@ -17,6 +17,8 @@ MODE drain: a PUT to /cas/ with Content-Length > 256 KiB is answered 403 (keep-a
             then the whole body is read (Content-Length bytes) and the connection serves on; the
             next request line on it is logged as `next request ok` or `bad request line`
             (round-10 finding 3: is the channel left mid-body?).
+MODE closeget: a store whose GET of a /cas/ path is read and then answered by closing the
+            connection, with no response (logged as `  closed without an answer`).
 MODE slow: a store that reads the body of a PUT at 64 KiB per second (logs when the client
             closes the connection, or when the body is complete, in seconds after the head).
 With CERT_PEM and KEY_PEM the server speaks TLS. Every request is logged to LOG (method, path, length, authorization),
@@ -126,6 +128,9 @@ def serve(c):
                 c.sendall(UNAUTHORIZED)
                 note("  answered 401")
                 continue
+            if mode == "closeget" and method == "GET" and path.startswith("/cas/"):
+                note("  closed without an answer")
+                return
             if method == "PUT":
                 if mode == "slow":
                     body = b""

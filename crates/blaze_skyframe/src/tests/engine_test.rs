@@ -528,19 +528,6 @@ fn requesting_the_error_transience_key_is_rejected() {
     let _ = ev.evaluate(&[k("top")], &ctx(true, 1));
 }
 
-// The engine API that is not ported fails loudly (AGENTS.md: never guess a value).
-#[test]
-#[should_panic(expected = "not ported yet: SkyFunctionEnvironment.registerDependencies")]
-fn register_dependencies_is_not_ported() {
-    let tester = new_tester();
-    tester.set_builder("top", |_, env| {
-        env.register_dependencies(&[k("a")]);
-        Ok(None)
-    });
-    let ev = tester_evaluator(tester);
-    let _ = ev.evaluate(&[k("top")], &ctx(true, 1));
-}
-
 // A state Java cannot reach: "Q" asks for "N", whose dep throws the first error, and then "Q"
 // throws its own exception (not the first error: ignored). In Java "Q" would have thrown before
 // "N" was evaluated and its exception would be the first error. The error still reaches the

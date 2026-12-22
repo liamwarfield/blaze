@@ -874,6 +874,29 @@ foo_library(
     );
 }
 
+/// `SkyframeQueryHelper.setSyscallCache` on a loading-only helper: the executor's file reads go
+/// through the cache set, so a BUILD file the cache reports as missing has no package.
+///
+/// PORT: no Java counterpart (Java's only caller is PostAnalysisQueryTest.java:1009, on the
+/// post-analysis helper); this checks the loading-only branch of
+/// SkyframeQueryHelper.java:378 that the helper ports.
+#[test]
+fn set_syscall_cache_reaches_the_loading_only_executor() {
+    let mut t = AbstractQueryTest::new(Suite::Graphless);
+    t.write_file("foo/BUILD", &["filegroup(name = 'foo')"]);
+    t.write_file("bar/BUILD", &["filegroup(name = 'bar')"]);
+    t.helper.set_syscall_cache(
+        blaze_query_testing::test_utils::make_disappearing_file_cache("bar/BUILD"),
+    );
+    assert_eq!(t.eval_to_string("//foo:foo"), "//foo:foo");
+    let result = t.eval_throws("//bar:bar", true);
+    assert!(
+        result.message.contains("no such package 'bar'"),
+        "{}",
+        result.message
+    );
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/query2/engine/GraphlessQueryTest.java:62 GraphlessQueryTest.testGraphOrderOfWildcards
 /// Test assumes that the result is of type DigraphQueryEvalResult, which is not true for the
 /// GraphlessBlazeQueryEnvironment (Java overrides it with an empty body).

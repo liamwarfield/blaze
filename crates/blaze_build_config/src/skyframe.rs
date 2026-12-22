@@ -1554,6 +1554,17 @@ fn register_debug_prints() {
                 parsed_flags
             )
         });
+        // No toString of its own (the hashCode at :88 is the Key's): Object.toString.
+        // PORT: java-identity-hash.
+        // Java: com/google/devtools/build/lib/skyframe/BuildOptionsScopeValue.java:29 BuildOptionsScopeValue
+        blaze_skyframe::dump::register_to_string::<
+            crate::build_options_scope_value::BuildOptionsScopeValue,
+        >(|v| {
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.skyframe.BuildOptionsScopeValue",
+                blaze_util::java_class::identity_hash_code(v),
+            )
+        });
         // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:121 BuildConfigurationKeyValue.toString
         blaze_skyframe::dump::register_to_string::<BuildConfigurationKey>(|k| {
             format!("BuildConfigurationKeyValue{{buildConfigurationKey={k:?}}}")

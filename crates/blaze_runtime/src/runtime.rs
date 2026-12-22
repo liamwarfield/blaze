@@ -1670,17 +1670,69 @@ mod tests {
         assert_eq!(other, s(&["build"]));
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlazeRuntimeTest.java:78 BlazeRuntimeTest.manageProfiles
     #[test]
-    #[ignore = "needs the profiler (manageProfiles)"]
-    fn manage_profiles() {}
+    fn manage_profiles() {
+        use blaze_vfs::FileSystemExt as _;
+        let clock = std::sync::Arc::new(blaze_util::testutil::ManualClock::new());
+        let fs: blaze_vfs::FileSystemRef =
+            std::sync::Arc::new(blaze_vfs::InMemoryFileSystem::with_clock(
+                clock.clone(),
+                blaze_vfs::DigestHashFunction::Sha256,
+            ));
+        let dir = fs.get_path("/output");
+        dir.create_directory().unwrap();
+        dir.get_child("foo").create_directory().unwrap();
+        drop(dir.get_child("bar").get_output_stream().unwrap());
+        // containsExactly: the names in any order.
+        let names = || {
+            let mut names: Vec<String> = dir
+                .readdir(blaze_vfs::Symlinks::Follow)
+                .unwrap()
+                .iter()
+                .map(|d| d.get_name().to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let sorted = |names: &[&str]| {
+            let mut names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            names.sort();
+            names
+        };
+        let profile = |command_id: &str, retention_window: i32| {
+            clock.advance_millis(10);
+            let p =
+                crate::profiler_init::manage_profiles(&dir, command_id, retention_window).unwrap();
+            assert_eq!(
+                p.get_base_name(),
+                format!("command-{command_id}.profile.gz")
+            );
+            drop(p.get_output_stream().unwrap());
+        };
+        profile("p1", 3);
+        profile("p2", 3);
+        profile("p3", 3);
+        profile("p4", 3);
+        assert_eq!(
+            names(),
+            sorted(&[
+                "foo",
+                "bar",
+                "command-p2.profile.gz",
+                "command-p3.profile.gz",
+                "command-p4.profile.gz",
+            ])
+        );
+        profile("p5", 1);
+        assert_eq!(names(), sorted(&["foo", "bar", "command-p5.profile.gz"]));
+    }
 
     #[test]
     #[ignore = "needs BlazeRuntime.afterCommand as a runtime method (Blaze's is the dispatcher's after_command) and a CommandEnvironment built outside the dispatcher; the same behaviour runs in dispatcher_tests crash_prevents_new_command"]
     fn crash_test() {}
 
-    #[test]
-    #[ignore = "needs response extensions"]
-    fn adds_response_extensions() {}
+    // adds_response_extensions: ported in dispatcher_tests::blaze_runtime_response_extensions.
 
     // adds_gc_and_interner_shrinking_idle_task_no_state_kept_after_build: ported in dispatcher_tests::blaze_runtime_idle_tasks.
 

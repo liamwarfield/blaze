@@ -138,10 +138,9 @@
 //! has a Rust counterpart to hang it on, calling it fails with `unported!`.
 //!
 //! * `SkyFunction.Environment.getState` / `SkyKeyComputeState` ([`Environment::get_state`]).
-//! * `Environment.registerDependencies` ([`Environment::register_dependencies`]).
+//! * `Environment.registerDependencies`: dead at the pin, not in the API (docs/not-ported.md).
 //! * `Environment.dependOnFuture` and external deps ([`Environment::depend_on_future`]).
-//! * `Environment.getParallelEvaluationExecutor` (stage 0b); `ConcurrentSkyFunctionEnvironment`
-//!   (stage 2).
+//! * `ConcurrentSkyFunctionEnvironment` (stage 2).
 //! * Partial reevaluation.
 //! * The per-key keep_going predicate (`ParallelEvaluatorContext.keepGoing(SkyKey)`): keep_going
 //!   is one flag per evaluation.
@@ -335,6 +334,16 @@ pub trait Key: fmt::Debug + Eq + Hash + Send + Sync + 'static {
     /// separate pool for execution tasks runs it there (NodeEntryVisitor.java:249-252).
     // Java: com/google/devtools/build/skyframe/ExecutionPhaseSkyKey.java:17 ExecutionPhaseSkyKey
     const EXECUTION_PHASE: bool = false;
+
+    /// Java: `SkyKey.supportsPartialReevaluation`: the key's node is ready to be evaluated again
+    /// as soon as any one of its unfinished deps is done, not only once all of them are.
+    // Java: com/google/devtools/build/skyframe/SkyKey.java:85 SkyKey.supportsPartialReevaluation
+    const SUPPORTS_PARTIAL_REEVALUATION: bool = false;
+
+    /// Java: `SkyKey.skipsBatchPrefetch`; by default [`Key::SUPPORTS_PARTIAL_REEVALUATION`]. A
+    /// node whose key skips it keeps its deps in a `GroupedDeps` with a lookup set.
+    // Java: com/google/devtools/build/skyframe/SkyKey.java:75 SkyKey.skipsBatchPrefetch
+    const SKIPS_BATCH_PREFETCH: bool = Self::SUPPORTS_PARTIAL_REEVALUATION;
 }
 
 /// Object-safe view of a [`Key`].
@@ -354,6 +363,10 @@ pub trait DynKey: fmt::Debug + Send + Sync + 'static {
     fn is_cpu_heavy(&self) -> bool;
     /// [`Key::EXECUTION_PHASE`] of the key's type.
     fn is_execution_phase(&self) -> bool;
+    /// [`Key::SUPPORTS_PARTIAL_REEVALUATION`] of the key's type.
+    fn supports_partial_reevaluation(&self) -> bool;
+    /// [`Key::SKIPS_BATCH_PREFETCH`] of the key's type.
+    fn skips_batch_prefetch(&self) -> bool;
 }
 
 impl<K: Key> DynKey for K {
@@ -391,6 +404,12 @@ impl<K: Key> DynKey for K {
     fn is_execution_phase(&self) -> bool {
         K::EXECUTION_PHASE
     }
+    fn supports_partial_reevaluation(&self) -> bool {
+        K::SUPPORTS_PARTIAL_REEVALUATION
+    }
+    fn skips_batch_prefetch(&self) -> bool {
+        K::SKIPS_BATCH_PREFETCH
+    }
 }
 
 #[repr(C)]
@@ -423,7 +442,7 @@ unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *con
     &inner.key as &dyn DynKey as *const dyn DynKey
 }
 
-// PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching, batch prefetch and partial reevaluation flags): SkyKey.getCanonicalName, SkyKey.valueIsShareable, SkyKey.skipsBatchPrefetch, SkyKey.supportsPartialReevaluation
+// PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching): SkyKey.getCanonicalName, SkyKey.valueIsShareable
 // PORT: skipped, keys are not interned (thin refcounted keys compared by value; the graph keeps one canonical copy per key): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
 // PORT: skipped, each key type is a struct with derived equality and hashing (Key impls), not an argument wrapper: AbstractSkyKey.<init>, AbstractSkyKey.argument, AbstractSkyKey.hashCode, AbstractSkyKey.equals, AbstractSkyKey.WithCachedHashCode.<init>, AbstractSkyKey.WithCachedHashCode.hashCode
 // PORT: skipped, values are never cleared (no `isCleared` state): SkyValue.isCleared
@@ -519,6 +538,16 @@ impl SkyKey {
     /// `key instanceof ExecutionPhaseSkyKey` ([`Key::EXECUTION_PHASE`]).
     pub fn is_execution_phase(&self) -> bool {
         self.as_dyn().is_execution_phase()
+    }
+    /// [`Key::SUPPORTS_PARTIAL_REEVALUATION`].
+    // Java: com/google/devtools/build/skyframe/SkyKey.java:85 SkyKey.supportsPartialReevaluation
+    pub fn supports_partial_reevaluation(&self) -> bool {
+        self.as_dyn().supports_partial_reevaluation()
+    }
+    /// [`Key::SKIPS_BATCH_PREFETCH`].
+    // Java: com/google/devtools/build/skyframe/SkyKey.java:75 SkyKey.skipsBatchPrefetch
+    pub fn skips_batch_prefetch(&self) -> bool {
+        self.as_dyn().skips_batch_prefetch()
     }
     // Java: com/google/devtools/build/skyframe/SkyKey.java:44 SkyKey.argument
     pub fn argument(&self) -> &dyn DynKey {

@@ -850,9 +850,9 @@ mod tree_artifact_value_test {
         );
     }
 
-    #[test]
-    #[ignore = "needs ArchivedTreeArtifact (not ported)"]
-    fn creates_correct_value_with_archived_representation() {}
+    // creates_correct_value_with_archived_representation: moved: runs as
+    // skyframe_tree_artifact_value_test::creates_correct_value_with_archived_representation
+    // (TreeArtifactValueTest.java:98).
 
     // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:126 TreeArtifactValueTest.createsCorrectValueWithResolvedPath
     #[test]

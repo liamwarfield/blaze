@@ -69,6 +69,12 @@ pub fn register_to_string<T: Any + Send + Sync>(to_string: fn(&T) -> String) {
     );
 }
 
+/// [`register_skyframe_values`], once per process.
+fn register_skyframe_values_once() {
+    static SKYFRAME_VALUES: Once = Once::new();
+    SKYFRAME_VALUES.call_once(register_skyframe_values);
+}
+
 /// The value types of the graph's own nodes.
 fn register_skyframe_values() {
     // Java: com/google/devtools/build/skyframe/ErrorTransienceValue.java:64 ErrorTransienceValue.toString
@@ -89,10 +95,13 @@ fn register_skyframe_values() {
     register_to_string::<crate::precomputed::PrecomputedValue>(|v| {
         let inner: &(dyn Any + Send + Sync) = v.get().as_ref();
         let prints = PRECOMPUTED_TO_STRINGS.read();
+        // Every precomputed variable's type registers its printer with the functions that
+        // inject it (blaze_runtime tests/dump_command_test.rs
+        // every_precomputed_variable_has_a_printer).
         let Some(to_string) = prints.get(&inner.type_id()) else {
-            blaze_util::unported!(
-                "PrecomputedValue.toString",
-                "the Java toString of a precomputed value of a type without a printer"
+            unreachable!(
+                "PrecomputedValue.toString (PrecomputedValue.java:136): a precomputed variable's \
+                 type has no printer registered (register_precomputed_to_string)"
             )
         };
         format!("<BuildVariable {}>", to_string(inner))
@@ -141,6 +150,24 @@ pub fn register_precomputed_to_string<T: Any + Send + Sync>(to_string: fn(&T) ->
         TypeId::of::<T>(),
         Box::new(move |v| to_string(v.downcast_ref::<T>().expect("registered by TypeId"))),
     );
+}
+
+/// Whether a printer is registered for precomputed values of type `T`
+/// ([`register_precomputed_to_string`], and this module's own, which `dump_values_to`
+/// registers on first use).
+/// Whether a printer is registered for values of type `T` ([`register_to_string`],
+/// [`register_debug_print`], and this module's own, which `dump_values_to` registers on first
+/// use).
+pub fn has_to_string<T: Any + Send + Sync>() -> bool {
+    register_skyframe_values_once();
+    DEBUG_PRINTS.read().contains_key(&TypeId::of::<T>())
+}
+
+pub fn has_precomputed_to_string<T: Any + Send + Sync>() -> bool {
+    register_skyframe_values_once();
+    PRECOMPUTED_TO_STRINGS
+        .read()
+        .contains_key(&TypeId::of::<T>())
 }
 
 /// `Instant.toString()` (`DateTimeFormatter.ISO_INSTANT`): the date and time in UTC
@@ -386,17 +413,17 @@ const DUMP_VALUES_NULL_VALUE_MESSAGE: &str = "Cannot invoke \
 /// holds only an error, or a value type without a printer) leaves the lines of the nodes before
 /// it, and the failing node's name, written.
 ///
-/// PORT: a value type without a registered `debugPrint` (see [`register_to_string`]) fails
-/// loudly at its node; Java prints it with its own `toString`, which for the types not
-/// registered is either not ported yet or `Object.toString` (class name and identity hash code).
+/// Every production value type registers its printer ([`register_to_string`],
+/// [`register_debug_print`]) with the functions that compute it (blaze_runtime
+/// tests/dump_command_test.rs every_value_type_has_a_printer), so a value without one is
+/// unreachable.
 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:336 AbstractInMemoryMemoizingEvaluator.dumpValues
 pub fn dump_values_to(
     evaluator: &Evaluator,
     filter: &dyn Fn(&str) -> bool,
     out: &mut dyn FnMut(&str),
 ) {
-    static SKYFRAME_VALUES: Once = Once::new();
-    SKYFRAME_VALUES.call_once(register_skyframe_values);
+    register_skyframe_values_once();
     let entries = process_graph_for_dump_command(evaluator, filter);
     for entry in &entries {
         // out.println(entry.getKey().getCanonicalName())
@@ -412,11 +439,11 @@ pub fn dump_values_to(
             .get(&value.type_id())
             .map(|debug_print| debug_print(value));
         let Some(text) = text else {
-            blaze_util::unported!(
-                "SkyValue.debugPrint",
-                "the Java toString of the value of {}",
+            unreachable!(
+                "SkyValue.debugPrint (AbstractInMemoryMemoizingEvaluator.java:343): the value of {} \
+                 has a type with no printer registered (register_to_string)",
                 entry.canonical_name
-            );
+            )
         };
         out(&text);
         // out.println()
@@ -685,7 +712,8 @@ mod tests {
         );
     }
 
-    /// A value type without a printer fails at its node, after the nodes before it are written.
+    /// A value type without a printer (unreachable in production: every production type has
+    /// one) fails at its node, after the nodes before it are written.
     #[test]
     fn dump_values_checks_the_printer_at_the_node() {
         let ev = evaluator_with_error();

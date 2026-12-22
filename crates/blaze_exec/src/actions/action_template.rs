@@ -143,7 +143,8 @@ pub fn as_action_template(action: &dyn Action) -> Option<&dyn ActionTemplate> {
 /// `ActionTemplateExpansionValue.key(actionLookupKey, actionIndex)`: the key type lives in
 /// blaze_sky_exec, which installs the factory with [`set_action_template_expansion_key_factory`]
 /// (templates that compute their action key from a dummy expansion, as `SpawnActionTemplate`,
-/// are defined in crates that cannot depend on it).
+/// are defined in crates that cannot depend on it). Every `SkyframeExecutor` installs it when it
+/// is created (blaze_sky_top `skyframe_executor.rs`), before any analysis can ask for a key.
 pub type ActionTemplateExpansionKeyFactory = fn(ActionLookupKeyRef, i32) -> ActionLookupKeyRef;
 
 static EXPANSION_KEY_FACTORY: std::sync::OnceLock<ActionTemplateExpansionKeyFactory> =
@@ -162,8 +163,13 @@ pub fn action_template_expansion_key(
 ) -> ActionLookupKeyRef {
     match EXPANSION_KEY_FACTORY.get() {
         Some(factory) => factory(action_lookup_key, action_index),
-        None => blaze_util::unported!(
-            "ActionTemplateExpansionValue.key (no factory installed by blaze_sky_exec)"
+        // Java's `key` is a static call that always answers. Here no key can be asked for before
+        // a SkyframeExecutor exists, and its creation installs the factory; a test on a bare
+        // evaluator installs it itself (blaze_sky_exec artifact_function_test.rs).
+        None => unreachable!(
+            "ActionTemplateExpansionValue.key (ActionTemplateExpansionValue.java:53) asked before \
+             any SkyframeExecutor (or a test that runs without one) installed blaze_sky_exec's \
+             key factory"
         ),
     }
 }

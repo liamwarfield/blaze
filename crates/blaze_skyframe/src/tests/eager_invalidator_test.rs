@@ -77,6 +77,12 @@ impl Fixture {
     fn new(suite: Suite) -> Self {
         let tester = new_tester();
         let ev = tester_evaluator(tester.clone());
+        Fixture::with_evaluator(suite, tester, ev)
+    }
+
+    /// The fixture on an evaluator of the test's own (a test that sets its graph:
+    /// `graph = new InMemoryGraphImpl()` with functions the tester cannot give).
+    fn with_evaluator(suite: Suite, tester: Arc<Tester>, ev: Evaluator) -> Self {
         Fixture {
             suite,
             tester,
@@ -913,22 +919,103 @@ fn default_invalidation_types() {
     );
 }
 
-macro_rules! ignored {
-    ($($name:ident: $java:literal, $reason:literal;)*) => {
-        $(
-            #[doc = concat!("Java: ", $java)]
-            #[test]
-            #[ignore = $reason]
-            fn $name() {
-                unimplemented!(concat!("not ported: ", $java))
-            }
-        )*
-    };
+/// A key of `interruptDuringRewind_parentAlreadySignaled` (Java's `GraphTester.skyKey`), whose
+/// functions return a `Reset`, which the tester's builders cannot; its value is a `String`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RewindKey(&'static str);
+
+impl fmt::Debug for RewindKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
 }
 
+impl Key for RewindKey {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("EAGER_INVALIDATOR_REWIND_TEST");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// Java: the test's `(key, otherKeys, inconsistency) -> {}` ("Tolerate inconsistencies").
+struct ToleratingReceiver;
+
+impl crate::graph_inconsistency_receiver::GraphInconsistencyReceiver for ToleratingReceiver {
+    fn note_inconsistency_and_maybe_throw(
+        &self,
+        _key: &SkyKey,
+        _other_keys: Option<&[SkyKey]>,
+        _inconsistency: crate::graph_inconsistency_receiver::Inconsistency,
+    ) {
+    }
+}
+
+/// Regression test for b/316606228: the evaluation of `top1` is interrupted after `dep` signaled
+/// it, while `top2` rewound `dep`, which never completes; deleting `top1`, then `dep`, works.
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:666 DeletingInvalidatorTest.interruptDuringRewind_parentAlreadySignaled
-ignored! {
-    interrupt_during_rewind_parent_already_signaled:
-        "DeletingInvalidatorTest.interruptDuringRewind_parentAlreadySignaled",
-        "SkyFunction.Reset and node rewinding are not ported";
+#[test]
+fn interrupt_during_rewind_parent_already_signaled() {
+    use crate::reset::Reset;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let top1 = SkyKey::new(RewindKey("top1"));
+    let top2 = SkyKey::new(RewindKey("top2"));
+    let dep = SkyKey::new(RewindKey("dep"));
+    let dep_done_observed_by_top1 = Latch::new(1);
+    let top2_reset = Latch::new(1);
+    // Java: top2's function's `alreadyReset` field.
+    let already_reset = AtomicBool::new(false);
+    let function = {
+        let (top2, dep) = (top2.clone(), dep.clone());
+        let (dep_done_observed_by_top1, top2_reset) =
+            (dep_done_observed_by_top1.clone(), top2_reset.clone());
+        move |key: &SkyKey, env: &mut Environment<'_>| -> ComputeResult {
+            match key.downcast::<RewindKey>().expect("a RewindKey").0 {
+                "top1" => {
+                    if env.get_value_dyn(&dep)?.is_none() {
+                        return Ok(None);
+                    }
+                    dep_done_observed_by_top1.count_down();
+                    top2_reset.wait("top2 was not reset");
+                    Err(Interrupted.into())
+                }
+                "top2" => {
+                    if already_reset.load(Ordering::SeqCst) {
+                        top2_reset.count_down();
+                        return Err(Interrupted.into());
+                    }
+                    if env.get_value_dyn(&dep)?.is_none() {
+                        return Ok(None);
+                    }
+                    dep_done_observed_by_top1.wait("top1 did not observe dep done");
+                    already_reset.store(true, Ordering::SeqCst);
+                    let mut rewind_graph = Reset::new_rewind_graph_for(top2.clone());
+                    rewind_graph.put_edge(top2.clone(), dep.clone());
+                    Ok(Some(Arc::new(Reset::of(rewind_graph)) as SkyValue))
+                }
+                // Java: setConstantValue(new StringValue("depVal")).
+                "dep" => Ok(Some(Arc::new("depVal".to_string()) as SkyValue)),
+                other => unreachable!("no function for {other}"),
+            }
+        }
+    };
+    // Java: graph = new InMemoryGraphImpl(); eval(false, <tolerating receiver>, top1, top2).
+    let ev = EvaluatorBuilder::new()
+        .graph_inconsistency_receiver(Arc::new(ToleratingReceiver))
+        .function(RewindKey::FUNCTION, function)
+        .build();
+    let f = Fixture::with_evaluator(Suite::Deleting, new_tester(), ev);
+
+    assert_eq!(
+        f.ev.evaluate(&[top1.clone(), top2.clone()], &ctx(false, 4))
+            .err(),
+        Some(Interrupted)
+    );
+
+    // Split invalidation into two calls to guarantee that top1 is visited before dep. In
+    // practice, deletion is done in a single parallel traversal, but the crash from b/316606228
+    // only reproduces when visiting in this order.
+    f.invalidate_without_error(&null_receiver(), &[top1])
+        .expect("InterruptedException");
+    f.invalidate_without_error(&null_receiver(), &[dep])
+        .expect("InterruptedException");
 }

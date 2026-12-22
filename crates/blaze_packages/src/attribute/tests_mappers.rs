@@ -1,9 +1,11 @@
 //! Ports of the attribute mapper tests: `analysis/select/AbstractAttributeMapperTest.java`,
 //! `AggregatingAttributeMapperTest.java`, `RawAttributeMapperTest.java`,
 //! `NonconfigurableAttributeMapperTest.java`. Their rules come from BUILD files
-//! (`scratchRule`), so most belong on the PACKAGE harness of blaze_sky_loading
-//! (`PackageLoadingTestCase`), which this crate cannot depend on; their stubs stay here, ignored
-//! with the reason, until they are ported there. The combination logic of
+//! (`scratchRule`; the Java tests extend `BuildViewTestCase`): those that load `@rules_cc` run in
+//! blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs, those that load
+//! `//test_defs:foo_binary.bzl` in this crate's tests/attribute_mapper_test.rs (blaze_sky_top's
+//! `BuildViewTestCase` as a dev-dependency). The four that need a test-only native rule class
+//! stay here, ignored with the reason. The combination logic of
 //! `AggregatingAttributeMapper.getAllValues` is tested directly on selectors.
 
 use blaze_cmdline::Label;
@@ -48,13 +50,9 @@ fn label_lists(lists: &[&[&str]]) -> Vec<AttrValue> {
 
 // ---- AggregatingAttributeMapperTest
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_get_possible_values_direct_attribute() {}
+// Java: AggregatingAttributeMapperTest.testGetPossibleValuesDirectAttribute runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_get_possible_values_configurable_attribute() {}
+// Java: AggregatingAttributeMapperTest.testGetPossibleValuesConfigurableAttribute runs in blaze_packages/tests/attribute_mapper_test.rs
 
 /// Java `testGetPossibleValuesWithConcatenatedSelects`, on the selectors directly.
 #[test]
@@ -145,26 +143,24 @@ fn get_all_values_may_treat_multiple_as_none() {
     assert!(get_all_values(&selectors, Type::LabelList, true).is_empty());
 }
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_visitation_configurable_attribute() {}
+// Java: AggregatingAttributeMapperTest.testVisitationConfigurableAttribute runs in blaze_packages/tests/attribute_mapper_test.rs
 
 // Java: AggregatingAttributeMapperTest.testGetReachableLabels runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
 #[test]
-#[ignore = "the rule comes from a BUILD file (Java scratchRule) and is of a test-only native rule class added to the test rule class provider (rule_with_default / rule_with_computed_defaults): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) and a way to add a native rule class to its rule class provider"]
+#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
 fn test_visitation_with_default_values() {}
 
 #[test]
-#[ignore = "the rule comes from a BUILD file (Java scratchRule) and is of a test-only native rule class added to the test rule class provider (rule_with_default / rule_with_computed_defaults): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) and a way to add a native rule class to its rule class provider"]
+#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
 fn test_get_reachable_labels_with_default_values() {}
 
 #[test]
-#[ignore = "the rule comes from a BUILD file (Java scratchRule) and is of a test-only native rule class added to the test rule class provider (rule_with_default / rule_with_computed_defaults): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) and a way to add a native rule class to its rule class provider"]
+#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
 fn test_computed_default_with_configurable_deps() {}
 
 #[test]
-#[ignore = "the rule comes from a BUILD file (Java scratchRule) and is of a test-only native rule class added to the test rule class provider (rule_with_default / rule_with_computed_defaults): needs blaze_sky_loading's PackageLoadingTestCase (this crate cannot depend on it) and a way to add a native rule class to its rule class provider"]
+#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
 fn test_computed_default_without_configurable_deps() {}
 
 // ---- AbstractAttributeMapperTest
@@ -185,29 +181,17 @@ fn test_computed_default_without_configurable_deps() {}
 
 // ---- RawAttributeMapperTest
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_get_attribute() {}
+// Java: RawAttributeMapperTest.testGetAttribute runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_configurability_check() {}
+// Java: RawAttributeMapperTest.testConfigurabilityCheck runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_visit_labels() {}
+// Java: RawAttributeMapperTest.testVisitLabels runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_get_configurability_keys() {}
+// Java: RawAttributeMapperTest.testGetConfigurabilityKeys runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_get_merged_values() {}
+// Java: RawAttributeMapperTest.testGetMergedValues runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "not ported yet: the rule comes from a BUILD file (Java scratchRule with //test_defs:foo_binary.bzl or genrule), so the test belongs on blaze_sky_loading's PackageLoadingTestCase, which this crate cannot depend on; nothing else blocks it"]
-fn test_merged_values_with_concatenated_selects() {}
+// Java: RawAttributeMapperTest.testMergedValuesWithConcatenatedSelects runs in blaze_packages/tests/attribute_mapper_test.rs
 
 // ---- NonconfigurableAttributeMapperTest
 

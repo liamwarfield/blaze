@@ -158,6 +158,9 @@ struct WasmModuleData {
     /// `wasmModule.memorySection()`: the number of memories the module defines and the initial
     /// pages of the first one.
     memory_section: Option<(u32, u64)>,
+    /// The offset in the module and the name of the module's first SIMD instruction (see
+    /// [`first_simd_instruction`]).
+    first_simd_instruction: Option<(usize, String)>,
 }
 
 /// A WebAssembly module loaded by `repository_ctx.load_wasm()`.
@@ -321,11 +324,11 @@ pub fn new_wasm_module<'v>(
         // The checks of the module's own exports read the module as given.
         let original_module = match wasmi::Module::new(&engine, module_content) {
             Ok(m) => m,
-            Err(e) if e.to_string().starts_with(SIMD_DISABLED) => simd_unported(&e),
             Err(e) => return Err(eval_error(e)),
         };
         (memory_section, original_module)
     };
+    let first_simd_instruction = first_simd_instruction(module_content);
     validate_module(&original_module, alloc_fn_name)?;
     let has_initialize_fn = has_initialize_fn(&original_module);
     Ok(heap.alloc(StarlarkWasmModuleGen {
@@ -338,25 +341,55 @@ pub fn new_wasm_module<'v>(
             orig_path_repr: orig_path.to_repr(),
             has_initialize_fn,
             memory_section,
+            first_simd_instruction,
         }),
     }))
 }
 
-/// The start of wasmparser's message for a v128 type or a SIMD instruction when the `simd`
-/// feature is off.
-const SIMD_DISABLED: &str = "SIMD support is not enabled";
+/// The first SIMD instruction (an operator with the prefix byte 0xfd) of the module's function
+/// bodies: its offset in the module and wasmparser's name for it. `wasm` is a module wasmi
+/// has read.
+///
+/// Chicory loads and runs a module with v128 values: a v128 local takes two slots of `apply`'s
+/// long array and a v128 result two of the results (see [`apply`]). Its interpreter has no SIMD
+/// instructions: executing one fails the call with "Machine doesn't recognize Instruction
+/// AnnotatedInstruction{instruction=0x<offset in the module>: <opcode> ...}" (oracle,
+/// ~/.cache/blaze/work/server-5/wasm-oracle.txt, cases c and c2; the other cases there run).
+///
+/// PORT: wasmi runs SIMD instructions, and gives no hook before an instruction runs, so `run`
+/// fails before the instantiation of a module that has one anywhere in its code (see
+/// [`simd_unsupported`]). This fails earlier than Chicory for a SIMD instruction that the
+/// call would not reach, and the message differs from Chicory's text (wasmparser's operator
+/// name, no operands, depth or labels). A v128.const in a constant expression (a global's
+/// initializer) is not looked at; wasmi evaluates it. docs/not-ported.md, deviations.
+fn first_simd_instruction(wasm: &[u8]) -> Option<(usize, String)> {
+    const READ: &str = "a module wasmi has read is read by wasmparser";
+    let mut parser = wasmparser::Parser::new(0);
+    parser.set_features(wasmparser::WasmFeatures::all());
+    for payload in parser.parse_all(wasm) {
+        let wasmparser::Payload::CodeSectionEntry(body) = payload.expect(READ) else {
+            continue;
+        };
+        let mut operators = body.get_operators_reader().expect(READ);
+        while !operators.eof() {
+            let offset = operators.original_position();
+            let operator = operators.read().expect(READ);
+            if wasm.get(offset) == Some(&0xfd) {
+                // The variant name of the operator's Debug form ("V128Const { value: .. }").
+                let name = format!("{operator:?}");
+                let end = name.find([' ', '{', '(']).unwrap_or(name.len());
+                return Some((offset, name[..end].to_owned()));
+            }
+        }
+    }
+    None
+}
 
-/// A module with a v128 type or a SIMD instruction. Chicory loads it and runs it: a v128 local
-/// takes two slots of `apply`'s long array (shifting the later parameters) and a v128 result
-/// two of the results, and executing a SIMD instruction fails with "Machine doesn't recognize
-/// Instruction AnnotatedInstruction{...}" (Chicory's interpreter has no SIMD; oracle,
-/// ~/.cache/blaze/work/server-5/wasm-oracle.txt, cases a, b, c, c2, i, i2, i3).
-// PORT: wasmi is built without its `simd` feature, which rejects such a module.
-fn simd_unported(e: &wasmi::Error) -> ! {
-    blaze_util::unported!(
-        "InterpreterMachine (v128 locals and SIMD instructions)",
-        "a WebAssembly module with v128 values ({e})"
-    )
+/// How a call of a module with a SIMD instruction fails (see [`first_simd_instruction`]).
+fn simd_unsupported(offset: usize, name: &str) -> RunOutcome {
+    RunOutcome::Failed(RunError(format!(
+        "Machine doesn't recognize Instruction 0x{offset:08x}: {name}"
+    )))
 }
 
 /// The magic and version checks of Chicory's parser, with its messages: a `MalformedException`
@@ -542,6 +575,9 @@ fn run(
     mem_limits: MemoryLimits,
     deadline: Instant,
 ) -> Result<StarlarkWasmExecutionResult, RunOutcome> {
+    if let Some((offset, name)) = &data.first_simd_instruction {
+        return Err(simd_unsupported(*offset, name));
+    }
     // Chicory builds memory 0 with `MemoryLimits(initialPages, maximumPages)` in place of the
     // module's own limits; the module is compiled with those limits. `instance.memory()` of
     // Chicory is the module's memory 0, exported or not; wasmi reaches a memory by its export
@@ -707,15 +743,17 @@ fn apply(
     deadline: Instant,
 ) -> Result<Option<Vec<i64>>, RunOutcome> {
     let ty = func.ty(&*store);
+    // Every parameter type takes one slot of `args` but v128, which takes two
+    // (`ValType.sizeOf`). The long of the first slot is taken for the low half: which half is
+    // which shows only through a SIMD instruction, which Chicory does not run.
+    let mut slot = 0;
     let params: Vec<wasmi::Val> = ty
         .params()
         .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            // Every parameter type other than v128 takes one slot (`ValType.sizeOf`), and v128
-            // does not get here (see `simd_unported`), so parameter i is slot i.
-            let arg = args.get(i).copied().unwrap_or(0);
-            match t {
+        .map(|t| {
+            let arg = args.get(slot).copied().unwrap_or(0);
+            slot += 1;
+            Ok(match t {
                 // An i32 local holds the low 32 bits of the long.
                 wasmi::ValType::I32 => wasmi::Val::I32(arg as i32),
                 wasmi::ValType::I64 => wasmi::Val::I64(arg),
@@ -742,16 +780,19 @@ fn apply(
                 // only when the reference is called; the arguments of `apply` are pointers and
                 // lengths, so the handle names no function of the module in general (oracle
                 // case j2 gives a handle 1024 back as it is).
-                // PORT: wasmi makes a funcref only from a function of the store.
-                wasmi::ValType::FuncRef => blaze_util::unported!(
-                    "InterpreterMachine.call",
-                    "a funcref parameter with Chicory's handle {arg} (a function index wasmi \
-                     cannot hold)"
-                ),
-                wasmi::ValType::V128 => unreachable!("a v128 parameter: the module was not loaded"),
-            }
+                // PORT: not ported (see `funcref_unsupported`).
+                wasmi::ValType::FuncRef => return Err(funcref_unsupported()),
+                // Oracle cases a, b, i, i2, i3.
+                wasmi::ValType::V128 => {
+                    let high = args.get(slot).copied().unwrap_or(0);
+                    slot += 1;
+                    wasmi::Val::V128(wasmi::V128::from(
+                        ((high as u64 as u128) << 64) | arg as u64 as u128,
+                    ))
+                }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<wasmi::Val>, RunOutcome>>()?;
     let mut results: Vec<wasmi::Val> = ty
         .results()
         .iter()
@@ -761,38 +802,54 @@ fn apply(
     if results.is_empty() {
         return Ok(None);
     }
-    Ok(Some(
-        results
-            .iter()
-            .map(|v| match v {
-                // The i32 result as a long holding the signed value.
-                wasmi::Val::I32(v) => *v as i64,
-                wasmi::Val::I64(v) => *v,
-                // `Value.floatToLong` is `(long) Float.floatToRawIntBits(f)` (sign-extended),
-                // `Value.doubleToLong` is `Double.doubleToRawLongBits(d)`.
-                wasmi::Val::F32(v) => v.to_bits() as i32 as i64,
-                wasmi::Val::F64(v) => v.to_bits() as i64,
-                // A null reference is REF_NULL_VALUE; an externref is the handle it was made
-                // from (oracle cases f, f2, j).
-                wasmi::Val::ExternRef(wasmi::Ref::Null) | wasmi::Val::FuncRef(wasmi::Ref::Null) => {
-                    REF_NULL_VALUE
-                }
-                wasmi::Val::ExternRef(wasmi::Ref::Val(r)) => {
-                    r.data(&*store)
-                        .downcast_ref::<ChicoryRefHandle>()
-                        .expect("an externref of this store holds a Chicory handle")
-                        .0
-                }
-                // Chicory gives the function index (oracle case g: `ref.func 1` gives 1).
-                // PORT: wasmi's Func has no index and no equality to find it by.
-                wasmi::Val::FuncRef(wasmi::Ref::Val(_)) => blaze_util::unported!(
-                    "InterpreterMachine.call",
-                    "a funcref result as Chicory's handle (the function index, which wasmi does \
-                     not give)"
-                ),
-                wasmi::Val::V128(_) => unreachable!("a v128 result: the module was not loaded"),
-            })
-            .collect(),
+    let mut longs = Vec::with_capacity(results.len());
+    for v in &results {
+        let long = match v {
+            // The i32 result as a long holding the signed value.
+            wasmi::Val::I32(v) => *v as i64,
+            wasmi::Val::I64(v) => *v,
+            // `Value.floatToLong` is `(long) Float.floatToRawIntBits(f)` (sign-extended),
+            // `Value.doubleToLong` is `Double.doubleToRawLongBits(d)`.
+            wasmi::Val::F32(v) => v.to_bits() as i32 as i64,
+            wasmi::Val::F64(v) => v.to_bits() as i64,
+            // A null reference is REF_NULL_VALUE; an externref is the handle it was made
+            // from (oracle cases f, f2, j).
+            wasmi::Val::ExternRef(wasmi::Ref::Null) | wasmi::Val::FuncRef(wasmi::Ref::Null) => {
+                REF_NULL_VALUE
+            }
+            wasmi::Val::ExternRef(wasmi::Ref::Val(r)) => {
+                r.data(&*store)
+                    .downcast_ref::<ChicoryRefHandle>()
+                    .expect("an externref of this store holds a Chicory handle")
+                    .0
+            }
+            // Chicory gives the function index (oracle case g: `ref.func 1` gives 1).
+            // PORT: not ported (see `funcref_unsupported`).
+            wasmi::Val::FuncRef(wasmi::Ref::Val(_)) => return Err(funcref_unsupported()),
+            // Two longs, the low half first (oracle cases i, i2, i3).
+            wasmi::Val::V128(v) => {
+                let bits = v.as_u128();
+                longs.push(bits as u64 as i64);
+                (bits >> 64) as u64 as i64
+            }
+        };
+        longs.push(long);
+    }
+    Ok(Some(longs))
+}
+
+/// How a call fails whose function takes a funcref other than null or gives one back.
+///
+/// PORT: not ported (docs/not-ported.md, root's ruling of 2026-12-22). Chicory keeps a funcref as
+/// the function's index, a long like every other value: the frame is made from the long
+/// arguments (InterpreterMachine.java:86, chicory 1.5.2, javap line table) and the results are
+/// popped as longs (:134). wasmi 1.1.0 makes a funcref only from a function of the store and
+/// gives no index for one. Only a hand-made module with a funcref in the executed function's
+/// signature gets here; `execute_wasm` reports it as the error of the call, as it does for any
+/// exception Chicory throws while the function runs.
+fn funcref_unsupported() -> RunOutcome {
+    RunOutcome::Failed(RunError(
+        "funcref values are not supported by Blaze's WebAssembly engine".to_owned(),
     ))
 }
 
@@ -1242,6 +1299,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         match apply(&mut store, &run, &[1024, 2, 1024, 1028], deadline) {
             Ok(r) => r,
+            Err(RunOutcome::Failed(RunError(message))) => panic!("the call failed: {message}"),
             Err(_) => panic!("the call failed"),
         }
     }
@@ -1281,29 +1339,99 @@ mod tests {
         );
     }
 
+    // Not ported (`funcref_unsupported`): the call fails with its message.
     #[test]
-    #[should_panic(expected = "a funcref parameter with Chicory's handle 1024")]
+    #[should_panic(
+        expected = "the call failed: funcref values are not supported by Blaze's WebAssembly engine"
+    )]
     fn funcref_parameter_with_a_handle_is_not_ported() {
         // d2: Chicory takes the handle 1024 (oracle: ref.is_null gives 0).
         apply_run(&probe_module(&[FUNCREF], &[I32], &[0x20, 0, 0xd1], false));
     }
 
     #[test]
-    #[should_panic(expected = "a funcref result as Chicory's handle")]
+    #[should_panic(
+        expected = "the call failed: funcref values are not supported by Blaze's WebAssembly engine"
+    )]
     fn funcref_result_is_not_ported() {
         // g: Chicory gives the function index (oracle: 1).
         apply_run(&probe_module(&[], &[FUNCREF], &[0xd2, 1], true));
     }
 
-    /// A module with a v128 parameter fails to load with the message `simd_unported` looks for
-    /// (Chicory runs it: oracle case b gives 7).
+    const V128: u8 = 0x7b;
+
+    /// `v128.const` of the two halves.
+    fn v128_const(low: i64, high: i64) -> Vec<u8> {
+        let mut out = vec![0xfd, 0x0c];
+        out.extend(low.to_le_bytes());
+        out.extend(high.to_le_bytes());
+        out
+    }
+
+    // A v128 takes two slots of the long array; the expectations are the oracle's return codes
+    // (result 0; ~/.cache/blaze/work/server-5/wasm-oracle.txt), the other results follow from
+    // the slots. No Java test.
     #[test]
-    fn v128_module_is_recognized_as_simd() {
-        let engine = wasmi::Engine::default();
-        let wasm = probe_module(&[0x7b], &[I32], &[0x41, 7], false);
-        let err = wasmi::Module::new(&engine, &wasm[..])
-            .err()
-            .expect("rejected");
-        assert!(err.to_string().starts_with(SIMD_DISABLED), "{err}");
+    fn v128_values_take_two_slots() {
+        // a: (i32, v128, i32) -> i32 returning the third parameter: 1028.
+        assert_eq!(
+            apply_run(&probe_module(&[I32, V128, I32], &[I32], &[0x20, 2], false)),
+            Some(vec![1028])
+        );
+        // b: (v128) -> i32 not touching it: 7.
+        assert_eq!(
+            apply_run(&probe_module(&[V128], &[I32], &[0x41, 7], false)),
+            Some(vec![7])
+        );
+        // i: (v128) -> v128 passing it through: 1024.
+        assert_eq!(
+            apply_run(&probe_module(&[V128], &[V128], &[0x20, 0], false)),
+            Some(vec![1024, 2])
+        );
+        // i2: (i32, v128) -> v128, the v128 from slots 1 and 2: 2.
+        assert_eq!(
+            apply_run(&probe_module(&[I32, V128], &[V128], &[0x20, 1], false)),
+            Some(vec![2, 1024])
+        );
+        // i3: (v128, i32) -> (v128, i32): 1024.
+        assert_eq!(
+            apply_run(&probe_module(
+                &[V128, I32],
+                &[V128, I32],
+                &[0x20, 0, 0x20, 1],
+                false
+            )),
+            Some(vec![1024, 2, 1024])
+        );
+    }
+
+    // c and c2: Chicory fails at the v128.const at 0x44 and 0x45 of the module (oracle:
+    // "AnnotatedInstruction{instruction=0x00000044: V128_CONST [5, 9], ...}").
+    #[test]
+    fn simd_instruction_fails_the_call() {
+        let c = probe_module(&[], &[V128], &v128_const(5, 9), false);
+        assert_eq!(
+            first_simd_instruction(&c),
+            Some((0x44, "V128Const".to_owned()))
+        );
+        let mut body = v128_const(5, 9);
+        body.extend([0x41, 3]);
+        let c2 = probe_module(&[], &[V128, I32], &body, false);
+        assert_eq!(
+            first_simd_instruction(&c2),
+            Some((0x45, "V128Const".to_owned()))
+        );
+        let RunOutcome::Failed(RunError(message)) = simd_unsupported(0x44, "V128Const") else {
+            unreachable!()
+        };
+        assert_eq!(
+            message,
+            "Machine doesn't recognize Instruction 0x00000044: V128Const"
+        );
+        // A v128 value without a SIMD instruction runs (case b).
+        assert_eq!(
+            first_simd_instruction(&probe_module(&[V128], &[I32], &[0x41, 7], false)),
+            None
+        );
     }
 }

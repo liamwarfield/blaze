@@ -20,6 +20,7 @@ blaze_build_config = { path = "../blaze_build_config" }
 blaze_exec = { path = "../blaze_exec" }
 blaze_sky_exec = { path = "../blaze_sky_exec" }
 blaze_shell = { path = "../blaze_shell" }
+blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_collect = { path = "../blaze_collect" }
 blaze_util = { path = "../blaze_util" }
 blaze_repo_rules = { path = "../blaze_repo_rules" }
@@ -33,5 +34,4 @@ blaze_buildtool = { path = "../blaze_buildtool" }
 # DiskCacheIntegrationTest (tests/disk_cache_integration_test.rs): the upload events, the disk
 # cache's stores and DigestUtil.
 blaze_remote = { path = "../blaze_remote" }
-blaze_cmdline = { path = "../blaze_cmdline" }
 serde_json.workspace = true

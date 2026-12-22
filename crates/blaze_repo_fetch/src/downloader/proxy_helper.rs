@@ -1,7 +1,11 @@
 //! Ports of `ProxyHelper` and `ProxyInfo`.
 //!
-//! PORT: Java also consults JVM system properties (`http.proxyHost`, `http.nonProxyHosts`, ...);
-//! Blaze has no JVM, so those sources are empty. The JVM-wide `Authenticator` and the system
+//! PORT: Java also consults JVM system properties (`http.nonProxyHosts`, `http.proxyHost`,
+//! `http.proxyPort`, `http.proxyUser`, `http.proxyPassword` and the `https.` ones). They are read
+//! from [`JvmNetState`](super::jdk_http_auth::JvmNetState)'s property table, which Blaze's server
+//! never fills from its command line (it takes no `-D`), so in the product they are unset, as in
+//! a Bazel server started without them; tests set them there.
+//! The JVM-wide `Authenticator` and the system
 //! property `jdk.http.auth.tunneling.disabledSchemes` that ProxyHelper sets live in
 //! [`JvmNetState`](super::jdk_http_auth::JvmNetState).
 
@@ -175,10 +179,19 @@ impl ProxyHelper {
     }
 
     /// Sets up a proxy for `requested_url` if `HTTP_PROXY`/`HTTPS_PROXY` (or lowercase) are
-    /// set, honouring `no_proxy`/`NO_PROXY`.
-    // Java: com/google/devtools/build/lib/bazel/repository/downloader/ProxyHelper.java:78 ProxyHelper.createProxyIfNeeded
+    /// set, honouring `no_proxy`/`NO_PROXY`; in this process's JVM state.
     pub fn create_proxy_if_needed(
         &self,
+        requested_url: &JavaUri,
+    ) -> Result<ProxyInfo, IoException> {
+        self.create_proxy_if_needed_in(JvmNetState::global(), requested_url)
+    }
+
+    /// [`Self::create_proxy_if_needed`] with the system properties of `state`.
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/ProxyHelper.java:78 ProxyHelper.createProxyIfNeeded
+    pub fn create_proxy_if_needed_in(
+        &self,
+        state: &JvmNetState,
         requested_url: &JavaUri,
     ) -> Result<ProxyInfo, IoException> {
         // Check no_proxy/NO_PROXY environment variables
@@ -201,19 +214,87 @@ impl ProxyHelper {
                 }
             }
         }
-        let proxy_address = if http_utils::is_protocol(requested_url, "https") {
-            self.env
-                .get("https_proxy")
-                .or_else(|| self.env.get("HTTPS_PROXY"))
+        // Check http.nonProxyHosts system property (Java standard, uses | separator and *
+        // wildcards)
+        let non_proxy_hosts = state
+            .system_property("http.nonProxyHosts")
+            .filter(|s| !s.is_empty());
+        if let Some(non_proxy_hosts) = non_proxy_hosts {
+            let non_proxy_hosts = platform_to_internal(&non_proxy_hosts);
+            // PORT: Java dereferences getHost() and would throw NullPointerException.
+            let requested_host = requested_url.get_host().unwrap_or("");
+            // `Splitter.on('|')`: every piece, empty ones included.
+            for pattern in non_proxy_hosts.split('|') {
+                // `String.trim()`: chars up to U+0020 at both ends.
+                let pattern = pattern.trim_matches(|c: char| c <= ' ');
+                if pattern.is_empty() {
+                    continue;
+                }
+                if let Some(suffix) = pattern.strip_prefix('*') {
+                    // Wildcard at start: *.example.com matches foo.example.com
+                    if requested_host.ends_with(suffix) {
+                        return Ok(ProxyInfo::no_proxy());
+                    }
+                } else if let Some(prefix) = pattern.strip_suffix('*') {
+                    // Wildcard at end: example.* matches example.com
+                    if requested_host.starts_with(prefix) {
+                        return Ok(ProxyInfo::no_proxy());
+                    }
+                } else if requested_host == pattern {
+                    // Exact match
+                    return Ok(ProxyInfo::no_proxy());
+                }
+            }
+        }
+        let scheme = if http_utils::is_protocol(requested_url, "https") {
+            Some("https")
         } else if http_utils::is_protocol(requested_url, "http") {
-            self.env
-                .get("http_proxy")
-                .or_else(|| self.env.get("HTTP_PROXY"))
+            Some("http")
         } else {
             None
         };
-        create_proxy_info(proxy_address.map(String::as_str), None, None)
+        let Some(scheme) = scheme else {
+            return create_proxy_info_in(state, None, None, None);
+        };
+        // The first that is set: the two environment variables, then `<scheme>.proxyHost` with
+        // `:<scheme>.proxyPort` if that is set.
+        let property = |name: &str| {
+            state
+                .system_property(&format!("{scheme}.{name}"))
+                .map(|v| platform_to_internal(&v))
+        };
+        let proxy_address = self
+            .env
+            .get(&format!("{scheme}_proxy"))
+            .or_else(|| self.env.get(&format!("{}_PROXY", scheme.to_uppercase())))
+            .cloned()
+            .or_else(|| {
+                let host = property("proxyHost")?;
+                let port = property("proxyPort");
+                Some(match port {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host,
+                })
+            });
+        // Check for credentials in system properties
+        let user = property("proxyUser");
+        let password = property("proxyPassword");
+        create_proxy_info_in(
+            state,
+            proxy_address.as_deref(),
+            user.as_deref(),
+            password.as_deref(),
+        )
     }
+}
+
+/// `StringEncoding.platformToInternal` for a Java string from the JVM (a system property): the
+/// string itself on Linux with `sun.jnu.encoding` ISO-8859-1, Bazel's server
+/// (StringEncoding.java:150, the branch `blaze_util::string_encoding::platform_to_internal`
+/// follows for bytes).
+// Java: com/google/devtools/build/lib/util/StringEncoding.java:115 StringEncoding.platformToInternal
+fn platform_to_internal(s: &str) -> String {
+    s.to_string()
 }
 
 /// `ProxyHelper.createProxy`.

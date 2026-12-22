@@ -13,9 +13,8 @@ fn entry_at_start_of_evaluation_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:83 InMemoryNodeEntryTest.entryAtStartOfEvaluation
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn entry_at_start_of_evaluation_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.entryAtStartOfEvaluation")
+    shared::entry_at_start_of_evaluation(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:101 InMemoryNodeEntryTest.signalEntry
@@ -26,23 +25,20 @@ fn signal_entry_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:101 InMemoryNodeEntryTest.signalEntry
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn signal_entry_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.signalEntry")
+    shared::signal_entry(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:136 InMemoryNodeEntryTest.signalExternalDep
 #[test]
-#[ignore = "external deps (NodeEntry.addExternalDep, Environment.dependOnFuture) are not ported"]
 fn signal_external_dep_non_incremental() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.signalExternalDep")
+    shared::signal_external_dep(&Kind::non_incremental());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:136 InMemoryNodeEntryTest.signalExternalDep
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn signal_external_dep_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.signalExternalDep")
+    shared::signal_external_dep(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:156 InMemoryNodeEntryTest.reverseDeps
@@ -53,9 +49,8 @@ fn reverse_deps_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:156 InMemoryNodeEntryTest.reverseDeps
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn reverse_deps_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.reverseDeps")
+    shared::reverse_deps(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:179 InMemoryNodeEntryTest.errorValue
@@ -66,9 +61,8 @@ fn error_value_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:179 InMemoryNodeEntryTest.errorValue
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn error_value_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.errorValue")
+    shared::error_value(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:196 InMemoryNodeEntryTest.errorAndValue
@@ -79,9 +73,8 @@ fn error_and_value_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:196 InMemoryNodeEntryTest.errorAndValue
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn error_and_value_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.errorAndValue")
+    shared::error_and_value(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:211 InMemoryNodeEntryTest.crashOnNullErrorAndValue
@@ -92,9 +85,8 @@ fn crash_on_null_error_and_value_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:211 InMemoryNodeEntryTest.crashOnNullErrorAndValue
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn crash_on_null_error_and_value_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.crashOnNullErrorAndValue")
+    shared::crash_on_null_error_and_value(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:221 InMemoryNodeEntryTest.crashOnTooManySignals
@@ -105,9 +97,8 @@ fn crash_on_too_many_signals_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:221 InMemoryNodeEntryTest.crashOnTooManySignals
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn crash_on_too_many_signals_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.crashOnTooManySignals")
+    shared::crash_on_too_many_signals(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:229 InMemoryNodeEntryTest.crashOnSetValueWhenDone
@@ -118,9 +109,8 @@ fn crash_on_set_value_when_done_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:229 InMemoryNodeEntryTest.crashOnSetValueWhenDone
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn crash_on_set_value_when_done_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.crashOnSetValueWhenDone")
+    shared::crash_on_set_value_when_done(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:241 InMemoryNodeEntryTest.crashOnAddReverseDepTwice
@@ -131,9 +121,8 @@ fn crash_on_add_reverse_dep_twice_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:241 InMemoryNodeEntryTest.crashOnAddReverseDepTwice
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn crash_on_add_reverse_dep_twice_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.crashOnAddReverseDepTwice")
+    shared::crash_on_add_reverse_dep_twice(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:280 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups
@@ -144,9 +133,8 @@ fn add_temporary_direct_deps_in_groups_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:280 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups")
+    shared::add_temporary_direct_deps_in_groups(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:298 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_toleratesEmpty
@@ -157,11 +145,10 @@ fn add_temporary_direct_deps_in_groups_tolerates_empty_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:298 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_toleratesEmpty
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_tolerates_empty_non_incremental_partial_reevaluation() {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_toleratesEmpty"
-    )
+    shared::add_temporary_direct_deps_in_groups_tolerates_empty(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:306 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_toleratesGroupSizeOfZero
@@ -174,12 +161,11 @@ fn add_temporary_direct_deps_in_groups_tolerates_group_size_of_zero_non_incremen
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:306 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_toleratesGroupSizeOfZero
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_tolerates_group_size_of_zero_non_incremental_partial_reevaluation()
  {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_toleratesGroupSizeOfZero"
-    )
+    shared::add_temporary_direct_deps_in_groups_tolerates_group_size_of_zero(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:314 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_notEnoughGroups_throws
@@ -190,12 +176,11 @@ fn add_temporary_direct_deps_in_groups_not_enough_groups_throws_non_incremental(
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:314 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_notEnoughGroups_throws
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_not_enough_groups_throws_non_incremental_partial_reevaluation()
  {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_notEnoughGroups_throws"
-    )
+    shared::add_temporary_direct_deps_in_groups_not_enough_groups_throws(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:324 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_tooManyGroups_throws
@@ -206,12 +191,11 @@ fn add_temporary_direct_deps_in_groups_too_many_groups_throws_non_incremental() 
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:324 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_tooManyGroups_throws
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_too_many_groups_throws_non_incremental_partial_reevaluation()
 {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_tooManyGroups_throws"
-    )
+    shared::add_temporary_direct_deps_in_groups_too_many_groups_throws(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:332 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_depsLeftOver_throws
@@ -222,12 +206,11 @@ fn add_temporary_direct_deps_in_groups_deps_left_over_throws_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:332 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_depsLeftOver_throws
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_deps_left_over_throws_non_incremental_partial_reevaluation()
 {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_depsLeftOver_throws"
-    )
+    shared::add_temporary_direct_deps_in_groups_deps_left_over_throws(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:343 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_depsExhausted_throws
@@ -238,12 +221,11 @@ fn add_temporary_direct_deps_in_groups_deps_exhausted_throws_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:343 InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_depsExhausted_throws
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn add_temporary_direct_deps_in_groups_deps_exhausted_throws_non_incremental_partial_reevaluation()
 {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.addTemporaryDirectDepsInGroups_depsExhausted_throws"
-    )
+    shared::add_temporary_direct_deps_in_groups_deps_exhausted_throws(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:354 InMemoryNodeEntryTest.resetLifecycle
@@ -254,9 +236,8 @@ fn reset_lifecycle_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:354 InMemoryNodeEntryTest.resetLifecycle
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn reset_lifecycle_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.resetLifecycle")
+    shared::reset_lifecycle(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:399 InMemoryNodeEntryTest.resetTwice_moreDepsRequestedBeforeFirstReset
@@ -267,9 +248,10 @@ fn reset_twice_more_deps_requested_before_first_reset_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:399 InMemoryNodeEntryTest.resetTwice_moreDepsRequestedBeforeFirstReset
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn reset_twice_more_deps_requested_before_first_reset_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.resetTwice_moreDepsRequestedBeforeFirstReset")
+    shared::reset_twice_more_deps_requested_before_first_reset(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:443 InMemoryNodeEntryTest.rewindingLifecycle
@@ -280,9 +262,8 @@ fn rewinding_lifecycle_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:443 InMemoryNodeEntryTest.rewindingLifecycle
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn rewinding_lifecycle_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.rewindingLifecycle")
+    shared::rewinding_lifecycle(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:491 InMemoryNodeEntryTest.resetAfterRewind
@@ -293,9 +274,8 @@ fn reset_after_rewind_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:491 InMemoryNodeEntryTest.resetAfterRewind
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn reset_after_rewind_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.resetAfterRewind")
+    shared::reset_after_rewind(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:555 InMemoryNodeEntryTest.concurrentRewindingAllowed
@@ -306,9 +286,8 @@ fn concurrent_rewinding_allowed_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:555 InMemoryNodeEntryTest.concurrentRewindingAllowed
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn concurrent_rewinding_allowed_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.concurrentRewindingAllowed")
+    shared::concurrent_rewinding_allowed(&Kind::non_incremental().partial_reevaluation());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:571 InMemoryNodeEntryTest.rewindErrorfulNode_toleratedButNoOp
@@ -319,26 +298,23 @@ fn rewind_errorful_node_tolerated_but_no_op_non_incremental() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:571 InMemoryNodeEntryTest.rewindErrorfulNode_toleratedButNoOp
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn rewind_errorful_node_tolerated_but_no_op_non_incremental_partial_reevaluation() {
-    unimplemented!("not ported: InMemoryNodeEntryTest.rewindErrorfulNode_toleratedButNoOp")
+    shared::rewind_errorful_node_tolerated_but_no_op(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:592 InMemoryNodeEntryTest.skipsBatchPrefetch_testTemporaryDepsContainsHashSet
 #[test]
-#[ignore = "SkyKey.skipsBatchPrefetch and GroupedDeps.WithHashSet are not ported (partial reevaluation)"]
 fn skips_batch_prefetch_test_temporary_deps_contains_hash_set_non_incremental() {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.skipsBatchPrefetch_testTemporaryDepsContainsHashSet"
-    )
+    shared::skips_batch_prefetch_test_temporary_deps_contains_hash_set(&Kind::non_incremental());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:592 InMemoryNodeEntryTest.skipsBatchPrefetch_testTemporaryDepsContainsHashSet
 #[test]
-#[ignore = "partial reevaluation (isPartialReevaluation = true) is not ported (docs/decisions.md 2026-11-19)"]
 fn skips_batch_prefetch_test_temporary_deps_contains_hash_set_non_incremental_partial_reevaluation()
 {
-    unimplemented!(
-        "not ported: InMemoryNodeEntryTest.skipsBatchPrefetch_testTemporaryDepsContainsHashSet"
-    )
+    shared::skips_batch_prefetch_test_temporary_deps_contains_hash_set(
+        &Kind::non_incremental().partial_reevaluation(),
+    );
 }

@@ -180,12 +180,93 @@ impl InstrumentationOutput {
     }
 }
 
+/// Builder for [`LocalInstrumentationOutput`].
+// Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:83 LocalInstrumentationOutput.Builder
+#[derive(Default)]
+pub struct LocalInstrumentationOutputBuilder {
+    name: Option<String>,
+    path: Option<Path>,
+    convenience_name: Option<String>,
+    append: Option<bool>,
+    internal: Option<bool>,
+    create_parent: bool,
+}
+
+impl LocalInstrumentationOutputBuilder {
+    /// `new LocalInstrumentationOutput.Builder()`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:93 LocalInstrumentationOutput.Builder.setName
+    pub fn set_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Sets the path to the local instrumentation output.
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:100 LocalInstrumentationOutput.Builder.setPath
+    pub fn set_path(mut self, path: Path) -> Self {
+        self.path = Some(path);
+        self
+    }
+
+    /// Sets the convenience name: a symlink of that name pointing to the output is made by
+    /// [`LocalInstrumentationOutput::make_convenience_link`].
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:111 LocalInstrumentationOutput.Builder.setConvenienceName
+    pub fn set_convenience_name(mut self, name: impl Into<String>) -> Self {
+        self.convenience_name = Some(name.into());
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:117 LocalInstrumentationOutput.Builder.setAppend
+    pub fn set_append(mut self, append: Option<bool>) -> Self {
+        self.append = append;
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:123 LocalInstrumentationOutput.Builder.setInternal
+    pub fn set_internal(mut self, internal: Option<bool>) -> Self {
+        self.internal = internal;
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:130 LocalInstrumentationOutput.Builder.setCreateParent
+    pub fn set_create_parent(mut self, create_parent: bool) -> Self {
+        self.create_parent = create_parent;
+        self
+    }
+
+    /// Panics as Java's `checkNotNull` throws (a `NullPointerException` with its message) when the
+    /// name or the path is unset.
+    // Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:136 LocalInstrumentationOutput.Builder.build
+    pub fn build(self) -> LocalInstrumentationOutput {
+        let Some(name) = self.name else {
+            panic!(
+                "NullPointerException: Cannot create LocalInstrumentationOutputBuilder without name"
+            )
+        };
+        let Some(path) = self.path else {
+            panic!(
+                "NullPointerException: Cannot create LocalInstrumentationOutputBuilder without path"
+            )
+        };
+        LocalInstrumentationOutput::new(
+            name,
+            path,
+            self.convenience_name,
+            self.append,
+            self.internal,
+            self.create_parent,
+        )
+    }
+}
+
 // The callers build each output with `LocalInstrumentationOutput::new` (all six fields; `name`
 // and `path` are the parameters Builder.build checks for null). Bazel's InstrumentationOutputFactory
 // holds only the local builder, the BEP artifact builder (behind
 // --experimental_stream_log_file_uploads) and no redirect builder, so the factory's methods are
 // inlined where they are called (see `init_profiler` and the command log in bazel_modules.rs).
-// PORT: skipped, see above: LocalInstrumentationOutput.Builder.setName, LocalInstrumentationOutput.Builder.setPath, LocalInstrumentationOutput.Builder.setConvenienceName, LocalInstrumentationOutput.Builder.setAppend, LocalInstrumentationOutput.Builder.setInternal, LocalInstrumentationOutput.Builder.setCreateParent, LocalInstrumentationOutput.Builder.build
 // PORT: skipped, see above: InstrumentationOutputBuilder.setName, InstrumentationOutputBuilder.setDestination, InstrumentationOutputBuilder.setDestinationRelatedToType, InstrumentationOutputBuilder.setOptions, InstrumentationOutputBuilder.setCreateParent, InstrumentationOutputBuilder.build
 // PORT: skipped, see above: InstrumentationOutputFactory.<init>, InstrumentationOutputFactory.Builder.setLocalInstrumentationOutputBuilderSupplier, InstrumentationOutputFactory.Builder.setBuildEventArtifactInstrumentationOutputBuilderSupplier, InstrumentationOutputFactory.Builder.setRedirectInstrumentationOutputBuilderSupplier, InstrumentationOutputFactory.Builder.setLocalTempLoggingDirPathStr, InstrumentationOutputFactory.Builder.build
 

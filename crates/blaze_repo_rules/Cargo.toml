@@ -42,7 +42,10 @@ libc.workspace = true
 uuid.workspace = true
 regex.workspace = true
 num-bigint.workspace = true
-wasmi.workspace = true
+# v128 values (Chicory runs a module with them; it has no SIMD instructions, see wasm.rs).
+wasmi = { workspace = true, features = ["simd"] }
+# The SIMD instruction scan of wasm.rs.
+wasmparser.workspace = true
 
 [features]
 # blaze-fetch-dev: the loading-only Starlark environment (RuleSetObjects::stand_ins).

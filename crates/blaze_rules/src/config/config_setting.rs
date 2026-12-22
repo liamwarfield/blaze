@@ -955,12 +955,19 @@ mod tests {
         ));
     }
 
+    // Expected value from the Java at the pin: COMMAND_LINE_OPTIONS_PACKAGE
+    // (ConfigSetting.java:582) is createInMainRepo("//command_line_option") with the prefix
+    // "//command_line_option:" (LabelConstants.java:65) trimmed of its colon; createInMainRepo
+    // (PackageIdentifier.java:69) calls PathFragment.create (PathFragment.java:125), which
+    // normalizes the doubled slash to the absolute "/command_line_option"
+    // (UnixOsPathPolicy.java:27 needsToNormalize, :62 normalize); Label.toString (Label.java:479)
+    // is getCanonicalForm (:490), which is PackageIdentifier.getCanonicalForm
+    // (PackageIdentifier.java:214, "" for the main repository + "//" + pkgName) + ":" + name.
     #[test]
-    #[ignore = "expected value is not from Java or the oracle: Java's createInMainRepo(\"//command_line_option\") makes an absolute package fragment, so the label prints as ///command_line_option:cpu; needs an oracle recording"]
     fn to_option_label_is_in_command_line_option_package() {
         assert_eq!(
             to_option_label("cpu").to_string(),
-            "//command_line_option:cpu"
+            "///command_line_option:cpu"
         );
     }
 

@@ -174,11 +174,13 @@ impl JavaObject {
                         .iter()
                         .map(crate::build_options::StarlarkOptionValue::java_to_string),
                 ),
-                // Only `to_java_object` without an owner keeps no object (an
-                // analysis_test_transition's settings, blaze_analysis config/transitions.rs).
-                None => blaze_util::unported!(
-                    "RangeList.toString",
-                    "a range kept without its Starlark object"
+                // Only `to_java_object` (no owner) keeps no object, and no product path calls it:
+                // a transition's result, a stored option value and an analysis_test_transition's
+                // settings all go through `to_java_object_owned` with their owner (blaze_analysis
+                // config/transitions.rs, AnalysisTestTransition.changedSettings).
+                None => unreachable!(
+                    "RangeList.toString (RangeList.java:54): a range kept without its Starlark \
+                     object; only owner-less test values have none"
                 ),
             },
             // PORT: see the variant: its repr.
@@ -811,6 +813,8 @@ fn check_valid<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option<V
 }
 
 /// Converts a Starlark value returned by a transition function to the Java object Bazel sees.
+/// Without an owner, an object other than a float keeps no handle to itself, so its
+/// `java_to_string` cannot read it (a range); product code uses [`to_java_object_owned`].
 pub fn to_java_object(v: Value) -> JavaObject {
     to_java_object_owned(v, None)
 }
@@ -2457,6 +2461,21 @@ mod tests {
             let back = from_java(&java, heap).expect("a float");
             assert_eq!(back.to_repr(), "1.5");
             assert_eq!(back.get_type(), "float");
+        });
+    }
+
+    /// A range converted without its owner keeps no object; printing it is the unreachable arm
+    /// (no product path converts without the owner).
+    #[test]
+    #[should_panic(expected = "RangeList.toString (RangeList.java:54)")]
+    fn owner_less_range_has_no_java_text() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let range = module.heap().alloc(starlark::values::range::Range::new(
+                0,
+                3,
+                std::num::NonZeroI32::new(1).unwrap(),
+            ));
+            to_java_object(range).java_to_string();
         });
     }
 

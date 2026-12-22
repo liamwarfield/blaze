@@ -69,32 +69,31 @@ pub(crate) fn java_to_string(v: &AttrValue) -> String {
             Some(s) => s.clone(),
             // Java calls toString when the error is reported (AllowedValueSet.getErrorReason):
             // the value's own type gives it (blaze_starlark::java_object).
-            None => match kept_value_java_to_string(&o.data) {
-                Some(s) => s,
-                None => blaze_util::unported!(
-                    "Object.toString",
-                    "an element of `values` of type '{}' (no toString of its own: class name \
-                     and identity hash)",
-                    match &o.data {
-                        crate::types::StarlarkData::Other { type_name, .. } => type_name.as_str(),
-                        _ => "?",
-                    }
-                ),
-            },
+            None => kept_value_java_to_string(&o.data),
         },
         other => format!("{other:?}"),
     }
 }
 
-/// Java's `toString()` of an element of `values` kept as a value (`StarlarkData::Other`), if its
-/// type provides one; `None` before the module that made the attribute is frozen.
+/// Java's `toString()` of an element of `values` whose `toString` was not taken when `attr.*`
+/// was called (`AllowedStarlarkValue::java_to_string` is `None`): the value kept as
+/// `StarlarkData::Other`, read back from its frozen module.
 // PORT: no Java counterpart (Java calls the object's toString).
-fn kept_value_java_to_string(data: &crate::types::StarlarkData) -> Option<String> {
+fn kept_value_java_to_string(data: &crate::types::StarlarkData) -> String {
     let crate::types::StarlarkData::Other { value, .. } = data else {
-        return None;
+        // Class A: `java_to_string_of_value` gives the toString of every value kept in another
+        // form (None, a bool, an int, a float, a string, a Label, a list, a tuple, a dict), so
+        // `java_to_string` is `None` only for `Other`.
+        unreachable!("an element of `values` without a toString is not kept as a value")
     };
-    let frozen = crate::starlark_defs::value_cell::resolve(*value)?;
-    blaze_starlark::java_object::java_to_string(frozen.to_value())
+    let Some(frozen) = crate::starlark_defs::value_cell::resolve(*value) else {
+        // Class A: the reason is asked for when a rule or macro is instantiated, on a thread
+        // with a TargetDefinitionContext (StarlarkRuleClassFunctions.java:1776,
+        // AttributeProvider.java:290), never while the .bzl module that called `attr.*` runs;
+        // that module is frozen by then, which fills the value's cell.
+        unreachable!("an element of `values` read before its module was frozen")
+    };
+    crate::starlark_defs::attr_module::java_object_to_string(frozen.to_value())
 }
 
 /// Java `Attribute.ANY_RULE`.

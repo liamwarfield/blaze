@@ -143,15 +143,230 @@ mod file_write_action_test {
     }
 }
 
-/// `AbstractFileWriteActionTest`.
+/// `AbstractFileWriteActionTest`. Java spies on the action and mocks `FileWriteActionContext`;
+/// here the test action counts its `afterWrite` calls and a test context answers the write.
 mod abstract_file_write_action_test {
-    #[test]
-    #[ignore = "needs an AbstractFileWriteAction subclass overriding afterWrite (no ported subclass does)"]
-    fn execute_action_successful_write_calls_after_write() {}
+    use std::any::{Any, TypeId};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use blaze_actions::actions::action::AbstractAction;
+    use blaze_actions::analysis::actions::abstract_file_write_action::{
+        self as afwa, AbstractFileWriteAction, DeterministicWriter, FileWriteExecutionContext,
+        NewDeterministicWriterError,
+    };
+    use blaze_collect::{NestedSetBuilder, Order};
+    use blaze_exec::actions::action_execution::ActionContextRef;
+    use blaze_exec::actions::{
+        ActionExecutionException, ActionResult, EnvironmentalExecException, ExecException,
+        SpawnResult,
+    };
+    use blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write_with_after_write;
+    use blaze_exec::analysis::actions::file_write_action_context::FileWriteActionContext;
+    use blaze_exec::exec::action_execution_context::ActionExecutionContext;
+    use blaze_protos::failure_details::{self, FailureDetail};
+
+    use super::*;
+
+    /// `DeterministicWriter writer = ignored -> {}`.
+    struct NoOpWriter;
+
+    impl DeterministicWriter for NoOpWriter {
+        fn write_to(&self, _out: &mut dyn std::io::Write) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:109 AbstractFileWriteActionTest.TestFileWriteAction
+    struct TestFileWriteAction {
+        base: AbstractAction,
+        make_executable: bool,
+        is_remotable: bool,
+        after_write_calls: AtomicUsize,
+    }
+
+    impl TestFileWriteAction {
+        fn new(output: blaze_actions::Artifact, executable: bool, is_remotable: bool) -> Self {
+            TestFileWriteAction {
+                base: afwa::new_abstract_file_write_action(
+                    null_action_owner(),
+                    NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+                    output,
+                ),
+                make_executable: executable,
+                is_remotable,
+                after_write_calls: AtomicUsize::new(0),
+            }
+        }
+
+        /// `action.execute(actionExecutionContext)` with the spied `afterWrite`.
+        fn execute(
+            &self,
+            ctx: &dyn ActionExecutionContext,
+        ) -> Result<ActionResult, ActionExecutionException> {
+            execute_file_write_with_after_write(
+                self,
+                ctx,
+                |_| Ok(Box::new(NoOpWriter) as Box<dyn DeterministicWriter>),
+                |_| {
+                    self.after_write_calls.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        }
+    }
+
+    impl std::fmt::Debug for TestFileWriteAction {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("TestFileWriteAction")
+        }
+    }
+
+    impl Action for TestFileWriteAction {
+        fn java_class_name(&self) -> &'static str {
+            "com.google.devtools.build.lib.analysis.actions.AbstractFileWriteActionTest$TestFileWriteAction"
+        }
+
+        fn abstract_action(&self) -> &AbstractAction {
+            &self.base
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn get_mnemonic(&self) -> String {
+            afwa::MNEMONIC.to_string()
+        }
+
+        // Java: AbstractFileWriteActionTest.java:139 TestFileWriteAction.computeKey (throws
+        // UnsupportedOperationException; the tests never ask for the key)
+        fn compute_key(
+            &self,
+            _action_key_context: &blaze_actions::actions::action_key_context::ActionKeyContext,
+            _input_metadata_provider: Option<
+                &dyn blaze_actions::actions::action::InputMetadataProvider,
+            >,
+            _fp: &mut blaze_util::Fingerprint,
+        ) -> Result<(), blaze_actions::actions::action::ComputeKeyError> {
+            panic!("UnsupportedOperationException")
+        }
+    }
+
+    impl AbstractFileWriteAction for TestFileWriteAction {
+        fn make_executable(&self) -> bool {
+            self.make_executable
+        }
+
+        fn new_deterministic_writer(
+            &self,
+            _ctx: Option<&dyn FileWriteExecutionContext>,
+        ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
+            Ok(Box::new(NoOpWriter))
+        }
+
+        fn is_remotable(&self) -> bool {
+            self.is_remotable
+        }
+    }
+
+    /// The mocked `FileWriteActionContext`: records the flags it was called with and answers
+    /// with `result`.
+    struct TestFileWriteContext {
+        result: Result<Vec<SpawnResult>, ExecException>,
+        calls: parking_lot::Mutex<Vec<(bool, bool)>>,
+    }
+
+    impl FileWriteActionContext for TestFileWriteContext {
+        fn write_output_to_file_with_output(
+            &self,
+            _action: &dyn Action,
+            _action_execution_context: &dyn ActionExecutionContext,
+            _deterministic_writer: &dyn DeterministicWriter,
+            make_executable: bool,
+            is_remotable: bool,
+            _output: &blaze_actions::Artifact,
+        ) -> Result<Vec<SpawnResult>, ExecException> {
+            self.calls.lock().push((make_executable, is_remotable));
+            self.result.clone()
+        }
+    }
+
+    // Java: AbstractFileWriteActionTest.createMockActionExecutionContext
+    fn create_action_execution_context(
+        dirs: &TestDirs,
+        file_write_context: Arc<TestFileWriteContext>,
+    ) -> analysis_actions_common::TestContext {
+        let mut ctx = dirs.context();
+        let context: Arc<dyn FileWriteActionContext> = file_write_context;
+        ctx.register((
+            TypeId::of::<Arc<dyn FileWriteActionContext>>(),
+            Arc::new(context) as ActionContextRef,
+        ));
+        ctx
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:49 AbstractFileWriteActionTest.executeAction_successfulWrite_callsAfterWrite
     #[test]
-    #[ignore = "needs an AbstractFileWriteAction subclass overriding afterWrite (no ported subclass does)"]
-    fn execute_action_failed_write_does_not_call_after_write() {}
+    fn execute_action_successful_write_calls_after_write() {
+        let dirs = TestDirs::new();
+        let action = TestFileWriteAction::new(dirs.bin_artifact("dummy"), false, false);
+        let success = blaze_exec::actions::spawn_result::SpawnResultBuilder::new()
+            .set_runner_name("test")
+            .set_status(blaze_exec::actions::spawn_result::Status::Success)
+            .build();
+        let file_write_context = Arc::new(TestFileWriteContext {
+            result: Ok(vec![success.clone()]),
+            calls: parking_lot::Mutex::new(Vec::new()),
+        });
+        let ctx = create_action_execution_context(&dirs, file_write_context.clone());
+
+        let result = action.execute(&ctx).unwrap();
+
+        // containsExactly(success): SpawnResult has no equality; the one result is that one.
+        assert_eq!(result.spawn_results().len(), 1);
+        assert_eq!(
+            result.spawn_results()[0].get_runner_name(),
+            success.get_runner_name()
+        );
+        assert_eq!(result.spawn_results()[0].status(), success.status());
+        assert_eq!(*file_write_context.calls.lock(), vec![(false, false)]);
+        assert_eq!(action.after_write_calls.load(Ordering::SeqCst), 1);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:74 AbstractFileWriteActionTest.executeAction_failedWrite_doesNotCallAfterWrite
+    #[test]
+    fn execute_action_failed_write_does_not_call_after_write() {
+        let dirs = TestDirs::new();
+        let action = TestFileWriteAction::new(dirs.bin_artifact("dummy"), false, false);
+        let failure_detail = FailureDetail {
+            category: Some(failure_details::failure_detail::Category::Execution(
+                failure_details::Execution {
+                    code: failure_details::execution::Code::FileWriteIoException as i32,
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        let failure = ExecException::Environmental(EnvironmentalExecException::new(failure_detail));
+        let file_write_context = Arc::new(TestFileWriteContext {
+            result: Err(failure.clone()),
+            calls: parking_lot::Mutex::new(Vec::new()),
+        });
+        let ctx = create_action_execution_context(&dirs, file_write_context.clone());
+
+        let exception = action.execute(&ctx).unwrap_err();
+
+        // Java: hasCauseThat().isSameInstanceAs(failure); the Rust exception keeps the cause's
+        // message and failure detail, not the object.
+        assert_eq!(
+            exception.get_failure_detail(),
+            &failure
+                .get_failure_detail(&exception.get_failure_detail().message)
+                .unwrap()
+        );
+        assert_eq!(*file_write_context.calls.lock(), vec![(false, false)]);
+        assert_eq!(action.after_write_calls.load(Ordering::SeqCst), 0);
+    }
 }
 
 /// `TemplateExpansionActionTest` (execution parts).

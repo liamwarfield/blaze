@@ -371,6 +371,22 @@ impl BuildTypeSelectorList {
     }
 }
 
+// Java: com/google/devtools/build/lib/packages/BuildType.java:642 BuildType.SelectorList.toString
+// (Starlark.repr of the value; repr at :647 goes through Attribute.valueToStarlark, the
+// lib.packages.SelectorList form).
+impl fmt::Display for BuildTypeSelectorList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let repr = Heap::temp(|heap| {
+            Attribute::value_to_starlark(
+                Some(&AttrValue::SelectorList(Arc::new(self.clone()))),
+                heap,
+            )
+            .to_repr()
+        });
+        f.write_str(&repr)
+    }
+}
+
 /// Java `BuildType.Selector.DEFAULT_CONDITION_KEY`.
 // Java: com/google/devtools/build/lib/packages/BuildType.java:678 BuildType.Selector.DEFAULT_CONDITION_KEY
 pub const DEFAULT_CONDITION_KEY: &str = "//conditions:default";

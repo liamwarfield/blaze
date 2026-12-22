@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Round-8 (H1) probe: an HTTP cache that answers an upload before it has read the body.
 #
-# usage: scripts/remote-http/early-answer-probe <oracle|BINARY> <side-name> <early|auth|authput|drain|snappy|snappy-bad>
+# usage: scripts/remote-http/early-answer-probe <oracle|BINARY> <side-name> <early|auth|authput|drain|snappy|snappy-bad|closeget>
 #        scripts/remote-http/early-answer-probe help
 #
 # early: `build --remote_cache=http://127.0.0.1:PORT --remote_timeout=10 //:big` (a 64 MiB
@@ -19,6 +19,13 @@
 # snappy, snappy-bad: build (uploads), clean, build again with --remote_download_all (the
 #        outputs come back through GET, answered with Content-Encoding: snappy); the output's
 #        sha256 is recorded.
+# closeget: build //:gen (two outputs, uploaded); clean, `build --remote_download_all
+#        --remote_retries=0 //:gen` (a cache hit whose two blobs are downloaded); clean, then
+#        `build --remote_download_minimal --remote_retries=0
+#        --experimental_remote_cache_eviction_retries=0 //:use` (a local genrule reading both
+#        outputs, so that their two blobs are prefetched); against a server that closes the
+#        connection on every GET of a /cas/ path without answering (the BulkTransferException
+#        null-message finding of 2026-12-22).
 # One workspace and one output user root per side:
 #   $EARLY_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/early-probe)
 # Writes log/<mode>.out (the build's output, with the elapsed seconds) and log/<mode>.server.log
@@ -27,7 +34,7 @@
 # BLAZE_SERVER_MODE=daemon, startup --max_idle_secs=60, --jobs=4.
 set -uo pipefail
 if [[ $# -lt 3 || "$1" == "help" ]]; then
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
   [[ "${1:-}" == "help" ]] && exit 0
   exit 2
 fi
@@ -54,6 +61,8 @@ cp "$LOCKFILE" MODULE.bazel.lock
 cat > BUILD <<B
 genrule(name = "big", outs = ["big.bin"], cmd = "head -c ${BIG_SIZE:-67108864} /dev/zero > \$@ && echo -n abcabc >> \$@")
 genrule(name = "after", srcs = [":big"], outs = ["after.txt"], cmd = "wc -c < \$< > \$@")
+genrule(name = "gen", outs = ["a.txt", "b.txt"], cmd = "echo first > \$(location a.txt) && echo second > \$(location b.txt)")
+genrule(name = "use", srcs = [":gen"], outs = ["use.txt"], cmd = "cat \$(SRCS) > \$@", tags = ["no-remote"])
 B
 cat > "$BASE/helper" <<'H'
 #!/bin/sh
@@ -76,7 +85,7 @@ extra=()
 [[ "$MODE" == drain ]] && extra=(--remote_max_connections=1)
 bazel() { "$BIN" --output_user_root="$UR" --max_idle_secs=60 "$@"; }
 start=$(date +%s.%N)
-targets=(//:big); [[ "$MODE" == drain ]] && targets=(//:after)
+targets=(//:big); [[ "$MODE" == drain ]] && targets=(//:after); [[ "$MODE" == closeget ]] && targets=(//:gen)
 bazel build --jobs=4 --remote_cache=http://127.0.0.1:$port --remote_timeout=10 "${extra[@]}" "${targets[@]}" \
   > "$LOG/$MODE.out" 2>&1
 code=$?
@@ -87,9 +96,20 @@ if [[ "$MODE" == snappy* ]]; then
   code=$?
   echo "output sha256 $(sha256sum bazel-bin/big.bin 2>/dev/null | cut -c1-16)" >> "$LOG/$MODE.out"
 fi
+if [[ "$MODE" == closeget ]]; then
+  bazel clean >> "$LOG/$MODE.out" 2>&1
+  bazel build --jobs=4 --remote_cache=http://127.0.0.1:$port --remote_timeout=10 \
+    --remote_download_all --remote_retries=0 //:gen >> "$LOG/$MODE.out" 2>&1
+  echo "download_all exit $?" >> "$LOG/$MODE.out"
+  bazel clean >> "$LOG/$MODE.out" 2>&1
+  bazel build --jobs=4 --remote_cache=http://127.0.0.1:$port --remote_timeout=10 \
+    --remote_download_minimal --remote_retries=0 --experimental_remote_cache_eviction_retries=0 \
+    //:use >> "$LOG/$MODE.out" 2>&1
+  code=$?
+fi
 end=$(date +%s.%N)
 echo "exit $code, $(python3 -c "print(round($end - $start, 1))") s, helper calls $(cat "$BASE/helper.count" 2>/dev/null || echo 0)" >> "$LOG/$MODE.out"
 bazel clean --expunge > /dev/null 2>&1
 bazel shutdown > /dev/null 2>&1
 kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null
-grep -E "WARNING|ERROR|^exit|^output|processes" "$LOG/$MODE.out"
+grep -E "WARNING|ERROR|^exit|^download_all|^output|processes" "$LOG/$MODE.out"

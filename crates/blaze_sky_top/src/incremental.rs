@@ -42,7 +42,7 @@ use blaze_sky_loading::file_state::{
 use blaze_sky_loading::filesystem_value_checker::FileDirtinessChecker;
 use blaze_sky_loading::filesystem_value_checker::{
     ExternalDirtinessChecker, FilesystemValueChecker, MissingDiffDirtinessChecker,
-    SkyValueDirtinessChecker, UnionDirtinessChecker,
+    SkyValueDirtinessChecker, UnionDirtinessChecker, create_basic_filesystem_dirtiness_checker,
 };
 use blaze_sky_loading::filesystem_value_checker_inferring_ancestors::{
     InferredDiff, StatFailedException, get_diff_with_inferred_ancestors,
@@ -281,6 +281,34 @@ pub struct SkyframeIncrementalState {
     fragment_factory: Mutex<Arc<blaze_build_config::fragment::FragmentFactory>>,
 }
 
+/// See `Inner::package_locator`.
+struct KeptPackageLocator {
+    pkg_locator: Arc<RwLock<PathPackageLocator>>,
+    deleted_packages: Arc<RwLock<HashSet<PackageIdentifier>>>,
+    syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+}
+
+/// The PACKAGE_LOOKUP part of `setDeletedPackages`: the nodes of the packages that are deleted
+/// in only one of `old` and `new` are deleted from `evaluator`'s graph, with their reverse
+/// transitive closure.
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:373 SequencedSkyframeExecutor.setDeletedPackages
+pub(crate) fn delete_package_lookups_of_changed(
+    evaluator: &Evaluator,
+    old: &HashSet<PackageIdentifier>,
+    new: &HashSet<PackageIdentifier>,
+) {
+    let newly_deleted_or_not_deleted_packages: HashSet<PackageIdentifier> =
+        old.symmetric_difference(new).cloned().collect();
+    if !newly_deleted_or_not_deleted_packages.is_empty() {
+        // PackageLookupValue is a HERMETIC node type, so we can't invalidate it.
+        // Java: com/google/devtools/build/lib/skyframe/PackageLookupValue.java:122 PackageLookupValue.appliesToKey
+        evaluator.delete(|k, _| {
+            k.downcast::<PackageLookupKey>()
+                .is_some_and(|k| newly_deleted_or_not_deleted_packages.contains(&k.0))
+        });
+    }
+}
+
 /// The diff awareness of the server's package path entries.
 struct DiffAwarenessSync {
     manager: DiffAwarenessManager,
@@ -300,6 +328,10 @@ struct Inner {
     outputs_checked_command: Option<u64>,
     /// `deletedPackages`.
     deleted_packages: HashSet<PackageIdentifier>,
+    /// The package locator, deleted-package set and syscall cache of the last executor, which
+    /// the loading functions of the server's graph read (Java: `pkgLocator`, `deletedPackages`
+    /// and `syscallCache` of the one executor, which outlive the commands).
+    package_locator: Option<KeptPackageLocator>,
     /// `previousClientEnvironment`.
     previous_client_environment: IndexSet<String>,
     /// `previousRepositoryEnvironment`.
@@ -438,6 +470,7 @@ impl SkyframeIncrementalState {
                 synced_command: None,
                 outputs_checked_command: None,
                 deleted_packages: HashSet::new(),
+                package_locator: None,
                 previous_client_environment: IndexSet::new(),
                 previous_repository_environment: IndexSet::new(),
                 last_analysis_discarded: false,
@@ -502,6 +535,66 @@ impl SkyframeIncrementalState {
             return Some(kept.evaluator.clone());
         }
         inner.handed_out.as_ref().and_then(|weak| weak.upgrade())
+    }
+
+    /// Records the package locator, deleted-package set and syscall cache of an executor being
+    /// created over the server's graph: the loading functions it registers read them, and they
+    /// stay with the graph after the command (see `Inner::package_locator`).
+    pub fn note_package_locator(
+        &self,
+        locator: &blaze_sky_loading::package_function::SkyframePackageLocator,
+    ) {
+        self.inner.lock().package_locator = Some(KeptPackageLocator {
+            pkg_locator: locator.pkg_locator.clone(),
+            deleted_packages: locator.deleted_packages.clone(),
+            syscall_cache: locator.syscall_cache.clone(),
+        });
+    }
+
+    /// Sets the packages that should be treated as deleted and ignored, on the server's graph
+    /// (the kept graph, or the one an executor of this command holds): the PACKAGE_LOOKUP nodes
+    /// of the packages whose state changes are deleted, then the set the graph's loading
+    /// functions read is replaced. The next command's sync sets it again from its
+    /// `--deleted_packages`, as Java's `syncPackageLoading` does.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:373 SequencedSkyframeExecutor.setDeletedPackages
+    pub fn set_deleted_packages(&self, pkgs: impl IntoIterator<Item = PackageIdentifier>) {
+        let new_deleted_packages_set: HashSet<PackageIdentifier> = pkgs.into_iter().collect();
+        let evaluator = self.current_evaluator();
+        let old = self.inner.lock().deleted_packages.clone();
+        if let Some(evaluator) = &evaluator {
+            delete_package_lookups_of_changed(evaluator, &old, &new_deleted_packages_set);
+        }
+        let mut inner = self.inner.lock();
+        if let Some(locator) = &inner.package_locator {
+            *locator.deleted_packages.write() = new_deleted_packages_set.clone();
+        }
+        inner.deleted_packages = new_deleted_packages_set;
+    }
+
+    /// The package manager over the server's graph (the kept graph, or the one an executor of
+    /// this command holds) and the last executor's package locator; `None` before the first
+    /// executor or without a graph.
+    /// PORT: Java's one executor holds one package manager for the server; Blaze's executors
+    /// are made per command, so one is made here for the calls between commands. It has no
+    /// cycles reporter (`SkyframePackageManager::set_cycles_reporter`): a cycle found through it
+    /// is not reported.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1590 SkyframeExecutor.getPackageManager
+    pub fn get_package_manager(
+        &self,
+    ) -> Option<Arc<blaze_sky_loading::package_manager::SkyframePackageManager>> {
+        let evaluator = self.current_evaluator()?;
+        let inner = self.inner.lock();
+        let locator = inner.package_locator.as_ref()?;
+        Some(Arc::new(
+            blaze_sky_loading::package_manager::SkyframePackageManager::new(
+                evaluator,
+                blaze_sky_loading::package_function::SkyframePackageLocator {
+                    pkg_locator: locator.pkg_locator.clone(),
+                    deleted_packages: locator.deleted_packages.clone(),
+                    syscall_cache: locator.syscall_cache.clone(),
+                },
+            ),
+        ))
     }
 
     /// The server's `SyscallCache` (see the field).
@@ -630,6 +723,74 @@ impl SkyframeIncrementalState {
         debug("delete: analysis invalidating change");
         evaluator
             .delete(|k, v| should_delete_on_analysis_invalidating_change(k, v, current.as_ref()));
+    }
+
+    /// `invalidateFilesUnderPathForTestingImpl` (after `clearSyscallCache`) on the server's
+    /// graph (the kept graph, or the one an executor of this command holds; nothing when there
+    /// is neither): the files of `modified_file_set` under `path_entry` are checked now, and the
+    /// changed ones invalidated or injected; when the set says everything is modified, every
+    /// file value of the graph is checked, whatever the path entry. The error is Java's
+    /// `AbruptExitException` of a failed stat (`getDiff`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4486 SkyframeExecutor.invalidateFilesUnderPathForTesting
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4491 SkyframeExecutor.invalidateFilesUnderPathForTestingImpl
+    pub fn invalidate_files_under_path_for_testing(
+        &self,
+        tsgm: &Arc<TimestampGranularityMonitor>,
+        modified_file_set: &ModifiedFileSet,
+        path_entry: &Root,
+    ) -> Result<(), StatFailedException> {
+        // clearSyscallCache()
+        self.syscall_cache().clear();
+        let Some(evaluator) = self.current_evaluator() else {
+            return Ok(());
+        };
+        let (values_to_invalidate, values_to_inject): (Vec<SkyKey>, Vec<(SkyKey, SkyValue)>) =
+            if modified_file_set.treat_everything_as_modified() {
+                let fsvc = FilesystemValueChecker::with_syscall_cache(
+                    Some(tsgm.clone()),
+                    self.syscall_cache(),
+                    /* num_threads= */ 200,
+                );
+                let diff = fsvc.get_dirty_keys(
+                    &evaluator.get_done_values(),
+                    &create_basic_filesystem_dirtiness_checker(),
+                );
+                (
+                    diff.changed_keys_without_new_values().to_vec(),
+                    diff.changed_keys_with_new_values()
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )
+            } else {
+                // getDiff(tsgm, modifiedFileSet, pathEntry, /* fsvcThreads= */ 200)
+                let diff = Self::get_diff(
+                    tsgm,
+                    &*self.syscall_cache(),
+                    modified_file_set,
+                    path_entry,
+                    &evaluator,
+                )?;
+                (
+                    diff.values_to_invalidate.into_iter().collect(),
+                    diff.values_to_inject.into_iter().collect(),
+                )
+            };
+        if debug_enabled() {
+            for key in &values_to_invalidate {
+                debug(&format!("testing: invalidate {key:?}"));
+            }
+            for (key, _) in &values_to_inject {
+                debug(&format!("testing: inject {key:?}"));
+            }
+        }
+        evaluator.invalidate(values_to_invalidate);
+        for (key, value) in values_to_inject {
+            evaluator.inject_dyn(key, value);
+        }
+        // Blaze invalidates transient errors on every build.
+        evaluator.invalidate_transient_errors();
+        Ok(())
     }
 
     /// `lastAnalysisDiscarded = true` of `discardPreExecutionCache`: the analysis values were

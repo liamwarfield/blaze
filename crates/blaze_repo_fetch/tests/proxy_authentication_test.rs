@@ -24,14 +24,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use blaze_repo_fetch::downloader::http_connector::UrlConnection;
-use blaze_repo_fetch::downloader::jdk_http_auth::{JvmNetState, ntlm_type3_recomputed};
+use blaze_repo_fetch::downloader::jdk_http_auth::{JvmNetState, digest_hex, ntlm_type3_recomputed};
 use blaze_repo_fetch::downloader::proxy_helper::{ProxyInfo, create_proxy_info_in};
 use blaze_repo_fetch::downloader::socket_transport::open_in;
 use blaze_repo_fetch::errors::{IoException, IoExceptionKind};
 use blaze_repo_fetch::uri::JavaUri;
 use blaze_util::string_encoding::latin1_decode;
 
-const SCHEMES: [(&str, &str); 11] = [
+const SCHEMES: [(&str, &str); 17] = [
     ("basic", "Basic realm=\"blaze-proxy\""),
     (
         "basicutf8",
@@ -48,6 +48,31 @@ const SCHEMES: [(&str, &str); 11] = [
     (
         "digestnononce",
         "Digest realm=\"blaze-proxy\", qop=\"auth\", algorithm=SHA-256",
+    ),
+    (
+        "digestutf8",
+        "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=SHA-256, charset=UTF-8",
+    ),
+    // `digest256` with the other algorithms of the JDK's provider (`digest-<ALG>`).
+    (
+        "digest-MD2",
+        "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=MD2",
+    ),
+    (
+        "digest-SHA3-256",
+        "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=SHA3-256",
+    ),
+    (
+        "digest-SHA3-512",
+        "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=SHA3-512",
+    ),
+    (
+        "digest-SHAKE128-256",
+        "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=SHAKE128-256",
+    ),
+    (
+        "digest-SHAKE256-512",
+        "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=SHAKE256-512",
     ),
     ("negotiate", "Negotiate"),
     ("ntlm", "NTLM"),
@@ -90,8 +115,13 @@ struct Scenario {
     oracle_requests: Vec<Vec<u8>>,
     /// The connection of each of them (the `C` of `NN-cC.req`).
     oracle_connections: Vec<usize>,
-    /// `PROXY_RUN_HOSTNAME` of `run-environment.txt`: the host name of the recording.
+    /// The workstation name the recording's NTLM type 3 carries: `PROXY_RUN_HOSTNAME` of
+    /// `run-environment.txt`, or for `PROXY_RUN_HOSTNAME_HEX` the name the oracle sent.
     hostname: Option<String>,
+    /// The bytes of the recording machine's host name (either variable).
+    hostname_bytes: Option<Vec<u8>>,
+    /// `PROXY_RUN_HOSTS_NAME_HEX`: the names of the recording's hosts file besides localhost.
+    hosts_names: Vec<Vec<u8>>,
 }
 
 fn scenario(name: &str) -> Scenario {
@@ -113,6 +143,37 @@ fn scenario(name: &str) -> Scenario {
         })
         .collect();
     reqs.sort();
+    let environment = std::fs::read_to_string(dir.join("run-environment.txt")).unwrap_or_default();
+    let plain = environment
+        .lines()
+        .find_map(|l| l.strip_prefix("PROXY_RUN_HOSTNAME="))
+        .map(str::to_string);
+    let unhex = |h: &str| -> Vec<u8> {
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let hex = environment
+        .lines()
+        .find_map(|l| l.strip_prefix("PROXY_RUN_HOSTNAME_HEX="))
+        .map(unhex);
+    let hosts_names: Vec<Vec<u8>> = environment
+        .lines()
+        .find_map(|l| l.strip_prefix("PROXY_RUN_HOSTS_NAME_HEX="))
+        .map(|list| list.split(',').map(unhex).collect())
+        .unwrap_or_default();
+    let oracle_requests: Vec<Vec<u8>> = reqs
+        .iter()
+        .map(|(_, p)| std::fs::read(p).unwrap())
+        .collect();
+    let hostname_bytes = hex
+        .clone()
+        .or_else(|| plain.as_ref().map(|p| p.as_bytes().to_vec()));
+    let hostname = match hex {
+        Some(_) => Some(oracle_workstation(&oracle_requests).expect("a type 3 in the recording")),
+        None => plain,
+    };
     let proxies: Vec<(String, String)> = fields[1..fields.len() - 1]
         .iter()
         .map(|f| {
@@ -143,18 +204,37 @@ fn scenario(name: &str) -> Scenario {
                     .unwrap()
             })
             .collect(),
-        oracle_requests: reqs
-            .into_iter()
-            .map(|(_, p)| std::fs::read(p).unwrap())
-            .collect(),
-        hostname: std::fs::read_to_string(dir.join("run-environment.txt"))
-            .ok()
-            .and_then(|t| {
-                t.lines()
-                    .find_map(|l| l.strip_prefix("PROXY_RUN_HOSTNAME="))
-                    .map(str::to_string)
-            }),
+        oracle_requests,
+        hostname,
+        hostname_bytes,
+        hosts_names,
     }
+}
+
+/// The workstation field (MS-NLMP §2.2.1.3, at offset 44) of the first NTLM type 3 message in
+/// `requests`, which the recordings' type 2 asks for in UTF-16LE.
+fn oracle_workstation(requests: &[Vec<u8>]) -> Option<String> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    requests.iter().find_map(|r| {
+        let text = String::from_utf8_lossy(r).into_owned();
+        let value = text.split("\r\n").find_map(|l| {
+            l.to_ascii_lowercase()
+                .starts_with("proxy-authorization: ntlm ")
+                .then(|| l["Proxy-Authorization: NTLM ".len()..].to_string())
+        })?;
+        let msg = b64.decode(value).ok()?;
+        if msg.get(8) != Some(&3) {
+            return None;
+        }
+        let len = u16::from_le_bytes([msg[44], msg[45]]) as usize;
+        let pos = u32::from_le_bytes(msg[48..52].try_into().unwrap()) as usize;
+        let units: Vec<u16> = msg[pos..pos + len]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        Some(String::from_utf16(&units).unwrap())
+    })
 }
 
 fn response(spec: &str, connect: bool) -> (Vec<u8>, bool) {
@@ -313,7 +393,13 @@ fn digest_fields(v: &str) -> Vec<(String, String)> {
 /// answer; the same check runs on the oracle's requests, which shows the formula is the JDK's),
 /// then replaced by a mark, and its `cnonce` is replaced by its number in order of first use in
 /// the run, which keeps visible which requests share a cnonce.
-fn normalize_digest(requests: &[Vec<u8>], credentials: Option<&(String, String)>) -> Vec<String> {
+/// `utf8`: the challenge says charset=UTF-8 (`digestutf8`), so the JDK hashes the NFC form of
+/// `user:realm:` (DigestAuthentication.encode).
+fn normalize_digest(
+    requests: &[Vec<u8>],
+    credentials: Option<&(String, String)>,
+    utf8: bool,
+) -> Vec<String> {
     let mut cnonces: Vec<String> = Vec::new();
     requests
         .iter()
@@ -337,13 +423,41 @@ fn normalize_digest(requests: &[Vec<u8>], credentials: Option<&(String, String)>
                         .map(|(_, v)| v.as_str())
                         .unwrap_or_else(|| panic!("no {k} in {value}"))
                 };
-                assert_eq!(get("algorithm"), "SHA-256", "{value}");
+                // SHA-256 is computed here on its own; the other algorithms with the crate's
+                // functions, which the oracle's recorded answers check (each test checks its
+                // recording's answers too). The algorithm field is compared with the oracle's.
+                let hex = |s: &str| match get("algorithm") {
+                    "SHA-256" => sha256_hex(s),
+                    alg @ ("MD2" | "SHA3-256" | "SHA3-512" | "SHAKE128-256" | "SHAKE256-512") => {
+                        digest_hex(alg, s.as_bytes()).unwrap()
+                    }
+                    alg => panic!("algorithm {alg} in {value}"),
+                };
                 assert_eq!(get("qop"), "auth", "{value}");
                 let (user, pass) = credentials.expect("a Digest scenario has credentials");
-                assert_eq!(get("username"), user);
-                let ha1 = sha256_hex(&format!("{user}:{}:{pass}", get("realm")));
-                let ha2 = sha256_hex(&format!("{method}:{}", get("uri")));
-                let expected = sha256_hex(&format!(
+                // The proxy URL's user info is percent-decoded as UTF-8 (ProxyHelper).
+                let user = utf8_percent_decode(user);
+                // The header is written in ISO-8859-1: `?` for a char above U+00FF (the check
+                // reads the head as UTF-8, so it has no user with a char from U+0080 to U+00FF).
+                let header_user: String = user
+                    .chars()
+                    .map(|c| {
+                        assert!(!('\u{80}'..='\u{ff}').contains(&c), "{user:?}");
+                        if c > '\u{ff}' { '?' } else { c }
+                    })
+                    .collect();
+                assert_eq!(get("username"), header_user);
+                let a1 = format!("{user}:{}:", get("realm"));
+                let a1: String = if utf8 {
+                    use unicode_normalization::UnicodeNormalization as _;
+                    a1.nfc().collect()
+                } else {
+                    assert!(a1.is_ascii(), "{a1:?}");
+                    a1
+                };
+                let ha1 = hex(&format!("{a1}{pass}"));
+                let ha2 = hex(&format!("{method}:{}", get("uri")));
+                let expected = hex(&format!(
                     "{ha1}:{}:{}:{}:auth:{ha2}",
                     get("nonce"),
                     get("nc"),
@@ -392,6 +506,21 @@ fn scenario_type2(responses: &[String]) -> Option<Vec<u8>> {
 }
 
 /// `%XX` escapes of a URL's user info decoded (ASCII only, as the scenarios use them).
+/// `%XX` escapes as UTF-8 bytes (the rest kept).
+fn utf8_percent_decode(s: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = s.as_bytes();
+    while let Some(i) = rest.iter().position(|&b| b == b'%') {
+        bytes.extend_from_slice(&rest[..i]);
+        bytes.push(
+            u8::from_str_radix(std::str::from_utf8(&rest[i + 1..i + 3]).unwrap(), 16).unwrap(),
+        );
+        rest = &rest[i + 3..];
+    }
+    bytes.extend_from_slice(rest);
+    String::from_utf8(bytes).unwrap()
+}
+
 fn percent_decode(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -531,10 +660,14 @@ fn run_opens(
     assert_eq!(opens.len(), s.urls.len());
     let (port, requests) = fake_proxy(s.responses.clone());
     let state = JvmNetState::new();
-    if let Some(hostname) = &s.hostname {
+    if let Some(hostname) = &s.hostname_bytes {
         // The recording was made on a machine of that name (`scripts/proxy/run`,
-        // PROXY_RUN_HOSTNAME); NTLM sends it.
-        state.set_local_host_name(hostname);
+        // PROXY_RUN_HOSTNAME or PROXY_RUN_HOSTNAME_HEX), which its resolver knew; NTLM sends
+        // it, or "localhost".
+        state.set_local_host_name_bytes(hostname);
+    }
+    for name in &s.hosts_names {
+        state.add_resolvable_host_name_bytes(name);
     }
     if direct_first {
         // A download without a proxy made the first HttpURLConnection.
@@ -546,7 +679,11 @@ fn run_opens(
     let type2 = scenario_type2(&s.responses);
     let show = |r: &[Vec<u8>]| -> Vec<String> {
         normalize_ntlm(
-            normalize_digest(r, credentials.as_ref()),
+            normalize_digest(
+                r,
+                credentials.as_ref(),
+                s.responses.iter().any(|r| r.contains("digestutf8")),
+            ),
             credentials.as_ref(),
             type2.as_deref(),
             s.hostname.as_deref(),
@@ -974,6 +1111,58 @@ fn http_407digest256_twice() {
     assert_response(&o[1], 200);
 }
 
+/// Digest with `algorithm=SHA3-256`: the JDK's provider has it and does not disable it, so the
+/// answer is computed with SHA3-256.
+#[test]
+fn http_407digest_sha3_256() {
+    let o = run("http-407digest-sha3-256", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// The same with `algorithm=SHA3-512`.
+#[test]
+fn http_407digest_sha3_512() {
+    let o = run("http-407digest-sha3-512", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// The same with `algorithm=SHAKE128-256` (256 bits out).
+#[test]
+fn http_407digest_shake128() {
+    let o = run("http-407digest-shake128", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// The same with `algorithm=SHAKE256-512` (512 bits out).
+#[test]
+fn http_407digest_shake256() {
+    let o = run("http-407digest-shake256", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// The same with `algorithm=MD2`: the disabled list has only MD5 and SHA-1.
+#[test]
+fn http_407digest_md2() {
+    let o = run("http-407digest-md2", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// Digest SHA-256 with charset=UTF-8 and the user `e\u{301}user` (`e%CC%81user` in the proxy
+/// URL): the JDK hashes the NFC form (`\u{e9}user`); the header's `username` is `e?user`.
+#[test]
+fn http_407digestutf8_decomposed() {
+    let o = run("http-407digestutf8-decomposed", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
+/// The same with `a\u{301}\u{323}user`: NFC puts the dot below first and composes it
+/// (`\u{1ea1}\u{301}user`).
+#[test]
+fn http_407digestutf8_reorder() {
+    let o = run("http-407digestutf8-reorder", 1, false, 2);
+    assert_response(&o[0], 200);
+}
+
 /// Through the proxy without a tunnel the JDK's NTLM header replaces the value of Bazel's
 /// `Proxy-Authorization` (Basic) in place. A bare challenge every time: 39 requests, then the
 /// 407 is the response.
@@ -994,6 +1183,106 @@ fn http_407ntlm2_ok() {
 #[test]
 fn http_407ntlm2oem_ok() {
     let o = run("http-407ntlm2oem-ok", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The machine's host name is `h\xe9st` (0xE9 alone, not UTF-8; `PROXY_RUN_HOSTNAME_HEX`): the
+/// JDK makes it "hést", which the lookup finds under the same bytes, and the type 3 carries it.
+#[test]
+fn http_407ntlm2_host_latin1() {
+    let o = run("http-407ntlm2-host-latin1", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name holds the UTF-8 bytes of "é": the name is "hést" again, but its lookup bytes
+/// (0xE9) are not the machine's name, so the type 3 carries "localhost".
+#[test]
+fn http_407ntlm2_host_utf8() {
+    let o = run("http-407ntlm2-host-utf8", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name holds "€" (above U+00FF, looked up as `?`): "localhost".
+#[test]
+fn http_407ntlm2_host_euro() {
+    let o = run("http-407ntlm2-host-euro", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name holds U+D800 in modified UTF-8 (looked up as `?`): "localhost".
+#[test]
+fn http_407ntlm2_host_surrogate() {
+    let o = run("http-407ntlm2-host-surrogate", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name holds U+0000 in modified UTF-8 (`C0 80`), which the lookup refuses:
+/// "localhost".
+#[test]
+fn http_407ntlm2_host_nul() {
+    let o = run("http-407ntlm2-host-nul", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name `hst\xe2` (a lead byte cut by the end): "hstâ", found under the same bytes.
+#[test]
+fn http_407ntlm2_host_cut() {
+    let o = run("http-407ntlm2-host-cut", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name holds the UTF-8 bytes of "é", and a hosts entry names `h\xe9st`: the decoded
+/// "hést" is found there and sent.
+#[test]
+fn http_407ntlm2_host_utf8_hosts() {
+    let o = run("http-407ntlm2-host-utf8-hosts", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name `h\x80st` (a lone continuation byte): the name is "h\u{80}s", which is not
+/// found, so "localhost".
+#[test]
+fn http_407ntlm2_host_cont() {
+    let o = run("http-407ntlm2-host-cont", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The same with hosts entries for `h?st`, `hst` and `h??st`, none of which is the name:
+/// "localhost".
+#[test]
+fn http_407ntlm2_host_cont_hosts() {
+    let o = run("http-407ntlm2-host-cont-hosts", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The same with a hosts entry for `h\x80s`: the name "h\u{80}s" is found and sent.
+#[test]
+fn http_407ntlm2_host_cont_trunc() {
+    let o = run("http-407ntlm2-host-cont-trunc", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The host name holds a four-byte UTF-8 sequence (`F0 9F 98 80`): the name is
+/// "h\u{f0}\u{9f}\u{98}", which is not found, so "localhost".
+#[test]
+fn http_407ntlm2_host_four() {
+    let o = run("http-407ntlm2-host-four", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The same with hosts entries for seven other forms (`h?st` and so on), none of which is the
+/// name: "localhost".
+#[test]
+fn http_407ntlm2_host_four_hosts() {
+    let o = run("http-407ntlm2-host-four-hosts", 1, false, 3);
+    assert_response(&o[0], 200);
+}
+
+/// The same with a hosts entry for `h\xf0\x9f\x98`: the name "h\u{f0}\u{9f}\u{98}" is found
+/// and sent.
+#[test]
+fn http_407ntlm2_host_four_trunc() {
+    let o = run("http-407ntlm2-host-four-trunc", 1, false, 3);
     assert_response(&o[0], 200);
 }
 

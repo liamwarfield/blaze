@@ -136,17 +136,15 @@ pub(crate) trait AbstractInMemoryNodeEntry: fmt::Debug {
         self.base().value.is_some() && self.base().dirty_building_state.is_none()
     }
 
-    /// PORT: Java's `|| key.supportsPartialReevaluation()` is always false here: Rust keys have
-    /// no `supportsPartialReevaluation` (partial reevaluation is not ported, docs/decisions.md
-    /// 2026-11-19), which is Java's default.
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:98 AbstractInMemoryNodeEntry.isReadyToEvaluate
     fn is_ready_to_evaluate(&self) -> bool {
         !self.is_done()
             && self.is_evaluating()
-            && self
+            && (self
                 .dbs()
                 .expect("evaluating")
                 .is_ready(self.get_num_temporary_direct_deps())
+                || self.get_key().supports_partial_reevaluation())
     }
 
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:106 AbstractInMemoryNodeEntry.hasUnsignaledDeps
@@ -205,11 +203,11 @@ pub(crate) trait AbstractInMemoryNodeEntry: fmt::Debug {
         ValueWithMetadata::get_maybe_error_info(self.base().value.as_ref().expect("done"))
     }
 
-    /// PORT: not ported (external deps, `Environment.dependOnFuture`).
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:166 AbstractInMemoryNodeEntry.addExternalDep
-    #[allow(dead_code)] // ported API; external deps and the restart path are not used by the blocking engine
+    #[allow(dead_code)] // its caller, `SkyFunctionEnvironment.dependOnFuture`'s restart path, is stage 0b
     fn add_external_dep(&mut self) {
-        blaze_util::unported!("AbstractInMemoryNodeEntry.addExternalDep")
+        check_not_null!(self.dbs(), "{:?}", self);
+        self.dbs_mut().expect("checked").add_external_dep();
     }
 
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:172 AbstractInMemoryNodeEntry.getLifecycleState
@@ -265,12 +263,13 @@ pub(crate) trait AbstractInMemoryNodeEntry: fmt::Debug {
         self.dbs_mut().expect("checked").mark_rebuilding();
     }
 
-    /// PORT: always a plain `GroupedDeps`. Java uses `GroupedDeps.WithHashSet` when
-    /// `key.skipsBatchPrefetch()`; Rust keys have no `skipsBatchPrefetch` (Java's default is
-    /// false) and `WithHashSet` belongs to partial reevaluation, which is not ported.
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:208 AbstractInMemoryNodeEntry.newGroupedDeps
     fn new_grouped_deps(&self) -> GroupedDeps {
-        GroupedDeps::new()
+        if self.get_key().skips_batch_prefetch() {
+            GroupedDeps::with_hash_set()
+        } else {
+            GroupedDeps::new()
+        }
     }
 
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:224 AbstractInMemoryNodeEntry.noDepsLastBuild

@@ -680,10 +680,9 @@ fn dump_count(evaluator: &Evaluator, out: &mut PrintStream) {
     out.print(&blaze_skyframe::dump::dump_count(evaluator));
 }
 
+// Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:418 DumpCommand.exec
 fn dump_values(evaluator: &Evaluator, out: &mut PrintStream, filter: &RegexFilter) {
-    out.print(&blaze_skyframe::dump::dump_values(evaluator, &|n| {
-        filter.test(n)
-    }));
+    blaze_skyframe::dump::dump_values_to(evaluator, &|n| filter.test(n), &mut |t| out.print(t));
 }
 
 fn dump_deps(evaluator: &Evaluator, out: &mut PrintStream, filter: &RegexFilter) {

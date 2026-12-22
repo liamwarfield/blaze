@@ -59,6 +59,7 @@ mod resolved_toolchain_context_test;
 mod rule_context_test;
 mod rule_set_objects_test;
 mod runfiles_repo_mapping_manifest_test;
+mod set_deleted_packages_test;
 mod shell_configuration_test;
 mod single_toolchain_resolution_function_test;
 mod spawn_action_test;

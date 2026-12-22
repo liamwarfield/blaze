@@ -122,17 +122,21 @@ impl fmt::Display for AdvertisedProviderSet {
 }
 
 /// `Class.toString()` ("class " and the binary name) of a builtin provider, by the simple name
-/// it is stored under. A provider not in the table is not ported: its binary name needs a
-/// source line and, for a nested class, an oracle record.
+/// it is stored under. The table holds every builtin provider a rule class of Bazel's provider
+/// advertises (the test `every_advertised_builtin_provider_has_a_class_name` checks it), so a
+/// name outside it comes only from a test's own builder.
+// Java: com/google/devtools/build/lib/packages/AdvertisedProviderSet.java:91 AdvertisedProviderSet.toString
 fn builtin_provider_class_to_string(simple_name: &str) -> String {
     match BUILTIN_PROVIDER_CLASSES
         .iter()
         .find(|(name, _)| *name == simple_name)
     {
         Some((_, binary_name)) => format!("class {binary_name}"),
-        None => blaze_util::unported!(
-            "AdvertisedProviderSet.toString",
-            "the Class object of the builtin provider {simple_name}"
+        // Class A: no rule class advertises another builtin provider (advertiseProvider calls of
+        // the rule definitions; RuleClass.java:1212 Builder.advertiseProvider).
+        None => unreachable!(
+            "AdvertisedProviderSet.toString: the builtin provider {simple_name} is not in \
+             BUILTIN_PROVIDER_CLASSES"
         ),
     }
 }
@@ -145,6 +149,13 @@ const BUILTIN_PROVIDER_CLASSES: &[(&str, &str)] = &[
     (
         "DeclaredToolchainInfo",
         "com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo",
+    ),
+    // Java: com/google/devtools/build/lib/analysis/AliasProvider.java:185 AliasProvider.LateBoundAliasProvider
+    // (advertised at rules/LateBoundAlias.java:124, `cc_libc_top_alias`; oracle: its
+    // TransitiveTraversalValue, ~/.cache/blaze/work/server-5/lba/oracle-lba.dump:728)
+    (
+        "LateBoundAliasProvider",
+        "com.google.devtools.build.lib.analysis.AliasProvider$LateBoundAliasProvider",
     ),
 ];
 
@@ -238,6 +249,21 @@ mod tests {
         );
     }
 
+    // Oracle: a `cc_libc_top_alias` target's TransitiveTraversalValue
+    // (~/.cache/blaze/work/server-5/lba/oracle-lba.dump:728).
+    #[test]
+    fn to_string_prints_a_nested_builtin_provider_class_with_a_dollar() {
+        assert_eq!(
+            AdvertisedProviderSet::builder()
+                .add_builtin("LateBoundAliasProvider")
+                .build()
+                .to_string(),
+            "allowed built-in providers=[class \
+             com.google.devtools.build.lib.analysis.AliasProvider$LateBoundAliasProvider], \
+             allowed Starlark providers=[]"
+        );
+    }
+
     #[test]
     fn to_string_of_an_empty_set() {
         assert_eq!(
@@ -252,9 +278,31 @@ mod tests {
         assert_eq!(AdvertisedProviderSet::any().to_string(), "Any Provider");
     }
 
+    // Every builtin provider that a rule class of Bazel's provider advertises has its class
+    // name in the table, so `builtin_provider_class_to_string` never reaches its
+    // `unreachable!` outside a test's own builder.
     #[test]
-    #[should_panic(expected = "AdvertisedProviderSet.toString")]
-    fn to_string_of_a_builtin_provider_without_a_known_class_is_unported() {
+    fn every_advertised_builtin_provider_has_a_class_name() {
+        let provider = crate::native_rules::RuleClassProvider::create_bazel();
+        let mut seen = 0;
+        for (rule_class_name, rule_class) in provider.get_rule_class_map() {
+            for name in rule_class
+                .get_advertised_providers()
+                .get_builtin_providers()
+            {
+                seen += 1;
+                assert!(
+                    BUILTIN_PROVIDER_CLASSES.iter().any(|(n, _)| n == name),
+                    "{rule_class_name} advertises {name}, which has no class name"
+                );
+            }
+        }
+        assert!(seen >= 2, "{seen}");
+    }
+
+    #[test]
+    #[should_panic(expected = "is not in BUILTIN_PROVIDER_CLASSES")]
+    fn to_string_of_a_builtin_provider_without_a_known_class_is_unreachable() {
         AdvertisedProviderSet::builder()
             .add_builtin("X")
             .build()

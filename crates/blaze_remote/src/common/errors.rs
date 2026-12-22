@@ -247,6 +247,36 @@ pub fn io_exception(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
+/// The payload of [`io_exception_without_message`]: an `IOException` whose message is null. It
+/// displays empty; [`get_message`] gives `None` for it.
+#[derive(Debug, Clone, Default)]
+pub struct IoExceptionWithoutMessage;
+
+impl fmt::Display for IoExceptionWithoutMessage {
+    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+impl Error for IoExceptionWithoutMessage {}
+
+/// A plain `new IOException()`, whose message is null.
+pub fn io_exception_without_message() -> io::Error {
+    io::Error::other(IoExceptionWithoutMessage)
+}
+
+/// `Throwable.getMessage()` of the exception `e` stands for: `None` where Java's is null (a
+/// `new IOException()` and a `ClosedChannelException`), else the displayed message.
+// Java: java/lang/Throwable.java Throwable.getMessage
+pub fn get_message(e: &io::Error) -> Option<String> {
+    if downcast_ref::<IoExceptionWithoutMessage>(e).is_some()
+        || downcast_ref::<crate::http::ClosedChannelException>(e).is_some()
+    {
+        return None;
+    }
+    Some(e.to_string())
+}
+
 /// An exception of a class the port has no type for (a transport's exception such as Netty's
 /// `AnnotatedConnectException`), carried with its Java class name so that `Throwable.toString()`
 /// ([`java_to_string`]) can be reproduced; it displays its message.

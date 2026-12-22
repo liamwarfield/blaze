@@ -11,6 +11,7 @@ use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_cmdline::Label;
 use blaze_sky_top::skyfocus::{ActiveDirectoriesType, SkyfocusState};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// `setupOptions()` with `addOptions("--experimental_enable_skyfocus")`.
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:34 SkyfocusIntegrationTest.setupOptions
@@ -710,8 +711,94 @@ fn active_directories_derived_active_directories_builds_for_target_then_rdep() {
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:681 SkyfocusIntegrationTest.activeDirectories_sharedDepBetweenTwoTopLevelTargetsIsKept
 #[test]
-#[ignore = "needs getAllConfiguredTargets / getConfiguredTarget / SkyframeExecutorTestUtils.getExistingConfiguredTarget over the kept graph, which BuildIntegrationTestCase (blaze_buildtool_testing) does not have; waits on exec-6 (the harness accessors are not written yet)"]
-fn active_directories_shared_dep_between_two_top_level_targets_is_kept() {}
+fn active_directories_shared_dep_between_two_top_level_targets_is_kept() {
+    // A -> C
+    // B -> C
+    // Building A drops CT(C) but keeps CT(C/in.txt); building B then leaves A's nodes alone.
+    let mut t = set_up();
+    t.write("A/in.txt", &["A"]);
+    t.write(
+        "A/BUILD",
+        &[r#"genrule(
+    name = "A",
+    srcs = ["in.txt", "//C:C.txt"],
+    outs = ["A"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+    t.write("B/in.txt", &["B"]);
+    t.write(
+        "B/BUILD",
+        &[r#"genrule(
+    name = "B",
+    srcs = ["in.txt", "//C:C.txt"],
+    outs = ["B"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+    t.write("C/in.txt", &["C"]);
+    t.write(
+        "C/BUILD",
+        &[r#"genrule(
+    name = "C",
+    srcs = ["in.txt"],
+    outs = ["C.txt"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+
+    build_target(&mut t, &["//A"]);
+
+    assert_contains_at_least(&t, &["//A:in.txt", "//A:A", "//C:C.txt"]);
+    assert!(t.get_existing_configured_target("//C").is_none());
+
+    build_target(&mut t, &["//B"]);
+
+    assert_contains_at_least(
+        &t,
+        &[
+            "//A:in.txt", // nodes from the previous build are still kept
+            "//A:A",
+            "//B:in.txt",
+            "//B:B",
+            "//C:C.txt",
+        ],
+    );
+    assert!(t.get_existing_configured_target("//C").is_none());
+
+    assert_eq!(
+        active_directories_strings(&t),
+        strings(&["A", "A/BUILD", "A/in.txt", "B", "B/BUILD", "B/in.txt"])
+    );
+}
+
+/// `assertThat(getAllConfiguredTargets()).containsAtLeast(getConfiguredTarget(t), ...)`. Java's
+/// configured targets compare by identity; here, the same `Arc`.
+fn assert_contains_at_least(t: &BuildIntegrationTestCase, targets: &[&str]) {
+    use blaze_analysis::configured_target::ConfiguredTarget as Ct;
+    fn same(a: &Ct, b: &Ct) -> bool {
+        match (a, b) {
+            (Ct::Rule(x), Ct::Rule(y)) => Arc::ptr_eq(x, y),
+            (Ct::InputFile(x), Ct::InputFile(y)) => Arc::ptr_eq(x, y),
+            (Ct::OutputFile(x), Ct::OutputFile(y)) => Arc::ptr_eq(x, y),
+            (Ct::PackageGroup(x), Ct::PackageGroup(y)) => Arc::ptr_eq(x, y),
+            (Ct::EnvironmentGroup(x), Ct::EnvironmentGroup(y)) => Arc::ptr_eq(x, y),
+            (Ct::Alias(x), Ct::Alias(y)) => Arc::ptr_eq(x, y),
+            (Ct::Merged(x), Ct::Merged(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        }
+    }
+    let all = t.get_all_configured_targets();
+    for target in targets {
+        let ct = t
+            .get_configured_target(target)
+            .unwrap_or_else(|| panic!("{target} has no configured target in the kept graph"));
+        assert!(
+            all.iter().any(|c| same(c, &ct)),
+            "{target} is not among the configured targets of the kept graph"
+        );
+    }
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/SkyfocusIntegrationTest.java:752 SkyfocusIntegrationTest.activeDirectories_configChangesAreHandledWithDerivedactiveDirectories
 #[test]

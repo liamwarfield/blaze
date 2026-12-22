@@ -68,6 +68,26 @@ pub fn register_debug_print() {
             .collect();
         format!("{{{}}}", entries.join(", "))
     });
+    blaze_skyframe::dump::register_to_string::<ActionLookupConflictFindingValue>(|_| {
+        action_lookup_conflict_finding_value_to_string()
+    });
+}
+
+/// `Object.toString` of `ActionLookupConflictFindingValue.INSTANCE`, the value of every
+/// ACTION_LOOKUP_CONFLICT_FINDING and TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING node: the class
+/// has no `toString` or `hashCode` of its own, so one identity hash for every node (Rust makes a
+/// unit value per node, so a static stands for the one object).
+/// PORT: java-identity-hash.
+// Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:34 ActionLookupConflictFindingValue.INSTANCE
+fn action_lookup_conflict_finding_value_to_string() -> String {
+    // Aligned so that the address-derived hash (which drops the low four bits) is its own.
+    #[repr(align(16))]
+    struct Instance(#[allow(dead_code)] std::sync::atomic::AtomicU8);
+    static INSTANCE: Instance = Instance(std::sync::atomic::AtomicU8::new(0));
+    blaze_analysis::java_hash_codes::object_to_string(
+        "com.google.devtools.build.lib.skyframe.ActionLookupConflictFindingValue",
+        &INSTANCE,
+    )
 }
 
 impl PartialEq for ActionConflictsValue {
@@ -485,4 +505,17 @@ pub fn register(builder: EvaluatorBuilder) -> EvaluatorBuilder {
             TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING,
             TopLevelActionLookupConflictFindingFunction,
         )
+}
+
+#[cfg(test)]
+mod debug_print_tests {
+    /// PORT: no Java counterpart. ActionLookupConflictFindingValue.java:34: one object, one hash.
+    #[test]
+    fn action_lookup_conflict_finding_value_prints_one_identity_hash() {
+        let a = super::action_lookup_conflict_finding_value_to_string();
+        assert!(a.starts_with(
+            "com.google.devtools.build.lib.skyframe.ActionLookupConflictFindingValue@"
+        ));
+        assert_eq!(a, super::action_lookup_conflict_finding_value_to_string());
+    }
 }

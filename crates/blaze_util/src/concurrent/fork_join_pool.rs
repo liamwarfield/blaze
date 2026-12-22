@@ -198,6 +198,13 @@ struct Inner {
     workers: RwLock<Vec<Arc<WorkQueue>>>,
     /// Tasks in any queue of the pool.
     queued: AtomicUsize,
+    /// The most workers live at once, the most threads blocked at once, and the worker starts
+    /// the budget refused, since the pool was made ([`ForkJoinPool::measurements`]).
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    peak_live: AtomicUsize,
+    peak_blocked: AtomicUsize,
+    refused_starts: AtomicUsize,
     state: Mutex<State>,
     /// The bound on extra workers, set by the evaluation that uses the pool.
     budget: RwLock<Option<Arc<dyn SpareThreadBudget>>>,
@@ -277,6 +284,9 @@ impl ForkJoinPool {
                 submissions: Mutex::new(VecDeque::new()),
                 workers: RwLock::new(Vec::new()),
                 queued: AtomicUsize::new(0),
+                peak_live: AtomicUsize::new(0),
+                peak_blocked: AtomicUsize::new(0),
+                refused_starts: AtomicUsize::new(0),
                 state: Mutex::new(State {
                     run_state: RunState::Running,
                     live: 0,
@@ -338,6 +348,19 @@ impl ForkJoinPool {
         }
     }
 
+    /// The pool's measurements since it was made.
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    pub fn measurements(&self) -> PoolMeasurements {
+        let inner = &self.inner;
+        PoolMeasurements {
+            parallelism: inner.parallelism,
+            peak_live: inner.peak_live.load(Ordering::SeqCst),
+            peak_blocked: inner.peak_blocked.load(Ordering::SeqCst),
+            refused_starts: inner.refused_starts.load(Ordering::SeqCst),
+        }
+    }
+
     /// Workers started and not ended, and threads holding a slot or blocked (for tests).
     ///
     /// PORT: no Java counterpart; a test hook, public because blaze_skyframe's executor tests
@@ -357,6 +380,20 @@ impl Default for ForkJoinPool {
     fn default() -> Self {
         ForkJoinPool::new()
     }
+}
+
+/// A pool's measurements ([`ForkJoinPool::measurements`]).
+///
+/// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolMeasurements {
+    pub parallelism: usize,
+    /// The most workers live at once.
+    pub peak_live: usize,
+    /// The most threads blocked at once ([`managed_block`]).
+    pub peak_blocked: usize,
+    /// Worker starts the budget refused (a non-forced start at the budget's cap).
+    pub refused_starts: usize,
 }
 
 /// The slot the calling thread runs on: its own as a worker of a pool, or the one it holds in a
@@ -495,6 +532,7 @@ impl Inner {
         let mut st = self.state.lock();
         st.running -= 1;
         st.blocked += 1;
+        self.peak_blocked.fetch_max(st.blocked, Ordering::SeqCst);
         if force {
             st.forced_blocks += 1;
         }
@@ -542,6 +580,7 @@ impl Inner {
             if force || st.live == 0 {
                 budget.force_reserve();
             } else if !budget.try_reserve() {
+                self.refused_starts.fetch_add(1, Ordering::SeqCst);
                 return;
             }
         }
@@ -550,6 +589,7 @@ impl Inner {
         });
         self.workers.write().push(Arc::clone(&queue));
         st.live += 1;
+        self.peak_live.fetch_max(st.live, Ordering::SeqCst);
         let name = self.factory.new_thread_name();
         let pool = Arc::clone(self);
         let worker_queue = Arc::clone(&queue);

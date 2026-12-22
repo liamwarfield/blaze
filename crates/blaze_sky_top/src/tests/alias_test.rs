@@ -1,7 +1,17 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/rules/AliasTest.java`.
 
+use std::sync::Arc;
+
+use crate::testing::analysis_mock::PLATFORM_LABEL;
+use crate::testing::mock_cc_support::BazelMockCcSupport;
 use crate::testing::{BuildViewTestCase, assert_contains_exactly, base_artifact_names};
+use blaze_analysis::aspect_value::AspectValue;
+use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::providers::file_provider::{FileProvider, RunfilesProvider};
+use blaze_analysis::starlark::starlark_configuration::StarlarkConfiguration;
+use blaze_build_config::build_configuration_value::BuildConfigurationValue;
+use blaze_starlark::structs::StarlarkInfo;
+use starlark::values::{OwnedFrozenValue, ValueLike};
 
 // Java: AliasTest.smoke
 #[test]
@@ -217,10 +227,287 @@ filegroup(name = "c")
     t.assert_contains_event("alias '//a:b' referring to filegroup rule '//a:c' is misplaced here");
 }
 
-// Java: AliasTest.testAspectPropagation
+/// `TestConstants.CONSTRAINTS_PACKAGE_ROOT`.
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestConstants.java:173 TestConstants.CONSTRAINTS_PACKAGE_ROOT
+const CONSTRAINTS_PACKAGE_ROOT: &str = "@platforms//";
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/AliasTest.java:206 AliasTest.testAspectPropagation
 #[test]
-#[ignore = "not ported yet: needs writeConfigTransitionTestFiles and top-level aspects (BuildView.createTopLevelAspectKeys)"]
-fn test_aspect_propagation() {}
+fn test_aspect_propagation() {
+    let mut t = BuildViewTestCase::new();
+    write_config_transition_test_files(&mut t);
+    t.scratch.file(
+        "test/aspect.bzl",
+        &[r#"load("//myinfo:myinfo.bzl", "MyInfo")
+
+def _impl(target, ctx):
+    if not target[MyInfo]:
+        fail("missing MyInfo")
+    if target[MyInfo].config != ctx.configuration:
+        fail("mismatched configs")
+    return MyInfo(
+        origin = "aspect",
+        config = target[MyInfo].config,
+    )
+
+MyAspect = aspect(implementation = _impl)
+"#],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[&format!(
+            r#"alias(
+    name = "simple_alias",
+    actual = "//test/starlark:test",
+)
+
+alias(
+    name = "selecting_alias",
+    actual = select(
+      {{"{}": ":simple_alias"}}
+    ),
+)
+"#,
+            format!("{CONSTRAINTS_PACKAGE_ROOT}cpu:x86_64")
+        )],
+    );
+
+    // Set --platforms so we can test alias :selecting_alias that selects on the CPU.
+    t.use_configuration(&[&format!("--platforms={PLATFORM_LABEL}")]);
+
+    // 1. Query "actual" target to establish reference values to compare to below. Make some basic
+    // assertions that tie aspect's config to underlying target.
+    let analysis_result = t
+        .update_targets(
+            &["//test/starlark:test"],
+            &["//test:aspect.bzl%MyAspect"],
+            /* keep_going= */ true,
+            /* loading_phase_threads= */ 1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(analysis_result.get_targets_to_build().len(), 1);
+    assert_eq!(analysis_result.get_aspects_map().len(), 1);
+
+    let actual_target = analysis_result.get_targets_to_build()[0].clone();
+    let (actual_key, aspect) = analysis_result
+        .get_aspects_map()
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap();
+    assert_eq!(
+        actual_key
+            .get_base_configured_target_key()
+            .get_configuration_key()
+            .cloned(),
+        actual_target.get_configuration_key()
+    );
+    assert_eq!(my_info_origin(&aspect), "aspect");
+    let actual_config = my_info_config(&aspect);
+    assert_eq!(
+        actual_key
+            .get_base_configured_target_key()
+            .get_configuration_key()
+            .expect("getConfigurationKey")
+            .get_options()
+            .checksum(),
+        actual_config.checksum()
+    );
+
+    // 2. Query :simple_alias and assert that its aspect value is the same as above.
+    let analysis_result = t
+        .update_targets(
+            &["//test:simple_alias"],
+            &["//test:aspect.bzl%MyAspect"],
+            /* keep_going= */ true,
+            /* loading_phase_threads= */ 1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(analysis_result.get_targets_to_build().len(), 1);
+    assert_eq!(analysis_result.get_aspects_map().len(), 1);
+
+    let alias = analysis_result.get_targets_to_build()[0].clone();
+    assert_same_configured_target(&alias.get_actual(), &actual_target);
+    // Alias and actual must have different configs for this test to be meaningful
+    assert_ne!(
+        alias.get_configuration_key(),
+        alias.get_actual().get_configuration_key()
+    );
+    let (aspect_key, aspect) = analysis_result
+        .get_aspects_map()
+        .iter()
+        .next()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap();
+    assert_eq!(
+        aspect_key
+            .get_base_configured_target_key()
+            .get_configuration_key()
+            .cloned(),
+        alias.get_configuration_key()
+    );
+
+    assert_eq!(my_info_origin(&aspect), "aspect");
+    // We should be seeing actual's config here
+    assert!(*my_info_config(&aspect) == *actual_config);
+
+    // 3. Do the same with :selecting_alias, which is an indirect alias through :simple_alias.
+    // This alias also uses a (non-trivial) select to resolve its actual.
+    let analysis_result = t
+        .update_targets(
+            &["//test:selecting_alias"],
+            &["//test:aspect.bzl%MyAspect"],
+            /* keep_going= */ true,
+            /* loading_phase_threads= */ 1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(analysis_result.get_targets_to_build().len(), 1);
+    assert_eq!(analysis_result.get_aspects_map().len(), 1);
+
+    let indirect_alias = analysis_result.get_targets_to_build()[0].clone();
+    assert_same_configured_target(&indirect_alias.get_actual(), &actual_target);
+    assert_eq!(
+        indirect_alias.get_configuration_key(),
+        alias.get_configuration_key()
+    );
+
+    let aspect = analysis_result
+        .get_aspects_map()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(my_info_origin(&aspect), "aspect");
+    assert!(*my_info_config(&aspect) == *actual_config);
+}
+
+/// `assertThat(a).isEqualTo(b)` for two configured targets.
+/// PORT: Java compares the instances, of which the graph holds one per key; Blaze's
+/// `ConfiguredTarget` has no equality, so the label and the configuration key are compared.
+fn assert_same_configured_target(a: &ConfiguredTarget, b: &ConfiguredTarget) {
+    assert_eq!(a.get_label(), b.get_label());
+    assert_eq!(a.get_configuration_key(), b.get_configuration_key());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/AliasTest.java:317 AliasTest.writeAllowlistFile
+fn write_allowlist_file(t: &mut BuildViewTestCase) {
+    t.scratch.overwrite_file(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        &[r#"package_group(
+    name = "function_transition_allowlist",
+    packages = [
+        "//test/...",
+    ],
+)
+"#],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/AliasTest.java:330 AliasTest.getMyInfoFromTarget
+fn get_my_info_from_target(configured_aspect: &AspectValue) -> OwnedFrozenValue {
+    BuildViewTestCase::get_starlark_provider_of_aspect(
+        configured_aspect,
+        "//myinfo:myinfo.bzl",
+        "MyInfo",
+    )
+    .expect("MyInfo")
+}
+
+/// `getMyInfoFromTarget(aspect).getValue("origin")`.
+fn my_info_origin(configured_aspect: &AspectValue) -> String {
+    let info = get_my_info_from_target(configured_aspect);
+    let info = StarlarkInfo::from_value(info.value()).expect("ClassCastException: StructImpl");
+    let origin = info.get_field("origin").expect("origin");
+    origin
+        .unpack_str()
+        .expect("ClassCastException: String")
+        .to_string()
+}
+
+/// `(BuildConfigurationValue) getMyInfoFromTarget(aspect).getValue("config")`.
+fn my_info_config(configured_aspect: &AspectValue) -> Arc<BuildConfigurationValue> {
+    let info = get_my_info_from_target(configured_aspect);
+    let info = StarlarkInfo::from_value(info.value()).expect("ClassCastException: StructImpl");
+    let config = info.get_field("config").expect("config");
+    config
+        .downcast_ref::<StarlarkConfiguration>()
+        .expect("ClassCastException: BuildConfigurationValue")
+        .0
+        .clone()
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/AliasTest.java:338 AliasTest.setupMyInfo
+fn setup_my_info(t: &mut BuildViewTestCase) {
+    t.scratch
+        .file("myinfo/myinfo.bzl", &["MyInfo = provider()"]);
+    t.scratch.file("myinfo/BUILD", &[]);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/AliasTest.java:343 AliasTest.writeConfigTransitionTestFiles
+fn write_config_transition_test_files(t: &mut BuildViewTestCase) {
+    write_allowlist_file(t);
+    setup_my_info(t);
+    BazelMockCcSupport.setup_cc_toolchain_config_for_cpu(&t.mock_tools_config, &["armeabi-v7a"]);
+    t.scratch.file(
+        "test/starlark/my_rule.bzl",
+        &[r#"load("//myinfo:myinfo.bzl", "MyInfo")
+
+def transition_func(settings, attr):
+    return [
+        {"//command_line_option:cpu": "k8"},
+        {"//command_line_option:cpu": "armeabi-v7a"},
+    ]
+
+my_transition = transition(
+    implementation = transition_func,
+    inputs = [],
+    outputs = ["//command_line_option:cpu"],
+)
+
+def impl(ctx):
+    print(ctx.label, ctx.configuration)
+    return MyInfo(
+        config = ctx.configuration,
+        attr_deps = ctx.split_attr.deps,
+        attr_dep = ctx.split_attr.dep,
+    )
+
+my_rule = rule(
+    implementation = impl,
+    attrs = {
+        "deps": attr.label_list(cfg = my_transition),
+        "dep": attr.label(cfg = my_transition),
+    },
+)
+"#],
+    );
+
+    t.scratch.file(
+        "test/starlark/BUILD",
+        &[r#"load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("//test/starlark:my_rule.bzl", "my_rule")
+
+my_rule(
+    name = "test",
+    dep = ":main1",
+    deps = [
+        ":main1",
+        ":main2",
+    ],
+)
+
+cc_binary(
+    name = "main1",
+    srcs = ["main1.c"],
+)
+
+cc_binary(
+    name = "main2",
+    srcs = ["main2.c"],
+)
+"#],
+    );
+}
 
 // Java: AliasTest.assertNoLicensesAttribute
 #[test]

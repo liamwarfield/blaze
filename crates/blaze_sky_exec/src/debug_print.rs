@@ -53,6 +53,31 @@ pub fn register_debug_prints() {
             };
             identity_to_string(class, v)
         });
+        // No toString of its own. Its hashCode is Objects.hashCode(resolvedRoot,
+        // resolvedPaths), and NestedSet does not override hashCode, so the number already
+        // changes from run to run as an identity hash does.
+        // PORT: java-identity-hash: the value's identity hash stands in for the whole sum (two
+        // values sharing one NestedSet print one number in Java, two here).
+        // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalValue.java:632 RecursiveFilesystemTraversalValue.hashCode
+        register_to_string::<
+            crate::recursive_filesystem_traversal_function::RecursiveFilesystemTraversalValue,
+        >(|v| {
+            identity_to_string(
+                "com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalValue",
+                v,
+            )
+        });
+        // Neither it nor BasicActionLookupValue overrides toString or hashCode (the toString and
+        // hashCode at :119-:136 are the Key's): Object.toString.
+        // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionValue.java:33 ActionTemplateExpansionValue
+        register_to_string::<crate::action_template_expansion_value::ActionTemplateExpansionValue>(
+            |v| {
+                identity_to_string(
+                    "com.google.devtools.build.lib.skyframe.ActionTemplateExpansionValue",
+                    v,
+                )
+            },
+        );
     });
 }
 

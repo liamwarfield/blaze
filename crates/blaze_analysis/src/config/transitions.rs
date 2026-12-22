@@ -1286,14 +1286,22 @@ pub fn starlark_defined_config_transition_of(
     // implementation, so a holder past an arena release fails loudly (a module freed earlier,
     // inside the arena's life, is not detected: hence the per-command memos).
     let implementation = unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), implementation) };
-    // AnalysisTestTransition.changedSettings: the dict values are Starlark objects.
+    // AnalysisTestTransition.changedSettings: the dict values are Starlark objects, frozen in
+    // the transition's module heap; the transition's handle is their owner (same keep-alive as
+    // `implementation` above), so a value without a Java counterpart (a `range`) keeps its
+    // Starlark object for its Java text (RangeList.toString).
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:312 StarlarkDefinedConfigTransition.AnalysisTestTransition.changedSettings
+    let settings_owner = transition.to_owned_frozen_value();
     let changed_settings: Vec<(String, blaze_build_config::starlark_transition::JavaObject)> =
         loading
             .changed_settings()
             .map(|(k, v)| {
                 (
                     k.to_owned(),
-                    blaze_build_config::starlark_transition::to_java_object(v),
+                    blaze_build_config::starlark_transition::to_java_object_owned(
+                        v,
+                        Some(&settings_owner),
+                    ),
                 )
             })
             .collect();

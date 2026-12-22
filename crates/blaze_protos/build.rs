@@ -680,10 +680,15 @@ impl<'a> Generator<'a> {
                 let f = &m.desc.field[0];
                 // mergeWrapper: `builder.setField(field, parseFieldValue(field, json, builder))`;
                 // for `null` parseFieldValue returns null and setField throws a
-                // NullPointerException whose text the JVM makes up.
+                // NullPointerException, which ParserImpl.merge(String, Builder) turns into an
+                // InvalidProtocolBufferException with the exception's text (protobuf-java-util
+                // 3.25.3 JsonFormat.java:1313-1323, the same catch at the pin's 33.4).
+                // PORT: the text after "java.lang.NullPointerException: " is Blaze's own; the
+                // oracle's is the JVM's helpful-NPE message for the reflective setter
+                // (tests/data/json_parse_errors/expected.txt:139).
                 // Java: protobuf 33.4 java/util/src/main/java/com/google/protobuf/util/JsonFormat.java:1634 JsonFormat.ParserImpl.mergeWrapper
                 Some(format!(
-                    "if v.is_null() {{ unported!(\"JsonFormat.ParserImpl.mergeWrapper\", \"null for {} (Message.Builder.setField(field, null): the JVM's NullPointerException text)\"); }} self.value = {}; Ok(())",
+                    "if v.is_null() {{ return Err(crate::json::InvalidProtocolBufferException::new(\"java.lang.NullPointerException: null for the value field of {}\")); }} self.value = {}; Ok(())",
                     m.full_name,
                     self.parse_value(f, "v")
                 ))

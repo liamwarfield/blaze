@@ -363,7 +363,7 @@ impl DirtyBuildingState {
     }
 
     // Java: com/google/devtools/build/skyframe/DirtyBuildingState.java:202 DirtyBuildingState.addExternalDep
-    #[allow(dead_code)] // its only caller (external deps) is not ported
+    #[allow(dead_code)] // its caller's caller, `dependOnFuture`'s restart path, is stage 0b
     pub(crate) fn add_external_dep(&mut self) {
         check_state!(self.is_evaluating());
         self.external_deps += 1;

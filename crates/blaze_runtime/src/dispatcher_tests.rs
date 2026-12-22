@@ -2068,6 +2068,46 @@ mod blaze_runtime_idle_tasks {
 /// The repo contents cache's shared lock is the command's: `BazelRepositoryModule` takes it in
 /// `beforeCommand` and releases it in `afterCommand`, so a server holds it only while a command
 /// runs (its garbage collector, an idle task, takes the exclusive lock between commands).
+mod blaze_runtime_response_extensions {
+    use super::*;
+    use blaze_protos::google::protobuf::Any;
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlazeRuntimeTest.java:164 BlazeRuntimeTest.addsResponseExtensions
+    // PORT: Java adds the extensions to a hand-made CommandEnvironment and calls
+    // runtime.afterCommand; Blaze's afterCommand is the end of the dispatcher's exec
+    // (dispatcher.rs, BlazeRuntime.afterCommand), so a command run through the dispatcher adds
+    // them.
+    #[test]
+    fn adds_response_extensions() {
+        // Any.pack(StringValue.of("foo")) and Any.pack(BytesValue.of(ByteString.copyFromUtf8("bar"))):
+        // the message's field 1 (tag 0x0a), length 3, the bytes.
+        let any_foo = Any {
+            type_url: "type.googleapis.com/google.protobuf.StringValue".to_owned(),
+            value: vec![0x0a, 3, b'f', b'o', b'o'],
+        };
+        let any_bar = Any {
+            type_url: "type.googleapis.com/google.protobuf.BytesValue".to_owned(),
+            value: vec![0x0a, 3, b'b', b'a', b'r'],
+        };
+        let extensions = vec![any_foo.clone(), any_bar.clone()];
+        let ext = command(annotation("ext", || vec![], &[]), move |env, _| {
+            env.add_response_extensions(extensions.clone());
+            BlazeCommandResult::success()
+        });
+        let fixture = initialize_runtime(vec![commands(vec![ext])]);
+        let dispatch = dispatcher(&fixture, BlazeCommandDispatcher::UNKNOWN_SERVER_PID);
+        let out_err = RecordingOutErr::new();
+        let result = exec(&dispatch, &["ext"], "test", &out_err);
+        assert_eq!(
+            result.get_exit_code(),
+            ExitCode::SUCCESS,
+            "{}",
+            out_err.err_as_latin1()
+        );
+        assert_eq!(result.get_response_extensions(), &[any_foo, any_bar]);
+    }
+}
+
 mod bazel_repository_module {
     use super::*;
     use blaze_repo_fetch::file_system_lock::FileSystemLock;

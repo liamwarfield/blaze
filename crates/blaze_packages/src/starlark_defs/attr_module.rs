@@ -1873,3 +1873,70 @@ fn check_materializer_param(func: &str, materializer: Option<Value>) -> starlark
 pub fn register_attr(builder: &mut GlobalsBuilder) {
     const attr: StarlarkAttrModule = StarlarkAttrModule;
 }
+
+/// Java `toString()` of a Starlark value where Java prints the object itself (an element of an
+/// attribute's `values`, a repository rule's or a module extension's implementation): the
+/// value's own `toString` port ([`java_to_string_of_value`], then the type's `JavaToString`).
+///
+/// PORT: a type with neither prints its Starlark repr. Java prints the class's own `toString`
+/// or, for a class without one, `Object.toString`: `<class name>@<identity hash>`. A text
+/// difference only (docs/not-ported.md, deviations).
+// Java (JDK): java/lang/Object.java:268 Object.toString (JDK 25.0.1 source)
+pub fn java_object_to_string(v: Value) -> String {
+    java_to_string_of_value(v)
+        .or_else(|| blaze_starlark::java_object::java_to_string(v))
+        .unwrap_or_else(|| v.to_repr())
+}
+
+#[cfg(test)]
+mod java_object_to_string_tests {
+    use std::fmt;
+
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::starlark_simple_value;
+    use starlark::values::Heap;
+    use starlark::values::NoSerialize;
+    use starlark::values::StarlarkValue;
+    use starlark::values::starlark_value;
+
+    use super::java_object_to_string;
+
+    /// A value type with no `toString` port.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    struct NoToString;
+
+    starlark_simple_value!(NoToString);
+
+    impl fmt::Display for NoToString {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("<no to string>")
+        }
+    }
+
+    #[starlark_value(type = "no_to_string")]
+    impl<'v> StarlarkValue<'v> for NoToString {}
+
+    // PORT: no Java counterpart (the declared fallback of `java_object_to_string`).
+    #[test]
+    fn a_value_without_a_to_string_port_prints_its_repr() {
+        Heap::temp(|heap| {
+            assert_eq!(
+                java_object_to_string(heap.alloc(NoToString)),
+                "<no to string>"
+            );
+        });
+    }
+
+    // A value with a `toString` port keeps it (StarlarkList's is Starlark.repr; None's "None").
+    #[test]
+    fn a_value_with_a_to_string_port_uses_it() {
+        Heap::temp(|heap| {
+            assert_eq!(
+                java_object_to_string(starlark::values::Value::new_none()),
+                "None"
+            );
+            assert_eq!(java_object_to_string(heap.alloc(vec![1, 2])), "[1, 2]");
+        });
+    }
+}

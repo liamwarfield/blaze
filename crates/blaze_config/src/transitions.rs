@@ -368,11 +368,10 @@ impl<'v, V: ValueLike<'v>> StarlarkDefinedConfigTransitionGen<V> {
     /// transition and `HashCodes.hashObjects(getInputs(), getOutputs(), impl)` for the others
     /// (ExecTransition extends RegularTransition). `getInputs()` and `getOutputs()` are the
     /// values of an `ImmutableSortedMap`, an `ImmutableList` (Guava `ImmutableSortedMap.values()`
-    /// returns its `valueList`), so they hash as Java lists. `Err` names the Java class of a
-    /// changed setting whose `hashCode` is not ported.
+    /// returns its `valueList`), so they hash as Java lists.
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:330 AnalysisTestTransition.<init>
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:399 RegularTransition.<init>
-    fn java_hash_code(&self) -> Result<i32, String> {
+    fn java_hash_code(&self) -> i32 {
         let inputs = java_list_hash_code(
             self.data
                 .get_inputs()
@@ -397,15 +396,13 @@ impl<'v, V: ValueLike<'v>> StarlarkDefinedConfigTransitionGen<V> {
                 for (key, value) in &self.changed_settings {
                     sum = sum.wrapping_add(
                         java_internal_string_hash_code(key)
-                            ^ starlark_java_hash_code(value.to_value())?,
+                            ^ starlark_java_hash_code(value.to_value()),
                     );
                 }
                 sum
             }
         };
-        Ok(blaze_util::hash_codes::hash_objects(&[
-            inputs, outputs, third,
-        ]))
+        blaze_util::hash_codes::hash_objects(&[inputs, outputs, third])
     }
 }
 
@@ -425,21 +422,19 @@ fn java_internal_string_hash_code(s: &str) -> i32 {
         .fold(0i32, |h, b| h.wrapping_mul(31).wrapping_add(i32::from(b)))
 }
 
-/// Java `hashCode()` of the object behind a Starlark value, for the value types whose class's
-/// `hashCode` is ported; `Err` names the Java class otherwise (blaze_util::java_class's row for
-/// the Starlark type, or a description where the type has no one class).
-fn starlark_java_hash_code(v: Value) -> Result<i32, String> {
+/// Java `hashCode()` of the object behind a Starlark value.
+fn starlark_java_hash_code(v: Value) -> i32 {
     if let Some(s) = v.unpack_str() {
-        return Ok(java_internal_string_hash_code(s));
+        return java_internal_string_hash_code(s);
     }
     if let Some(b) = v.unpack_bool() {
         // Java (JDK): java/lang/Boolean.java Boolean.hashCode
-        return Ok(if b { 1231 } else { 1237 });
+        return if b { 1231 } else { 1237 };
     }
     if let Some(i) = v.unpack_i32() {
         // StarlarkInt.of gives an Int32 for a value in the int range.
         // Java: net/starlark/java/eval/StarlarkInt.java:215 StarlarkInt.Int32.hashCode
-        return Ok(0x316c5239i32.wrapping_mul(i) ^ 0x67c4a7d5);
+        return 0x316c5239i32.wrapping_mul(i) ^ 0x67c4a7d5;
     }
     if let Some(l) = <i64 as starlark::values::UnpackValue>::unpack_value(v)
         .ok()
@@ -448,78 +443,90 @@ fn starlark_java_hash_code(v: Value) -> Result<i32, String> {
         // Java: net/starlark/java/eval/StarlarkInt.java:265 StarlarkInt.Int64.hashCode
         // Java (JDK): java/lang/Long.java Long.hashCode
         let long_hash = (l ^ ((l as u64) >> 32) as i64) as i32;
-        return Ok(0x67c4a7d5i32.wrapping_mul(long_hash) ^ 0xee914a1bu32 as i32);
+        return 0x67c4a7d5i32.wrapping_mul(long_hash) ^ 0xee914a1bu32 as i32;
     }
     if let Some(list) = starlark::values::list::ListRef::from_value(v) {
-        let mut hashes = Vec::with_capacity(list.len());
-        for e in list.iter() {
-            hashes.push(starlark_java_hash_code(e)?);
-        }
+        let hashes: Vec<i32> = list.iter().map(starlark_java_hash_code).collect();
         // Java: net/starlark/java/eval/StarlarkList.java:254 StarlarkList.hashCode
-        return Ok(6047i32.wrapping_add(4673i32.wrapping_mul(java_list_hash_code(hashes))));
+        return 6047i32.wrapping_add(4673i32.wrapping_mul(java_list_hash_code(hashes)));
     }
     if v.get_type() == "int" {
         // Outside the long range: StarlarkInt.Big.
         // Java: net/starlark/java/eval/StarlarkInt.java:305 StarlarkInt.Big.hashCode
-        return Ok(
-            (0xee914a1bu32 as i32).wrapping_mul(big_integer_hash_code(&v.to_repr())) ^ 0x6406918f,
-        );
+        return (0xee914a1bu32 as i32).wrapping_mul(big_integer_hash_code(&v.to_repr()))
+            ^ 0x6406918f;
     }
     if let Some(f) = v.downcast_ref::<starlark::values::float::StarlarkFloat>() {
-        return Ok(starlark_float_hash_code(f.0));
+        return starlark_float_hash_code(f.0);
     }
     if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(v) {
-        let mut hashes = Vec::with_capacity(tuple.len());
-        for e in tuple.iter() {
-            hashes.push(starlark_java_hash_code(e)?);
-        }
+        let hashes: Vec<i32> = tuple.iter().map(starlark_java_hash_code).collect();
         // `Arrays.hashCode(elems)` is the List hash; SingletonTuple gives the same.
         // Java: net/starlark/java/eval/RegularTuple.java:55 RegularTuple.hashCode
         // Java: net/starlark/java/eval/SingletonTuple.java:40 SingletonTuple.hashCode
-        return Ok(9857i32.wrapping_add(8167i32.wrapping_mul(java_list_hash_code(hashes))));
+        return 9857i32.wrapping_add(8167i32.wrapping_mul(java_list_hash_code(hashes)));
     }
     if let Some(dict) = starlark::values::dict::DictRef::from_value(v) {
         // `contents.hashCode()`: the sum of `key.hashCode() ^ value.hashCode()`.
         // Java: net/starlark/java/eval/Dict.java:204 Dict.hashCode
-        let mut sum: i32 = 0;
-        for (key, value) in dict.iter() {
-            sum = sum.wrapping_add(starlark_java_hash_code(key)? ^ starlark_java_hash_code(value)?);
-        }
-        return Ok(sum);
+        return dict.iter().fold(0i32, |sum, (key, value)| {
+            sum.wrapping_add(starlark_java_hash_code(key) ^ starlark_java_hash_code(value))
+        });
     }
     if let Some(set) = starlark::values::set::SetRef::from_value(v) {
         // `contents.hashCode()`, a LinkedHashSet's: the sum of the elements' hash codes
         // (AbstractSet.hashCode).
         // Java: net/starlark/java/eval/StarlarkSet.java:211 StarlarkSet.hashCode
-        let mut sum: i32 = 0;
-        for e in set.iter() {
-            sum = sum.wrapping_add(starlark_java_hash_code(e)?);
-        }
-        return Ok(sum);
+        return set
+            .iter()
+            .fold(0i32, |sum, e| sum.wrapping_add(starlark_java_hash_code(e)));
     }
     if let Some(label) = v.downcast_ref::<blaze_starlark::label::LabelValue>() {
-        return Ok(label_java_hash_code(label.label()));
+        return label_java_hash_code(label.label());
     }
-    if v.is_none() {
-        // NoneType has no hashCode of its own (net/starlark/java/eval/NoneType.java:28):
-        // Object.hashCode, the identity hash of the one Starlark.NONE.
-        // PORT: java-identity-hash (see value_identity_hash_code).
-        return Ok(value_identity_hash_code(v));
+    if let Some(range) = v.downcast_ref::<starlark::values::range::Range>() {
+        return range_list_hash_code(range, v);
     }
-    // Left out (root, 2026-12-13): every class not handled above, among them depset, struct and
-    // provider instances, functions, rules, aspects and the other Bazel-defined Starlark values.
-    // Their Java hashCode is not ported here; printing a transition that holds one fails loudly
-    // as not ported, naming `<class>.hashCode` (see `provide`).
-    let starlark_type = v.get_type();
-    Err(
-        match blaze_util::java_class::binary_name(
-            starlark_type,
-            blaze_util::java_class::Variant::Any,
-        ) {
-            Some(class) => class.to_owned(),
-            None => format!("<Java class of a Starlark '{starlark_type}' value>"),
-        },
-    )
+    if let Some(transition) = StarlarkDefinedConfigTransition::from_value(v) {
+        // The hash the transition computed when it was made.
+        return transition.java_hash_code();
+    }
+    // Every other class: Object.hashCode, the identity hash (None too: NoneType has no hashCode
+    // of its own, net/starlark/java/eval/NoneType.java:28).
+    // PORT: java-identity-hash (see value_identity_hash_code). Some of these classes compute a
+    // value-based hashCode in Java that is not ported here and get the identity hash instead:
+    // Depset (its NestedSet, Depset.java:554), StructImpl and StarlarkInfoWithSchema (fields,
+    // StructImpl.java:122, StarlarkInfoWithSchema.java:229), StarlarkProvider (its key,
+    // StarlarkProvider.java:506), SelectorList (SelectorList.java:228), StarlarkFunction (its
+    // Symbol, StarlarkFunction.java:257), and the rule, aspect and attribute objects. Only the
+    // hex digits of a printed transition holding one differ; most of those chains end in an
+    // identity hash in Java too, so the digits change from run to run there as well.
+    value_identity_hash_code(v)
+}
+
+/// `RangeList.hashCode()`: a constant when empty, the start for one element, else
+/// `Objects.hash(start, size, step)`. starlark-rust keeps the range's fields private; its repr
+/// (`range(start, stop)` or `range(start, stop, step)`, patch 0099) gives start and step, and
+/// `length` the size.
+// Java: net/starlark/java/eval/RangeList.java:128 RangeList.hashCode
+fn range_list_hash_code(range: &starlark::values::range::Range, v: Value) -> i32 {
+    let size = v.length().expect("a range has a length");
+    let repr = range.to_string();
+    let args: Vec<i32> = repr
+        .strip_prefix("range(")
+        .and_then(|r| r.strip_suffix(')'))
+        .expect("a range's repr is range(...)")
+        .split(", ")
+        .map(|a| a.parse().expect("a range's repr holds ints"))
+        .collect();
+    let (start, step) = (args[0], args.get(2).copied().unwrap_or(1));
+    match size {
+        0 => 234982346,
+        // Java (JDK): java/lang/Integer.java Integer.hashCode
+        1 => start,
+        // Java (JDK): java/util/Objects.java Objects.hash (Arrays.hashCode)
+        _ => java_list_hash_code([start, size, step]),
+    }
 }
 
 /// `Label.hashCode()`: `31 * (31 + name.hashCode()) + packageIdentifier.hashCode()`. The same
@@ -682,14 +689,13 @@ where
         // class overrides toString). Oracle: debugger-fix/probe-pa/p1e-cfg.txt.
         //
         // `provide` runs for every value requested of the transition (the marker above too),
-        // so the text is made lazily: a changed setting whose Java hashCode is not ported fails
-        // with `unported!` naming its class only when the text is printed (root, 2026-12-13).
+        // so the text is made only when it is printed.
         demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
             move || {
-                let hash_code = self
-                    .java_hash_code()
-                    .unwrap_or_else(|class| blaze_util::unported!(format!("{class}.hashCode")));
-                blaze_util::java_class::object_to_string(self.java_class_name(), hash_code)
+                blaze_util::java_class::object_to_string(
+                    self.java_class_name(),
+                    self.java_hash_code(),
+                )
             },
         )));
     }
@@ -838,44 +844,81 @@ mod java_to_string_tests {
     fn tuple_and_dict_values_hash_as_java() {
         starlark::environment::Module::with_temp_heap(|module| {
             let heap = module.heap();
-            assert_eq!(starlark_java_hash_code(heap.alloc(("a",))), Ok(1055233));
+            assert_eq!(starlark_java_hash_code(heap.alloc(("a",))), 1055233);
             assert_eq!(
                 starlark_java_hash_code(heap.alloc(starlark::values::tuple::AllocTuple::EMPTY)),
-                Ok(18024)
+                18024
             );
             let dict = heap.alloc(starlark::values::dict::AllocDict([("a", 1)]));
-            assert_eq!(starlark_java_hash_code(dict), Ok(1453913485));
+            assert_eq!(starlark_java_hash_code(dict), 1453913485);
         });
     }
 
-    /// A changed setting whose class's hashCode is not ported (here a transition object, one of
-    /// the "any other class" values) fails with `unported!` naming the class, and only when the
-    /// text is printed: asking the transition for another value (the marker) does not fail.
+    /// A changed setting that is a transition object hashes as that transition's own hashCode
+    /// (computed when it was made); the outer transition prints, and only when asked for its
+    /// text: asking it for another value (the marker) does not compute the text.
     #[test]
-    fn analysis_test_transition_with_an_unported_value_fails_only_when_printed() {
+    fn analysis_test_transition_holding_a_transition_hashes_its_hash_code() {
         starlark::environment::Module::with_temp_heap(|module| {
             let heap = module.heap();
-            let unported = heap.alloc(analysis_test_transition(vec![]));
+            let inner = heap.alloc(analysis_test_transition(vec![]));
+            let inner_hash = StarlarkDefinedConfigTransition::from_value(inner)
+                .unwrap()
+                .java_hash_code();
+            assert_eq!(starlark_java_hash_code(inner), inner_hash);
             let v = heap.alloc(analysis_test_transition(vec![(
                 "//command_line_option:foo".to_owned(),
-                unported,
+                inner,
             )]));
             assert!(
                 v.request_value::<crate::composed_configuration_transition::TransitionApiMarker>()
                     .is_some()
             );
-            assert!(
-                v.request_value::<blaze_starlark::java_object::JavaToStringLazy>()
-                    .is_some()
-            );
-            let caught =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| java_to_string(v)))
-                    .expect_err("unported! at print time");
-            let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
-            assert_eq!(
-                message,
-                "blaze: not ported yet: <Java class of a Starlark 'transition' value>.hashCode"
-            );
+            assert!(java_to_string(v).is_some());
+        });
+    }
+
+    /// `RangeList.hashCode()` (RangeList.java:128) from Java's formulas: `range(0)` is the
+    /// constant 234982346; `range(5, 6)` has one element, the start 5; `range(1, 7, 2)` is
+    /// `Objects.hash(1, 3, 2)` = ((31 + 1) * 31 + 3) * 31 + 2 = 30847.
+    #[test]
+    fn range_hash_code_is_java_range_list_hash_code() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let range = |start: i32, stop: i32, step: i32| {
+                module.heap().alloc(starlark::values::range::Range::new(
+                    start,
+                    stop,
+                    std::num::NonZeroI32::new(step).unwrap(),
+                ))
+            };
+            assert_eq!(starlark_java_hash_code(range(0, 0, 1)), 234982346);
+            assert_eq!(starlark_java_hash_code(range(5, 6, 1)), 5);
+            assert_eq!(starlark_java_hash_code(range(1, 7, 2)), 30847);
+        });
+    }
+
+    /// A value of any other class (here a `def`: StarlarkFunction's own hashCode is one of the
+    /// listed ones not ported) hashes as its identity, and a transition holding it prints.
+    #[test]
+    fn other_values_hash_as_their_identity() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let ast = starlark::syntax::AstModule::parse(
+                "t.bzl",
+                "def f():\n    pass\n".to_owned(),
+                &starlark::syntax::Dialect::Extended,
+            )
+            .unwrap();
+            let globals = starlark::environment::Globals::standard();
+            let mut eval = starlark::eval::Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            let f = module.get("f").unwrap();
+            assert_eq!(starlark_java_hash_code(f), value_identity_hash_code(f));
+            let v = module.heap().alloc(analysis_test_transition(vec![(
+                "//command_line_option:foo".to_owned(),
+                f,
+            )]));
+            assert!(java_to_string(v).is_some());
         });
     }
 
@@ -889,7 +932,7 @@ mod java_to_string_tests {
             let v = module.heap().alloc(blaze_starlark::label::LabelValue(
                 Label::parse_canonical_unchecked("//p:n"),
             ));
-            assert_eq!(starlark_java_hash_code(v), Ok(928965));
+            assert_eq!(starlark_java_hash_code(v), 928965);
         });
     }
 
@@ -901,7 +944,7 @@ mod java_to_string_tests {
         let none = Value::new_none();
         assert_eq!(
             starlark_java_hash_code(none),
-            Ok(value_identity_hash_code(none))
+            value_identity_hash_code(none)
         );
         assert_eq!(
             starlark_java_hash_code(none),

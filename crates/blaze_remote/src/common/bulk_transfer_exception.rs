@@ -151,8 +151,12 @@ impl BulkTransferException {
         // server is unavailable and causing several identical messages. Also sort the messages,
         // for more deterministic result. All of this allows more efficient event deduplication
         // when reporting the returned aggregated message.
-        let mut unique_sorted_messages: Vec<String> =
-            self.suppressed.iter().map(|e| e.to_string()).collect();
+        // `.map(Throwable::getMessage).filter(Objects::nonNull)`
+        let mut unique_sorted_messages: Vec<String> = self
+            .suppressed
+            .iter()
+            .filter_map(|e| super::errors::get_message(e))
+            .collect();
         // `sorted()`: `String.compareTo`, the order of UTF-16 code units.
         unique_sorted_messages.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         unique_sorted_messages.dedup();

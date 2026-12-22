@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use base64::Engine as _;
+use blaze_repo_fetch::downloader::jdk_http_auth::JvmNetState;
 use blaze_repo_fetch::downloader::proxy_helper::{
     ProxyHelper, ProxyInfo, ProxyType, create_proxy, create_proxy_info,
 };
@@ -381,17 +382,56 @@ fn test_proxy_info_system_properties_only_password_ignored() {
     assert!(!p.has_credentials());
 }
 
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): needs JVM system property http.nonProxyHosts, which Blaze does not have"]
-fn test_non_proxy_hosts_exact_match() {}
+// Java: ProxyHelperTest sets the property with System.setProperty and restores it; here each test
+// gives its own fresh JVM state instead.
+fn create_if_needed_in(h: &ProxyHelper, state: &JvmNetState, url: &str) -> ProxyInfo {
+    h.create_proxy_if_needed_in(state, &JavaUri::create(url).unwrap())
+        .unwrap()
+}
 
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): needs JVM system property http.nonProxyHosts, which Blaze does not have"]
-fn test_non_proxy_hosts_wildcard_prefix() {}
+fn test_non_proxy_hosts_exact_match() {
+    let state = JvmNetState::new();
+    state.put_property_if_absent("http.nonProxyHosts", "localhost|example.com");
+    let h = helper(&[("http_proxy", "http://proxy:8080")]);
+
+    // Exact match should bypass proxy
+    let proxy_info = create_if_needed_in(&h, &state, "http://example.com/foo");
+    assert!(is_no_proxy(&proxy_info));
+
+    // Non-match should use proxy
+    let proxy_info2 = create_if_needed_in(&h, &state, "http://other.com/foo");
+    assert!(!is_no_proxy(&proxy_info2));
+}
 
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): needs JVM system property http.nonProxyHosts, which Blaze does not have"]
-fn test_non_proxy_hosts_wildcard_suffix() {}
+fn test_non_proxy_hosts_wildcard_prefix() {
+    let state = JvmNetState::new();
+    state.put_property_if_absent("http.nonProxyHosts", "*.example.com");
+    let h = helper(&[("http_proxy", "http://proxy:8080")]);
+
+    // Wildcard match should bypass proxy
+    let proxy_info = create_if_needed_in(&h, &state, "http://foo.example.com/bar");
+    assert!(is_no_proxy(&proxy_info));
+
+    // Non-match should use proxy
+    let proxy_info2 = create_if_needed_in(&h, &state, "http://example.com/bar");
+    assert!(!is_no_proxy(&proxy_info2));
+}
+
+#[test]
+fn test_non_proxy_hosts_wildcard_suffix() {
+    let state = JvmNetState::new();
+    state.put_property_if_absent("http.nonProxyHosts", "local*");
+    let h = helper(&[("http_proxy", "http://proxy:8080")]);
+
+    // Wildcard match should bypass proxy
+    let proxy_info = create_if_needed_in(&h, &state, "http://localhost/bar");
+    assert!(is_no_proxy(&proxy_info));
+
+    let proxy_info2 = create_if_needed_in(&h, &state, "http://localserver/bar");
+    assert!(is_no_proxy(&proxy_info2));
+}
 
 #[test]
 fn test_socks5_proxy_default_port() {

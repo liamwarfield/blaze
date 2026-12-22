@@ -363,7 +363,7 @@ fn bazel_setup(builder: &mut RuleClassProviderBuilder) {
 }
 
 // Java: com/google/devtools/build/lib/rules/core/CoreRules.java:32 CoreRules.init
-fn core_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn core_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(NativeBuildRule);
     builder.add_rule_definition(NativeActionCreatingRule);
     builder.add_rule_definition(MakeVariableExpandingRule);
@@ -384,14 +384,14 @@ fn generic_rules(builder: &mut RuleClassProviderBuilder) {
 }
 
 // Java: com/google/devtools/build/lib/rules/config/ConfigRules.java:37 ConfigRules.init
-fn config_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn config_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(ConfigBaseRule);
     builder.add_rule_definition(ConfigSettingRule);
     builder.add_rule_definition(ConfigFeatureFlagRule);
 }
 
 // Java: com/google/devtools/build/lib/rules/platform/PlatformRules.java:34 PlatformRules.init
-fn platform_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn platform_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(ConstraintSettingRule);
     builder.add_rule_definition(ConstraintValueRule);
     builder.add_rule_definition(PlatformRule);

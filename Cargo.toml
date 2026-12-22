@@ -17,6 +17,9 @@ starlark_map = "0.14.2"
 # The WebAssembly engine of repository_ctx.execute_wasm (ruling of 2026-11-26 in docs/decisions.md).
 # Without the default `wat` feature: Chicory (Bazel) parses the binary format only.
 wasmi = { version = "1.1.0", default-features = false, features = ["std"] }
+# The SIMD instruction scan of repository_ctx.execute_wasm: the version wasmi 1.1.0 uses. `simd`
+# reads the 0xfd operators, `features` allows `Parser::set_features`.
+wasmparser = { version = "0.239.0", default-features = false, features = ["features", "simd"] }
 starlark_syntax = "0.14.2"
 dupe = "0.9"
 num-bigint = "0.4"
@@ -47,6 +50,7 @@ sevenz-rust2 = { version = "0.25", default-features = false }
 sha1 = "0.10"
 sha2 = "0.10"
 md-5 = "0.10"
+unicode-normalization = "0.1.26"
 hex = "0.4"
 regex = "1"
 blake3 = "1"

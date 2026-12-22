@@ -48,6 +48,10 @@ pub fn register_debug_prints() {
                 }))
             )
         });
+        register_to_string::<crate::inspector::BazelModuleInspectorValue>(
+            bazel_module_inspector_value_to_string,
+        );
+        register_to_string::<super::keys::BazelModTidyValue>(bazel_mod_tidy_value_to_string);
         // The REGISTRY value: an IndexRegistry, which does not override toString
         // (Object.toString: the identity hash code, as in `interim_module`; PORT:
         // java-identity-hash, blaze_util::java_class::identity_hash_code).
@@ -136,6 +140,95 @@ fn single_extension_value_to_string(v: &SingleExtensionValue) -> String {
     )
 }
 
+/// `Throwable.toString` of an `ExternalDepsException`: the class name, `: ` and the message.
+// Java (JDK): java/lang/Throwable.java Throwable.toString
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ExternalDepsException.java:30 ExternalDepsException
+fn external_deps_exception(e: &blaze_bzlmod_model::ExternalDepsException) -> String {
+    format!(
+        "com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException: {}",
+        e.get_message()
+    )
+}
+
+/// The record `AugmentedModule`: `AugmentedModule[name=.., version=.., key=.., repoName=..,
+/// dependants=[..], originalDependants=[..], deps={..}, unusedDeps={..}, depReasons={..},
+/// loaded=..]`; the bimaps print as `ImmutableBiMap.toString` (`{k=v, ..}`), the reasons by
+/// their enum names.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelModuleInspectorValue.java:106 BazelModuleInspectorValue.AugmentedModule
+fn augmented_module(m: &crate::inspector::AugmentedModule) -> String {
+    let keys = |set: &indexmap::IndexSet<blaze_bzlmod_model::ModuleKey>| {
+        java_list(set.iter().map(|k| k.to_string()))
+    };
+    let deps = |map: &IndexMap<String, blaze_bzlmod_model::ModuleKey>| {
+        java_map(map.iter().map(|(name, k)| (name.clone(), k.to_string())))
+    };
+    format!(
+        "AugmentedModule[name={}, version={}, key={}, repoName={}, dependants={}, \
+         originalDependants={}, deps={}, unusedDeps={}, depReasons={}, loaded={}]",
+        m.name,
+        m.version,
+        m.key,
+        m.repo_name,
+        keys(&m.dependants),
+        keys(&m.original_dependants),
+        deps(&m.deps),
+        deps(&m.unused_deps),
+        java_map(
+            m.dep_reasons
+                .iter()
+                .map(|(name, reason)| (name.clone(), format!("{reason:?}")))
+        ),
+        m.loaded
+    )
+}
+
+/// A record: `BazelModuleInspectorValue[depGraph={..}, modulesIndex={..},
+/// extensionToRepoInternalNames={..}, moduleKeyToCanonicalNames={..}, errors=[..]]`. The
+/// `ImmutableSetMultimap` prints each key with the list of its values.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelModuleInspectorValue.java:53 BazelModuleInspectorValue
+fn bazel_module_inspector_value_to_string(
+    v: &crate::inspector::BazelModuleInspectorValue,
+) -> String {
+    format!(
+        "BazelModuleInspectorValue[depGraph={}, modulesIndex={}, extensionToRepoInternalNames={}, \
+         moduleKeyToCanonicalNames={}, errors={}]",
+        java_map(
+            v.dep_graph
+                .iter()
+                .map(|(k, m)| (k.to_string(), augmented_module(m)))
+        ),
+        java_map(
+            v.modules_index.iter().map(|(name, keys)| {
+                (name.clone(), java_list(keys.iter().map(|k| k.to_string())))
+            })
+        ),
+        java_map(
+            v.extension_to_repo_internal_names
+                .iter()
+                .map(|(id, names)| { (id.to_string(), java_list(names.iter().cloned())) })
+        ),
+        java_map(
+            v.module_key_to_canonical_names
+                .iter()
+                .map(|(k, r)| (k.to_string(), r.to_string()))
+        ),
+        java_list(v.errors.iter().map(external_deps_exception))
+    )
+}
+
+/// A record: `BazelModTidyValue[fixups=[RootModuleFileFixup[..], ..], buildozer=<path>,
+/// moduleFilePaths=[..], errors=[..]]`.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelModTidyValue.java:38 BazelModTidyValue
+fn bazel_mod_tidy_value_to_string(v: &super::keys::BazelModTidyValue) -> String {
+    format!(
+        "BazelModTidyValue[fixups={}, buildozer={}, moduleFilePaths={}, errors={}]",
+        java_list(v.fixups.iter().map(root_module_file_fixup)),
+        v.buildozer,
+        java_list(v.module_file_paths.iter().map(|p| p.to_string())),
+        java_list(v.errors.iter().map(external_deps_exception))
+    )
+}
+
 /// A record: `RootModuleFileFixup[moduleFilePathToBuildozerCommands={path=[cmd, ..], ..},
 /// usage=ModuleExtensionUsage{..}, warning=<Event.toString>]` (the multimap prints each key with
 /// the list of its values).
@@ -193,5 +286,37 @@ fn module_file_value_to_string(v: &ModuleFileValue) -> String {
                     .map(|(k, c)| (k.clone(), java_optional(c.as_ref().map(|c| c.to_string()))))
             )
         ),
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use blaze_bzlmod_model::{ExternalDepsCode, ExternalDepsException};
+
+    // PORT: no Java counterpart (Java's records print themselves): the record form with the
+    // components in declaration order (BazelModuleInspectorValue.java:53), Throwable.toString
+    // for the errors.
+
+    #[test]
+    fn bazel_module_inspector_value_prints_as_a_record() {
+        let mut v = crate::inspector::BazelModuleInspectorValue {
+            dep_graph: Default::default(),
+            modules_index: Default::default(),
+            extension_to_repo_internal_names: Default::default(),
+            module_key_to_canonical_names: Default::default(),
+            errors: Vec::new(),
+        };
+        assert_eq!(
+            super::bazel_module_inspector_value_to_string(&v),
+            "BazelModuleInspectorValue[depGraph={}, modulesIndex={}, \
+             extensionToRepoInternalNames={}, moduleKeyToCanonicalNames={}, errors=[]]"
+        );
+        v.errors.push(ExternalDepsException::with_message(
+            ExternalDepsCode::ModuleNotFound,
+            "m",
+        ));
+        assert!(super::bazel_module_inspector_value_to_string(&v).ends_with(
+            "errors=[com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException: m]]"
+        ));
     }
 }

@@ -718,6 +718,7 @@ dependencies = [
  "blaze_packages",
  "blaze_query_engine",
  "blaze_shell",
+ "blaze_sky_top",
  "blaze_starlark",
  "blaze_util",
  "blaze_vfs",
@@ -901,6 +902,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror",
+ "unicode-normalization",
  "uuid",
  "webpki-roots 0.26.11",
  "xz2",
@@ -948,6 +950,7 @@ dependencies = [
  "thiserror",
  "uuid",
  "wasmi",
+ "wasmparser",
 ]
 
 [[package]]

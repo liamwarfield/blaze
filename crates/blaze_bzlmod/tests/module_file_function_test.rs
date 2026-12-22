@@ -284,7 +284,7 @@ fn test_root_module_include_good() {
 }
 
 #[test]
-#[ignore = "needs FILE (FileValue) to warm a node before a Skyframe restart; the blocking evaluator never restarts"]
+#[ignore = "not ported (class p, root 2026-12-22; owner: the engine owner, blaze_skyframe): Skyframe restarts of a SkyFunction (SkyFunctionEnvironment restart after a missing dependency); the blocking evaluator never restarts, so FILE cannot warm a node before one"]
 fn test_root_module_include_nested_include_survives_restart() {}
 
 #[test]

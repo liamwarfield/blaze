@@ -41,7 +41,6 @@ use crate::providers::visibility::Visibility;
 use crate::rule::analysis_environment::CachingAnalysisEnvironment;
 use crate::rule::analysis_utils;
 use crate::rule::artifact_roots::to_actions_root;
-use crate::rule::common_prerequisite_validator::BazelPrerequisiteValidator;
 use crate::rule::config_util;
 use crate::rule::configuration_make_variable_context::ConfigurationMakeVariableContext;
 use crate::rule::configured_target_and_data_ext::ConfiguredTargetAndDataExt;
@@ -1618,6 +1617,25 @@ impl AttributeMap for RuleContextAttributes {
     }
 }
 
+/// Custom dependency validation (Java `RuleContext.PrerequisiteValidator`), the rule class
+/// provider's.
+// Java: com/google/devtools/build/lib/analysis/RuleContext.java:135 RuleContext.PrerequisiteValidator
+pub trait PrerequisiteValidator: Send + Sync {
+    /// Whether the rule of `context_builder` may depend on `prerequisite` through `attribute`;
+    /// a violation is reported on the builder.
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:143 RuleContext.PrerequisiteValidator.validate
+    fn validate(
+        &self,
+        context_builder: &RuleContextBuilder,
+        prerequisite: &ConfiguredTargetAndData,
+        attribute: &Attribute,
+    );
+
+    /// Whether a package counts as experimental (others may not depend on it).
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:150 RuleContext.PrerequisiteValidator.packageUnderExperimental
+    fn package_under_experimental(&self, package_identifier: &PackageIdentifier) -> bool;
+}
+
 /// Builder class for a RuleContext.
 // Java: com/google/devtools/build/lib/analysis/RuleContext.java:1425 RuleContext.Builder
 pub struct RuleContextBuilder {
@@ -2520,11 +2538,16 @@ impl RuleContextBuilder {
         self.validate_direct_prerequisite_type(prerequisite, attribute);
         self.validate_direct_prerequisite_file_types(prerequisite, attribute);
         if attribute.perform_prereq_validator_check() {
-            // PORT: Java calls `ruleClassProvider.getPrerequisiteValidator()`; Bazel's is
-            // always `BazelPrerequisiteValidator`.
-            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:254 ConfiguredRuleClassProvider.Builder.setPrerequisiteValidator
-            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:725 ConfiguredRuleClassProvider.getPrerequisiteValidator
-            BazelPrerequisiteValidator.validate(self, prerequisite, attribute);
+            // Java: com/google/devtools/build/lib/analysis/RuleContext.java:2170 RuleContext.Builder.validateDirectPrerequisite
+            self.rule_class_provider
+                .as_ref()
+                .expect("ruleClassProvider")
+                .get_prerequisite_validator()
+                .expect(
+                    "NullPointerException: no prerequisite validator \
+                     (RuleContext.java:2170 getPrerequisiteValidator().validate)",
+                )
+                .validate(self, prerequisite, attribute);
         }
     }
 

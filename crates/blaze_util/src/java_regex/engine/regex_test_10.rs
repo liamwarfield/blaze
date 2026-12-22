@@ -248,11 +248,9 @@ fn grapheme() {
     );
 }
 
-// Java (JDK): RegExTest.grapheme, its `Scanner` part ((2): `\b{g}` + `\X` via
-// `new Scanner(src).useDelimiter("\\b{g}")`).
-#[test]
-#[ignore = "java.util.Scanner is not ported (the regex port needs Pattern and Matcher only)"]
-fn grapheme_scanner() {}
+// RegExTest.grapheme, its `Scanner` part (`new Scanner(src).useDelimiter("\\b{g}")`): not
+// applicable, docs/not-ported.md row of 2026-12-22 (`java.util.Scanner` with a regex delimiter);
+// no stub, its body could only stay empty.
 
 // Java (JDK): RegExTest.graphemeSanity
 #[test]

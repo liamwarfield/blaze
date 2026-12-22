@@ -436,11 +436,6 @@ fn set_executable(path: &Path) {
     std::fs::set_permissions(&p, perms).expect("chmod");
 }
 
-/// `RoundTripping.roundTripWithSkyframe(this::getDoneValue, value)`.
-fn round_trip_with_skyframe(_value: &OwnedFrozenValue) -> OwnedFrozenValue {
-    blaze_util::unported!("RoundTripping.roundTripWithSkyframe")
-}
-
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10066 StarlarkDefinedAspectsTest.writeAspectOnAliasTestFiles
 fn write_aspect_on_alias_test_files(f: &StarlarkDefinedAspectsTest) {
     f.scratch.file(
@@ -4245,6 +4240,6 @@ MyAspect = aspect(implementation=_impl)
         .unwrap_or_else(|e| panic!("NullPointerException: {e}"));
     assert!(StarlarkDefinedAspect::from_value(my_aspect.value()).is_some());
 
-    let deserialized = round_trip_with_skyframe(&my_aspect);
-    assert!(my_aspect.value().ptr_eq(deserialized.value()));
+    // The rest of the Java test is a Skyframe serialization round trip of `MyAspect`
+    // (RoundTripping.roundTripWithSkyframe), not ported: see this test's ignore.
 }

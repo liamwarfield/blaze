@@ -55,6 +55,30 @@ impl BazelRuleClassProvider {
         }
     }
 
+    /// A provider with exactly the given fragments and options and the given runfiles prefix:
+    /// what a `ConfiguredRuleClassProvider.Builder` holds after only some rule sets ran on it
+    /// (Java tests: `TestRuleClassProvider.addMinimalRules`, which runs CoreRules, PlatformRules
+    /// and ConfigRules and adds `CoreOptions`).
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:284 ConfiguredRuleClassProvider.Builder.addConfigurationFragment
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:296 ConfiguredRuleClassProvider.Builder.addConfigurationOptions
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:198 ConfiguredRuleClassProvider.Builder.setRunfilesPrefix
+    pub fn create_exactly(
+        all_fragments: Vec<crate::fragment::FragmentClass>,
+        universal_fragments: Vec<crate::fragment::FragmentClass>,
+        options: Vec<FragmentOptionsClass>,
+        runfiles_prefix: &str,
+    ) -> Self {
+        BazelRuleClassProvider {
+            fragment_registry: FragmentRegistry::create(
+                all_fragments,
+                universal_fragments,
+                options,
+            ),
+            reserved_action_mnemonics: Vec::new(),
+            runfiles_prefix: runfiles_prefix.to_string(),
+        }
+    }
+
     /// `Builder.addReservedActionMnemonic`: the builder keeps a `TreeSet<String>` and `build()`
     /// copies it (`ImmutableSet.copyOf`, :581), so the mnemonics stay without duplicates in
     /// `String.compareTo` order.

@@ -1,0 +1,52 @@
+#!/bin/bash
+# help: the skymeld_parallelism_test overlap-0 scenario (exec-6's probe, own directory): 24
+# one-second sleeps s0..s23 under a shared genrule L, and N top-level genrules r0..r(N-1)
+# reading L; per N, a clean then timed build at --jobs=J with overlap 0, a Blaze server in
+# daemon mode (--max_idle_secs=60, shutdown at the end).
+# Usage: scripts/skyframe/par-probe <binary> <J> <N>... | help
+#   Prints per build: wall time, the spread of the sleeps' end times (about 1 s when they run
+#   together, about 24/J s in waves), and the last "PORT measurement" line of the server log
+#   with a non-empty pools field (peak_threads, and per pool P:peak_live/peak_blocked/refused;
+#   the peaks are since the server's evaluator was made: one N per run gives a build's own).
+#   Works in ~/.cache/blaze/work/i3/par-probe (workspace ws, output user root ur, logs); the
+#   workspace is copied once from ~/.cache/blaze/work/exec-6/par/ws (read only).
+#   Do not run while a root guard or suite unit is active (AGENTS.md; check `systemctl --user
+#   list-units`).
+[ "${1:-help}" = help ] && { sed -n 2,14p "$0"; exit 0; }
+set -u
+D=$HOME/.cache/blaze/work/i3/par-probe
+SRC=$HOME/.cache/blaze/work/exec-6/par/ws
+BIN=$1
+J=$2
+shift 2
+[ $# -ge 1 ] || { echo "par-probe: give at least one N" >&2; exit 2; }
+if [ ! -d "$D/ws" ]; then
+  mkdir -p "$D/ws/par"
+  cp "$SRC/MODULE.bazel" "$SRC/MODULE.bazel.lock" "$D/ws/"
+  cp "$SRC/par/BUILD" "$D/ws/par/BUILD"
+fi
+export BLAZE_SERVER_MODE=daemon
+S=("$BIN" --output_user_root="$D/ur" --max_idle_secs=60)
+BF=(--jobs="$J" --local_resources=cpu="$J" --experimental_skymeld_analysis_overlap_percentage=0
+  --color=no --curses=no "--repository_cache=$HOME/.cache/blaze/repo-cache")
+cd "$D/ws" || exit 2
+"${S[@]}" build "${BF[@]}" //par:s0 > "$D/log-warm.txt" 2>&1
+echo "warm rc=$?"
+for N in "$@"; do
+  "${S[@]}" clean --color=no --curses=no > /dev/null 2>&1
+  T=()
+  for i in $(seq 0 $((N - 1))); do T+=("//par:r$i"); done
+  s=$(date +%s.%N)
+  "${S[@]}" build "${BF[@]}" "${T[@]}" > "$D/log-j$J-n$N.txt" 2>&1
+  rc=$?
+  e=$(date +%s.%N)
+  bin=$(ls -d bazel-out/*/bin/par 2>/dev/null | head -1)
+  spread=$(cat "$bin"/s*.out 2>/dev/null | sort -n |
+    awk 'NR==1{a=$1} {b=$1} END{printf "%.2f", b-a}')
+  base=$(ls -d "$D"/ur/*/java.log 2>/dev/null | head -1)
+  meas=$(grep -a 'PORT measurement' "$base" 2>/dev/null | grep -v 'pools=\[\]' | tail -1 |
+    sed 's/.*PORT measurement: //')
+  printf 'jobs=%s targets=%s rc=%s wall=%.2fs sleeps-end-spread=%ss %s\n' \
+    "$J" "$N" "$rc" "$(echo "$e - $s" | bc)" "$spread" "${meas:-measurement=none}"
+done
+"${S[@]}" shutdown > /dev/null 2>&1

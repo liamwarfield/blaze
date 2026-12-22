@@ -40,3 +40,6 @@ testing = []
 
 [dev-dependencies]
 blaze_packages = { path = ".", features = ["testing"] }
+# BuildViewTestCase for the attribute mapper tests (tests/attribute_mapper_test.rs); blaze_sky_top
+# depends on this crate, so only integration tests (tests/) use it.
+blaze_sky_top = { path = "../blaze_sky_top", features = ["testing"] }

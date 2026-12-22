@@ -815,8 +815,8 @@ impl BuildIntegrationTestCase {
     /// PORT: Java asks Skyframe for the configured target of `target` in
     /// `getTargetConfiguration()` (`getConfiguredTargetForTesting`, which evaluates it if it is
     /// not in the graph); here it is the configured target the last build analyzed for `target`
-    /// (its `BuildResultListener`), and otherwise the value of the key of `target` in the last
-    /// build's top-level configuration in the graph the server kept (a target whose analysis
+    /// (its `BuildResultListener`), and otherwise the value of the key of `target` in
+    /// `getTargetConfiguration()` in the graph the server kept (a target whose analysis
     /// succeeded but which the build did not count as analyzed, e.g. for an action conflict).
     /// A target in neither is not evaluated here: the test fails.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:743 BuildIntegrationTestCase.getArtifacts
@@ -827,7 +827,7 @@ impl BuildIntegrationTestCase {
             .get_analyzed_targets()
             .into_iter()
             .find(|ct| ct.get_label().to_string() == target)
-            .or_else(|| self.get_configured_target_from_kept_graph(target))
+            .or_else(|| self.get_existing_configured_target(target))
             .unwrap_or_else(|| {
                 panic!(
                     "{target} was not analyzed by the last build and has no configured target in \
@@ -853,30 +853,120 @@ impl BuildIntegrationTestCase {
         self.last_configuration.lock().clone()
     }
 
-    /// The configured target of `target` in the last build's top-level configuration, from the
-    /// graph the server kept.
-    fn get_configured_target_from_kept_graph(
+    /// `getTargetConfiguration()`, as its key: the configuration of the last build's top-level
+    /// targets if they all have the same one, else the build's top-level configuration
+    /// (`getTargetConfigurationFromLastBuildResult()`); `None` before the first build.
+    ///
+    /// PORT: Java takes the targets from the last `BuildResult.getActualTargets()`; the fixture
+    /// keeps no `BuildResult` and takes the top-level targets the last build analyzed (its
+    /// `BuildResultListener`). Java maps each to its `BuildConfigurationValue` before comparing;
+    /// one value per key, so the keys are compared.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:831 BuildIntegrationTestCase.getTargetConfiguration
+    fn get_target_configuration_key(
         &self,
-        target: &str,
-    ) -> Option<blaze_analysis::configured_target::ConfiguredTarget> {
-        let configuration_key = self.last_configuration.lock().as_ref()?.get_key();
-        let graph = self.get_kept_evaluator()?;
+    ) -> Option<blaze_build_config::build_configuration_key::BuildConfigurationKey> {
+        let base_configuration = self.last_configuration.lock().as_ref().map(|c| c.get_key());
+        let mut top_level_target_configurations = Vec::new();
+        for ct in self.get_build_result_listener().get_analyzed_targets() {
+            if let Some(key) = ct.get_configuration_key()
+                && !top_level_target_configurations.contains(&key)
+            {
+                top_level_target_configurations.push(key);
+            }
+        }
+        if top_level_target_configurations.len() != 1 {
+            return base_configuration;
+        }
+        top_level_target_configurations.pop()
+    }
+
+    /// The configured targets of the kept graph's done configured-target values, with their keys.
+    fn configured_targets_in_kept_graph(
+        &self,
+    ) -> Vec<(
+        blaze_analysis::configured_target_key::ConfiguredTargetKey,
+        blaze_analysis::configured_target::ConfiguredTarget,
+    )> {
+        let Some(graph) = self.get_kept_evaluator() else {
+            return Vec::new();
+        };
         graph
             .get_done_values()
             .into_iter()
-            .find_map(|(key, value)| {
-                let ct_key =
-                    key.downcast::<blaze_analysis::configured_target_key::ConfiguredTargetKey>()?;
-                if ct_key.get_label().to_string() != target
-                    || ct_key.get_configuration_key() != Some(&configuration_key)
-                {
-                    return None;
-                }
-                value
+            .filter_map(|(key, value)| {
+                let ct_key = key
+                    .downcast::<blaze_analysis::configured_target_key::ConfiguredTargetKey>()?
+                    .clone();
+                let value = value
                     .downcast::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
-                    .ok()
-                    .map(|v| v.get_configured_target())
+                    .ok()?;
+                Some((ct_key, value.get_configured_target()))
             })
+            .collect()
+    }
+
+    /// The configured target of `label` whose key has the configuration `configuration` (`None`:
+    /// the null configuration), if the kept graph has its value.
+    fn existing_configured_target_in(
+        &self,
+        label: &blaze_cmdline::Label,
+        configuration: Option<&blaze_build_config::build_configuration_key::BuildConfigurationKey>,
+    ) -> Option<blaze_analysis::configured_target::ConfiguredTarget> {
+        self.configured_targets_in_kept_graph()
+            .into_iter()
+            .find(|(key, _)| {
+                key.get_label() == label && key.get_configuration_key() == configuration
+            })
+            .map(|(_, ct)| ct)
+    }
+
+    /// `getExistingConfiguredTarget(target)`: the configured target of `target` in
+    /// `getTargetConfiguration()`, if the graph the server kept has it; `None` otherwise.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:804 BuildIntegrationTestCase.getExistingConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/util/SkyframeExecutorTestUtils.java:102 SkyframeExecutorTestUtils.getExistingConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/util/SkyframeExecutorTestUtils.java:86 SkyframeExecutorTestUtils.getExistingConfiguredTargetValue
+    pub fn get_existing_configured_target(
+        &self,
+        target: &str,
+    ) -> Option<blaze_analysis::configured_target::ConfiguredTarget> {
+        let configuration_key = self.get_target_configuration_key()?;
+        self.existing_configured_target_in(
+            &blaze_cmdline::Label::parse_canonical_unchecked(target),
+            Some(&configuration_key),
+        )
+    }
+
+    /// `getAllConfiguredTargets()`: the configured targets of every configured-target value in the
+    /// graph the server kept (empty before the first command).
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:799 BuildIntegrationTestCase.getAllConfiguredTargets
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/util/SkyframeExecutorTestUtils.java:125 SkyframeExecutorTestUtils.getAllExistingConfiguredTargets
+    pub fn get_all_configured_targets(
+        &self,
+    ) -> Vec<blaze_analysis::configured_target::ConfiguredTarget> {
+        self.configured_targets_in_kept_graph()
+            .into_iter()
+            .map(|(_, ct)| ct)
+            .collect()
+    }
+
+    /// `getConfiguredTarget(target)`: the configured target of `target` in
+    /// `getTargetConfiguration()`.
+    ///
+    /// PORT: Java evaluates the key (`getConfiguredTargetForTesting`), which for a target that is
+    /// not configurable (a source file) delegates to the key with the null configuration
+    /// (TargetAndConfigurationProducer.java:217). Here the value is read from the graph the
+    /// server kept: the key in the top-level configuration, else the null-configuration key. A
+    /// value that is not in the graph gives `None`; Java would compute a new instance, which an
+    /// identity comparison with the graph's configured targets does not match either.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:780 BuildIntegrationTestCase.getConfiguredTarget
+    pub fn get_configured_target(
+        &self,
+        target: &str,
+    ) -> Option<blaze_analysis::configured_target::ConfiguredTarget> {
+        let label = blaze_cmdline::Label::parse_canonical_unchecked(target);
+        let configuration_key = self.get_target_configuration_key()?;
+        self.existing_configured_target_in(&label, Some(&configuration_key))
+            .or_else(|| self.existing_configured_target_in(&label, None))
     }
 
     /// `getGeneratingAction(artifact)`: `getActionGraph().getGeneratingAction(artifact)`, the

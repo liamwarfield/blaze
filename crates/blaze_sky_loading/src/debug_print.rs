@@ -1,11 +1,9 @@
 //! `SkyValue.debugPrint` (the Java `toString` that `blaze dump --skyframe=value` prints) of the
-//! loading values whose Java text is deterministic. See `blaze_skyframe::dump::dump_values`.
+//! loading values. See `blaze_skyframe::dump::dump_values`.
 //!
-//! Not registered here, because Java prints an identity hash code (`Object.toString`):
-//! - `PACKAGE_LOOKUP` (`SuccessfulPackageLookupValue`, `NoBuildFilePackageLookupValue`,
-//!   `DeletedPackageLookupValue` do not override `toString`);
-//! - `BZL_LOAD`, `BZL_COMPILE`, `STARLARK_BUILTINS`, `GLOBS`, `REPO_PACKAGE_ARGS`,
-//!   `DIRECTORY_LISTING` (no `toString` of their own).
+//! A value whose Java class has no `toString` of its own prints `Object.toString`: the class
+//! name and the hash code, which is the identity hash code unless the class overrides
+//! `hashCode` (PORT: java-identity-hash for those).
 //!
 
 use std::sync::Once;
@@ -94,6 +92,48 @@ pub fn register_debug_prints() {
         register_to_string::<crate::transitive_target::TransitiveTargetValue>(|v| {
             identity_to_string(transitive_target_value_class(v.encountered_loading_error()), v)
         });
+        // Java: com/google/devtools/build/lib/skyframe/ProjectValue.java:32 ProjectValue
+        register_to_string::<crate::project_function::ProjectValue>(|v| {
+            identity_to_string("com.google.devtools.build.lib.skyframe.ProjectValue", v)
+        });
+        register_to_string::<crate::bzl_compile::BzlCompileValue>(|v| {
+            identity_to_string(bzl_compile_value_class(v), v)
+        });
+        register_to_string::<crate::recursive_pkg::PackageErrorMessageValue>(
+            package_error_message_value_to_string,
+        );
+        register_to_string::<crate::file_chain_uniqueness::EmptySkyValue>(|_| {
+            empty_sky_value_to_string()
+        });
+        register_to_string::<crate::globs::GlobValue>(glob_value_to_string);
+        // Java: com/google/devtools/build/lib/skyframe/PackagePieceValue.java:74 PackagePieceValue.ForBuildFile.toString
+        register_to_string::<crate::package_pieces::PackagePieceValueForBuildFile>(|v| {
+            format!(
+                "<PackagePieceValue.ForBuildFile name={}>",
+                v.for_build_file.get_identifier().get_canonical_form_name()
+            )
+        });
+        // Java: com/google/devtools/build/lib/skyframe/PackagePieceValue.java:94 PackagePieceValue.ForMacro.toString
+        register_to_string::<crate::package_pieces::PackagePieceValueForMacro>(|v| {
+            format!(
+                "<PackagePieceValue.ForMacro name={} defined_by={}>",
+                v.for_macro.get_identifier().get_canonical_form_name(),
+                v.for_macro.get_canonical_form_defined_by()
+            )
+        });
+        // Java records: `Name[component=value, ...]`, components in declaration order.
+        register_to_string::<crate::package_pieces::MacroInstanceValue>(|v| {
+            format!(
+                "MacroInstanceValue[macroInstance={}]",
+                macro_instance_to_string(&v.macro_instance)
+            )
+        });
+        register_to_string::<crate::package_pieces::PackageDeclarationsValue>(
+            package_declarations_value_to_string,
+        );
+        register_to_string::<crate::package_pieces::NonFinalizerPackagePiecesValue>(
+            non_finalizer_package_pieces_value_to_string,
+        );
         // The values of this crate's precomputed variables (`<BuildVariable ...>`).
         // Java: com/google/devtools/build/lib/packages/RuleVisibility.java:101 RuleVisibility.PRIVATE.toString
         register_precomputed_to_string::<blaze_packages::package::RuleVisibility>(|v| {
@@ -852,6 +892,185 @@ fn identity_to_string<T>(class: &str, value: &T) -> String {
     )
 }
 
+/// The Java class of a `BzlCompileValue`: the subclass `Success` or `Failure` (neither overrides
+/// `toString` or `hashCode`).
+// Java: com/google/devtools/build/lib/skyframe/BzlCompileValue.java:63 BzlCompileValue.Success
+// Java: com/google/devtools/build/lib/skyframe/BzlCompileValue.java:96 BzlCompileValue.Failure
+fn bzl_compile_value_class(v: &crate::bzl_compile::BzlCompileValue) -> &'static str {
+    use crate::bzl_compile::BzlCompileValue as B;
+    match v {
+        B::Success { .. } => "com.google.devtools.build.lib.skyframe.BzlCompileValue$Success",
+        B::Failure { .. } => "com.google.devtools.build.lib.skyframe.BzlCompileValue$Failure",
+    }
+}
+
+/// `Object.toString` of a `PackageErrorMessageValue`. `NO_ERROR_VALUE` and `ERROR_VALUE` are the
+/// one objects of two anonymous classes (`$1`, `$2`): one identity hash each for every node.
+/// `NoSuchPackageExceptionValue` hashes its message (`String.hashCode`).
+// Java: com/google/devtools/build/lib/skyframe/PackageErrorMessageValue.java:109 PackageErrorMessageValue.NO_ERROR_VALUE
+// Java: com/google/devtools/build/lib/skyframe/PackageErrorMessageValue.java:123 PackageErrorMessageValue.ERROR_VALUE
+// Java: com/google/devtools/build/lib/skyframe/PackageErrorMessageValue.java:162 PackageErrorMessageValue.NoSuchPackageExceptionValue.hashCode
+fn package_error_message_value_to_string(
+    v: &crate::recursive_pkg::PackageErrorMessageValue,
+) -> String {
+    use crate::recursive_pkg::PackageErrorMessageValue as P;
+    static NO_ERROR_VALUE: SingletonAnchor = SingletonAnchor(std::sync::atomic::AtomicU8::new(0));
+    static ERROR_VALUE: SingletonAnchor = SingletonAnchor(std::sync::atomic::AtomicU8::new(0));
+    match v {
+        P::NoError => identity_to_string(
+            "com.google.devtools.build.lib.skyframe.PackageErrorMessageValue$1",
+            &NO_ERROR_VALUE,
+        ),
+        P::Error => identity_to_string(
+            "com.google.devtools.build.lib.skyframe.PackageErrorMessageValue$2",
+            &ERROR_VALUE,
+        ),
+        P::NoSuchPackageException(message) => blaze_util::java_class::object_to_string(
+            "com.google.devtools.build.lib.skyframe.PackageErrorMessageValue$NoSuchPackageExceptionValue",
+            blaze_util::profiler::java_hash_order::string_hash_code(message),
+        ),
+    }
+}
+
+/// `Object.toString` of the `EmptySkyValue.INSTANCE` singleton, which every function returning
+/// it shares: one identity hash for every node.
+// Java: com/google/devtools/build/skyframe/EmptySkyValue.java:24 EmptySkyValue.INSTANCE
+fn empty_sky_value_to_string() -> String {
+    static INSTANCE: SingletonAnchor = SingletonAnchor(std::sync::atomic::AtomicU8::new(0));
+    identity_to_string(
+        "com.google.devtools.build.skyframe.EmptySkyValue",
+        &INSTANCE,
+    )
+}
+
+/// `Object.toString` of a `GlobValueWithImmutableSet`, whose `hashCode` is its set's: the sum of
+/// the matches' `PathFragment.hashCode` (the normalized path's `String.hashCode`; Guava's
+/// `Sets.hashCodeImpl` adds with int overflow), so the text follows the matches, not the run.
+// Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:58 GlobValueWithImmutableSet.hashCode
+// Java: com/google/devtools/build/lib/vfs/PathFragment.java:501 PathFragment.hashCode
+fn glob_value_to_string(v: &crate::globs::GlobValue) -> String {
+    let hash_code = v.get_matches().iter().fold(0i32, |sum, path| {
+        sum.wrapping_add(blaze_util::profiler::java_hash_order::string_hash_code(
+            path.get_path_string(),
+        ))
+    });
+    blaze_util::java_class::object_to_string(
+        "com.google.devtools.build.lib.skyframe.GlobValueWithImmutableSet",
+        hash_code,
+    )
+}
+
+/// `Object.toString` of a `MacroInstance` (neither it nor `RuleOrMacroInstance` overrides
+/// `toString`).
+/// PORT: java-identity-hash: Java's `MacroInstance.hashCode` (:125) is a content hash over the
+/// attribute values, the package metadata and declarations, the parent, the call stack and the
+/// macro class; the identity hash stands in for it.
+// Java: com/google/devtools/build/lib/packages/MacroInstance.java:46 MacroInstance
+// Java: com/google/devtools/build/lib/packages/MacroInstance.java:125 MacroInstance.hashCode
+fn macro_instance_to_string(m: &blaze_packages::macros::MacroInstance) -> String {
+    identity_to_string("com.google.devtools.build.lib.packages.MacroInstance", m)
+}
+
+/// `Optional.toString`: `Optional[value]` or `Optional.empty`.
+// Java (JDK): java/util/Optional.java Optional.toString
+fn java_optional_string(o: &Option<String>) -> String {
+    match o {
+        Some(s) => format!("Optional[{s}]"),
+        None => "Optional.empty".to_owned(),
+    }
+}
+
+/// The record `Package.Metadata`'s `toString`: `Metadata[packageIdentifier=.., ...]`.
+// Java: com/google/devtools/build/lib/packages/Package.java:1389 Package.Metadata
+fn package_metadata_to_string(m: &blaze_packages::package::PackageMetadata) -> String {
+    use blaze_packages::package::ConfigSettingVisibilityPolicy as P;
+    // Enum.toString, or null.
+    let policy = match m.config_setting_visibility_policy {
+        None => "null",
+        Some(P::LegacyOff) => "LEGACY_OFF",
+        Some(P::DefaultPublic) => "DEFAULT_PUBLIC",
+        Some(P::DefaultStandard) => "DEFAULT_STANDARD",
+    };
+    format!(
+        "Metadata[packageIdentifier={}, buildFilename={}, buildFileLabel={}, workspaceName={}, \
+         repositoryMapping={}, associatedModuleName={}, associatedModuleVersion={}, \
+         configSettingVisibilityPolicy={}, succinctTargetNotFoundErrors={}, sourceRoot={}]",
+        m.package_identifier,
+        m.build_filename,
+        m.build_file_label,
+        m.workspace_name,
+        m.repository_mapping,
+        java_optional_string(&m.associated_module_name),
+        java_optional_string(&m.associated_module_version),
+        policy,
+        m.succinct_target_not_found_errors,
+        m.source_root
+    )
+}
+
+/// A record: `PackageDeclarationsValue[metadata=Metadata[..], declarations=.., starlarkSemantics=..,
+/// mainRepositoryMapping=..]`. The declarations of a package piece are the
+/// `Package.Declarations.Builder` its `ForBuildFile` made (PackagePiece.java:199), which has no
+/// `toString`: `Object.toString`.
+/// PORT: java-identity-hash: `Declarations.hashCode` (Package.java:1587) is a content hash over the
+/// package args, the make environment and the loads; the identity hash stands in for it.
+// Java: com/google/devtools/build/lib/skyframe/PackageDeclarationsValue.java:39 PackageDeclarationsValue
+// Java: com/google/devtools/build/lib/packages/Package.java:1714 Package.Declarations.Builder
+fn package_declarations_value_to_string(
+    v: &crate::package_pieces::PackageDeclarationsValue,
+) -> String {
+    format!(
+        "PackageDeclarationsValue[metadata={}, declarations={}, starlarkSemantics={}, \
+         mainRepositoryMapping={}]",
+        package_metadata_to_string(&v.metadata),
+        identity_to_string(
+            "com.google.devtools.build.lib.packages.Package$Declarations$Builder",
+            &*v.declarations
+        ),
+        starlark_semantics_to_string(&v.starlark_semantics),
+        v.main_repository_mapping
+    )
+}
+
+/// A record: `NonFinalizerPackagePiecesValue[packagePieces={..}, errorKeys=[..],
+/// nameConflictBetweenPackagePiecesException=.., targets={..}, macroInstances={..},
+/// starlarkSemantics=.., mainRepositoryMapping=..]`. Maps print as `ImmutableMap.toString` /
+/// `ImmutableSortedMap.toString` (`{k=v, ..}`), lists as `[a, b]`; the exception is
+/// `Throwable.toString` (`net.starlark.java.eval.EvalException: message`) or `null`.
+// Java: com/google/devtools/build/lib/skyframe/NonFinalizerPackagePiecesValue.java:45 NonFinalizerPackagePiecesValue
+// Java: com/google/devtools/build/lib/packages/PackagePiece.java:127 PackagePiece.toString
+fn non_finalizer_package_pieces_value_to_string(
+    v: &crate::package_pieces::NonFinalizerPackagePiecesValue,
+) -> String {
+    fn join(items: impl IntoIterator<Item = String>) -> String {
+        items.into_iter().collect::<Vec<_>>().join(", ")
+    }
+    let exception = match &v.name_conflict_between_package_pieces_exception {
+        Some(e) => format!("net.starlark.java.eval.EvalException: {}", e.message),
+        None => "null".to_owned(),
+    };
+    format!(
+        "NonFinalizerPackagePiecesValue[packagePieces={{{}}}, errorKeys=[{}], \
+         nameConflictBetweenPackagePiecesException={}, targets={{{}}}, macroInstances={{{}}}, \
+         starlarkSemantics={}, mainRepositoryMapping={}]",
+        join(
+            v.package_pieces
+                .iter()
+                .map(|(id, piece)| format!("{id}={piece}"))
+        ),
+        join(v.error_keys.iter().map(|id| id.to_string())),
+        exception,
+        join(v.targets.iter().map(|(name, t)| format!("{name}={t}"))),
+        join(
+            v.macro_instances
+                .iter()
+                .map(|(name, m)| format!("{name}={}", macro_instance_to_string(m)))
+        ),
+        starlark_semantics_to_string(&v.starlark_semantics),
+        v.main_repository_mapping
+    )
+}
+
 /// The Java class of a `PackageLookupValue`.
 // Java: com/google/devtools/build/lib/skyframe/PackageLookupValue.java:47 PackageLookupValue
 fn package_lookup_value_class(v: &crate::package_lookup::PackageLookupValue) -> &'static str {
@@ -1172,6 +1391,85 @@ mod query_value_tests {
         assert_eq!(
             transitive_target_value_class(true),
             "com.google.devtools.build.lib.skyframe.TransitiveTargetValue$UnsuccessfulTransitiveTargetValue"
+        );
+    }
+
+    // PORT: no Java counterpart (the Java values print through Object.toString). The expected
+    // hashes are Java's `String.hashCode` worked by hand ("a" 97, "b" 98, "x" 120).
+
+    /// GlobValueWithImmutableSet.java:58: the set's hash code, the sum of the matches'.
+    #[test]
+    fn glob_value_prints_the_sum_of_its_matches_hash_codes() {
+        let matches = ["a", "b"].into_iter().map(PathFragment::create).collect();
+        assert_eq!(
+            super::glob_value_to_string(&crate::globs::GlobValue::new(matches)),
+            "com.google.devtools.build.lib.skyframe.GlobValueWithImmutableSet@c3"
+        );
+        assert_eq!(
+            super::glob_value_to_string(&crate::globs::GlobValue::new(Default::default())),
+            "com.google.devtools.build.lib.skyframe.GlobValueWithImmutableSet@0"
+        );
+    }
+
+    /// PackageErrorMessageValue.java:109, :123 (two anonymous singletons) and :162 (the
+    /// message's hash code).
+    #[test]
+    fn package_error_message_values_print_as_java() {
+        use crate::recursive_pkg::PackageErrorMessageValue as P;
+        let no_error = super::package_error_message_value_to_string(&P::NoError);
+        assert!(
+            no_error
+                .starts_with("com.google.devtools.build.lib.skyframe.PackageErrorMessageValue$1@")
+        );
+        assert_eq!(
+            no_error,
+            super::package_error_message_value_to_string(&P::NoError)
+        );
+        let error = super::package_error_message_value_to_string(&P::Error);
+        assert!(
+            error.starts_with("com.google.devtools.build.lib.skyframe.PackageErrorMessageValue$2@")
+        );
+        assert_eq!(
+            error,
+            super::package_error_message_value_to_string(&P::Error)
+        );
+        assert_ne!(no_error.rsplit('@').next(), error.rsplit('@').next());
+        assert_eq!(
+            super::package_error_message_value_to_string(&P::NoSuchPackageException(
+                "x".to_owned()
+            )),
+            "com.google.devtools.build.lib.skyframe.PackageErrorMessageValue$NoSuchPackageExceptionValue@78"
+        );
+    }
+
+    /// EmptySkyValue.java:24: one object, one hash.
+    #[test]
+    fn empty_sky_value_prints_one_identity_hash() {
+        let a = super::empty_sky_value_to_string();
+        assert!(a.starts_with("com.google.devtools.build.skyframe.EmptySkyValue@"));
+        assert_eq!(a, super::empty_sky_value_to_string());
+    }
+
+    /// Optional.toString (JDK).
+    #[test]
+    fn java_optional_string_prints_as_java() {
+        assert_eq!(
+            super::java_optional_string(&Some("m".to_owned())),
+            "Optional[m]"
+        );
+        assert_eq!(super::java_optional_string(&None), "Optional.empty");
+    }
+
+    /// BzlCompileValue.java:63 and :96.
+    #[test]
+    fn bzl_compile_value_class_names() {
+        let failure = crate::bzl_compile::BzlCompileValue::Failure {
+            error_msg: "e".to_owned(),
+            deferred: None,
+        };
+        assert_eq!(
+            super::bzl_compile_value_class(&failure),
+            "com.google.devtools.build.lib.skyframe.BzlCompileValue$Failure"
         );
     }
 }

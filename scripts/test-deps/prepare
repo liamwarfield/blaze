@@ -71,6 +71,7 @@ RESOURCES = [
     "tools/python/utils.bzl",
     "tools/python/python_bootstrap_template.txt",
     "src/test/java/com/google/devtools/build/lib/packages/util/real/linux/BUILD",
+    "src/test/java/com/google/devtools/build/lib/packages/util/mock/android_cc_toolchain_config.bzl",
 ]
 
 # Overrides of the pinned MODULE.bazel that apply to these modules (patches relative to the

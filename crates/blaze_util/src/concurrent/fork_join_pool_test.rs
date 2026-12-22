@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use super::executor::{Executor, ExecutorService};
-use super::fork_join_pool::{SpareThreadBudget, WorkerSlot, managed_block};
+use super::fork_join_pool::{PoolMeasurements, SpareThreadBudget, WorkerSlot, managed_block};
 use super::named_fork_join_pool::{new_named_pool, new_named_pool_with_stack_size};
 
 /// A budget that counts reservations, with a cap.
@@ -568,4 +568,35 @@ fn an_interrupt_a_forked_task_leaves_reaches_the_next_forked_task_but_not_an_exe
         "the execute task started clear"
     );
     await_terminated(&*pool);
+}
+
+/// `ForkJoinPool::measurements`: a non-forced block at the budget's cap, with a task queued, is
+/// a refused start; the peaks count the one worker and the one blocked thread.
+#[test]
+fn the_pool_measures_its_peaks_and_the_starts_its_budget_refused() {
+    let pool = new_named_pool("measure-test", 1);
+    let budget = CountingBudget::new(1);
+    pool.set_spare_thread_budget(budget.clone());
+    let ran = Arc::new(Flag::default());
+    let done = Arc::new(Flag::default());
+    {
+        let pool2 = Arc::clone(&pool);
+        let ran = Arc::clone(&ran);
+        let done = Arc::clone(&done);
+        pool.execute(Box::new(move || {
+            let ran2 = Arc::clone(&ran);
+            pool2.execute(Box::new(move || ran2.set()));
+            managed_block(false, || ran.wait(Duration::from_millis(200)));
+            done.set();
+        }));
+    }
+    assert!(done.wait(Duration::from_secs(60)));
+    assert!(ran.wait(Duration::from_secs(30)));
+    let m: PoolMeasurements = pool.measurements();
+    await_terminated(&*pool);
+    await_released(&budget);
+    assert_eq!(m.parallelism, 1);
+    assert_eq!(m.peak_live, 1);
+    assert_eq!(m.peak_blocked, 1);
+    assert!(m.refused_starts >= 1, "{m:?}");
 }

@@ -22,6 +22,15 @@ pub fn register_debug_prints() {
             module_extension_repo_mapping_entries_value_to_string,
         );
         register_to_string::<SingleExtensionUsagesValue>(single_extension_usages_value_to_string);
+        register_to_string::<crate::bzlmod::bazel_fetch_all_function::BazelFetchAllValue>(
+            bazel_fetch_all_value_to_string,
+        );
+        register_to_string::<crate::repository::directory_tree_digest::DirectoryTreeDigestValue>(
+            directory_tree_digest_value_to_string,
+        );
+        register_to_string::<crate::bzlmod::vendor_file_function::VendorFileValue>(
+            vendor_file_value_to_string,
+        );
         register_to_string::<crate::repository::repo_definition::RepoDefinitionValue>(
             repo_definition_value_to_string,
         );
@@ -30,6 +39,37 @@ pub fn register_debug_prints() {
             crate::precomputed::RequireRepoExtensionMetadataMode,
         >(|m| m.to_string());
     });
+}
+
+/// A record: `BazelFetchAllValue[reposToVendor=[@@a, @@b]]` (`RepositoryName.toString` is
+/// `getNameWithAt`, the canonical `@@` form).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelFetchAllValue.java:34 BazelFetchAllValue
+// Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:354 RepositoryName.toString
+fn bazel_fetch_all_value_to_string(
+    v: &crate::bzlmod::bazel_fetch_all_function::BazelFetchAllValue,
+) -> String {
+    format!(
+        "BazelFetchAllValue[reposToVendor={}]",
+        java_list(v.repos_to_vendor.iter().map(|r| r.to_string()))
+    )
+}
+
+/// A record: `DirectoryTreeDigestValue[hexDigest=..]`.
+// Java: com/google/devtools/build/lib/skyframe/DirectoryTreeDigestValue.java:28 DirectoryTreeDigestValue
+fn directory_tree_digest_value_to_string(
+    v: &crate::repository::directory_tree_digest::DirectoryTreeDigestValue,
+) -> String {
+    format!("DirectoryTreeDigestValue[hexDigest={}]", v.hex_digest)
+}
+
+/// A record: `VendorFileValue[ignoredRepos=[..], pinnedRepos=[..]]`.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/VendorFileValue.java:27 VendorFileValue
+fn vendor_file_value_to_string(v: &crate::bzlmod::vendor_file_function::VendorFileValue) -> String {
+    format!(
+        "VendorFileValue[ignoredRepos={}, pinnedRepos={}]",
+        java_list(v.ignored_repos().iter().map(|r| r.to_string())),
+        java_list(v.pinned_repos().iter().map(|r| r.to_string()))
+    )
 }
 
 /// A record: `ModuleExtensionRepoMappingEntriesValue[entries={..}, entriesHashCode=..,
@@ -188,17 +228,10 @@ fn starlark_function_to_string(f: starlark::values::Value<'_>) -> String {
         }
         // Another callable (a provider, a rule, a repository rule, a macro, a subrule): its
         // class's own toString, as for a module extension's implementation
-        // (starlark/repository_module.rs, module_extension_java_to_string).
-        if let Some(s) = blaze_packages::starlark_defs::attr_module::java_to_string_of_value(f)
-            .or_else(|| blaze_starlark::java_object::java_to_string(f))
-        {
-            return s;
-        }
-        blaze_util::unported!(
-            "StarlarkCallable.toString",
-            "a repository rule implementation that is not a function: {}",
-            f
-        );
+        // (starlark/repository_module.rs, module_extension_java_to_string). Oracle:
+        // `impl=rule(...)`, `impl=<provider>`, `impl=print`
+        // (~/.cache/blaze/work/server-5/lba/oracle.dump:476, :545, :548).
+        return blaze_packages::starlark_defs::attr_module::java_object_to_string(f);
     };
     format!(
         "{name}({})",
@@ -208,4 +241,72 @@ fn starlark_function_to_string(f: starlark::values::Value<'_>) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use starlark::values::Heap;
+
+    use super::starlark_function_to_string;
+
+    fn repo(name: &str) -> blaze_cmdline::RepositoryName {
+        blaze_cmdline::RepositoryName::create(name).unwrap()
+    }
+
+    // PORT: no Java counterpart (Java's records print themselves): the record form
+    // `Name[component=value, ...]` with the components in declaration order.
+
+    /// BazelFetchAllValue.java:34.
+    #[test]
+    fn bazel_fetch_all_value_prints_as_a_record() {
+        let v = crate::bzlmod::bazel_fetch_all_function::BazelFetchAllValue {
+            repos_to_vendor: vec![repo("a"), repo("b")],
+        };
+        assert_eq!(
+            super::bazel_fetch_all_value_to_string(&v),
+            "BazelFetchAllValue[reposToVendor=[@@a, @@b]]"
+        );
+    }
+
+    /// DirectoryTreeDigestValue.java:28.
+    #[test]
+    fn directory_tree_digest_value_prints_as_a_record() {
+        let v = crate::repository::directory_tree_digest::DirectoryTreeDigestValue {
+            hex_digest: "0a1b".to_owned(),
+        };
+        assert_eq!(
+            super::directory_tree_digest_value_to_string(&v),
+            "DirectoryTreeDigestValue[hexDigest=0a1b]"
+        );
+    }
+
+    /// VendorFileValue.java:27.
+    #[test]
+    fn vendor_file_value_prints_as_a_record() {
+        let v =
+            crate::bzlmod::vendor_file_function::VendorFileValue::create(vec![repo("i")], vec![]);
+        assert_eq!(
+            super::vendor_file_value_to_string(&v),
+            "VendorFileValue[ignoredRepos=[@@i], pinnedRepos=[]]"
+        );
+    }
+
+    // The oracle's `impl=print` (~/.cache/blaze/work/server-5/lba/oracle.dump:548) and a
+    // callable without a toString port, which prints its repr (java_object_to_string).
+    #[test]
+    fn repo_rule_implementation_that_is_not_a_def() {
+        let globals = starlark::environment::Globals::extended_by(&[
+            starlark::environment::LibraryExtension::Print,
+        ]);
+        let print = globals
+            .iter()
+            .find(|(name, _)| *name == "print")
+            .map(|(_, v)| v.to_value())
+            .expect("print is a standard global");
+        assert_eq!(starlark_function_to_string(print), "print");
+        Heap::temp(|heap| {
+            let list = heap.alloc(vec![1]);
+            assert_eq!(starlark_function_to_string(list), "[1]");
+        });
+    }
 }

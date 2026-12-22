@@ -4,9 +4,8 @@
 //! `non_incremental_in_memory_node_entry_test.rs` run them as `<name>_incremental` and
 //! `<name>_non_incremental`.
 //!
-//! Java runs every case twice, with `@TestParameter boolean isPartialReevaluation`. Only
-//! `false` is ported (partial reevaluation is not ported, docs/decisions.md 2026-11-19); the
-//! `true` runs are ignored stubs in the two runner files.
+//! Java runs every case twice, with `@TestParameter boolean isPartialReevaluation`: the runner
+//! files run each case with [`Kind::partial_reevaluation`] too (`<name>_partial_reevaluation`).
 
 use super::*;
 use crate::in_memory_node_entry::InMemoryNodeEntry;
@@ -46,6 +45,36 @@ pub(super) fn key(name: &str) -> SkyKey {
     SkyKey::new(TestKey(name.to_owned()))
 }
 
+/// Java: `InMemoryNodeEntryTest.PARTIAL_REEVALUATION_KEY`, an anonymous key of
+/// `SkyFunctionName.FOR_TESTING` whose `supportsPartialReevaluation` is true.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PartialReevaluationKey;
+
+impl Key for PartialReevaluationKey {
+    type Value = IntegerValue;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("FOR_TESTING");
+    // Java: SkyFunctionName.FOR_TESTING (createHermetic), src/main/java com/google/devtools/build/skyframe/SkyFunctionName.java:32
+    const HERMETICITY: crate::FunctionHermeticity = crate::FunctionHermeticity::Hermetic;
+    const SUPPORTS_PARTIAL_REEVALUATION: bool = true;
+    fn values_equal(old: &IntegerValue, new: &IntegerValue) -> bool {
+        old == new
+    }
+}
+
+/// Java: `GraphTester.SkipBatchPrefetchKey`, a key of `SkyFunctionName.FOR_TESTING` whose
+/// `skipsBatchPrefetch` is true (src/test/java/com/google/devtools/build/skyframe/
+/// GraphTester.java:590).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SkipBatchPrefetchKey(pub(super) String);
+
+impl Key for SkipBatchPrefetchKey {
+    type Value = IntegerValue;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("FOR_TESTING");
+    // Java: SkyFunctionName.FOR_TESTING (createHermetic), src/main/java com/google/devtools/build/skyframe/SkyFunctionName.java:32
+    const HERMETICITY: crate::FunctionHermeticity = crate::FunctionHermeticity::Hermetic;
+    const SKIPS_BATCH_PREFETCH: bool = true;
+}
+
 // Java: InMemoryNodeEntryTest.IntegerValue
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct IntegerValue(pub(super) i32);
@@ -70,6 +99,8 @@ pub(super) fn as_integer(value: Option<SkyValue>) -> Option<i32> {
 pub(super) struct Kind {
     keep_edges: bool,
     pub(super) initial_version: Version,
+    /// Java: `@TestParameter boolean isPartialReevaluation`.
+    pub(super) is_partial_reevaluation: bool,
 }
 
 impl Kind {
@@ -78,6 +109,7 @@ impl Kind {
         Kind {
             keep_edges: true,
             initial_version: Version::Int(IntVersion::of(0)),
+            is_partial_reevaluation: false,
         }
     }
 
@@ -86,12 +118,31 @@ impl Kind {
         Kind {
             keep_edges: false,
             initial_version: Version::constant(),
+            is_partial_reevaluation: false,
         }
     }
 
-    // Java: InMemoryNodeEntryTest.createEntry (REGULAR_KEY; isPartialReevaluation is false)
+    /// The same kind with `isPartialReevaluation` true.
+    pub(super) fn partial_reevaluation(self) -> Kind {
+        Kind {
+            is_partial_reevaluation: true,
+            ..self
+        }
+    }
+
+    // Java: InMemoryNodeEntryTest.createEntry
     pub(super) fn create_entry(&self) -> InMemoryNodeEntry {
-        InMemoryNodeEntry::new(key("regular"), self.keep_edges)
+        let key = if self.is_partial_reevaluation {
+            SkyKey::new(PartialReevaluationKey)
+        } else {
+            key("regular")
+        };
+        self.create_entry_for(key)
+    }
+
+    // Java: IncrementalInMemoryNodeEntryTest.createEntry(SkyKey) / NonIncrementalInMemoryNodeEntryTest.createEntry(SkyKey)
+    pub(super) fn create_entry_for(&self, key: SkyKey) -> InMemoryNodeEntry {
+        InMemoryNodeEntry::new(key, self.keep_edges)
     }
 }
 
@@ -188,8 +239,10 @@ pub(super) fn entry_at_start_of_evaluation(kind: &Kind) {
     assert!(!entry.has_unsignaled_deps());
     assert!(entry.is_changed());
     assert!(entry.get_temporary_direct_deps().is_empty());
-    // `getTemporaryDirectDeps() instanceof GroupedDeps.WithHashSet` is isPartialReevaluation,
-    // false here: there is no WithHashSet.
+    assert_eq!(
+        entry.get_temporary_direct_deps().is_with_hash_set(),
+        kind.is_partial_reevaluation
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:101 InMemoryNodeEntryTest.signalEntry
@@ -200,7 +253,7 @@ pub(super) fn signal_entry(kind: &Kind) {
     entry.mark_rebuilding();
     let dep1 = key("dep1");
     entry.add_singleton_temporary_direct_dep(dep1.clone());
-    assert!(!entry.is_ready_to_evaluate());
+    assert_eq!(entry.is_ready_to_evaluate(), kind.is_partial_reevaluation);
     assert!(entry.has_unsignaled_deps());
     assert!(entry.signal_dep(initial_version, Some(&dep1)));
     assert!(entry.is_ready_to_evaluate());
@@ -213,10 +266,10 @@ pub(super) fn signal_entry(kind: &Kind) {
     let dep3 = key("dep3");
     entry.add_singleton_temporary_direct_dep(dep2.clone());
     entry.add_singleton_temporary_direct_dep(dep3.clone());
-    assert!(!entry.is_ready_to_evaluate());
+    assert_eq!(entry.is_ready_to_evaluate(), kind.is_partial_reevaluation);
     assert!(entry.has_unsignaled_deps());
     assert!(!entry.signal_dep(initial_version, Some(&dep2)));
-    assert!(!entry.is_ready_to_evaluate());
+    assert_eq!(entry.is_ready_to_evaluate(), kind.is_partial_reevaluation);
     assert!(entry.has_unsignaled_deps());
     assert!(entry.signal_dep(initial_version, Some(&dep3)));
     assert!(entry.is_ready_to_evaluate());
@@ -505,6 +558,10 @@ pub(super) fn reset_lifecycle(kind: &Kind) {
     entry.reset_evaluation_from_scratch();
     assert_eq!(entry.get_lifecycle_state(), LifecycleState::Rebuilding);
     assert!(temporary_direct_deps(&mut entry).is_empty());
+    assert_eq!(
+        entry.get_temporary_direct_deps().is_with_hash_set(),
+        kind.is_partial_reevaluation
+    );
     // Rdep added after reset.
     let parent2 = key("parent2");
     assert_eq!(
@@ -634,6 +691,10 @@ fn rewind_done_entry(kind: &Kind, dep: Option<&SkyKey>) -> (InMemoryNodeEntry, S
     assert!(entry.is_dirty());
     assert!(entry.is_changed());
     assert!(!entry.is_done());
+    assert_eq!(
+        entry.get_temporary_direct_deps().is_with_hash_set(),
+        kind.is_partial_reevaluation
+    );
     assert_eq!(as_integer(entry.to_value()), Some(1));
 
     // Parent declares dep again after resetting.
@@ -745,4 +806,34 @@ pub(super) fn rewind_errorful_node_tolerated_but_no_op(kind: &Kind) {
         assert!(entry.to_value().is_none());
         assert_error_info_eq(entry.get_error_info(), &error_info);
     }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:136 InMemoryNodeEntryTest.signalExternalDep
+pub(super) fn signal_external_dep(kind: &Kind) {
+    let initial_version = kind.initial_version;
+    let mut entry = kind.create_entry();
+    entry.add_reverse_dep_and_check_if_done(None); // Start evaluation.
+    entry.mark_rebuilding();
+    entry.add_external_dep();
+    assert_eq!(entry.is_ready_to_evaluate(), kind.is_partial_reevaluation);
+    assert!(entry.has_unsignaled_deps());
+    assert!(entry.signal_dep(initial_version, None));
+    assert!(entry.is_ready_to_evaluate());
+    assert!(!entry.has_unsignaled_deps());
+    entry.add_external_dep();
+    assert_eq!(entry.is_ready_to_evaluate(), kind.is_partial_reevaluation);
+    assert!(entry.has_unsignaled_deps());
+    assert!(entry.signal_dep(initial_version, None));
+    assert!(entry.is_ready_to_evaluate());
+    assert!(!entry.has_unsignaled_deps());
+    assert!(temporary_direct_deps(&mut entry).is_empty());
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/InMemoryNodeEntryTest.java:592 InMemoryNodeEntryTest.skipsBatchPrefetch_testTemporaryDepsContainsHashSet
+pub(super) fn skips_batch_prefetch_test_temporary_deps_contains_hash_set(kind: &Kind) {
+    let mut entry = kind.create_entry_for(SkyKey::new(SkipBatchPrefetchKey(
+        "dropBatchPrefetch".to_owned(),
+    )));
+    entry.add_reverse_dep_and_check_if_done(None); // Start evaluation
+    assert!(entry.get_temporary_direct_deps().is_with_hash_set());
 }

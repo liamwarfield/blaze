@@ -4,8 +4,6 @@
 //! oracle's JDK and server jar (protobuf-java-util and Gson) give, recorded by
 //! `scripts/json-parse-errors/record`.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use blaze_protos::JavaMessage;
 use blaze_protos::build_event_stream::{ActionExecuted, File, TestSummary};
 use blaze_protos::google::protobuf::{
@@ -72,7 +70,7 @@ fn parse_results_match_the_oracle_jdk() {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .count();
     let mut checked = 0;
-    let mut unported = 0;
+    let mut declared_npe_text = 0;
     let mut known_f9 = 0;
     let mut failures = Vec::new();
     for line in expected.lines() {
@@ -81,25 +79,15 @@ fn parse_results_match_the_oracle_jdk() {
             panic!("malformed line: {line}");
         };
         let ignoring = ignoring == "1";
-        // The kind of line Blaze fails loudly on: a wrapper merged from `null` (Java's
-        // `setField(field, null)` throws a NullPointerException whose text the JVM makes up).
-        let unported_site = want
-            .starts_with("err\tjava.lang.NullPointerException: ")
-            .then_some("JsonFormat.ParserImpl.mergeWrapper");
-        if let Some(site) = unported_site {
-            let panic = catch_unwind(AssertUnwindSafe(|| run_type(ty, json, ignoring)))
-                .expect_err("not ported");
-            // A `String`, or a `&'static str` when the formatted text is constant.
-            let text = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default();
-            assert!(
-                text.starts_with(&format!("blaze: not ported yet: {site}")),
-                "{ty} {json}: {text}"
-            );
-            unported += 1;
+        // A wrapper merged from `null`: Java's `setField(field, null)` throws a
+        // NullPointerException, and the parse fails with its text. Blaze fails there too; the
+        // text after the class name is its own (the PORT line at the generator,
+        // build.rs `mergeWrapper`).
+        const NPE: &str = "err\tjava.lang.NullPointerException: ";
+        if want.starts_with(NPE) {
+            let got = run_type(ty, json, ignoring);
+            assert!(got.starts_with(NPE), "{ty} {json}: {got}");
+            declared_npe_text += 1;
             continue;
         }
         let got = run_type(ty, json, ignoring);
@@ -124,11 +112,11 @@ fn parse_results_match_the_oracle_jdk() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(
-        checked + unported + known_f9,
+        checked + declared_npe_text + known_f9,
         2 * case_count,
         "every case runs twice"
     );
     assert_eq!(known_f9, 2 * F9_NUMBER_TEXT.len());
     // Int32Value from null, run twice.
-    assert_eq!(unported, 2, "the unported lines");
+    assert_eq!(declared_npe_text, 2, "the NullPointerException lines");
 }

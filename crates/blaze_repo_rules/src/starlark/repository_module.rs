@@ -503,15 +503,7 @@ where
 fn module_extension_java_to_string(implementation: Value, d: &ModuleExtensionData) -> String {
     // StarlarkCallable.toString; for a def or lambda StarlarkFunction.toString, `name(param, ...)`.
     let implementation_string =
-        blaze_packages::starlark_defs::attr_module::java_to_string_of_value(implementation)
-            .or_else(|| blaze_starlark::java_object::java_to_string(implementation))
-            .unwrap_or_else(|| {
-                blaze_util::unported!(
-                    "Object.toString",
-                    "the implementation of a module extension, of type '{}'",
-                    implementation.get_type()
-                )
-            });
+        blaze_packages::starlark_defs::attr_module::java_object_to_string(implementation);
     let tag_classes = d
         .tag_classes
         .iter()

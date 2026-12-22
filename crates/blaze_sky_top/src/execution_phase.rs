@@ -133,8 +133,9 @@ pub fn register_executable_actions() {
     blaze_rules::executable_actions::register_executable_actions();
     blaze_analysis::test::test_runner_action_execution::register_executable_actions();
     blaze_analysis::actions::register_action_templates();
-    // `ActionTemplateExpansionValue.key`'s factory: installed by
-    // `blaze_sky_exec::register_execution_functions` (called by `prepare_execution` below).
+    // `ActionTemplateExpansionValue.key`'s factory: installed when the SkyframeExecutor is
+    // created (skyframe_executor.rs), and again, idempotently, by
+    // `blaze_sky_exec::register_execution_functions`.
 }
 
 /// `ExecutionTool.<init>` + `prepareForExecution` and the registration of the execution

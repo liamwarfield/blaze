@@ -1,5 +1,5 @@
-//! `SkyValue.debugPrint` of the REGISTERED_EXECUTION_PLATFORMS, REGISTERED_TOOLCHAINS and
-//! SINGLE_TOOLCHAIN_RESOLUTION values (the Java `toString` that
+//! `SkyValue.debugPrint` of the REGISTERED_EXECUTION_PLATFORMS, REGISTERED_TOOLCHAINS,
+//! SINGLE_TOOLCHAIN_RESOLUTION and FLAG_SET values (the Java `toString` that
 //! `blaze dump --skyframe=value` prints). See `blaze_skyframe::dump::dump_values`.
 
 use std::sync::Once;
@@ -23,6 +23,14 @@ pub fn register_debug_prints() {
         blaze_skyframe::dump::register_to_string::<SingleToolchainResolutionValue>(
             single_toolchain_resolution_value_to_string,
         );
+        // No toString or hashCode of its own: Object.toString (PORT: java-identity-hash).
+        // Java: com/google/devtools/build/lib/skyframe/config/FlagSetValue.java:34 FlagSetValue
+        blaze_skyframe::dump::register_to_string::<crate::flag_set_function::FlagSetValue>(|v| {
+            blaze_analysis::java_hash_codes::object_to_string(
+                "com.google.devtools.build.lib.skyframe.config.FlagSetValue",
+                v,
+            )
+        });
     });
 }
 

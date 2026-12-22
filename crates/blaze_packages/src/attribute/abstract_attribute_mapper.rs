@@ -80,7 +80,7 @@ impl<'a> AbstractAttributeMapper<'a> {
             Some(AttrValue::Materializer(m)) => m.get_default(),
             Some(AttrValue::SelectorList(s)) => panic!(
                 "IllegalArgumentException: Unexpected configurable attribute \"{}\" in {} rule {}: \
-                 expected {}, is {:?}",
+                 expected {}, is {}",
                 attribute_name,
                 self.rule_class(),
                 self.rule.get_label(),

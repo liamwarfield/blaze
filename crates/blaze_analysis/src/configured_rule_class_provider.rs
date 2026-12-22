@@ -9,6 +9,7 @@ use indexmap::IndexMap;
 
 use crate::config::transitions::TrimmingTransitionFactory;
 use crate::configured_target::ConfiguredTarget;
+use crate::rule::rule_context::PrerequisiteValidator;
 use crate::rule::{RuleContext, RuleErrorException};
 
 /// Errors of `RuleConfiguredTargetFactory.create` (Java: `InterruptedException`,
@@ -79,6 +80,8 @@ pub struct ConfiguredRuleClassProvider {
     pub tools_repository: RepositoryName,
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:789 ConfiguredRuleClassProvider.getTrimmingTransitionFactory
     trimming_transition_factory: TrimmingTransitionFactory,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:650 ConfiguredRuleClassProvider.prerequisiteValidator
+    prerequisite_validator: Option<Arc<dyn PrerequisiteValidator>>,
 }
 
 impl ConfiguredRuleClassProvider {
@@ -87,7 +90,29 @@ impl ConfiguredRuleClassProvider {
             factories: IndexMap::new(),
             native_aspect_classes: IndexMap::new(),
             trimming_transition_factory: TrimmingTransitionFactory::Bazel,
+            prerequisite_validator: None,
+            tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
         }
+    }
+
+    /// The prerequisite validator (Java's may be null: a builder that never set one).
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:725 ConfiguredRuleClassProvider.getPrerequisiteValidator
+    pub fn get_prerequisite_validator(&self) -> Option<&Arc<dyn PrerequisiteValidator>> {
+        self.prerequisite_validator.as_ref()
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:735 ConfiguredRuleClassProvider.isPackageUnderExperimental
+    pub fn is_package_under_experimental(
+        &self,
+        package_identifier: &blaze_cmdline::PackageIdentifier,
+    ) -> bool {
+        self.prerequisite_validator
+            .as_ref()
+            .expect(
+                "NullPointerException: no prerequisite validator \
+                 (ConfiguredRuleClassProvider.java:736)",
+            )
+            .package_under_experimental(package_identifier)
     }
 
     /// The native aspect classes by key.
@@ -142,6 +167,9 @@ pub struct ConfiguredRuleClassProviderBuilder {
     factories: IndexMap<String, Arc<dyn RuleConfiguredTargetFactory>>,
     native_aspect_classes: IndexMap<String, NativeAspectEntry>,
     trimming_transition_factory: TrimmingTransitionFactory,
+    prerequisite_validator: Option<Arc<dyn PrerequisiteValidator>>,
+    /// `toolsRepository` (Bazel's setup leaves `@bazel_tools`).
+    tools_repository: RepositoryName,
 }
 
 /// A registered native aspect: its class and its factory.
@@ -161,6 +189,21 @@ impl ConfiguredRuleClassProviderBuilder {
         // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:387 ConfiguredRuleClassProvider.Builder.addTrimmingTransitionFactory
         blaze_util::check_argument!(!factory.is_split());
         self.trimming_transition_factory = TrimmingTransitionFactory::OverriddenForTesting(factory);
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:204 ConfiguredRuleClassProvider.Builder.setToolsRepository
+    pub fn set_tools_repository(&mut self, tools_repository: RepositoryName) -> &mut Self {
+        self.tools_repository = tools_repository;
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:254 ConfiguredRuleClassProvider.Builder.setPrerequisiteValidator
+    pub fn set_prerequisite_validator(
+        &mut self,
+        prerequisite_validator: Arc<dyn PrerequisiteValidator>,
+    ) -> &mut Self {
+        self.prerequisite_validator = Some(prerequisite_validator);
         self
     }
 
@@ -195,8 +238,9 @@ impl ConfiguredRuleClassProviderBuilder {
         ConfiguredRuleClassProvider {
             factories: self.factories,
             native_aspect_classes: self.native_aspect_classes,
-            tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
+            tools_repository: self.tools_repository,
             trimming_transition_factory: self.trimming_transition_factory,
+            prerequisite_validator: self.prerequisite_validator,
         }
     }
 }

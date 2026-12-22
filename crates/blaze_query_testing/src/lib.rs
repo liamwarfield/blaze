@@ -346,18 +346,14 @@ impl QueryHelper {
     }
 
     /// `setSyscallCache(syscallCache)`: the delegate of the `delegatingSyscallCache` the
-    /// executor reads. For the post-analysis kinds, the `AnalysisTestCase`'s.
+    /// executor reads: for the post-analysis kinds the `AnalysisTestCase`'s, for the others the
+    /// loading-only executor's (`SkyframeQueryHelper`'s own).
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:113 PostAnalysisQueryHelper.setSyscallCache
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:378 SkyframeQueryHelper.setSyscallCache
     pub fn set_syscall_cache(
         &mut self,
         syscall_cache: std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     ) {
-        if !self.kind.is_post_analysis() {
-            // The loading-only executor of this helper is a BuildViewTestCase's, built with
-            // NO_CACHE; SkyframeQueryHelper's own delegatingSyscallCache is not ported.
-            blaze_util::unported!("SkyframeQueryHelper.setSyscallCache");
-        }
         self.t.set_syscall_cache(syscall_cache);
     }
 
@@ -425,7 +421,7 @@ impl QueryHelper {
     }
 
     /// Writes a scratch file; fails if it exists (`Could not create scratch file (file exists)`).
-    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:175 SkyframeQueryHelper.writeFile
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:202 SkyframeQueryHelper.writeFile
     pub fn write_file(&self, file_name: &str, lines: &[&str]) {
         let file = self.t.root_directory.get_relative_str(file_name);
         if file.exists() {
@@ -499,7 +495,6 @@ impl QueryHelper {
     /// documentation).
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:175 SkyframeQueryHelper.maybeHandleDiffs
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryHelper.java:144 AbstractQueryHelper.maybeHandleDiffs
-    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:175 SkyframeQueryHelper.maybeHandleDiffs
     pub fn maybe_handle_diffs(&mut self) {
         if self.kind.is_post_analysis() {
             // Do nothing.

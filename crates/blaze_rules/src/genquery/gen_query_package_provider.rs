@@ -319,6 +319,8 @@ impl BrokenQueryScopeException {
 /// Registers GENQUERY_SCOPE (Java: `GenQueryPackageProviderFactory.FUNCTION`, registered by
 /// `BazelRulesModule`'s `getSkyFunctions`).
 pub fn register(builder: EvaluatorBuilder) -> EvaluatorBuilder {
+    // The value's printer for `dump --skyframe=value`, with the function that computes it.
+    register_debug_print();
     builder.typed_function::<GenQueryScopeKey, _>(compute)
 }
 

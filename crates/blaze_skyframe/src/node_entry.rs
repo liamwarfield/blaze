@@ -568,7 +568,8 @@ pub(crate) trait NodeEntry: fmt::Debug + Send {
     #[allow(dead_code)] // ported API; not called by the blocking engine (restarts, rewinding, external deps)
     fn add_temporary_direct_deps_in_groups(&mut self, deps: &IndexSet<SkyKey>, group_sizes: &[i32]);
 
-    /// PORT: not ported (external deps, `Environment.dependOnFuture`); fails with `unported!`.
+    /// One more dep the node waits for that is not a node of the graph (a future it depends on,
+    /// `Environment.dependOnFuture`); a `signal_dep` with no key signals it.
     // Java: com/google/devtools/build/skyframe/NodeEntry.java:661 NodeEntry.addExternalDep
     #[allow(dead_code)] // ported API; not called by the blocking engine (restarts, rewinding, external deps)
     fn add_external_dep(&mut self);

@@ -63,7 +63,7 @@ impl FileWriteExecutionContext for FileWriteContext<'_> {
 }
 
 /// `AbstractFileWriteAction.execute`, given `newDeterministicWriter(ctx)` (called with the
-/// context).
+/// context), for an action that keeps the base class's `afterWrite` (all of them at the pin).
 // Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:60 AbstractFileWriteAction.execute
 pub fn execute_file_write<'w, A: AbstractFileWriteAction>(
     action: &A,
@@ -72,6 +72,33 @@ pub fn execute_file_write<'w, A: AbstractFileWriteAction>(
         Option<&dyn FileWriteExecutionContext>,
     )
         -> Result<Box<dyn DeterministicWriter + 'w>, ExecException>,
+) -> Result<ActionResult, ActionExecutionException> {
+    execute_file_write_with_after_write(
+        action,
+        action_execution_context,
+        new_deterministic_writer,
+        after_write,
+    )
+}
+
+/// `AbstractFileWriteAction.afterWrite`: the base class's hook does nothing.
+// Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:92 AbstractFileWriteAction.afterWrite
+pub fn after_write(_action_execution_context: &dyn ActionExecutionContext) {}
+
+/// `AbstractFileWriteAction.execute` of an action whose class overrides `afterWrite`: `after_write`
+/// runs once the output is written, and not when writing it fails.
+///
+/// PORT: `afterWrite` is a protected method in Java; the action trait lives in `blaze_actions`,
+/// which does not know the execution context, so the override is passed here instead.
+// Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:60 AbstractFileWriteAction.execute
+pub fn execute_file_write_with_after_write<'w, A: AbstractFileWriteAction>(
+    action: &A,
+    action_execution_context: &dyn ActionExecutionContext,
+    new_deterministic_writer: impl FnOnce(
+        Option<&dyn FileWriteExecutionContext>,
+    )
+        -> Result<Box<dyn DeterministicWriter + 'w>, ExecException>,
+    after_write: impl FnOnce(&dyn ActionExecutionContext),
 ) -> Result<ActionResult, ActionExecutionException> {
     let run = || -> Result<ActionResult, ExecException> {
         // Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:64 AbstractFileWriteAction.execute
@@ -90,7 +117,8 @@ pub fn execute_file_write<'w, A: AbstractFileWriteAction>(
             action.make_executable(),
             action.is_remotable(),
         )?;
-        // afterWrite(actionExecutionContext): no subclass of the ported actions overrides it.
+        // Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:72 AbstractFileWriteAction.execute
+        after_write(action_execution_context);
         Ok(ActionResult::create(result))
     };
     run().map_err(|e| ActionExecutionException::from_exec_exception(&e, None, action))

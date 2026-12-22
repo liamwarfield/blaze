@@ -1032,16 +1032,33 @@ impl Evaluator {
     ///
     /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1). The record is not
     /// an output the oracle judges; Java's server log has no such line.
-    fn log_measurements(&self) {
+    /// With the evaluation's executor, the record also holds each of its fork-join pools (in
+    /// `executor_services` order): `parallelism:peak_live/peak_blocked/refused_starts`, each
+    /// since the pool was made.
+    fn log_measurements(&self, executor: Option<&Arc<dyn QuiescingExecutor>>) {
+        let pools: Vec<String> = executor
+            .map(|executor| executor.executor_services())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|service| service.as_any().downcast_ref::<ForkJoinPool>())
+            .map(|pool| {
+                let m = pool.measurements();
+                format!(
+                    "{}:{}/{}/{}",
+                    m.parallelism, m.peak_live, m.peak_blocked, m.refused_starts
+                )
+            })
+            .collect();
         blaze_util::server_logger::info(
             "blaze_skyframe::evaluator::Evaluator",
             "evaluate",
             &format!(
                 "PORT measurement: peak_threads={} peak_inline_depth={} \
-                 fresh_threads_started={}",
+                 fresh_threads_started={} pools=[{}]",
                 self.peak_threads(),
                 self.peak_inline_depth(),
-                self.fresh_threads_started()
+                self.fresh_threads_started(),
+                pools.join(" ")
             ),
         );
     }
@@ -1090,7 +1107,7 @@ impl Evaluator {
         #[cfg(test)]
         install_test_crash_handler();
         let result = self.evaluate_until_termination(roots, ctx);
-        self.log_measurements();
+        self.log_measurements(ctx.executor.as_ref());
         if result.is_err() {
             blaze_shell::thread_interrupt::interrupted();
             self.interrupted.store(false, Ordering::SeqCst);
@@ -3270,6 +3287,16 @@ impl<'e> Run<'e> {
             }),
             _ => None,
         }
+    }
+
+    /// The evaluation's executor: the one its tasks go to, whose quiescence ends the evaluation.
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:184 ParallelEvaluatorContext.getExecutor
+    pub(crate) fn get_executor(&self) -> Arc<dyn QuiescingExecutor> {
+        self.visitor
+            .get()
+            .expect("the evaluation's visitor is set before any function runs")
+            .executor()
+            .clone()
     }
 
     /// Computes a key this thread claimed on a counted task of the key's own pool, and waits for

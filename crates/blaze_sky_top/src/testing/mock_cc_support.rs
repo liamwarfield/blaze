@@ -1,6 +1,7 @@
 //! Port of `packages/util/MockCcSupport.java`, `packages/util/BazelMockCcSupport.java` and
 //! `packages/util/Crosstool.java` (src/test/java): the mock C++ rules and toolchain of the
-//! analysis tests.
+//! analysis tests. `packages/util/BazelMockAndroidSupport.java` (the mock Android NDK
+//! crosstool) is at the end, since it only writes a `Crosstool`.
 //!
 //! The real `rules_cc` sources come from the prepared test dependencies (`test_deps.rs`) where
 //! Java reads its runfiles and test resources. Java's tests run on an in-memory file system, so
@@ -1075,5 +1076,90 @@ CcToolchainConfigInfo = _CcToolchainConfigInfo
         );
         config.overwrite("third_party/bazel_rules/rules_cc/cc/common/BUILD", &[]);
         config.overwrite("third_party/bazel_rules/rules_cc/cc/private/BUILD", &[]);
+    }
+}
+
+/// Java `BazelMockAndroidSupport`: mocks out Android dependencies for testing.
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockAndroidSupport.java:25 BazelMockAndroidSupport
+pub struct BazelMockAndroidSupport;
+
+impl BazelMockAndroidSupport {
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockAndroidSupport.java:29 BazelMockAndroidSupport.setupNdk
+    pub fn setup_ndk(config: &MockToolsConfig) {
+        let deps = test_deps();
+        // Label.parseCanonicalUnchecked("//android/crosstool"): its package's canonical form.
+        Crosstool::new(config, "android/crosstool", "//android/crosstool")
+            .set_cc_toolchain_file(deps.read_resource(&deps.resource(
+                "src/test/java/com/google/devtools/build/lib/packages/util/mock/android_cc_toolchain_config.bzl",
+            )))
+            .set_toolchain_configs(vec![
+                Self::x86_config().build(),
+                Self::armeabi_v7a().build(),
+            ])
+            .set_supported_archs(&["x86", "armeabi-v7a"])
+            .set_supports_header_parsing(false)
+            .write();
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockAndroidSupport.java:40 BazelMockAndroidSupport.x86Config
+    pub fn x86_config() -> CcToolchainConfigBuilder {
+        CcToolchainConfig::builder()
+            .with_cpu("x86")
+            .with_compiler("gcc")
+            .with_toolchain_identifier("x86")
+            .with_host_system_name("x86")
+            .with_target_system_name("x86-linux-android")
+            .with_target_libc("local")
+            .with_abi_version("x86")
+            .with_abi_libc_version("r7")
+            .with_sysroot("")
+            .with_tool_paths(&[
+                ("gcc", "x86/bin/i686-linux-android-gcc"),
+                ("ar", "x86/bin/i686-linux-android-ar"),
+                ("cpp", "x86/bin/i686-linux-android-cpp"),
+                ("gcov", "x86/bin/i686-linux-android-gcov"),
+                ("ld", "x86/bin/i686-linux-android-ld"),
+                ("nm", "x86/bin/i686-linux-android-nm"),
+                ("objcopy", "x86/bin/i686-linux-android-objcopy"),
+                ("objdump", "x86/bin/i686-linux-android-objdump"),
+                ("strip", "x86/bin/i686-linux-android-strip"),
+                ("ld-bfd", "x86/bin/i686-linux-android-ld.bfd"),
+                ("ld-gold", "x86/bin/i686-linux-android-ld.gold"),
+            ])
+            .with_toolchain_target_constraints(&[
+                &format!("{CONSTRAINTS_PACKAGE_ROOT}cpu:x86_32"),
+                &format!("{CONSTRAINTS_PACKAGE_ROOT}os:android"),
+            ])
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockAndroidSupport.java:68 BazelMockAndroidSupport.armeabiV7a
+    pub fn armeabi_v7a() -> CcToolchainConfigBuilder {
+        CcToolchainConfig::builder()
+            .with_cpu("armeabi-v7a")
+            .with_compiler("gcc")
+            .with_toolchain_identifier("armeabi-v7a")
+            .with_host_system_name("x86")
+            .with_target_system_name("arm-linux-androideabi")
+            .with_target_libc("local")
+            .with_abi_version("armeabi-v7a")
+            .with_abi_libc_version("r7")
+            .with_sysroot("")
+            .with_tool_paths(&[
+                ("gcc", "arm/bin/arm-linux-androideabi-gcc"),
+                ("ar", "arm/bin/arm-linux-androideabi-ar"),
+                ("cpp", "arm/bin/arm-linux-androideabi-cpp"),
+                ("gcov", "arm/bin/arm-linux-androideabi-gcov"),
+                ("ld", "arm/bin/arm-linux-androideabi-ld"),
+                ("nm", "arm/bin/arm-linux-androideabi-nm"),
+                ("objcopy", "arm/bin/arm-linux-androideabi-objcopy"),
+                ("objdump", "arm/bin/arm-linux-androideabi-objdump"),
+                ("strip", "arm/bin/arm-linux-androideabi-strip"),
+                ("ld-bfd", "arm/bin/arm-linux-androideabi-ld.bfd"),
+                ("ld-gold", "arm/bin/arm-linux-androideabi-ld.gold"),
+            ])
+            .with_toolchain_target_constraints(&[
+                &format!("{CONSTRAINTS_PACKAGE_ROOT}cpu:armv7"),
+                &format!("{CONSTRAINTS_PACKAGE_ROOT}os:android"),
+            ])
     }
 }

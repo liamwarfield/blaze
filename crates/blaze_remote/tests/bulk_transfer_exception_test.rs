@@ -35,14 +35,12 @@ fn should_sort_and_remove_duplicates_when_aggregating_messages() {
     );
 }
 
-/// `new IOException()`: an exception whose `getMessage()` is null. The closest `io::Error` is
-/// one without a payload.
+/// `new IOException()`: an exception whose `getMessage()` is null.
 fn io_exception_without_message() -> io::Error {
-    io::Error::from(io::ErrorKind::Other)
+    errors::io_exception_without_message()
 }
 
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): an io::Error has no null message: crate::common::errors has no `new IOException()` and BulkTransferException::get_message does not filter messages (Java: filter(Objects::nonNull))"]
 fn should_provide_generic_message_if_only_null_messages() {
     let mut bulk_transfer_exception = BulkTransferException::new();
     bulk_transfer_exception.add(io_exception_without_message());
@@ -53,7 +51,6 @@ fn should_provide_generic_message_if_only_null_messages() {
 }
 
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): an io::Error has no null message: crate::common::errors has no `new IOException()` and BulkTransferException::get_message does not filter messages (Java: filter(Objects::nonNull))"]
 fn should_ignore_null_messages_when_getting_message() {
     let mut bulk_transfer_exception = BulkTransferException::new();
     bulk_transfer_exception.add(errors::io_exception("Failure Type A"));

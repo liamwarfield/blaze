@@ -955,9 +955,10 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "moved: runs as blaze_sky_top/src/tests/starlark_rule_transition_provider_test.rs test_aliased_build_setting_output_return_mismatch (StarlarkRuleTransitionProviderTest needs the BuildViewTestCase harness, which lives in blaze_sky_top, above this crate)"]
-    fn test_aliased_build_setting_output_return_mismatch() {}
+    // Moved: StarlarkRuleTransitionProviderTest.testAliasedBuildSettingOutputReturnMismatch runs
+    // as blaze_sky_top/src/tests/starlark_rule_transition_provider_test.rs
+    // test_aliased_build_setting_output_return_mismatch (it needs the BuildViewTestCase harness,
+    // which lives in blaze_sky_top, above this crate).
 
     fn s(v: &str) -> StarlarkOptionValue {
         StarlarkOptionValue::Str(v.to_string())

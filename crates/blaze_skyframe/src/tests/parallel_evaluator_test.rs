@@ -2173,3 +2173,187 @@ fn custom_keep_going_predicate_same_for_all_keys() {
         }
     }
 }
+
+/// The key of the `testParallelSkyFunctionComputation_*` tests (Java's `skyKey("parentKey")`); its
+/// value is a `String` (Java's `StringValue`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ExecutorTestParentKey;
+
+impl Key for ExecutorTestParentKey {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("PARALLEL_SKY_FUNCTION_TEST");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// Java: `10 + new Random().nextInt(20)`: an arbitrary count of runnables, 10 to 29, different
+/// from run to run.
+fn arbitrary_runnable_count() -> usize {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .subsec_nanos();
+    10 + (nanos as usize % 20)
+}
+
+/// Java's `isSameInstanceAs` for two handles of the executor.
+fn same_executor(
+    a: &Arc<dyn blaze_util::concurrent::quiescing_executor::QuiescingExecutor>,
+    b: &Arc<dyn blaze_util::concurrent::quiescing_executor::QuiescingExecutor>,
+) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:4115 ParallelEvaluatorTest.evalParallelSkyFunctionAndVerifyResults
+fn eval_parallel_sky_function_and_verify_results(
+    test_function: impl Fn(&mut Environment<'_>) -> ComputeResult + Send + Sync + 'static,
+    test_executor: Arc<dyn blaze_util::concurrent::quiescing_executor::QuiescingExecutor>,
+    actual_runnable_count: &std::sync::atomic::AtomicUsize,
+    expect_runnable_count: usize,
+) {
+    let ev = EvaluatorBuilder::new()
+        .function(
+            ExecutorTestParentKey::FUNCTION,
+            move |_: &SkyKey, env: &mut Environment<'_>| test_function(env),
+        )
+        .build();
+    let ctx = EvaluationContext {
+        executor: Some(test_executor),
+        ..ctx(false, 10)
+    };
+    let result = ev
+        .evaluate(&[SkyKey::new(ExecutorTestParentKey)], &ctx)
+        .expect("not interrupted");
+    assert!(!result.has_error(), "{result:?}");
+    assert_eq!(
+        result
+            .get(&ExecutorTestParentKey)
+            .map(|v| (*v).clone())
+            .as_deref(),
+        Some("parentValue")
+    );
+    assert_eq!(
+        actual_runnable_count.load(std::sync::atomic::Ordering::SeqCst),
+        expect_runnable_count
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:4151 ParallelEvaluatorTest.testParallelSkyFunctionComputation_runnablesOnBothCurrentAndExternalThreads
+#[test]
+fn test_parallel_sky_function_computation_runnables_on_both_current_and_external_threads() {
+    use blaze_util::concurrent::abstract_queue_visitor::AbstractQueueVisitor;
+    use blaze_util::concurrent::count_down_latch::CountDownLatch;
+    use blaze_util::concurrent::executor::Runnable;
+    use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let test_executor: Arc<dyn QuiescingExecutor> = Arc::new(AbstractQueueVisitor::create(
+        "test-pool",
+        10,
+        Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+    ));
+    let actual_runnable_count = Arc::new(AtomicUsize::new(0));
+    let expect_runnable_count = arbitrary_runnable_count();
+
+    let test_function = {
+        let test_executor = test_executor.clone();
+        let actual_runnable_count = actual_runnable_count.clone();
+        move |env: &mut Environment<'_>| -> ComputeResult {
+            let count_down_latch = Arc::new(CountDownLatch::new(expect_runnable_count as u64));
+            let runnables_queue: Arc<Mutex<VecDeque<Runnable>>> = Arc::default();
+            for _ in 0..expect_runnable_count {
+                let (actual_runnable_count, count_down_latch) =
+                    (actual_runnable_count.clone(), count_down_latch.clone());
+                runnables_queue.lock().push_back(Box::new(move || {
+                    actual_runnable_count.fetch_add(1, Ordering::SeqCst);
+                    count_down_latch.count_down();
+                }));
+            }
+
+            let drain_queue = {
+                let runnables_queue = runnables_queue.clone();
+                move || {
+                    loop {
+                        let next = runnables_queue.lock().pop_front();
+                        let Some(next) = next else { break };
+                        next();
+                    }
+                }
+            };
+
+            let executor = env.get_parallel_evaluation_executor();
+            assert!(same_executor(&executor, &test_executor));
+            for _ in 0..expect_runnable_count {
+                executor.execute(Box::new(drain_queue.clone()));
+            }
+
+            // After dispatching Runnables to threads on the executor, it is preferred that
+            // current thread also participates in executing some (or even all) runnables. It is
+            // possible that other threads on the executor are all busy and will not be available
+            // for a fairly long time. So having the current thread participate will prevent
+            // current thread from being completely idle while waiting for the runnableQueue to be
+            // fully drained.
+            drain_queue();
+
+            // It is possible that the last runnable executed on the current thread ends earlier
+            // than what are executed on the other threads. So we need to wait for all necessary
+            // computations to complete before returning.
+            count_down_latch.await_().map_err(|_| Interrupted)?;
+            Ok(Some(Arc::new("parentValue".to_string()) as SkyValue))
+        }
+    };
+
+    eval_parallel_sky_function_and_verify_results(
+        test_function,
+        test_executor,
+        &actual_runnable_count,
+        expect_runnable_count,
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:4206 ParallelEvaluatorTest.testParallelSkyFunctionComputation_runnablesOnExternalThreadsOnly
+#[test]
+fn test_parallel_sky_function_computation_runnables_on_external_threads_only() {
+    use blaze_util::concurrent::abstract_queue_visitor::AbstractQueueVisitor;
+    use blaze_util::concurrent::count_down_latch::CountDownLatch;
+    use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let test_executor: Arc<dyn QuiescingExecutor> = Arc::new(AbstractQueueVisitor::create(
+        "test-pool",
+        10,
+        Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+    ));
+    let actual_runnable_count = Arc::new(AtomicUsize::new(0));
+    let expect_runnable_count = arbitrary_runnable_count();
+
+    let test_function = {
+        let test_executor = test_executor.clone();
+        let actual_runnable_count = actual_runnable_count.clone();
+        move |env: &mut Environment<'_>| -> ComputeResult {
+            let count_down_latch = Arc::new(CountDownLatch::new(expect_runnable_count as u64));
+            let executor = env.get_parallel_evaluation_executor();
+            assert!(same_executor(&executor, &test_executor));
+            for _ in 0..expect_runnable_count {
+                let (actual_runnable_count, count_down_latch) =
+                    (actual_runnable_count.clone(), count_down_latch.clone());
+                executor.execute(Box::new(move || {
+                    actual_runnable_count.fetch_add(1, Ordering::SeqCst);
+                    count_down_latch.count_down();
+                }));
+            }
+
+            // We have to wait for all execution dispatched to external threads to complete before
+            // returning.
+            count_down_latch.await_().map_err(|_| Interrupted)?;
+            Ok(Some(Arc::new("parentValue".to_string()) as SkyValue))
+        }
+    };
+
+    eval_parallel_sky_function_and_verify_results(
+        test_function,
+        test_executor,
+        &actual_runnable_count,
+        expect_runnable_count,
+    );
+}

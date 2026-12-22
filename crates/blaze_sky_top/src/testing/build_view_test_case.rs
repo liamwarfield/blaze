@@ -555,16 +555,42 @@ impl blaze_util::profiler::Clock for HarnessClock {
 // Java: com/google/devtools/build/lib/analysis/BuildView.java:713 BuildView.update
 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:186 AbstractInMemoryMemoizingEvaluator.evaluate
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:157 AnalysisTestCase.analysisResult
-struct HarnessWalkableGraph(Arc<SkyframeIncrementalState>);
+///
+/// A reset (Java: a new executor; the old result still reads the old executor's graph) hands
+/// the graph to the result first ([`DetachedGraph`]); reads then go to that graph.
+struct HarnessWalkableGraph {
+    state: Arc<SkyframeIncrementalState>,
+    detached: Arc<DetachedGraph>,
+}
+
+/// The graph a stored result keeps once the test case's graph was reset, with a lease on the
+/// build arena its values were made in.
+#[derive(Default)]
+struct DetachedGraph(
+    std::sync::OnceLock<(
+        Arc<blaze_skyframe::Evaluator>,
+        blaze_util::build_arena::Lease,
+    )>,
+);
 
 impl HarnessWalkableGraph {
+    fn new(state: Arc<SkyframeIncrementalState>) -> HarnessWalkableGraph {
+        HarnessWalkableGraph {
+            state,
+            detached: Arc::default(),
+        }
+    }
+
     fn graph(&self) -> Arc<blaze_skyframe::Evaluator> {
-        match self.0.current_evaluator() {
+        if let Some((evaluator, _)) = self.detached.0.get() {
+            return evaluator.clone();
+        }
+        match self.state.current_evaluator() {
             Some(evaluator) => evaluator,
-            // Java's executor always has its graph; here only a reset (a new executor in Java,
-            // which builds a new result too) leaves none.
+            // A result is stored only after an update made a graph, and `reset_graph` hands
+            // that graph to the stored result before dropping it.
             None => {
-                blaze_util::unported!("AnalysisResult.getWalkableGraph after the graph was reset")
+                unreachable!("the stored analysis result's graph was neither kept nor handed over")
             }
         }
     }
@@ -690,6 +716,9 @@ pub struct BuildViewTestCase {
     incremental: Arc<SkyframeIncrementalState>,
     /// What the next command's sync checks of the workspace.
     pending_files: Arc<PendingFiles>,
+    /// The graph handle of the stored `analysis_result` once its command ended (`None` before,
+    /// and for a new result).
+    result_graph: Option<Arc<DetachedGraph>>,
     /// The token of the harness's current command ([`IncrementalCommand::command_token`]).
     command_token: u64,
     /// `tsgm` (BuildViewTestCase.java:321).
@@ -823,6 +852,7 @@ impl BuildViewTestCase {
             ),
             incremental,
             pending_files,
+            result_graph: None,
             command_token: 1,
             tsgm: Arc::new(TimestampGranularityMonitor::new(Arc::new(HarnessClock))),
         };
@@ -1435,11 +1465,16 @@ impl BuildViewTestCase {
 
     /// The syscall cache the test case's executors are built with: `NO_CACHE`
     /// (`BuildViewTestCase`, `ConfigurationTestCase`) or the test case's `delegatingSyscallCache`
-    /// (`AnalysisTestCase`).
+    /// (`AnalysisTestCase`, and the loading-only mode, which stands for `SkyframeQueryHelper`'s
+    /// executor: its delegate is `NO_CACHE` until a test sets one).
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:336 BuildViewTestCase.initializeSkyframeExecutor
     // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:123 ConfigurationTestCase.initializeSkyframeExecutor
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:208 AnalysisTestCase.createSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:407 SkyframeQueryHelper.createSkyframeExecutor
     fn executor_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        if self.loading_only {
+            return self.delegating_syscall_cache.clone();
+        }
         match self.kind {
             TestCaseKind::Analysis => self.delegating_syscall_cache.clone(),
             TestCaseKind::BuildView | TestCaseKind::Configuration => {
@@ -1448,16 +1483,18 @@ impl BuildViewTestCase {
         }
     }
 
-    /// Sets the delegate of the `AnalysisTestCase`'s `delegatingSyscallCache`, which every
-    /// executor of the test case reads.
+    /// Sets the delegate of the test case's `delegatingSyscallCache` (`AnalysisTestCase`'s, or
+    /// in loading-only mode `SkyframeQueryHelper`'s), which every executor of the test case
+    /// reads.
     // Java: com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:365 PostAnalysisQueryHelper.AnalysisHelper.setSyscallCache
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:378 SkyframeQueryHelper.setSyscallCache
     pub fn set_syscall_cache(
         &self,
         syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     ) {
         blaze_util::check_state!(
-            self.kind == TestCaseKind::Analysis,
-            "only AnalysisTestCase holds a DelegatingSyscallCache"
+            self.kind == TestCaseKind::Analysis || self.loading_only,
+            "only AnalysisTestCase and SkyframeQueryHelper hold a DelegatingSyscallCache"
         );
         self.delegating_syscall_cache.set_delegate(syscall_cache);
     }
@@ -1471,8 +1508,12 @@ impl BuildViewTestCase {
         // PORT: the stored result's graph is the server's graph from now on
         // (`HarnessWalkableGraph`), so the result stays readable as in Java and does not hold
         // the evaluator into the next command.
-        if let Some(result) = self.analysis_result.as_mut() {
-            result.set_walkable_graph(Arc::new(HarnessWalkableGraph(self.incremental.clone())));
+        if self.result_graph.is_none()
+            && let Some(result) = self.analysis_result.as_mut()
+        {
+            let graph = HarnessWalkableGraph::new(self.incremental.clone());
+            self.result_graph = Some(graph.detached.clone());
+            result.set_walkable_graph(Arc::new(graph));
         }
         let Some(state) = self.state.take() else {
             return;
@@ -1502,6 +1543,15 @@ impl BuildViewTestCase {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1176 SkyframeExecutor.resetEvaluator
     fn reset_graph(&mut self) {
         self.end_command();
+        // Java's old result keeps reading the old executor's graph (AnalysisTestCase.java:157).
+        if let Some(detached) = &self.result_graph
+            && detached.0.get().is_none()
+            && let Some(evaluator) = self.incremental.current_evaluator()
+        {
+            let _ = detached
+                .0
+                .set((evaluator, blaze_util::build_arena::lease()));
+        }
         self.incremental.reset_evaluator();
     }
 
@@ -1531,10 +1581,17 @@ impl BuildViewTestCase {
         path_entry: &Root,
     ) {
         if *path_entry != Root::from_path(self.root_directory.clone()) {
-            blaze_util::unported!(
-                "SkyframeExecutor.invalidateFilesUnderPathForTesting",
-                "a path entry other than the workspace: {path_entry}"
-            );
+            // The harness's diff awareness serves only the workspace: another path entry is
+            // checked now, on the graph the last command gave back, as Java does at the call.
+            self.end_command();
+            if let Err(e) = self.incremental.invalidate_files_under_path_for_testing(
+                &self.tsgm,
+                &modified_file_set,
+                path_entry,
+            ) {
+                panic!("AbruptExitException: {}", e.abrupt_exit_message());
+            }
+            return;
         }
         self.pending_files.add(modified_file_set);
         self.end_command();
@@ -1673,17 +1730,6 @@ impl BuildViewTestCase {
             parser.set_starlark_options(self.starlark_options.clone());
         }
         parser
-    }
-
-    /// Fails loudly for Starlark flags where the harness does not parse them.
-    fn check_no_starlark_flags(parser: &OptionsParser) {
-        if !parser.get_skipped_args().is_empty() {
-            blaze_util::unported!(
-                "StarlarkOptionsParser.parse",
-                "Starlark flags in AnalysisTestCase.useConfiguration / createConfiguration: {:?}",
-                parser.get_skipped_args()
-            );
-        }
     }
 
     /// A new executor whose baseline is `build_options`, with the main repository mapping
@@ -1844,11 +1890,11 @@ impl BuildViewTestCase {
         ));
         let mut executor = self.new_executor(&options, &build_options);
         if !options.get_skipped_args().is_empty() {
-            if self.kind != TestCaseKind::BuildView {
-                Self::check_no_starlark_flags(&options);
-            }
             // Java BuildViewTestCase.useConfiguration parses every argument with
-            // createBuildOptionsForTesting (PARSED_FLAGS), which loads the Starlark build settings.
+            // createBuildOptionsForTesting (PARSED_FLAGS), which loads the Starlark build settings;
+            // AnalysisTestCase.useConfiguration parses the skipped ones with a
+            // StarlarkOptionsParser over the executor's target loader, to the same options.
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:311 AnalysisTestCase.useConfiguration
             // PORT: the executor's baseline is fixed at construction (module documentation), so
             // the build settings are loaded by an executor with the native options, and the
             // configurations are created by a new one with the parsed options.
@@ -1949,12 +1995,30 @@ impl BuildViewTestCase {
             args.iter().map(|s| s.to_string()).collect(),
         );
         let options = self.parse_options();
-        Self::check_no_starlark_flags(&options);
         self.configuration_args = saved;
-        let build_options = Arc::new(blaze_build_config::top_level::create_build_options(
-            &self.configuration_provider(),
-            &options,
-        ));
+        let build_options = if options.get_skipped_args().is_empty() {
+            Arc::new(blaze_build_config::top_level::create_build_options(
+                &self.configuration_provider(),
+                &options,
+            ))
+        } else {
+            // createBuildOptions(args) is createBuildOptionsForTesting, which loads the Starlark
+            // build settings.
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:463 BuildViewTestCase.createBuildOptions
+            let mut all_args = self.get_defaults_for_configuration();
+            all_args.extend(args.iter().map(|s| s.to_string()));
+            self.ensure_executor();
+            let state = self
+                .state
+                .as_ref()
+                .expect("the executor ensure_executor made");
+            Arc::new(
+                self.create_build_options_for_testing(&state.executor, all_args)
+                    .unwrap_or_else(|e| {
+                        panic!("InvalidConfigurationException: {}", e.get_message())
+                    }),
+            )
+        };
         let handler = self.event_handler();
         let result = self
             .state()
@@ -2343,7 +2407,9 @@ impl BuildViewTestCase {
         else {
             return None;
         };
-        let key = action_lookup_sky_key(&owner);
+        let Some(key) = action_lookup_sky_key(&owner) else {
+            generating_action_crash(artifact, &owner)
+        };
         let graph = self.state().executor.get_walkable_graph();
         let value = graph.get_value(&key)?;
         // The owner's ActionLookupValue (`actionLookupValue.getActions()`), of any kind.
@@ -2434,9 +2500,11 @@ impl BuildViewTestCase {
         root: &blaze_actions::actions::artifact_root::ArtifactRoot,
         owner: &ConfiguredTarget,
     ) -> Artifact {
+        // getExistingValue of a key of no SkyFunction is null: the fallback below.
         let key = action_lookup_sky_key(owner.unwrap_if_merged().get_lookup_key());
         let graph = self.state().executor.get_walkable_graph();
-        if let Some(value) = graph.get_value(&key)
+        if let Some(key) = key
+            && let Some(value) = graph.get_value(&key)
             && let Ok(value) = value.downcast::<ConfiguredTargetValue>()
         {
             for action in value.get_actions().iter() {
@@ -2584,6 +2652,7 @@ impl BuildViewTestCase {
         // Java: invalidateFilesUnderPathForTesting(EVERYTHING_MODIFIED).
         self.invalidate_everything();
         self.analysis_result = None;
+        self.result_graph = None;
         let result = self.update_internal(
             &labels.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             explicit_target_patterns,
@@ -2595,6 +2664,7 @@ impl BuildViewTestCase {
         self.check_fail_fast();
         let result = result?;
         self.analysis_result = Some(result);
+        self.result_graph = None;
         Ok(self.analysis_result.as_ref().expect("analysis result"))
     }
 
@@ -2619,6 +2689,7 @@ impl BuildViewTestCase {
         self.check_fail_fast();
         let result = result?;
         self.analysis_result = Some(result);
+        self.result_graph = None;
         Ok(self.analysis_result.as_ref().expect("analysis result"))
     }
 
@@ -2724,6 +2795,7 @@ impl BuildViewTestCase {
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:646 AnalysisTestCase.clearAnalysisResult
     pub fn clear_analysis_result(&mut self) {
         self.analysis_result = None;
+        self.result_graph = None;
     }
 
     /// `getActionGraph().getGeneratingAction(artifact)`: `skyframeExecutor.getActionGraph(reporter)`
@@ -2744,7 +2816,9 @@ impl BuildViewTestCase {
         }
         let generating_action_key = artifact.get_generating_action_key();
         let lookup_key = generating_action_key.get_action_lookup_key();
-        let key = action_lookup_sky_key(lookup_key);
+        let Some(key) = action_lookup_sky_key(lookup_key) else {
+            generating_action_crash(artifact, lookup_key)
+        };
         // synchronized (valueLookupLock), over the evaluation and the read (SkyframeExecutor.java:2713-2728)
         let pm = self.skyframe_executor().get_package_manager().clone();
         let _lock = pm.value_lookup_lock();
@@ -3014,39 +3088,50 @@ pub fn exec_options(
 /// `get_action_lookup_value`): a configured target, an aspect, top-level aspects, an action
 /// template expansion, the workspace status (`BuildInfoKey`) and the coverage report.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2711 SkyframeExecutor.getGeneratingAction
-fn action_lookup_sky_key(owner: &blaze_actions::ActionLookupKeyRef) -> SkyKey {
+/// `None` for a key of no SkyFunction (a test's owner, such as
+/// `ActionsTestUtil.NULL_ARTIFACT_OWNER`), whose evaluation Java cannot run
+/// ([`generating_action_crash`]).
+fn action_lookup_sky_key(owner: &blaze_actions::ActionLookupKeyRef) -> Option<SkyKey> {
     let any = owner.0.as_any();
     if let Some(key) = any.downcast_ref::<ConfiguredTargetKey>() {
-        return SkyKey::new(key.clone());
+        return Some(SkyKey::new(key.clone()));
     }
     if let Some(key) = any.downcast_ref::<AspectKey>() {
-        return SkyKey::new(key.clone());
+        return Some(SkyKey::new(key.clone()));
     }
     if let Some(key) = any.downcast_ref::<blaze_analysis::aspect_key_creator::TopLevelAspectsKey>()
     {
-        return SkyKey::new(key.clone());
+        return Some(SkyKey::new(key.clone()));
     }
     if let Some(key) = any.downcast_ref::<
         blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey,
     >() {
-        return SkyKey::new(key.clone());
+        return Some(SkyKey::new(key.clone()));
     }
     match owner.function_name() {
-        blaze_actions::analysis::workspace_status_action::BUILD_INFO_FUNCTION_NAME => {
-            SkyKey::new(blaze_analysis::analysis_services::WorkspaceStatusKey)
-        }
-        blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME => {
-            SkyKey::new(blaze_analysis::coverage_report_value::COVERAGE_REPORT_KEY)
-        }
-        // A key of no SkyFunction (a test's owner, such as ActionsTestUtil.NULL_ARTIFACT_OWNER):
-        // Java's evaluation fails its checkNotNull (AbstractParallelEvaluator.java:458) and
-        // getActionGraph wraps the crash ("Error getting generating action: " plus the
-        // artifact's prettyPrint, SkyframeExecutor.java:2743); that chain is not ported.
-        function_name => blaze_util::unported!(
-            "SkyframeExecutor.getActionGraph",
-            "the generating action of an artifact owned by {owner} (SkyFunction {function_name})"
+        blaze_actions::analysis::workspace_status_action::BUILD_INFO_FUNCTION_NAME => Some(
+            SkyKey::new(blaze_analysis::analysis_services::WorkspaceStatusKey),
         ),
+        blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME => Some(SkyKey::new(
+            blaze_analysis::coverage_report_value::COVERAGE_REPORT_KEY,
+        )),
+        _ => None,
     }
+}
+
+/// `getActionGraph().getGeneratingAction(artifact)` for an artifact whose owner has no
+/// SkyFunction: the evaluation fails its `checkNotNull` and the action graph rethrows the crash
+/// as an `IllegalStateException` naming the artifact (the cause's node entry is not printed).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2743 SkyframeExecutor.getActionGraph
+// Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:458 AbstractParallelEvaluator.Evaluate.run
+fn generating_action_crash(artifact: &Artifact, owner: &blaze_actions::ActionLookupKeyRef) -> ! {
+    panic!(
+        "IllegalStateException: Error getting generating action: {}\nCaused by: \
+         NullPointerException: Unable to find SkyFunction '{}' for node with key {}",
+        artifact.pretty_print(),
+        owner.function_name(),
+        owner
+    )
 }
 
 /// `Label.parseCanonical` as tests use it (a syntax error fails the test).
@@ -3184,6 +3269,7 @@ mod tests {
         let key = {
             let result = t.update(&["//pkg:fg"]).expect("first update");
             action_lookup_sky_key(result.get_targets_to_build()[0].get_lookup_key())
+                .expect("a configured target's key")
         };
         let files = |graph: &dyn WalkableGraph| -> Vec<String> {
             let value = graph.get_value(&key).expect("the target's value");
@@ -3197,7 +3283,7 @@ mod tests {
         // Each command builds a new evaluator over the kept nodes (`build_reusing`), so the
         // evaluator's address is no identity of the graph; a reset in between would make the
         // handle's read stop loudly (`HarnessWalkableGraph`).
-        let handle = HarnessWalkableGraph(t.incremental.clone());
+        let handle = HarnessWalkableGraph::new(t.incremental.clone());
         assert_eq!(files(&handle), ["a.txt"]);
 
         t.scratch

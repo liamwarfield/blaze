@@ -45,6 +45,7 @@ pub mod instrumentation_filter_support;
 pub mod java_result_map_order;
 pub mod pattern_expanding_error;
 pub mod project;
+pub mod rule_class_providers;
 pub mod skyfocus;
 pub mod skyframe_build_view;
 pub mod skyframe_error_processor;

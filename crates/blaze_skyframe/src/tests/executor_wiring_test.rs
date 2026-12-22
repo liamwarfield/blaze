@@ -787,3 +787,271 @@ fn a_hand_off_the_executor_refuses_is_not_computed_by_its_requester() {
     );
     assert_eq!(act_runs, 0, "a refused key was evaluated");
 }
+
+/// The parallelism regression of 57k (skymeld_parallelism_test at overlap 0): with the
+/// evaluation's thread cap spent, the keys of a batch in the requester's own pool still run on
+/// the pool's `parallelism` threads at once, as Java's pools run their `parallelism` threads
+/// (QuiescingExecutorsImpl.java:148-163; the execution pool is a fixed pool of `--jobs` threads,
+/// AbstractQueueVisitor.createExecutorService), not one after another on the requester. The cap
+/// (one thread) is spent by the requester itself, the pool's first worker; each key waits up to
+/// two seconds for all the batch's keys to run with it.
+///
+/// PORT: no Java counterpart (the thread cap and the requester's own run of its batch are the
+/// blocking engine's; restart plan erratum 11).
+#[test]
+#[ignore = "stage 0b: completions hold a thread while they wait; the budget is spent"]
+fn batch_slots_run_in_parallel_when_the_thread_cap_is_spent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const PARALLELISM: usize = 4;
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let (value, peak) = within(60, {
+        let (running, peak, arrived) = (running.clone(), peak.clone(), arrived.clone());
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(|_, env| {
+                    let leaves: Vec<Leaf> = (0..PARALLELISM as u32).map(Leaf).collect();
+                    env.get_values_typed(&leaves)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some("top".to_owned()))
+                })
+                .typed_function::<Leaf, _>({
+                    let peak = peak.clone();
+                    move |k, _| {
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                        while arrived.load(Ordering::SeqCst) < PARALLELISM
+                            && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Ok(Some(format!("leaf{}", k.0)))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: PARALLELISM,
+                max_threads: 1,
+                ..EvaluationContext::default()
+            };
+            let r = ev.evaluate(&[SkyKey::new(Top(0))], &ctx).unwrap();
+            (
+                r.get(&Top(0)).map(|v| (*v).clone()),
+                peak.load(Ordering::SeqCst),
+            )
+        }
+    });
+    assert_eq!(value.as_deref(), Some("top"));
+    assert_eq!(peak, PARALLELISM, "the batch's keys ran {peak} at once");
+}
+
+/// The same regression, on the path of skymeld_parallelism_test: a key of the regular pool asks
+/// for a batch of execution-phase keys, which run on the execution pool (`Run::foreign_pool`).
+/// With the thread cap spent, they still run on the execution pool's `parallelism` threads at
+/// once (Java: a fixed pool of `--jobs` threads, QuiescingExecutorsImpl.java:161), not one after
+/// another on the one worker a forced request starts.
+///
+/// PORT: no Java counterpart (the thread cap is the blocking engine's; restart plan erratum 11).
+#[test]
+#[ignore = "stage 0b: completions hold a thread while they wait; the budget is spent"]
+fn execution_phase_keys_of_a_batch_run_in_parallel_when_the_thread_cap_is_spent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const PARALLELISM: usize = 4;
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", PARALLELISM),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(new_named_pool("wiring-execution", PARALLELISM)),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let (value, peak) = within(60, {
+        let (running, peak, arrived) = (running.clone(), peak.clone(), arrived.clone());
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(|_, env| {
+                    let acts: Vec<Act> = (0..PARALLELISM as u32).map(Act).collect();
+                    env.get_values_typed(&acts)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some("top".to_owned()))
+                })
+                .typed_function::<Act, _>({
+                    let peak = peak.clone();
+                    move |k, _| {
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                        while arrived.load(Ordering::SeqCst) < PARALLELISM
+                            && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Ok(Some(format!("act{}", k.0)))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: PARALLELISM,
+                max_threads: 1,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            let r = ev.evaluate(&[SkyKey::new(Top(0))], &ctx).unwrap();
+            (
+                r.get(&Top(0)).map(|v| (*v).clone()),
+                peak.load(Ordering::SeqCst),
+            )
+        }
+    });
+    assert_eq!(value.as_deref(), Some("top"));
+    assert_eq!(
+        peak, PARALLELISM,
+        "the execution-phase keys ran {peak} at once"
+    );
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Comp(u32);
+impl Key for Comp {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("WIRING_TEST_COMP");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const EXECUTION_PHASE: bool = true;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Shared(u32);
+impl Key for Shared {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("WIRING_TEST_SHARED");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const EXECUTION_PHASE: bool = true;
+}
+
+/// The regression as the merged build meets it (30 top-level targets reading one shared output
+/// at `--jobs=8`): each root of the regular pool hands an execution-phase key to the execution
+/// pool (`Run::foreign_pool`); those keys all wait for one shared key, whose batch of
+/// execution-phase keys is queued on the deque of the thread that computes it, behind the roots'
+/// hand-offs, which were submitted first. With the thread cap spent by the roots and the
+/// waiters, the batch still runs on the execution pool's `parallelism` threads at once (Java: a
+/// fixed pool of `--jobs` threads, QuiescingExecutorsImpl.java:161, none of which blocks). Here
+/// the hand-offs hold the pool's threads while they wait for the shared key; in Java they hold
+/// none, because they restart (stage 0b).
+///
+/// PORT: no Java counterpart (the thread cap and the hand-off are the blocking engine's; restart
+/// plan erratum 11).
+#[test]
+#[ignore = "stage 0b: completions hold a thread while they wait; the budget is spent"]
+fn a_shared_keys_batch_runs_in_parallel_behind_handed_off_keys_that_wait_for_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const PARALLELISM: usize = 4;
+    const ROOTS: usize = 4;
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", ROOTS),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(new_named_pool("wiring-execution", PARALLELISM)),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let roots_started = Arc::new(AtomicUsize::new(0));
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let (values, peak) = within(60, {
+        let roots_started = roots_started.clone();
+        let (running, peak, arrived) = (running.clone(), peak.clone(), arrived.clone());
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>({
+                    let roots_started = roots_started.clone();
+                    move |k, env| {
+                        roots_started.fetch_add(1, Ordering::SeqCst);
+                        let Some(v) = env.get_value(Comp(k.0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some(format!("top{}:{v}", k.0)))
+                    }
+                })
+                .typed_function::<Comp, _>(|_, env| {
+                    let Some(v) = env.get_value(Shared(0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(v.to_string()))
+                })
+                .typed_function::<Shared, _>(move |_, env| {
+                    // The roots' hand-offs are queued before the batch.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                    while roots_started.load(Ordering::SeqCst) < ROOTS
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                    let acts: Vec<Act> = (0..PARALLELISM as u32).map(Act).collect();
+                    env.get_values_typed(&acts)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some("shared".to_owned()))
+                })
+                .typed_function::<Act, _>({
+                    let peak = peak.clone();
+                    move |k, _| {
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                        while arrived.load(Ordering::SeqCst) < PARALLELISM
+                            && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Ok(Some(format!("act{}", k.0)))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: PARALLELISM,
+                // The roots, one thread each, and the execution pool's first worker.
+                max_threads: ROOTS + 1,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            let roots: Vec<SkyKey> = (0..ROOTS as u32).map(|i| SkyKey::new(Top(i))).collect();
+            let r = ev.evaluate(&roots, &ctx).unwrap();
+            (
+                (0..ROOTS as u32)
+                    .map(|i| r.get(&Top(i)).map(|v| (*v).clone()))
+                    .collect::<Vec<_>>(),
+                peak.load(Ordering::SeqCst),
+            )
+        }
+    });
+    for (i, v) in values.iter().enumerate() {
+        assert_eq!(v.as_deref(), Some(format!("top{i}:shared").as_str()));
+    }
+    assert_eq!(
+        peak, PARALLELISM,
+        "the shared key's batch ran {peak} at once"
+    );
+}

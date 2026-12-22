@@ -20,21 +20,23 @@ use crate::providers::package_specification_provider::{
 };
 use crate::rule::config_util;
 use crate::rule::configured_target_and_data_ext::ConfiguredTargetAndDataExt;
-use crate::rule::rule_context::{CONFIG_SETTING_DEPS_ATTRIBUTE, RuleContext, RuleContextBuilder};
+use crate::rule::rule_context::{
+    CONFIG_SETTING_DEPS_ATTRIBUTE, PrerequisiteValidator, RuleContext, RuleContextBuilder,
+};
 use crate::rule::rule_error_consumer::RuleErrorConsumer;
 
 /// Java `FunctionSplitTransitionAllowlist.ATTRIBUTE_NAME`.
-// Java: com/google/devtools/build/lib/packages/FunctionSplitTransitionAllowlist.java:35 FunctionSplitTransitionAllowlist.ATTRIBUTE_NAME
+// Java: com/google/devtools/build/lib/packages/FunctionSplitTransitionAllowlist.java:22 FunctionSplitTransitionAllowlist.ATTRIBUTE_NAME
 const FUNCTION_SPLIT_TRANSITION_ALLOWLIST_ATTRIBUTE_NAME: &str = "$allowlist_function_transition";
 
 /// Bazel's prerequisite validator (Java `BazelPrerequisiteValidator`, which extends
 /// `CommonPrerequisiteValidator`).
-// Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:24 BazelPrerequisiteValidator
+// Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:22 BazelPrerequisiteValidator
 pub struct BazelPrerequisiteValidator;
 
 /// What a visibility check is about (Java `CommonPrerequisiteValidator.VisibilityCheckState`).
-// Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:70 CommonPrerequisiteValidator.VisibilityCheckState
-struct VisibilityCheckState<'a> {
+// Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:82 CommonPrerequisiteValidator.VisibilityCheckState
+pub struct VisibilityCheckState<'a> {
     prerequisite: &'a ConfiguredTargetAndData,
     consumer: Arc<Rule>,
     /// The rule class owning an implicit dependency (Java `owningRule`).
@@ -88,9 +90,14 @@ impl VisibilityCheckState<'_> {
     }
 }
 
-impl BazelPrerequisiteValidator {
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:51 CommonPrerequisiteValidator.validate
-    pub fn validate(
+/// Java `CommonPrerequisiteValidator`: the checks every validator shares, over the hooks an
+/// implementation gives (`package_under_experimental` comes from [`PrerequisiteValidator`]).
+/// An implementation's [`PrerequisiteValidator::validate`] calls
+/// [`CommonPrerequisiteValidator::validate`] (Java inherits it).
+// Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:46 CommonPrerequisiteValidator
+pub trait CommonPrerequisiteValidator: PrerequisiteValidator {
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:48 CommonPrerequisiteValidator.validate
+    fn validate(
         &self,
         context_builder: &RuleContextBuilder,
         prerequisite: &ConfiguredTargetAndData,
@@ -109,32 +116,21 @@ impl BazelPrerequisiteValidator {
         self.validate_transitive_visibility(context_builder, prerequisite, attribute);
     }
 
-    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:27 BazelPrerequisiteValidator.isSameLogicalPackage
+    /// Whether two packages count as one for deprecation warnings (not symmetric).
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:67 CommonPrerequisiteValidator.isSameLogicalPackage
     fn is_same_logical_package(
         &self,
         this_package: &PackageIdentifier,
         prerequisite_package: &PackageIdentifier,
-    ) -> bool {
-        this_package == prerequisite_package
-    }
+    ) -> bool;
 
-    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:33 BazelPrerequisiteValidator.packageUnderExperimental
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:150 RuleContext.PrerequisiteValidator.packageUnderExperimental
-    pub fn package_under_experimental(&self, _package_identifier: &PackageIdentifier) -> bool {
-        false
-    }
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:70 CommonPrerequisiteValidator.checkVisibilityForExperimental
+    fn check_visibility_for_experimental(&self, context: &RuleContextBuilder) -> bool;
 
-    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:38 BazelPrerequisiteValidator.checkVisibilityForExperimental
-    fn check_visibility_for_experimental(&self, _context: &RuleContextBuilder) -> bool {
-        true
-    }
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:72 CommonPrerequisiteValidator.allowExperimentalDeps
+    fn allow_experimental_deps(&self, context: &RuleContextBuilder) -> bool;
 
-    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:43 BazelPrerequisiteValidator.allowExperimentalDeps
-    fn allow_experimental_deps(&self, _context: &RuleContextBuilder) -> bool {
-        false
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:119 CommonPrerequisiteValidator.validateDirectPrerequisiteVisibility
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:147 CommonPrerequisiteValidator.validateDirectPrerequisiteVisibility
     fn validate_direct_prerequisite_visibility(
         &self,
         context: &RuleContextBuilder,
@@ -252,7 +248,7 @@ impl BazelPrerequisiteValidator {
 
     /// Returns whether `prerequisite` is visible to `consumer` (a rule or a macro), following
     /// delegation through symbolic macros.
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:197 CommonPrerequisiteValidator.isVisibleToConsumer
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:252 CommonPrerequisiteValidator.isVisibleToConsumer
     fn is_visible_to_consumer(
         &self,
         prerequisite: &ConfiguredTargetAndData,
@@ -305,7 +301,7 @@ impl BazelPrerequisiteValidator {
         self.is_visible_to_location(prerequisite, Some(&declaring_location), check_experimental)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:243 CommonPrerequisiteValidator.isVisibleToLocation
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:295 CommonPrerequisiteValidator.isVisibleToLocation
     fn is_visible_to_location(
         &self,
         prerequisite: &ConfiguredTargetAndData,
@@ -343,7 +339,7 @@ impl BazelPrerequisiteValidator {
         false
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:272 CommonPrerequisiteValidator.checkForMisplacedPackageGroups
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:343 CommonPrerequisiteValidator.checkForMisplacedPackageGroups
     fn check_for_misplaced_package_groups(
         &self,
         context: &RuleContextBuilder,
@@ -383,7 +379,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:310 CommonPrerequisiteValidator.generateVisibilityConflictMessage
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:380 CommonPrerequisiteValidator.generateVisibilityConflictMessage
     fn generate_visibility_conflict_message(&self, state: &VisibilityCheckState) -> String {
         if !state.verbose_visibility_errors {
             let consumer_or_owner_location = if state.is_implicit_dep() {
@@ -425,7 +421,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:358 CommonPrerequisiteValidator.maybeAddImplicitDepBullet
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:441 CommonPrerequisiteValidator.maybeAddImplicitDepBullet
     fn maybe_add_implicit_dep_bullet(
         &self,
         state: &VisibilityCheckState,
@@ -443,7 +439,7 @@ impl BazelPrerequisiteValidator {
         ));
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:378 CommonPrerequisiteValidator.addConsumingLocationBullet
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:460 CommonPrerequisiteValidator.addConsumingLocationBullet
     fn add_consuming_location_bullet(
         &self,
         state: &VisibilityCheckState,
@@ -500,7 +496,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:429 CommonPrerequisiteValidator.maybeAddAliasDisclaimerBullet
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:515 CommonPrerequisiteValidator.maybeAddAliasDisclaimerBullet
     fn maybe_add_alias_disclaimer_bullet(
         &self,
         state: &VisibilityCheckState,
@@ -514,7 +510,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:439 CommonPrerequisiteValidator.maybeAddSamePackageDisclaimerBullet
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:525 CommonPrerequisiteValidator.maybeAddSamePackageDisclaimerBullet
     fn maybe_add_same_package_disclaimer_bullet(
         &self,
         state: &VisibilityCheckState,
@@ -538,7 +534,7 @@ impl BazelPrerequisiteValidator {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:460 CommonPrerequisiteValidator.maybeAddMoreDelegationNeededBullet
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:548 CommonPrerequisiteValidator.maybeAddMoreDelegationNeededBullet
     fn maybe_add_more_delegation_needed_bullet(
         &self,
         state: &VisibilityCheckState,
@@ -597,7 +593,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:519 CommonPrerequisiteValidator.addEditVisibilityBullet
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:612 CommonPrerequisiteValidator.addEditVisibilityBullet
     fn add_edit_visibility_bullet(&self, state: &VisibilityCheckState, bullets: &mut Vec<String>) {
         let is_source_file = state.prerequisite.get_target_kind() == InputFile::target_kind();
         bullets.push(format!(
@@ -607,7 +603,7 @@ impl BazelPrerequisiteValidator {
         ));
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:532 CommonPrerequisiteValidator.validateTransitiveVisibility
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:624 CommonPrerequisiteValidator.validateTransitiveVisibility
     fn validate_transitive_visibility(
         &self,
         context_builder: &RuleContextBuilder,
@@ -640,7 +636,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:563 CommonPrerequisiteValidator.validateDirectPrerequisiteLocation
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:656 CommonPrerequisiteValidator.validateDirectPrerequisiteLocation
     fn validate_direct_prerequisite_location(
         &self,
         context: &RuleContextBuilder,
@@ -668,7 +664,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:592 CommonPrerequisiteValidator.validateDirectPrerequisiteForDeprecation
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:683 CommonPrerequisiteValidator.validateDirectPrerequisiteForDeprecation
     fn validate_direct_prerequisite_for_deprecation(
         &self,
         errors: &dyn RuleErrorConsumer,
@@ -715,7 +711,7 @@ impl BazelPrerequisiteValidator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:637 CommonPrerequisiteValidator.validateDirectPrerequisiteForTestOnly
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:730 CommonPrerequisiteValidator.validateDirectPrerequisiteForTestOnly
     fn validate_direct_prerequisite_for_test_only(
         &self,
         context: &RuleContextBuilder,
@@ -734,7 +730,7 @@ impl BazelPrerequisiteValidator {
             return;
         }
 
-        if !prerequisite.get_target().is_test_only() || Self::is_test_only_rule(rule) {
+        if !prerequisite.get_target().is_test_only() || is_test_only_rule(rule) {
             return;
         }
 
@@ -769,14 +765,52 @@ impl BazelPrerequisiteValidator {
             context.rule_error(&message);
         }
     }
+}
 
-    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:683 CommonPrerequisiteValidator.isTestOnlyRule
-    fn is_test_only_rule(rule: &Rule) -> bool {
-        let mapper = NonconfigurableAttributeMapper::of(rule);
-        mapper.has_typed("testonly", Type::Boolean)
-            && mapper
-                .get("testonly", Type::Boolean)
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
+// Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:773 CommonPrerequisiteValidator.isTestOnlyRule
+fn is_test_only_rule(rule: &Rule) -> bool {
+    let mapper = NonconfigurableAttributeMapper::of(rule);
+    mapper.has_typed("testonly", Type::Boolean)
+        && mapper
+            .get("testonly", Type::Boolean)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+}
+
+impl PrerequisiteValidator for BazelPrerequisiteValidator {
+    // Java: com/google/devtools/build/lib/analysis/CommonPrerequisiteValidator.java:48 CommonPrerequisiteValidator.validate
+    fn validate(
+        &self,
+        context_builder: &RuleContextBuilder,
+        prerequisite: &ConfiguredTargetAndData,
+        attribute: &Attribute,
+    ) {
+        CommonPrerequisiteValidator::validate(self, context_builder, prerequisite, attribute);
+    }
+
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:30 BazelPrerequisiteValidator.packageUnderExperimental
+    fn package_under_experimental(&self, _package_identifier: &PackageIdentifier) -> bool {
+        false
+    }
+}
+
+impl CommonPrerequisiteValidator for BazelPrerequisiteValidator {
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:24 BazelPrerequisiteValidator.isSameLogicalPackage
+    fn is_same_logical_package(
+        &self,
+        this_package: &PackageIdentifier,
+        prerequisite_package: &PackageIdentifier,
+    ) -> bool {
+        this_package == prerequisite_package
+    }
+
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:35 BazelPrerequisiteValidator.checkVisibilityForExperimental
+    fn check_visibility_for_experimental(&self, _context: &RuleContextBuilder) -> bool {
+        true
+    }
+
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:42 BazelPrerequisiteValidator.allowExperimentalDeps
+    fn allow_experimental_deps(&self, _context: &RuleContextBuilder) -> bool {
+        false
     }
 }

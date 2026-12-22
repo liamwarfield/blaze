@@ -1164,10 +1164,14 @@ impl<'a> BuildTool<'a> {
             // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:570 BuildTool.buildTargetsWithoutMergedAnalysisExecution
             let build_options = request.get_build_options();
             if let Some(format) = &build_options.aquery_dump_after_build_format {
+                // Java calls dumpSkyframeStateAfterBuild whenever the format is set. Blaze's
+                // two product constructions of a BuildTool always give the hook (blaze_runtime
+                // commands/build.rs `run_build`, blaze_cquery commands/mod.rs for cquery and
+                // aquery), so a missing one is a wiring error.
+                // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:570 BuildTool.buildTargetsWithoutMergedAnalysisExecution
                 let Some(dump) = self.aquery_dump_after_build else {
-                    blaze_util::unported!(
-                        "BuildTool.dumpSkyframeStateAfterBuild",
-                        "no aquery dump implementation for the {} command",
+                    unreachable!(
+                        "no aquery dump hook for the {} command (BuildTool.java:570 always dumps)",
                         request.command_name
                     );
                 };

@@ -17,8 +17,10 @@ use std::collections::HashSet;
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:52 GroupedDeps
 // PORT: skipped, Java's packed array with size markers and its compressed forms (group ends beside a flat Vec here; `compress` shrinks it in place instead of returning a compressed object): GroupedDeps.newSmallArrayList, GroupedDeps.compressionCase, GroupedDeps.compressedToIterable, GroupedDeps.castAsCompressed, GroupedDeps.decompress, GroupedDeps.markNextGroup
 // PORT: skipped, iterators over the packed array (slices and iterators over the flat Vec here): GroupedDeps.CollectionView.iterator, GroupedDeps.CollectionView.size, GroupedDeps.UngroupedIterator.<init>, GroupedDeps.UngroupedIterator.hasNext, GroupedDeps.UngroupedIterator.next, GroupedDeps.UngroupedIterator.advanceIfSizeMarker, GroupedDeps.GroupedIterator.hasNext, GroupedDeps.GroupedIterator.next, GroupedDeps.iterator
-// PORT: Java's WithHashSet (a lookup set beside the array) is this type: `contains` and `to_set`
-// search the groups.
+// PORT: Java's WithHashSet (a lookup set beside the array) is this type with `with_hash_set`
+// set: `contains` and `to_set` search the groups for both, and the marker only says which of
+// Java's two classes the deps are (`is_with_hash_set`, `getTemporaryDirectDeps() instanceof
+// GroupedDeps.WithHashSet`).
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:534 GroupedDeps.WithHashSet.appendSingleton
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:540 GroupedDeps.WithHashSet.appendGroup
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:546 GroupedDeps.WithHashSet.appendGroups
@@ -32,6 +34,8 @@ use std::collections::HashSet;
 #[derive(Clone, Default)]
 pub struct GroupedDeps {
     inner: GroupedDepsInner,
+    /// Java's class is `GroupedDeps.WithHashSet`.
+    with_hash_set: bool,
 }
 
 #[derive(Clone, Default)]
@@ -92,6 +96,20 @@ impl GroupedDeps {
         Self::default()
     }
 
+    /// `new GroupedDeps.WithHashSet()`.
+    // Java: com/google/devtools/build/skyframe/GroupedDeps.java:531 GroupedDeps.WithHashSet
+    pub fn with_hash_set() -> Self {
+        GroupedDeps {
+            inner: GroupedDepsInner::Empty,
+            with_hash_set: true,
+        }
+    }
+
+    /// `this instanceof GroupedDeps.WithHashSet`.
+    pub fn is_with_hash_set(&self) -> bool {
+        self.with_hash_set
+    }
+
     fn as_slice(&self) -> &[SkyKey] {
         match &self.inner {
             GroupedDepsInner::Empty => &[],
@@ -134,6 +152,8 @@ impl GroupedDeps {
     /// groups (performance, d52c52e1).
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:348 GroupedDeps.compress
     pub fn compress(&mut self) {
+        // Java's compressed form is not a `GroupedDeps`, nor a `WithHashSet`.
+        self.with_hash_set = false;
         if let GroupedDepsInner::Multi(m) = &mut self.inner {
             match m.elements.len() {
                 0 => self.inner = GroupedDepsInner::Empty,

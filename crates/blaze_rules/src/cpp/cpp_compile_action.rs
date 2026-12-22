@@ -77,8 +77,7 @@ use super::include_scanner::{IncludeScanningHeaderData, ValidUndeclaredHeaderPre
 /// `UUID.fromString("97493805-894f-493a-be66-9a698f45c31d")`: (least, most) significant bits.
 // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:122 CppCompileAction.GUID
 // PORT: skipped, test-only accessors (`@VisibleForTesting`; no caller outside tests at the pin): CppCompileAction.getPossibleInputsForTesting, CppCompileAction.getDefines, CppCompileAction.getIncompleteEnvironmentForTesting
-// PORT: skipped, /showIncludes parsing is MSVC-only (the parse_showincludes feature; `execute` fails loudly there): CppCompileAction.copyTempOutErrToActionOutErrMaybe, CppCompileAction.discoverInputsFromShowIncludesFilters
-// PORT: skipped, the /showIncludes output filter of MSVC (used only with the parse_showincludes feature, see above): ShowIncludesFilter.<init>, ShowIncludesFilter.FilterShowIncludesOutputStream.<init>, ShowIncludesFilter.FilterShowIncludesOutputStream.write, ShowIncludesFilter.FilterShowIncludesOutputStream.flush, ShowIncludesFilter.FilterShowIncludesOutputStream.getDependencies, ShowIncludesFilter.FilterShowIncludesOutputStream.sawPotentialUnsupportedShowIncludesLine, ShowIncludesFilter.getFilteredOutputStream, ShowIncludesFilter.getDependencies, ShowIncludesFilter.sawPotentialUnsupportedShowIncludesLine
+// PORT: skipped, the filter stream's two accessors: show_includes_filter.rs reads the shared filter state instead (ShowIncludesFilter.get_dependencies_in, saw_potential_unsupported_show_includes_line): ShowIncludesFilter.FilterShowIncludesOutputStream.getDependencies, ShowIncludesFilter.FilterShowIncludesOutputStream.sawPotentialUnsupportedShowIncludesLine
 const GUID_LEAST: u64 = 0xbe66_9a69_8f45_c31d;
 const GUID_MOST: u64 = 0x9749_3805_894f_493a;
 

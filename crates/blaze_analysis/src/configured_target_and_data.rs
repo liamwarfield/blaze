@@ -185,6 +185,34 @@ impl ConfiguredTargetAndData {
     }
 
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:312 ConfiguredTargetAndData.copyWithClearedTransitionKeys
+    /// Java `getAttributeMapperForTesting()`: the configured attributes of the rule this
+    /// configures, with its `select()` conditions and configuration.
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:335 ConfiguredTargetAndData.getAttributeMapperForTesting
+    pub fn get_attribute_mapper_for_testing(
+        &self,
+    ) -> crate::config::configured_attribute_mapper::ConfiguredAttributeMapper {
+        // Java casts `(Rule) target`.
+        let Target::Rule(rule) = &self.target else {
+            panic!(
+                "ClassCastException: {} is not a Rule",
+                self.configured_target.get_label()
+            );
+        };
+        // Java: com/google/devtools/build/lib/packages/ConfiguredAttributeMapper.java:85 ConfiguredAttributeMapper.of
+        // (`configuration.getOptions()` on a null configuration throws.)
+        let configuration = self.configuration.as_deref().unwrap_or_else(|| {
+            panic!(
+                "NullPointerException: {} has no configuration",
+                self.configured_target.get_label()
+            )
+        });
+        crate::config::configured_attribute_mapper::ConfiguredAttributeMapper::of(
+            rule.clone(),
+            self.configured_target.get_config_conditions(),
+            configuration,
+        )
+    }
+
     pub fn copy_with_cleared_transition_keys(&self) -> ConfiguredTargetAndData {
         if self.transition_keys.is_empty() {
             return self.clone();

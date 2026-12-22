@@ -264,3 +264,64 @@ fn test_private_toolchain_implementation_can_resolve_anywhere() {
     // getConfiguredTarget with the fail-fast handler: no error.
     t.get_configured_target("//other_pkg:target");
 }
+
+/// Blaze's own test (no Java counterpart): `RuleContext.Builder.validateDirectPrerequisite`
+/// calls the rule class provider's validator (RuleContext.java:2170,
+/// ConfiguredRuleClassProvider.java:725), not a fixed one. A provider whose validator replaces
+/// Bazel's after `addStandardRules` sees each checked edge: here `//p:a`'s `srcs` edge to
+/// `//p:b`.
+#[test]
+fn rule_class_provider_prerequisite_validator_is_called() {
+    use std::sync::{Arc, Mutex};
+
+    use blaze_analysis::configured_target_and_data::ConfiguredTargetAndData;
+    use blaze_analysis::rule::rule_context::{PrerequisiteValidator, RuleContextBuilder};
+    use blaze_cmdline::PackageIdentifier;
+    use blaze_packages::attribute::Attribute;
+
+    use crate::testing::BuildViewTestCase;
+    use crate::testing::test_rule_class_provider::{
+        ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+    };
+
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<(String, String, String)>>);
+    impl PrerequisiteValidator for Recording {
+        fn validate(
+            &self,
+            context_builder: &RuleContextBuilder,
+            prerequisite: &ConfiguredTargetAndData,
+            attribute: &Attribute,
+        ) {
+            self.0.lock().unwrap().push((
+                context_builder.get_target().get_label().to_string(),
+                prerequisite.get_target_label().to_string(),
+                attribute.get_name().to_owned(),
+            ));
+        }
+
+        fn package_under_experimental(&self, _package_identifier: &PackageIdentifier) -> bool {
+            false
+        }
+    }
+
+    let recording = Arc::new(Recording::default());
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.set_prerequisite_validator(recording.clone());
+    let mut t = BuildViewTestCase::new();
+    t.use_rule_class_provider(builder.build());
+    t.scratch.file(
+        "p/BUILD",
+        &[
+            "filegroup(name = 'a', srcs = [':b'])",
+            "filegroup(name = 'b')",
+        ],
+    );
+    t.get_configured_target("//p:a").expect("//p:a");
+    let seen = recording.0.lock().unwrap().clone();
+    assert!(
+        seen.contains(&("//p:a".to_owned(), "//p:b".to_owned(), "srcs".to_owned())),
+        "{seen:?}"
+    );
+}

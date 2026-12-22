@@ -1761,9 +1761,8 @@ mod tests {
 
     // Ported from src/test/java/com/google/devtools/build/lib/packages/semantics/ConsistencyTest.java.
 
-    #[test]
-    #[ignore = "toStarlarkSemantics is blaze_build_config/src/top_level.rs (BuildLanguageOptions to blaze_starlark::StarlarkSemantics), above this crate; the test and its random option/semantics builders (ConsistencyTest.java:124 and :170) belong with it (config thread's crate)"]
-    fn options_to_semantics() {}
+    // ConsistencyTest.optionsToSemantics, with buildRandomOptions and buildRandomSemantics, is
+    // ported where toStarlarkSemantics is: crates/blaze_build_config/tests/consistency_test.rs.
 
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, serialization): needs StarlarkSemantics serialization"]

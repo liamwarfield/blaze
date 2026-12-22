@@ -56,7 +56,7 @@ fn show_includes_prefixes() -> &'static [String] {
 
 /// Grab everything under the execroot base so that external repository header files are covered
 /// in the sibling repository layout.
-// Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:99 FilterShowIncludesOutputStream.EXECROOT_BASE_HEADER_PATTERN
+// Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:100 FilterShowIncludesOutputStream.EXECROOT_BASE_HEADER_PATTERN
 fn execroot_base_header_pattern() -> &'static Pattern {
     static PATTERN: std::sync::OnceLock<Pattern> = std::sync::OnceLock::new();
     PATTERN.get_or_init(|| {
@@ -93,7 +93,7 @@ struct FilterState {
 
 /// Filters and collects the headers discovered by the MSVC compiler, and filters out the source
 /// file name printed unconditionally by the compiler.
-// Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:57 ShowIncludesFilter.FilterShowIncludesOutputStream
+// Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:56 ShowIncludesFilter.FilterShowIncludesOutputStream
 pub struct FilterShowIncludesOutputStream<W: Write> {
     out: W,
     buffer: Vec<u8>,
@@ -102,7 +102,7 @@ pub struct FilterShowIncludesOutputStream<W: Write> {
 }
 
 impl<W: Write> FilterShowIncludesOutputStream<W> {
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:110 FilterShowIncludesOutputStream.<init>
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:111 FilterShowIncludesOutputStream.<init>
     fn new(out: W, source_file_name: String, state: Arc<Mutex<FilterState>>) -> Self {
         FilterShowIncludesOutputStream {
             out,
@@ -112,7 +112,7 @@ impl<W: Write> FilterShowIncludesOutputStream<W> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:116 FilterShowIncludesOutputStream.write
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:117 FilterShowIncludesOutputStream.write
     fn write_byte(&mut self, b: u8) -> io::Result<()> {
         self.buffer.push(b);
         if b != b'\n' {
@@ -167,7 +167,7 @@ impl<W: Write> Write for FilterShowIncludesOutputStream<W> {
         Ok(buf.len())
     }
 
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:155 FilterShowIncludesOutputStream.flush
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:154 FilterShowIncludesOutputStream.flush
     fn flush(&mut self) -> io::Result<()> {
         let line = latin1_decode(&self.buffer).into_owned();
         // If this line starts or could start with a prefix.
@@ -187,7 +187,7 @@ impl<W: Write> Write for FilterShowIncludesOutputStream<W> {
 }
 
 /// Filters the `/showIncludes` output of one compilation.
-// Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:34 ShowIncludesFilter
+// Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:43 ShowIncludesFilter
 pub struct ShowIncludesFilter {
     source_file_name: String,
     /// The state of the stream `get_filtered_output_stream` made last (Java's
@@ -196,7 +196,7 @@ pub struct ShowIncludesFilter {
 }
 
 impl ShowIncludesFilter {
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:39 ShowIncludesFilter.<init>
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:48 ShowIncludesFilter.<init>
     pub fn new(source_file_name: &str) -> ShowIncludesFilter {
         ShowIncludesFilter {
             source_file_name: source_file_name.to_owned(),
@@ -204,7 +204,7 @@ impl ShowIncludesFilter {
         }
     }
 
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:184 ShowIncludesFilter.getFilteredOutputStream
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:185 ShowIncludesFilter.getFilteredOutputStream
     pub fn get_filtered_output_stream<W: Write>(
         &mut self,
         output_stream: W,
@@ -215,7 +215,7 @@ impl ShowIncludesFilter {
     }
 
     /// The dependencies found, resolved against `root`.
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:190 ShowIncludesFilter.getDependencies
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:191 ShowIncludesFilter.getDependencies
     pub fn get_dependencies_in(&self, root: &Path) -> Vec<Path> {
         match &self.state {
             Some(state) => state
@@ -229,7 +229,7 @@ impl ShowIncludesFilter {
         }
     }
 
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:200 ShowIncludesFilter.sawPotentialUnsupportedShowIncludesLine
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:201 ShowIncludesFilter.sawPotentialUnsupportedShowIncludesLine
     pub fn saw_potential_unsupported_show_includes_line(&self) -> bool {
         self.state.as_ref().is_some_and(|state| {
             state
@@ -239,7 +239,7 @@ impl ShowIncludesFilter {
         })
     }
 
-    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:206 ShowIncludesFilter.getDependencies
+    // Java: com/google/devtools/build/lib/rules/cpp/ShowIncludesFilter.java:207 ShowIncludesFilter.getDependencies
     #[cfg(test)]
     fn get_dependencies(&self) -> Vec<String> {
         self.state
@@ -299,7 +299,7 @@ mod tests {
         }
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:51 ShowIncludesFilterTest.testNotMatch
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:48 ShowIncludesFilterTest.testNotMatch
     #[test]
     fn test_not_match() {
         let mut t = set_up();
@@ -308,7 +308,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:59 ShowIncludesFilterTest.testNotMatchThenFlushing
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:56 ShowIncludesFilterTest.testNotMatchThenFlushing
     #[test]
     fn test_not_match_then_flushing() {
         let mut t = set_up();
@@ -319,7 +319,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:70 ShowIncludesFilterTest.testMatchPartOfNotePrefix
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:67 ShowIncludesFilterTest.testMatchPartOfNotePrefix
     #[test]
     fn test_match_part_of_note_prefix() {
         let mut t = set_up();
@@ -332,7 +332,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:84 ShowIncludesFilterTest.testMatchAllOfNotePrefix
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:81 ShowIncludesFilterTest.testMatchAllOfNotePrefix
     #[test]
     fn test_match_all_of_note_prefix() {
         let mut t = set_up();
@@ -345,7 +345,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:99 ShowIncludesFilterTest.testFindHeaderFromAbsolutePathUnderExecrootBase
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:96 ShowIncludesFilterTest.testFindHeaderFromAbsolutePathUnderExecrootBase
     #[test]
     fn test_find_header_from_absolute_path_under_execroot_base() {
         let mut t = set_up();
@@ -362,7 +362,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:115 ShowIncludesFilterTest.testFindHeaderFromAbsolutePathOutsideExecroot
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:111 ShowIncludesFilterTest.testFindHeaderFromAbsolutePathOutsideExecroot
     #[test]
     fn test_find_header_from_absolute_path_outside_execroot() {
         let mut t = set_up();
@@ -379,7 +379,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:130 ShowIncludesFilterTest.testMatchSourceFileName
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:125 ShowIncludesFilterTest.testMatchSourceFileName
     #[test]
     fn test_match_source_file_name() {
         let mut t = set_up();
@@ -389,7 +389,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:139 ShowIncludesFilterTest.testMatchPartOfSourceFileName
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:134 ShowIncludesFilterTest.testMatchPartOfSourceFileName
     #[test]
     fn test_match_part_of_source_file_name() {
         let mut t = set_up();
@@ -402,7 +402,7 @@ mod tests {
         assert!(!t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:151 ShowIncludesFilterTest.testSawPotentialUnsupportedShowIncludesLine
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:146 ShowIncludesFilterTest.testSawPotentialUnsupportedShowIncludesLine
     #[test]
     fn test_saw_potential_unsupported_show_includes_line() {
         let mut t = set_up();
@@ -418,7 +418,7 @@ mod tests {
         assert!(t.filter.saw_potential_unsupported_show_includes_line());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:166 ShowIncludesFilterTest.testSawPotentialUnsupportedShowIncludesLine_nearMatches
+    // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/ShowIncludesFilterTest.java:161 ShowIncludesFilterTest.testSawPotentialUnsupportedShowIncludesLine_nearMatches
     #[test]
     fn test_saw_potential_unsupported_show_includes_line_near_matches() {
         let mut t = set_up();

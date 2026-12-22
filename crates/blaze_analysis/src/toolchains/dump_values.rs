@@ -1,4 +1,5 @@
-//! `SkyValue.debugPrint` of the TOOLCHAIN_RESOLUTION value (the Java `toString` that
+//! `SkyValue.debugPrint` of the TOOLCHAIN_RESOLUTION and STARLARK_BUILD_SETTINGS_DETAILS values
+//! (the Java `toString` that
 //! `blaze dump --skyframe=value` prints). See `blaze_skyframe::dump::dump_values`.
 
 use std::sync::Once;
@@ -24,7 +25,87 @@ pub fn register_debug_prints() {
         // ASPECT, LOAD_ASPECTS and TOP_LEVEL_ASPECTS.
         crate::aspect_value::register_debug_print();
         crate::aspect_key_creator::register_debug_prints();
+        blaze_skyframe::dump::register_to_string::<
+            crate::config::starlark_transition::StarlarkBuildSettingsDetailsValue,
+        >(starlark_build_settings_details_value_to_string);
     });
+}
+
+/// A record: `StarlarkBuildSettingsDetailsValue[buildSettingToDefault={..},
+/// buildSettingToType={..}, buildSettingIsAllowsMultiple=[..], aliasToActual={..}]`. The maps
+/// print as `ImmutableMap.toString` and the set as `ImmutableSet.toString`, in insertion order;
+/// a label is its canonical form, a default its Java `toString`, a type its `Type.toString`.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:55 StarlarkBuildSettingsDetailsValue
+fn starlark_build_settings_details_value_to_string(
+    v: &crate::config::starlark_transition::StarlarkBuildSettingsDetailsValue,
+) -> String {
+    fn java_map(entries: impl IntoIterator<Item = (String, String)>) -> String {
+        let entries: Vec<String> = entries
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        format!("{{{}}}", entries.join(", "))
+    }
+    format!(
+        "StarlarkBuildSettingsDetailsValue[buildSettingToDefault={}, buildSettingToType={}, \
+         buildSettingIsAllowsMultiple={}, aliasToActual={}]",
+        java_map(
+            v.build_setting_to_default
+                .iter()
+                .map(|(l, d)| (l.to_string(), d.java_to_string()))
+        ),
+        java_map(
+            v.build_setting_to_type
+                .iter()
+                .map(|(l, t)| (l.to_string(), t.to_string()))
+        ),
+        java_list(
+            v.build_setting_is_allows_multiple
+                .iter()
+                .map(|l| l.to_string())
+        ),
+        java_map(
+            v.alias_to_actual
+                .iter()
+                .map(|(a, l)| (a.to_string(), l.to_string()))
+        ),
+    )
+}
+
+#[cfg(test)]
+mod starlark_build_settings_details_tests {
+    use blaze_build_config::build_options::StarlarkOptionValue;
+    use blaze_cmdline::Label;
+    use blaze_packages::types::Type;
+
+    use crate::config::starlark_transition::StarlarkBuildSettingsDetailsValue;
+
+    /// PORT: no Java counterpart (Java's record prints itself). StarlarkBuildSettingsDetailsValue
+    /// .java:55, components in declaration order; a main-repository label's canonical form is
+    /// `//pkg:name` (Label.java:490, RepositoryName.java:284); Type.BooleanType.toString is
+    /// `boolean` (Type.java:405).
+    #[test]
+    fn starlark_build_settings_details_value_prints_as_a_record() {
+        let flag = Label::parse_canonical_unchecked("//a:b");
+        let alias = Label::parse_canonical_unchecked("//a:c");
+        let mut v = StarlarkBuildSettingsDetailsValue::empty();
+        assert_eq!(
+            super::starlark_build_settings_details_value_to_string(&v),
+            "StarlarkBuildSettingsDetailsValue[buildSettingToDefault={}, buildSettingToType={}, \
+             buildSettingIsAllowsMultiple=[], aliasToActual={}]"
+        );
+        v.build_setting_to_default
+            .insert(flag.clone(), StarlarkOptionValue::Bool(true));
+        v.build_setting_to_type.insert(flag.clone(), Type::Boolean);
+        v.build_setting_is_allows_multiple.insert(flag.clone());
+        v.alias_to_actual.insert(alias, flag);
+        assert_eq!(
+            super::starlark_build_settings_details_value_to_string(&v),
+            "StarlarkBuildSettingsDetailsValue[buildSettingToDefault={//a:b=true}, \
+             buildSettingToType={//a:b=boolean}, buildSettingIsAllowsMultiple=[//a:b], \
+             aliasToActual={//a:c=//a:b}]"
+        );
+    }
 }
 
 /// A record: `ToolchainTypeRequirement[toolchainType=.., mandatory=.., ignoreIfInvalid=..]`.

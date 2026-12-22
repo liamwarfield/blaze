@@ -303,9 +303,9 @@ fn assert_does_not_contain(actual: &str, part: &str) {
 }
 
 /// `BazelMockAndroidSupport.setupNdk(mockToolsConfig)`.
-// Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockAndroidSupport.java BazelMockAndroidSupport.setupNdk
-fn setup_ndk(_t: &mut BuildViewTestCase) {
-    blaze_util::unported!("BazelMockAndroidSupport.setupNdk")
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockAndroidSupport.java:29 BazelMockAndroidSupport.setupNdk
+fn setup_ndk(t: &mut BuildViewTestCase) {
+    crate::testing::mock_cc_support::BazelMockAndroidSupport::setup_ndk(&t.mock_tools_config);
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkAttrTransitionProviderTest.java:92 StarlarkAttrTransitionProviderTest.writeBasicTestFiles
@@ -1025,7 +1025,6 @@ cc_binary(
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkAttrTransitionProviderTest.java:787 StarlarkAttrTransitionProviderTest.testOptionConversionCpu
 #[test]
-#[ignore = "waits on BazelMockAndroidSupport.setupNdk (not ported)"]
 fn test_option_conversion_cpu() {
     let mut t = set_up();
     write_option_conversion_test_files(&mut t);
@@ -1120,7 +1119,6 @@ cc_binary(
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkAttrTransitionProviderTest.java:881 StarlarkAttrTransitionProviderTest.testCompilationModeReadableInStarlarkTransitions
 #[test]
-#[ignore = "waits on BazelMockAndroidSupport.setupNdk (not ported)"]
 fn test_compilation_mode_readable_in_starlark_transitions() {
     let mut t = set_up();
     write_read_and_passthrough_options_test_files(&mut t);
@@ -1698,6 +1696,101 @@ cc_binary(
     t.remove_fail_fast_handler();
     t.get_configured_target("//test/starlark:test");
     t.assert_contains_event("invalid transition output 'cpu'. If this is intended as a native option, it must begin with //command_line_option:");
+}
+
+/// Blaze's own test (no Java counterpart): an `analysis_test_transition` that sets a native
+/// option to a `range`. AnalysisTestTransition.changedSettings
+/// (StarlarkDefinedConfigTransition.java:312) hands the dict's Starlark values to the same
+/// FunctionTransitionUtil code as a function transition. `--bytecode_optimizers` keeps the map
+/// as it is (FunctionTransitionUtil.java:678-681 and :724-725), and the checksum hashes the
+/// map's `toString` (BuildOptions.java:189, OptionsBase.java:111). RangeList does not override
+/// `toString` (RangeList.java:54), so it prints the way a Java collection does, `[0, 1, 2]`.
+/// The options the transition makes must therefore be the ones made from the String
+/// `"[0, 1, 2]"` and differ from the ones made from the String `"range(3)"`. For a function
+/// transition the oracle shows this (blaze_build_config tests/oracle_configurations_test.rs
+/// bytecode_optimizers_transition_checksums: `range` and `strl` give the same checksum, `strr`
+/// another). The test compares the options' checksums and builds no configuration from them:
+/// JavaConfiguration's constructor casts each map value to a Label (JavaConfiguration.java:105),
+/// so creating that configuration crashes, in the oracle too (exit 37 in that probe).
+#[test]
+fn analysis_test_transition_range_setting_prints_as_java_collection() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "t/rules.bzl",
+        &[r#"def _impl(ctx):
+    return []
+
+def _make(value):
+    return rule(
+        implementation = _impl,
+        analysis_test = True,
+        attrs = {
+            "dep": attr.label(cfg = analysis_test_transition(
+                settings = {"//command_line_option:bytecode_optimizers": {"Opt": value}},
+            )),
+        },
+    )
+
+range_test = _make(range(3))
+strl_test = _make("[0, 1, 2]")
+strr_test = _make("range(3)")
+"#],
+    );
+    t.scratch.file(
+        "t/BUILD",
+        &[
+            r#"load("//t:rules.bzl", "range_test", "strl_test", "strr_test")
+
+range_test(name = "range_test", dep = ":d")
+
+strl_test(name = "strl_test", dep = ":d")
+
+strr_test(name = "strr_test", dep = ":d")
+
+filegroup(name = "d")
+"#,
+        ],
+    );
+    let from = t.get_target_configuration();
+    let semantics = Arc::new(blaze_starlark::StarlarkSemantics::default());
+    // The checksum of the options the `dep` attribute's transition makes from the target
+    // configuration's.
+    let mut transitioned_checksum = |name: &str| {
+        let target = t
+            .get_target(&format!("//t:{name}"))
+            .unwrap_or_else(|e| panic!("//t:{name}: {e:?}"));
+        let blaze_packages::target::Target::Rule(rule) = &target else {
+            panic!("//t:{name} is not a rule");
+        };
+        let attributes =
+            blaze_analysis::config::configured_attribute_mapper::ConfiguredAttributeMapper::of(
+                rule.clone(),
+                Arc::new(IndexMap::new()),
+                &from,
+            );
+        let transition = blaze_analysis::config::transitions::create_attribute_transition(
+            rule.get_attribute_definition("dep")
+                .expect("NullPointerException: no attribute dep")
+                .get_transition_factory(),
+            &blaze_analysis::config::transitions::AttributeTransitionData {
+                attributes: Some(&attributes),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("TransitionCreationException: {}", e.0));
+        let handler = t.event_handler();
+        let outputs = transition
+            .apply_arc(from.get_options(), &*handler, &semantics)
+            .unwrap_or_else(|_| panic!("//t:{name}: interrupted"));
+        t.assert_no_events();
+        assert_eq!(outputs.len(), 1, "//t:{name}");
+        outputs.values().next().unwrap().checksum().to_owned()
+    };
+    let range = transitioned_checksum("range_test");
+    let strl = transitioned_checksum("strl_test");
+    let strr = transitioned_checksum("strr_test");
+    assert_eq!(range, strl);
+    assert_ne!(range, strr);
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkAttrTransitionProviderTest.java:1473 StarlarkAttrTransitionProviderTest.writeBuildSettingsBzl
@@ -3069,7 +3162,6 @@ build_setting_changing_rule(
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkAttrTransitionProviderTest.java:2895 StarlarkAttrTransitionProviderTest.starlarkSplitTransitionRequiredFragments
 #[test]
-#[ignore = "waits on ConfiguredTargetAndData.getAttributeMapperForTesting (not ported)"]
 fn starlark_split_transition_required_fragments() {
     let mut t = set_up();
     // All Starlark rule transitions are patch transitions, while all Starlark attribute transitions
@@ -3117,15 +3209,48 @@ cc_library(
 )
 "#],
     );
-    let _ct = t
+    let ct = t
         .get_configured_target_and_data("//test")
         .expect("NullPointerException: no configured target //test");
     t.assert_no_events();
-    blaze_util::unported!("ConfiguredTargetAndData.getAttributeMapperForTesting");
-    // Java (after the unported call): ConfigurationTransition attrTransition = attributes . getAttributeDefinition ( "dep" ) . getTransitionFactory ( ) . create ( AttributeTransitionData . builder ( ) . attributes ( attributes ) . build ( ) )
-    // Java (after the unported call): RequiredConfigFragmentsProvider . Builder requiredFragments = RequiredConfigFragmentsProvider . builder ( )
-    // Java (after the unported call): attrTransition . addRequiredFragments ( requiredFragments , ct . getConfiguration ( ) . getBuildOptionDetails ( ) )
-    // Java (after the unported call): assertThat ( requiredFragments . build ( ) . optionsClasses ( ) ) . containsExactly ( CppOptions . class )
+    let attributes = ct.get_attribute_mapper_for_testing();
+    let attr_transition = blaze_analysis::config::transitions::create_attribute_transition(
+        blaze_packages::attribute::attribute_map::AttributeMap::get_attribute_definition(
+            &attributes,
+            "dep",
+        )
+        .expect("NullPointerException: no attribute dep")
+        .get_transition_factory(),
+        &blaze_analysis::config::transitions::AttributeTransitionData {
+            attributes: Some(&attributes),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("TransitionCreationException: {}", e.0));
+    let mut required_fragments =
+        blaze_analysis::providers::required_config_fragments_provider::RequiredConfigFragmentsProvider::builder();
+    // Java `getBuildOptionDetails()` of the configuration.
+    let option_details =
+        blaze_analysis::config::build_option_details::BuildOptionDetails::for_options(
+            ct.get_configuration()
+                .expect("NullPointerException: //test has no configuration")
+                .get_options(),
+        );
+    blaze_analysis::required_fragments_util::add_required_fragments(
+        &attr_transition,
+        &mut required_fragments,
+        &option_details,
+    );
+    // containsExactly(CppOptions.class); Blaze names options classes by simple name.
+    assert_eq!(
+        required_fragments
+            .build()
+            .options_classes()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["CppOptions"]
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkAttrTransitionProviderTest.java:2961 StarlarkAttrTransitionProviderTest.testNoOpTransitionLeavesSameConfigNative

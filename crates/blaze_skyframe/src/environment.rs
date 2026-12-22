@@ -9,6 +9,7 @@ use crate::value_with_metadata::{StoredReportable, no_events};
 use crate::{ErrorInfo, GroupedDeps, Interrupted, Key, SkyError, SkyFunction, SkyKey, SkyValue};
 use blaze_collect::{NestedSet, NestedSetBuilder};
 use blaze_events::{Event, EventHandler, EventKind, ExtendedEventHandler, Postable, Reportable};
+use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 use blaze_util::{check_argument, check_state};
 use indexmap::IndexSet;
 use parking_lot::Mutex;
@@ -98,7 +99,7 @@ pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:72 SkyFunctionEnvironment
 // PORT: skipped, partial reevaluation is not ported (lib.rs): SkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, SkyFunctionEnvironment.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, max transitive source versions are not ported (lib.rs); no Bazel function reads them: SkyFunction.getMaxTransitiveSourceVersionToInjectForNonHermeticFunction, SkyFunction.Environment.injectVersionForNonHermeticFunction, SkyFunction.Environment.getMaxTransitiveSourceVersionSoFar, SkyFunctionEnvironment.injectVersionForNonHermeticFunction, SkyFunctionEnvironment.maybeUpdateMaxTransitiveSourceVersion, SkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
-// PORT: skipped, stage 0b (root's ruling of 2026-12-13): the evaluation has its executor (`EvaluationContext::executor`), but no environment hands it to a function: SkyFunction.Environment.getParallelEvaluationExecutor, SkyFunctionEnvironment.getParallelEvaluationExecutor
+// PORT: skipped, dead at the pin (no call in src/ at the pin: only the forwarding bodies of ProgressEventSuppressingEnvironment, StateInformingSkyFunctionEnvironment, RecordingSkyFunctionEnvironment, WorkerSkyFunctionEnvironment and the test base AbstractSkyFunctionEnvironmentForTesting; docs/not-ported.md, root 2026-12-22): SkyFunction.Environment.registerDependencies, SkyFunctionEnvironment.registerDependencies
 // PORT: skipped, the parallel evaluator's per-run bookkeeping of a function that is restarted (null markers, done-building checks, the end of a dep group, the newly requested values); here a run's requests register and read their deps directly (`lookup`, `lookup_deferring`), and a function runs again only after a rewound dep (`restart_requested`, with `batch_prefetch` of its earlier deps); Java's restarts are planned in docs/skyframe-restart.md: SkyFunctionEnvironment.checkActive, SkyFunctionEnvironment.setValue, SkyFunctionEnvironment.maybeGetValueFromErrorOrDeps, SkyFunctionEnvironment.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.endDepGroup, SkyFunctionEnvironment.getValueOrNullMarker
 // PORT: skipped, (as above): SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep, SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
 // PORT: skipped, (as above; transience and child errors are folded in evaluator.rs when the node completes): SkyFunctionEnvironment.isAnyDirectDepErrorTransitivelyTransient, SkyFunctionEnvironment.isAnyNewlyRequestedDepErrorTransitivelyTransient, SkyFunctionEnvironment.getChildErrorInfos, SkyFunctionEnvironment.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.toString
@@ -447,12 +448,15 @@ impl<'a> Environment<'a> {
         &self.st.deps
     }
 
-    /// PORT: not ported. Java registers deps without requesting their values (used by
-    /// `SkyframeLookupResult`-free producers and `StateMachine` drivers).
-    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:1041 SkyFunctionEnvironment.registerDependencies
-    // Java: com/google/devtools/build/skyframe/SkyFunction.java:392 SkyFunction.Environment.registerDependencies
-    pub fn register_dependencies(&mut self, _keys: &[SkyKey]) {
-        blaze_util::unported!("SkyFunctionEnvironment.registerDependencies")
+    /// The evaluation's executor, for a function that runs work of its own on the evaluation's
+    /// threads (`GlobsFunction` is its one user at the pin, GlobsFunction.java:183). The
+    /// evaluation ends once that work is done too: it waits for the executor's quiescence.
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:1141 SkyFunctionEnvironment.getParallelEvaluationExecutor
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java:497 SkyFunction.Environment.getParallelEvaluationExecutor
+    // PORT: Java's interface default returns null, for environments other than
+    // SkyFunctionEnvironment; Blaze has the one environment, so the executor is always there.
+    pub fn get_parallel_evaluation_executor(&self) -> Arc<dyn QuiescingExecutor> {
+        self.run.get_executor()
     }
 
     /// PORT: not ported. `SkyKeyComputeState` keeps work between restarts of one function; the
@@ -1435,8 +1439,8 @@ pub(crate) fn report_events_and_get_events_to_store(
                 if *key == *ERROR_TRANSIENCE_KEY {
                     continue;
                 }
-                // PORT: registerDependencies (MANUALLY_REGISTERED_MARKER) is not ported, so a
-                // declared dep is always a requested one.
+                // PORT: registerDependencies (MANUALLY_REGISTERED_MARKER) is dead at the pin and
+                // not ported (docs/not-ported.md), so a declared dep is always a requested one.
                 panic!(
                     "IllegalStateException: Missing already declared dep {key:?} (parent={sky_key:?})"
                 );

@@ -361,14 +361,7 @@ impl JavaInfo {
             let java_constraints = extract_constraints(v, heap)?;
             let creation_location = match blaze_starlark::structs::StarlarkInfo::from_value(v) {
                 Some(info) => info.creation_location().clone(),
-                // Stays unported (not unreachable): no Java line excludes it, since
-                // JavaInfo(StructImpl) asks any StructImpl for its creation location and a
-                // NativeInfo answers. It is only unreached: no native StructImpl has JavaInfo's
-                // fields, so the extracts above (Java's earlier constructor arguments) fail first.
-                None => blaze_util::unported!(
-                    "NativeInfo.getCreationLocation",
-                    "a rules_java JavaInfo that is not a StarlarkInfo"
-                ),
+                None => native_info_creation_location(java_info),
             };
             Ok(JavaInfo::new(
                 java_cc_info,
@@ -630,4 +623,31 @@ fn extract_constraints<'v>(
         Some(c) if c.is_none() => Ok(Vec::new()),
         c => sequence_cast_strings(c, "_constraints"),
     }
+}
+
+/// `getCreationLocation()` of a native info: the location its constructor was given (the
+/// Starlark call that made a `DefaultInfo` or a `TemplateVariableInfo`), else `Location.BUILTIN`,
+/// which `NativeInfo()` gives by default. No native info has JavaInfo's fields, so the extracts
+/// before this one fail first for every native value; this answers as Java would if one got here.
+/// PORT: Blaze's `PlatformInfo` keeps no creation location (Java's builder has one,
+/// PlatformInfo.java:103), so it answers `BUILTIN` here.
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:53 NativeInfo.getCreationLocation
+// Java: com/google/devtools/build/lib/packages/Info.java:61 Info.getCreationLocation
+fn native_info_creation_location(info: &OwnedFrozenValue) -> Location {
+    use blaze_analysis::info::downcast_info;
+    if let Some(default_info) =
+        downcast_info::<blaze_analysis::providers::default_info::FrozenDefaultInfo>(info)
+    {
+        return default_info.get_creation_location();
+    }
+    if let Some(template_variable_info) = downcast_info::<
+        blaze_analysis::platform::template_variable_info::TemplateVariableInfo,
+    >(info)
+    {
+        return template_variable_info
+            .get_creation_location()
+            .cloned()
+            .unwrap_or_else(Location::builtin);
+    }
+    Location::builtin()
 }

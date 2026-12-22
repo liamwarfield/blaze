@@ -7,6 +7,10 @@ use blaze_analysis::configured_rule_class_provider::{
 
 /// Adds every native factory ported so far.
 pub fn register_factories(builder: &mut ConfiguredRuleClassProviderBuilder) {
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:233 BazelRuleClassProvider.BAZEL_SETUP
+    builder.set_prerequisite_validator(std::sync::Arc::new(
+        blaze_analysis::rule::common_prerequisite_validator::BazelPrerequisiteValidator,
+    ));
     crate::platform::register(builder);
     crate::config::register(builder);
     crate::generic::register(builder);

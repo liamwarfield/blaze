@@ -20,7 +20,6 @@ use blaze_analysis::aspect_value::AspectValue;
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::configured_target_key::ConfiguredTargetKey;
 use blaze_analysis::configured_target_value::ConfiguredTargetValue;
-use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
 use blaze_build_config::build_configuration_key::{
     BuildConfigurationKey, BuildConfigurationKeyValueKey,
 };
@@ -125,19 +124,7 @@ pub struct SkyframeExecutorInputs {
     pub syscall_cache: Option<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
 }
 
-/// Java `ConfiguredRuleClassProvider`, in Blaze's three parts: the loading provider (rule
-/// classes), the analysis provider (configured target factories, native aspects) and the
-/// configuration provider (fragments, options). The tests build one with
-/// `blaze_sky_top::testing::test_rule_class_provider` (Java `useRuleClassProvider`).
-pub struct RuleClassProviders {
-    pub loading: Arc<blaze_packages::native_rules::RuleClassProvider>,
-    pub analysis: Arc<blaze_analysis::configured_rule_class_provider::ConfiguredRuleClassProvider>,
-    pub configuration: Arc<BazelRuleClassProvider>,
-    /// The `addBzlToplevel` entries (Java `starlarkAccessibleTopLevels`), added to the .bzl
-    /// environment; empty for Bazel's own provider.
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:164 ConfiguredRuleClassProvider.Builder.starlarkAccessibleTopLevels
-    pub bzl_toplevels: Vec<(String, blaze_packages::builtins::EnvEntry)>,
-}
+pub use crate::rule_class_providers::RuleClassProviders;
 
 /// Why the executor could not be created.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -250,6 +237,9 @@ pub struct SkyframeExecutor {
     _arena_lease: blaze_util::build_arena::Lease,
     /// The hold on the server's kept graph: the evaluator goes back when the executor is dropped.
     incremental: Option<crate::incremental::ExecutorHandle>,
+    /// `deletedPackages`: the set this executor's loading functions read.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:409 SkyframeExecutor.deletedPackages
+    deleted_packages: Arc<parking_lot::RwLock<std::collections::HashSet<PackageIdentifier>>>,
     /// The command's options (`AnalysisOptions` for the analysis-cache decision).
     options: Arc<OptionsParser>,
 }
@@ -573,26 +563,21 @@ impl SkyframeExecutor {
 
         // Java: ruleClassProvider (BazelRuleClassProvider) and its BazelStarlarkEnvironment
         // (with BazelRepositoryModule's repository_rule / module_extension / tag_class).
-        let rule_class_provider = match rule_class_providers {
-            Some(p) => p.loading.clone(),
-            None => Arc::new(blaze_packages::native_rules::RuleClassProvider::create_bazel()),
+        // PORT: with no provider set given, Bazel's is built for this executor (the server's
+        // runtime builds one at startup, BlazeRuntime.java:1728).
+        let bazel_rule_class_providers;
+        let rule_class_providers = match rule_class_providers {
+            Some(p) => p,
+            None => {
+                bazel_rule_class_providers = RuleClassProviders::bazel();
+                &bazel_rule_class_providers
+            }
         };
-        let bzl_toplevels = rule_class_providers
-            .map(|p| p.bzl_toplevels.clone())
-            .unwrap_or_default();
-        let bazel_starlark_environment =
-            blaze_rules::bazel_environment::bazel_starlark_environment_with(
-                &rule_class_provider,
-                &|registrations| {
-                    blaze_repo_rules::registration::add_repository_module_toplevels(registrations);
-                    // Java: the provider's starlarkAccessibleTopLevels in its .bzl environment.
-                    for (name, entry) in &bzl_toplevels {
-                        registrations
-                            .registered_bzl_toplevels
-                            .insert(name.clone(), entry.clone());
-                    }
-                },
-            );
+        let rule_class_provider = rule_class_providers.loading.clone();
+        // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:838 ConfiguredRuleClassProvider.getBazelStarlarkEnvironment
+        let bazel_starlark_environment = rule_class_providers
+            .get_bazel_starlark_environment()
+            .clone();
         let mut loading_config = LoadingFunctionsConfig::for_bazel(
             directories.clone(),
             external_repos,
@@ -664,6 +649,13 @@ impl SkyframeExecutor {
             .set_syscall_cache(loading_config.syscall_cache.clone());
         let deleted_packages_for_sync = loading_config.deleted_packages.read().clone();
 
+        // `ActionTemplateExpansionValue.key` (a static method in Java) goes through the factory
+        // blaze_sky_exec installs, because its key type is that crate's. It is installed with
+        // every executor, not only when execution is prepared: analysis alone can ask for a
+        // template's key, as the message of an action conflict does
+        // (ActionConflictException.java:262).
+        // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionValue.java:53 ActionTemplateExpansionValue.key
+        blaze_sky_exec::install_action_template_expansion_key_factory();
         let mut builder = register_bzlmod_functions(
             EvaluatorBuilder::new(),
             Arc::new(repository_functions.bzlmod_config),
@@ -738,10 +730,7 @@ impl SkyframeExecutor {
                         finder as Arc<dyn blaze_analysis::rule::action_conflict_exception::ConflictFinder>
                     })
                 }),
-                rule_class_provider: match rule_class_providers {
-                    Some(p) => p.analysis.clone(),
-                    None => Arc::new(blaze_rules::register::create_bazel_rule_class_provider()),
-                },
+                rule_class_provider: rule_class_providers.analysis.clone(),
                 bazel_starlark_environment: bazel_starlark_environment.clone(),
                 // Java: new ArtifactFactory(directories.getExecRootBase(),
                 // directories.getRelativeOutputPath()).
@@ -786,10 +775,7 @@ impl SkyframeExecutor {
                 blaze_build_config::skyframe::PrecomputedOptions::new(None);
             let client = Arc::new(ConfigurationEnvironment {
                 directories: config_directories,
-                rule_class_provider: match rule_class_providers {
-                    Some(p) => p.configuration.clone(),
-                    None => Arc::new(BazelRuleClassProvider::create()),
-                },
+                rule_class_provider: rule_class_providers.configuration.clone(),
                 starlark_semantics: Arc::new(starlark_semantics.clone()),
                 package_path_roots: pkg_locator
                     .get_path_entries()
@@ -1043,13 +1029,18 @@ impl SkyframeExecutor {
                 ),
             );
         }
+        let package_locator = SkyframePackageLocator {
+            pkg_locator: loading_config.pkg_locator.clone(),
+            deleted_packages: loading_config.deleted_packages.clone(),
+            syscall_cache: loading_config.syscall_cache.clone(),
+        };
+        if let Some(handle) = &incremental_handle {
+            handle.state().note_package_locator(&package_locator);
+        }
+        let deleted_packages = loading_config.deleted_packages.clone();
         let package_manager = Arc::new(SkyframePackageManager::new(
             evaluator.clone(),
-            SkyframePackageLocator {
-                pkg_locator: loading_config.pkg_locator.clone(),
-                deleted_packages: loading_config.deleted_packages.clone(),
-                syscall_cache: loading_config.syscall_cache.clone(),
-            },
+            package_locator,
         ));
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3092 SkyframeExecutor.createCyclesReporter
         // The seven reporters, in Java's order.
@@ -1124,6 +1115,7 @@ impl SkyframeExecutor {
             registry_fetcher,
             _arena_lease: arena_lease,
             incremental: incremental_handle,
+            deleted_packages,
             options: inputs.options.clone(),
         })
     }
@@ -1271,6 +1263,28 @@ impl SkyframeExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1590 SkyframeExecutor.getPackageManager
     pub fn get_package_manager(&self) -> &Arc<SkyframePackageManager> {
         &self.package_manager
+    }
+
+    /// Sets the packages that should be treated as deleted and ignored: the PACKAGE_LOOKUP
+    /// nodes of the packages whose state changes are deleted from the graph, then the set this
+    /// executor's loading functions read is replaced. Over the server's graph this is
+    /// [`crate::incremental::SkyframeIncrementalState::set_deleted_packages`], which also
+    /// records the set for the next command's sync.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:373 SequencedSkyframeExecutor.setDeletedPackages
+    pub fn set_deleted_packages(&self, pkgs: impl IntoIterator<Item = PackageIdentifier>) {
+        if let Some(state) = self.incremental_state() {
+            state.set_deleted_packages(pkgs);
+            return;
+        }
+        let new_deleted_packages_set: std::collections::HashSet<PackageIdentifier> =
+            pkgs.into_iter().collect();
+        let old = self.deleted_packages.read().clone();
+        crate::incremental::delete_package_lookups_of_changed(
+            &self.evaluator,
+            &old,
+            &new_deleted_packages_set,
+        );
+        *self.deleted_packages.write() = new_deleted_packages_set;
     }
 
     /// `getPackageManager().getPackagePath()`.
