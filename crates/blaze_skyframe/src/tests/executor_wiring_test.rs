@@ -799,7 +799,7 @@ fn a_hand_off_the_executor_refuses_is_not_computed_by_its_requester() {
 /// PORT: no Java counterpart (the thread cap and the requester's own run of its batch are the
 /// blocking engine's; restart plan erratum 11).
 #[test]
-#[ignore = "stage 0b: completions hold a thread while they wait; the budget is spent"]
+#[ignore = "stage 7 (the blocking engine's thread cap goes): with the thread cap spent, a requester's batch runs one key after another, not on the pool's parallelism threads"]
 fn batch_slots_run_in_parallel_when_the_thread_cap_is_spent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const PARALLELISM: usize = 4;
@@ -860,7 +860,7 @@ fn batch_slots_run_in_parallel_when_the_thread_cap_is_spent() {
 ///
 /// PORT: no Java counterpart (the thread cap is the blocking engine's; restart plan erratum 11).
 #[test]
-#[ignore = "stage 0b: completions hold a thread while they wait; the budget is spent"]
+#[ignore = "stage 7 (the blocking engine's thread cap goes): with the thread cap spent, a requester's batch runs one key after another, not on the pool's parallelism threads"]
 fn execution_phase_keys_of_a_batch_run_in_parallel_when_the_thread_cap_is_spent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const PARALLELISM: usize = 4;
@@ -952,12 +952,12 @@ impl Key for Shared {
 /// waiters, the batch still runs on the execution pool's `parallelism` threads at once (Java: a
 /// fixed pool of `--jobs` threads, QuiescingExecutorsImpl.java:161, none of which blocks). Here
 /// the hand-offs hold the pool's threads while they wait for the shared key; in Java they hold
-/// none, because they restart (stage 0b).
+/// none, because they restart (the product's completion keys become restartable in stage 5).
 ///
 /// PORT: no Java counterpart (the thread cap and the hand-off are the blocking engine's; restart
 /// plan erratum 11).
 #[test]
-#[ignore = "stage 0b: completions hold a thread while they wait; the budget is spent"]
+#[ignore = "stage 5 (completion keys restartable): the handed-off keys hold the execution pool's threads while they wait"]
 fn a_shared_keys_batch_runs_in_parallel_behind_handed_off_keys_that_wait_for_it() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const PARALLELISM: usize = 4;

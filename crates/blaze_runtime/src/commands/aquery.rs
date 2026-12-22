@@ -1,7 +1,6 @@
 //! `blaze aquery`: `runtime/commands/AqueryCommand.java` (the body is in
 //! `blaze_cquery::commands::aquery_command`).
 
-use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
 use blaze_build_config::top_level::create_build_options;
 use blaze_cquery::commands::PostAnalysisCommandEnvironment;
 
@@ -40,7 +39,10 @@ impl BlazeCommand for AqueryCommand {
         // blaze_sky_top::skyframe_executor).
         // The options carry the MODULE.bazel flag aliases the dispatcher injected
         // (BlazeCommandDispatcher.execExclusively).
-        let build_options = create_build_options(&BazelRuleClassProvider::create(), options);
+        let build_options = create_build_options(
+            &env.get_runtime().get_rule_class_provider().configuration,
+            options,
+        );
         let skyframe_executor = match create_skyframe_executor(env, Some(build_options)) {
             Ok(e) => e,
             Err(result) => return result,
@@ -84,6 +86,10 @@ impl BlazeCommand for AqueryCommand {
                 std::sync::Arc::new(options.clone()),
                 env.get_relative_working_directory().clone(),
                 reporter(env),
+                env.get_runtime()
+                    .get_rule_class_provider()
+                    .configuration
+                    .clone(),
             );
             if let Some(bep) = env.get_bep() {
                 let bep = bep.clone();

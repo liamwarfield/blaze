@@ -18,7 +18,6 @@ use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::providers::file_provider::FileProvider;
 use blaze_analysis::providers::output_group_info::ValidationMode;
 use blaze_bep::events::buildtool_events::BuildInterruptedEvent;
-use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_build_config::top_level::create_build_options;
 use blaze_buildtool::buildtool::action_execution_inactivity_watchdog::ActionExecutionInactivityWatchdog;
@@ -658,7 +657,10 @@ fn run_build_with_bep(
     };
 
     // BuildTool.buildTargets: runtime.createBuildOptions(request).
-    let build_options = create_build_options(&BazelRuleClassProvider::create(), options);
+    let build_options = create_build_options(
+        &env.get_runtime().get_rule_class_provider().configuration,
+        options,
+    );
     let skyframe_executor = match create_skyframe_executor_with_execution_and_repo_precomputed(
         env,
         env.get_options().clone(),
@@ -727,6 +729,10 @@ fn run_build_with_bep(
         Arc::new(options.clone()),
         env.get_relative_working_directory().clone(),
         reporter.clone(),
+        env.get_runtime()
+            .get_rule_class_provider()
+            .configuration
+            .clone(),
     );
     if let Some(bep) = bep {
         let bep = bep.clone();

@@ -153,13 +153,18 @@ impl BlazeCommandUtils {
         command_annotation: &CommandAnnotation,
         verbosity: HelpVerbosity,
         options_suppliers: &[Arc<dyn BlazeModule>],
+        rule_class_provider: &blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider,
         product_name: &str,
     ) -> String {
         Self::expand_help_topic(
             command_annotation.name(),
             command_annotation.help,
             command_resource_package(command_annotation.name()),
-            &crate::command_registry::get_options(command_annotation, options_suppliers),
+            &crate::command_registry::get_options(
+                command_annotation,
+                options_suppliers,
+                rule_class_provider,
+            ),
             verbosity,
             product_name,
         )

@@ -101,8 +101,11 @@ impl BlazeCommand for CanonicalizeCommand {
                 )),
             }));
         };
-        let mut options_classes: Vec<OptionsClassRef> =
-            crate::command_registry::get_options(command.annotation(), runtime.get_blaze_modules());
+        let mut options_classes: Vec<OptionsClassRef> = crate::command_registry::get_options(
+            command.annotation(),
+            runtime.get_blaze_modules(),
+            &runtime.get_rule_class_provider().configuration,
+        );
         options_classes.push(CanonicalizeCommandFlagClashCanaryOptions::class());
 
         // set up the command environment for starlark options parsing

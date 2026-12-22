@@ -773,7 +773,15 @@ impl SkyframePackageManager {
                     pattern_lookups.push(lookup);
                 }
                 Err(e) => {
-                    // PORT: Java posts a ParsingFailedEvent (event bus not ported).
+                    // The pattern did not parse, so no SkyKey exists for it: the parsing-failed
+                    // event is posted here (TargetPatternFunction posts it for the others).
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:209 SkyframeTargetPatternEvaluator.createPatternLookup
+                    event_handler.post(Arc::new(
+                        crate::pattern_expanding_error::ParsingFailedEvent::new(
+                            pattern.clone(),
+                            e.get_message(),
+                        ),
+                    ));
                     if !keep_going {
                         return Err(PreloadTargetPatternsError::TargetParsing(e));
                     }
@@ -829,6 +837,13 @@ impl SkyframePackageManager {
                         }
                         event_handler
                             .handle(&create_pattern_parsing_error(&e, pattern_lookup.pattern()));
+                        // Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:112 SkyframeTargetPatternEvaluator.preloadTargetPatterns
+                        event_handler.post(Arc::new(
+                            crate::pattern_expanding_error::PatternExpandingError::skipped(
+                                pattern_lookup.pattern(),
+                                e.get_message(),
+                            ),
+                        ));
                         result_builder.insert(pattern_lookup.pattern().to_owned(), Vec::new());
                     }
                 }
@@ -838,15 +853,23 @@ impl SkyframePackageManager {
                     // Java: BugReport for a keep-going build without an error for the key.
                     continue;
                 };
-                let target_parsing_exception = match error.get_exception() {
+                // The posted message is the original exception's (`exception.getMessage()`), not
+                // the wrapping TargetParsingException's.
+                let (error_message, target_parsing_exception) = match error.get_exception() {
                     // This exception could be a TargetParsingException for a target pattern, a
                     // NoSuchPackageException for a label (or package wildcard), or potentially a
                     // lower-level exception if there is a bug in error handling.
                     Some(exception) => match exception.downcast_ref::<TargetParsingException>() {
-                        Some(tpe) => tpe.clone(),
-                        None => wrap_exception(
-                            exception,
-                            matches!(pattern_lookup, PatternLookup::Simple { .. }),
+                        Some(tpe) => (tpe.get_message().to_owned(), tpe.clone()),
+                        None => (
+                            match exception.downcast_ref::<NoSuchPackageException>() {
+                                Some(e) => e.get_message().to_owned(),
+                                None => exception.to_string(),
+                            },
+                            wrap_exception(
+                                exception,
+                                matches!(pattern_lookup, PatternLookup::Simple { .. }),
+                            ),
                         ),
                     },
                     None => {
@@ -856,12 +879,11 @@ impl SkyframePackageManager {
                             key,
                             error
                         );
-                        let target_parsing_exception = TargetParsingException::new(
-                            "cycles detected during target parsing",
-                            TargetPatternsCode::Cycle,
-                        );
+                        let error_message = "cycles detected during target parsing";
+                        let target_parsing_exception =
+                            TargetParsingException::new(error_message, TargetPatternsCode::Cycle);
                         self.report_cycles(error.get_cycle_info(), &key, &event_handler);
-                        target_parsing_exception
+                        (error_message.to_owned(), target_parsing_exception)
                     }
                 };
                 if keep_going {
@@ -869,7 +891,21 @@ impl SkyframePackageManager {
                         &target_parsing_exception,
                         raw_pattern,
                     ));
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:155 SkyframeTargetPatternEvaluator.preloadTargetPatterns
+                    event_handler.post(Arc::new(
+                        crate::pattern_expanding_error::PatternExpandingError::skipped(
+                            raw_pattern,
+                            error_message,
+                        ),
+                    ));
                 } else {
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:157 SkyframeTargetPatternEvaluator.preloadTargetPatterns
+                    event_handler.post(Arc::new(
+                        crate::pattern_expanding_error::PatternExpandingError::failed(
+                            vec![pattern_lookup.pattern().to_owned()],
+                            error_message,
+                        ),
+                    ));
                     return Err(PreloadTargetPatternsError::TargetParsing(
                         target_parsing_exception,
                     ));

@@ -89,6 +89,18 @@ impl TestArchiveDescriptor {
 
     /// Validate the content of the output directory.
     fn assert_output_files(&self, root_output_dir: &Path, relative_path: &[&str]) {
+        self.assert_output_files_with(root_output_dir, relative_path, true);
+    }
+
+    /// [`Self::assert_output_files`], leaving out the check that the absolute symbolic link
+    /// resolves to the same file as `regularFile` when `check_absolute_link_identity` is false.
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/repository/decompressor/TestArchiveDescriptor.java:90 TestArchiveDescriptor.assertOutputFiles
+    fn assert_output_files_with(
+        &self,
+        root_output_dir: &Path,
+        relative_path: &[&str],
+        check_absolute_link_identity: bool,
+    ) {
         assert!(
             root_output_dir
                 .as_fragment()
@@ -108,6 +120,9 @@ impl TestArchiveDescriptor {
             assert!(l.exists(), "{}", link);
             assert_ne!(l.get_file_size().unwrap(), 0);
             assert!(l.is_symbolic_link());
+            if link == "absoluteSymbolicLinkFile" && !check_absolute_link_identity {
+                continue;
+            }
             assert!(same_file(&regular, &l));
         }
         if self.with_hard_links {
@@ -311,7 +326,7 @@ mod decompressor_value_test {
 
 /// The tar and zip tests share their bodies.
 macro_rules! archive_tests {
-    ($modname:ident, $archive:expr, $with_hard_links:expr, $decompressor:expr, $inner_out:expr, $ignore_strip:meta) => {
+    ($modname:ident, $archive:expr, $with_hard_links:expr, $decompressor:expr, $inner_out:expr, $check_absolute_link_identity_after_strip:expr) => {
         mod $modname {
             use super::*;
 
@@ -329,22 +344,28 @@ macro_rules! archive_tests {
             #[test]
             fn test_decompress_with_prefix() {
                 let d = TestArchiveDescriptor::new($archive, "out", $with_hard_links);
-                let output_dir =
-                    decompress(d.create_descriptor_builder().set_prefix(ROOT_FOLDER_NAME).build());
+                let output_dir = decompress(
+                    d.create_descriptor_builder()
+                        .set_prefix(ROOT_FOLDER_NAME)
+                        .build(),
+                );
                 d.assert_output_files(&output_dir, &[INNER_FOLDER_NAME]);
             }
 
             #[test]
-            #[cfg_attr(
-                $ignore_strip,
-                ignore = "Java passes only through state left in JUnit's shared tmp dir: Bazel does not strip components from symlink targets, so absoluteSymbolicLinkFile points at out/root_folder/..., a different file than out/another_folder/regularFile"
-            )]
             fn test_decompress_with_strip_components() {
                 let d = TestArchiveDescriptor::new($archive, "out", $with_hard_links);
                 d.prepopulate_shared_out_dir($decompressor);
-                let output_dir =
-                    decompress(d.create_descriptor_builder().set_strip_components(1).build());
-                d.assert_output_files(&output_dir, &[INNER_FOLDER_NAME]);
+                let output_dir = decompress(
+                    d.create_descriptor_builder()
+                        .set_strip_components(1)
+                        .build(),
+                );
+                d.assert_output_files_with(
+                    &output_dir,
+                    &[INNER_FOLDER_NAME],
+                    $check_absolute_link_identity_after_strip,
+                );
             }
 
             #[test]
@@ -411,7 +432,7 @@ archive_tests!(
     true,
     Decompressor::TarGzFunction,
     "out",
-    any()
+    true
 );
 
 archive_tests!(
@@ -420,7 +441,17 @@ archive_tests!(
     false,
     Decompressor::ZipDecompressor,
     "out/inner",
-    all()
+    // PORT: in testDecompressWithStripComponents (ZipDecompressorTest.java:77) the identity check
+    // of absoluteSymbolicLinkFile (TestArchiveDescriptor.java:126) is left out. The link's
+    // target is not stripped (StripPrefixedPath.maybeDeprefixSymlink), so it names
+    // out/root_folder/another_folder/regularFile, while the stripped regularFile is
+    // out/another_folder/regularFile. Java passes only because every class extracts into the
+    // same TestUtils.tmpDir()/out: CompressedTarFunctionTest's strip test, run before it, leaves
+    // out/another_folder/regularFile as a hard link to out/root_folder/another_folder/regularFile
+    // (the tar has a hard-link entry regularFile -> root_folder/another_folder/regularFile), and
+    // the zip extraction then writes into that same inode. The zip has no such entry. The other
+    // assertions run (prepopulate_shared_out_dir gives the class's own earlier extraction).
+    false
 );
 
 mod zip_permissions_test {

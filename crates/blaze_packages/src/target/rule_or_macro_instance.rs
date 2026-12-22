@@ -37,7 +37,7 @@ pub type ImplicitTestsRef = Arc<parking_lot::RwLock<Vec<Label>>>;
 /// allocation for rules/macros with <= 128 attributes (the vast majority of rule classes), while
 /// keeping 8-byte alignment (avoiding 16-byte `u128` padding in `AttributeContainer` and `Rule`).
 // PORT: no Java counterpart (performance, 43a077f9)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum SmallBitSet {
     Inline([u64; 2]),
     Heap(Box<[u64]>),
@@ -163,6 +163,49 @@ pub struct AttributeContainer {
     pub(crate) implicit_tests: Option<Box<(usize, ImplicitTestsRef)>>,
     /// Populated once on `freeze()`; all post-freeze reads hit this lock-free.
     frozen_state: OnceLock<FrozenAttrState>,
+}
+
+/// Java `equalsHelper`: the generator name prefix length, the stored values and explicit bits
+/// (`attrValues` and `attrBytes`) and the label.
+///
+/// PORT: Java compares its two arrays, whose layout differs between the mutable and the frozen
+/// state; here the containers compare equal only in the same state, then by attribute count,
+/// explicit bits, the `$implicit_tests` list (part of `attrValues` in Java) and the stored
+/// `(index, value)` pairs in index order.
+// Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:116 RuleOrMacroInstance.equalsHelper
+impl PartialEq for AttributeContainer {
+    fn eq(&self, other: &Self) -> bool {
+        self.generator_name_prefix_length == other.generator_name_prefix_length
+            && self.is_frozen() == other.is_frozen()
+            && self.attr_count == other.attr_count
+            && self.explicit == other.explicit
+            && match (&self.implicit_tests, &other.implicit_tests) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.0 == b.0 && *a.1.read() == *b.1.read(),
+                _ => false,
+            }
+            && self.stored_pairs() == other.stored_pairs()
+            && self.label == other.label
+    }
+}
+
+impl AttributeContainer {
+    /// The stored `(index, value)` pairs in index order, from the frozen or the mutable state.
+    fn stored_pairs(&self) -> Vec<(u16, AttrValue)> {
+        match self.frozen_state.get() {
+            Some(frozen) => frozen
+                .stored
+                .iter()
+                .map(|a| (a.index(), a.to_attr_value()))
+                .collect(),
+            None => self
+                .mutable_stored
+                .lock()
+                .as_ref()
+                .map(|stored| (**stored).clone())
+                .unwrap_or_default(),
+        }
+    }
 }
 
 impl AttributeContainer {
@@ -649,5 +692,46 @@ impl<T: RuleOrMacroInstance + ?Sized> AttributeInfoProvider for T {
     // Java: com/google/devtools/build/lib/packages/RuleOrMacroInstance.java:316 RuleOrMacroInstance.isAttributeValueExplicitlySpecified
     fn is_attribute_value_explicitly_specified_for(&self, attribute: &Attribute) -> bool {
         RuleOrMacroInstance::is_attribute_value_explicitly_specified(self, attribute.get_name())
+    }
+}
+
+#[cfg(test)]
+mod equals_tests {
+    // PORT: no Java test covers `equalsHelper` directly; these check the cases of its port.
+    use super::*;
+
+    fn label(name: &str) -> Label {
+        Label::parse_canonical_unchecked(name)
+    }
+
+    #[test]
+    fn equal_containers_compare_equal() {
+        let mut a = AttributeContainer::new(label("//p:a"), 3);
+        let mut b = AttributeContainer::new(label("//p:a"), 3);
+        a.set_attr(1, Some(AttrValue::String("x".to_owned())));
+        b.set_attr(1, Some(AttrValue::String("x".to_owned())));
+        a.set_explicit_bit(1);
+        b.set_explicit_bit(1);
+        assert!(a == b);
+    }
+
+    #[test]
+    fn a_different_value_label_or_explicit_bit_compares_unequal() {
+        let mut a = AttributeContainer::new(label("//p:a"), 3);
+        a.set_attr(1, Some(AttrValue::String("x".to_owned())));
+        let mut value = AttributeContainer::new(label("//p:a"), 3);
+        value.set_attr(1, Some(AttrValue::String("y".to_owned())));
+        assert!(a != value);
+        let mut name = AttributeContainer::new(label("//p:b"), 3);
+        name.set_attr(1, Some(AttrValue::String("x".to_owned())));
+        assert!(a != name);
+        let mut explicit = AttributeContainer::new(label("//p:a"), 3);
+        explicit.set_attr(1, Some(AttrValue::String("x".to_owned())));
+        explicit.set_explicit_bit(1);
+        assert!(a != explicit);
+        let mut prefix = AttributeContainer::new(label("//p:a"), 3);
+        prefix.set_attr(1, Some(AttrValue::String("x".to_owned())));
+        prefix.generator_name_prefix_length = 1;
+        assert!(a != prefix);
     }
 }

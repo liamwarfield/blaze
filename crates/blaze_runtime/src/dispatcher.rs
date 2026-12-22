@@ -1333,8 +1333,11 @@ impl BlazeCommandDispatcher {
     // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:1008 BlazeCommandDispatcher.createOptionsParser
     fn create_options_parser(&self, command: &dyn BlazeCommand) -> OptionsParser {
         let annotation = command.annotation();
-        let options_classes =
-            crate::command_registry::get_options(annotation, self.runtime.get_blaze_modules());
+        let options_classes = crate::command_registry::get_options(
+            annotation,
+            self.runtime.get_blaze_modules(),
+            &self.runtime.get_rule_class_provider().configuration,
+        );
         let workspace_path = self.runtime.get_workspace().get_workspace();
         let has_module_dot_bazel =
             workspace_path.is_some_and(|w| w.get_relative_str("MODULE.bazel").exists());

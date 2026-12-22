@@ -102,7 +102,7 @@ pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:72 SkyFunctionEnvironment
 // PORT: skipped, partial reevaluation is not ported (lib.rs): SkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, SkyFunctionEnvironment.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, max transitive source versions are not ported (lib.rs); no Bazel function reads them: SkyFunction.getMaxTransitiveSourceVersionToInjectForNonHermeticFunction, SkyFunction.Environment.injectVersionForNonHermeticFunction, SkyFunction.Environment.getMaxTransitiveSourceVersionSoFar, SkyFunctionEnvironment.injectVersionForNonHermeticFunction, SkyFunctionEnvironment.maybeUpdateMaxTransitiveSourceVersion, SkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
-// PORT: skipped, dead at the pin (no call in src/ at the pin: only the forwarding bodies of ProgressEventSuppressingEnvironment, StateInformingSkyFunctionEnvironment, RecordingSkyFunctionEnvironment, WorkerSkyFunctionEnvironment and the test base AbstractSkyFunctionEnvironmentForTesting; docs/not-ported.md, root 2026-12-22): SkyFunction.Environment.registerDependencies, SkyFunctionEnvironment.registerDependencies
+// PORT: skipped, its one call is `BzlLoadFunction.java:307`, in bzl inlining, which is not ported and is reached at the pin only by tests (`BuildViewTestCase.java:388`); docs/not-ported.md, the two rows of 2026-12-22: SkyFunction.Environment.registerDependencies, SkyFunctionEnvironment.registerDependencies
 // PORT: skipped, the parallel evaluator's per-run bookkeeping of a function that is restarted (null markers, done-building checks, the end of a dep group, the newly requested values); here a run's requests register and read their deps directly (`lookup`, `lookup_deferring`), and a function runs again only after a rewound dep (`restart_requested`, with `batch_prefetch` of its earlier deps); Java's restarts are planned in docs/skyframe-restart.md: SkyFunctionEnvironment.checkActive, SkyFunctionEnvironment.setValue, SkyFunctionEnvironment.maybeGetValueFromErrorOrDeps, SkyFunctionEnvironment.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.endDepGroup, SkyFunctionEnvironment.getValueOrNullMarker
 // PORT: skipped, (as above): SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
 // PORT: skipped, (as above; transience and child errors are folded in evaluator.rs when the node completes): SkyFunctionEnvironment.isAnyDirectDepErrorTransitivelyTransient, SkyFunctionEnvironment.isAnyNewlyRequestedDepErrorTransitivelyTransient, SkyFunctionEnvironment.getChildErrorInfos, SkyFunctionEnvironment.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.toString
@@ -133,6 +133,10 @@ pub struct Environment<'a> {
     previously_requested_deps: GroupedDeps,
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:112 encounteredErrorDuringBubbling
     encountered_error_during_bubbling: bool,
+    /// The pending futures the function depended on during error bubbling
+    /// ([`Environment::depend_on_future`]); `None` until the first.
+    // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:29 externalDeps
+    external_deps: Option<Vec<Arc<dyn ListenableFuture>>>,
     /// See [`Environment::set_fetch_informees`].
     pre_fetch: Option<Informee<'a>>,
     post_fetch: Option<Informee<'a>>,
@@ -176,6 +180,7 @@ impl<'a> Environment<'a> {
             bubble_error_info,
             previously_requested_deps,
             encountered_error_during_bubbling: false,
+            external_deps: None,
             pre_fetch: None,
             post_fetch: None,
         }
@@ -350,7 +355,9 @@ impl<'a> Environment<'a> {
     /// A dep requested with [`Environment::lookup_deferring`] that was not done counts as missing
     /// until [`Environment::complete_deferred`].
     pub fn values_missing(&self) -> bool {
-        self.values_missing.load(Ordering::SeqCst) || !self.st.deferred.is_empty()
+        self.values_missing.load(Ordering::SeqCst)
+            || !self.st.deferred.is_empty()
+            || self.external_deps.is_some()
     }
 
     /// Whether the evaluation keeps going past an error of this function's key (`--keep_going`,
@@ -486,15 +493,27 @@ impl<'a> Environment<'a> {
     /// Makes the function depend on `future`, which completes outside the graph. A future that
     /// is done already is no dependency.
     ///
-    /// PORT: the blocking form; restart plan stage 0b brings Java's. In Java a pending future
-    /// becomes an external dep of the node: `values_missing()` turns true, the function returns
-    /// null and runs again once the future is done (AbstractParallelEvaluator.java:698-787,
-    /// NodeEntry.addExternalDep). Here the calling thread waits for the future, its pool slot
-    /// given back (`managed_block`), and the function goes on in the same run with the future
-    /// done; `values_missing()` is not changed. If the evaluation is interrupted or aborts
-    /// meanwhile, the future is cancelled, as Java cancels the external deps of a function whose
-    /// run did not complete (AbstractParallelEvaluator.java:802-806 `cancelExternalDeps`), and
-    /// the wait ends with `Interrupted`.
+    /// A caller goes on after this call and returns `Ok(None)` only if
+    /// [`Environment::values_missing`] says so, as after a request; it does not return right
+    /// after the call. A function that returns `Ok(None)` with nothing missing fails the
+    /// evaluation ("Evaluation of SkyKey failed and no dependencies were requested").
+    ///
+    /// PORT: in normal evaluation the blocking form; restart plan stage 0b brings Java's. In Java
+    /// a pending future becomes an external dep of the node: `values_missing()` turns true, the
+    /// function returns null and runs again once the future is done
+    /// (AbstractParallelEvaluator.java:698-787, NodeEntry.addExternalDep). Here the calling
+    /// thread waits for the future, its pool slot given back (`managed_block`), and the function
+    /// goes on in the same run with the future done; `values_missing()` is not changed. If the
+    /// evaluation is interrupted or aborts meanwhile, the future is cancelled, as Java cancels the
+    /// external deps of a run that did not complete (AbstractParallelEvaluator.java:802-806
+    /// `cancelExternalDeps`) and the futures of an evaluation that stops while the node waits
+    /// (lib/concurrent/AbstractQueueVisitor.java:599-605, :652-658), and the wait ends with
+    /// `Interrupted`.
+    ///
+    /// During error bubbling it is Java's: no wait; the future is recorded as an external dep of
+    /// this run and `values_missing()` turns true. Bubbling registers no dep and does not use the
+    /// function's return (ParallelEvaluator.java:290 `bubbleErrorUp`), so the future is neither
+    /// waited for nor cancelled.
     // Java: com/google/devtools/build/skyframe/SkyFunction.java:433 SkyFunction.Environment.dependOnFuture
     // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:105 AbstractSkyFunctionEnvironment.dependOnFuture
     pub fn depend_on_future(
@@ -502,6 +521,10 @@ impl<'a> Environment<'a> {
         future: Arc<dyn ListenableFuture>,
     ) -> Result<(), Interrupted> {
         if future.is_done() {
+            return Ok(());
+        }
+        if self.bubble_error_info.is_some() {
+            self.external_deps.get_or_insert_with(Vec::new).push(future);
             return Ok(());
         }
         let done = Arc::new((Mutex::new(false), parking_lot::Condvar::new()));

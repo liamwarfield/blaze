@@ -1224,8 +1224,67 @@ impl StarlarkRuleTransitionProvider {
 /// value's identity so the same `transition()` keeps one `StarlarkDefinedConfigTransition` (Java
 /// keeps one instance per object). In the build arena (`blaze_util::build_arena`, decision D7),
 /// released before the .bzl heaps the identities are addresses in.
+///
+/// PORT: no Java counterpart (Java's analysis uses the `transition()` object itself). An
+/// identity is an address, which a new heap may take once the heap it named is freed; test
+/// binaries never end a command (`blaze_util::build_arena::end_command`), so this memo outlives
+/// the fixtures whose modules it saw. An entry therefore also keeps the stamp of the heap its
+/// identity was taken on (`blaze_starlark::heap_stamp`), and a lookup matches both: a transition
+/// at a reused address is converted again instead of taking a freed heap's entry (the
+/// `heap_stamp.rs` panic of `starlark_rule_transition_provider_test`, 2026-12-22). Release
+/// builds have no stamps; there only the per-command release keeps heaps apart.
 #[derive(Default)]
-struct ConvertedTransitions(Mutex<Vec<(String, Arc<StarlarkDefinedConfigTransition>)>>);
+struct ConvertedTransitions(Mutex<Vec<ConvertedTransition>>);
+
+/// One entry of [`ConvertedTransitions`].
+// PORT: no Java counterpart (see `ConvertedTransitions`).
+struct ConvertedTransition {
+    identity: String,
+    heap_stamp: blaze_starlark::heap_stamp::HeapStamp,
+    transition: Arc<StarlarkDefinedConfigTransition>,
+}
+
+impl ConvertedTransitions {
+    /// The transition converted from the object at `identity` on the heap `heap_stamp` names.
+    // PORT: no Java counterpart (see `ConvertedTransitions`).
+    fn get(
+        &self,
+        identity: &str,
+        heap_stamp: blaze_starlark::heap_stamp::HeapStamp,
+    ) -> Option<Arc<StarlarkDefinedConfigTransition>> {
+        self.0
+            .lock()
+            .iter()
+            .find(|e| e.identity == identity && e.heap_stamp == heap_stamp)
+            .map(|e| e.transition.clone())
+    }
+
+    /// Adds `transition`, or returns the entry another thread added for the same object
+    /// meanwhile. Drops the entries of other heaps at the same address: those heaps were freed
+    /// (a live heap's address is not reused).
+    // PORT: no Java counterpart (see `ConvertedTransitions`).
+    fn insert(
+        &self,
+        identity: String,
+        heap_stamp: blaze_starlark::heap_stamp::HeapStamp,
+        transition: Arc<StarlarkDefinedConfigTransition>,
+    ) -> Arc<StarlarkDefinedConfigTransition> {
+        let mut entries = self.0.lock();
+        if let Some(e) = entries
+            .iter()
+            .find(|e| e.identity == identity && e.heap_stamp == heap_stamp)
+        {
+            return e.transition.clone();
+        }
+        entries.retain(|e| e.identity != identity);
+        entries.push(ConvertedTransition {
+            identity,
+            heap_stamp,
+            transition: transition.clone(),
+        });
+        transition
+    }
+}
 
 impl blaze_util::build_arena::ArenaSlot for ConvertedTransitions {
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
@@ -1243,13 +1302,8 @@ pub fn starlark_defined_config_transition_of(
     let frozen = transition.value();
     let identity = format!("{:?}", frozen.to_value().identity());
     let converted_transitions = blaze_util::build_arena::slot::<ConvertedTransitions>();
-    if let Some((_, t)) = converted_transitions
-        .0
-        .lock()
-        .iter()
-        .find(|(id, _)| *id == identity)
-    {
-        return t.clone();
+    if let Some(t) = converted_transitions.get(&identity, transition.heap_stamp()) {
+        return t;
     }
     let value = frozen.to_value();
     let loading = LoadingTransition::from_value(value).unwrap_or_else(|| {
@@ -1328,12 +1382,7 @@ pub fn starlark_defined_config_transition_of(
         },
         transition.heap_stamp(),
     ));
-    let mut converted_list = converted_transitions.0.lock();
-    if let Some((_, t)) = converted_list.iter().find(|(id, _)| *id == identity) {
-        return t.clone();
-    }
-    converted_list.push((identity, converted.clone()));
-    converted
+    converted_transitions.insert(identity, transition.heap_stamp(), converted)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1965,6 +2014,86 @@ mod tests {
     #[test]
     #[ignore = "needs a BuildOptions fixture with TestOptions (ComposingTransitionFactoryTest)"]
     fn composing_transition_applies_both() {}
+}
+
+/// Not a Java test: the memo of converted transitions (Blaze-only, see `ConvertedTransitions`)
+/// does not hand out the entry of a freed heap for an object at the same address. Debug builds
+/// only: release builds have no heap stamps.
+#[cfg(all(test, debug_assertions))]
+mod converted_transitions_tests {
+    use super::*;
+    use blaze_starlark::heap_stamp::{self, HeapStamp};
+    use starlark::values::FrozenHeap;
+
+    /// A converted transition with the given stamp; its values (never read here) live on
+    /// `values`.
+    fn converted(
+        values: &OwnedFrozenValue,
+        stamp: HeapStamp,
+    ) -> Arc<StarlarkDefinedConfigTransition> {
+        let main = blaze_cmdline::repository_mapping::EMPTY.clone();
+        Arc::new(StarlarkDefinedConfigTransition::from_parts(
+            values.clone(),
+            values.clone(),
+            TransitionData {
+                kind: TransitionKind::Regular,
+                inputs_canonicalized_to_given: Vec::new(),
+                outputs_canonicalized_to_given: Vec::new(),
+                parent_label: Label::parse_canonical_unchecked("//a:b"),
+                location: None,
+                package_context: blaze_cmdline::LabelPackageContext::of(
+                    &blaze_cmdline::PackageIdentifier::create(
+                        blaze_cmdline::repository_name::MAIN.clone(),
+                        blaze_vfs::PathFragment::empty_fragment(),
+                    ),
+                    main.clone(),
+                ),
+                repo_mapping: main,
+                changed_settings: Vec::new(),
+            },
+            stamp,
+        ))
+    }
+
+    /// A marked heap and its stamp (the heap is freed when the reference is dropped).
+    fn marked_heap() -> (FrozenHeapRef, HeapStamp) {
+        let heap = FrozenHeap::new();
+        let stamp = heap_stamp::mark(&heap);
+        (heap.into_ref(), stamp)
+    }
+
+    #[test]
+    fn entry_of_a_freed_heap_is_not_reused_at_the_same_address() {
+        let heap = FrozenHeap::new();
+        let value = heap.alloc("transition");
+        // SAFETY: `value` lives on the heap the handle owns.
+        let values = unsafe { OwnedFrozenValue::new(heap.into_ref(), value) };
+        let memo = ConvertedTransitions::default();
+
+        let (heap_a, stamp_a) = marked_heap();
+        let a = memo.insert("0x10".to_owned(), stamp_a, converted(&values, stamp_a));
+        let hit = memo.get("0x10", stamp_a).expect("same object, same heap");
+        assert!(Arc::ptr_eq(&hit, &a));
+        drop(hit);
+
+        // Heap A is freed and heap B takes its address: B's object has the same identity.
+        drop(heap_a);
+        assert!(!stamp_a.is_alive());
+        let (_heap_b, stamp_b) = marked_heap();
+        assert!(memo.get("0x10", stamp_b).is_none());
+        let b = memo.insert("0x10".to_owned(), stamp_b, converted(&values, stamp_b));
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(Arc::ptr_eq(
+            &memo.get("0x10", stamp_b).expect("B's entry"),
+            &b
+        ));
+        // A's entry was dropped, not kept beside B's.
+        assert_eq!(memo.0.lock().len(), 1);
+
+        // A second insert for the same object and heap returns the first entry.
+        let again = memo.insert("0x10".to_owned(), stamp_b, converted(&values, stamp_b));
+        assert!(Arc::ptr_eq(&again, &b));
+    }
 }
 
 #[cfg(test)]

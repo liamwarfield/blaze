@@ -378,9 +378,11 @@ impl BlazeRuntime {
     pub fn get_all_command_options_classes(&self) -> Vec<OptionsClassRef> {
         let mut seen = indexmap::IndexSet::new();
         for command in self.command_map.values() {
-            for class in
-                crate::command_registry::get_options(command.annotation(), &self.blaze_modules)
-            {
+            for class in crate::command_registry::get_options(
+                command.annotation(),
+                &self.blaze_modules,
+                &self.rule_class_provider.configuration,
+            ) {
                 seen.insert(ClassKey(class));
             }
         }

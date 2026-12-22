@@ -274,25 +274,21 @@ fn test_manifest_writer_integration() {
     assert!(manifest_contents.is_empty());
 }
 
-#[test]
-#[ignore = "needs PythonUtils.GET_INIT_PY_FILES (rules/python; analysisMock.pySupport())"]
-fn test_simple_file_writing() {}
+// Moved: `test_simple_file_writing` runs in blaze_rules (it needs file types or the Python support that blaze_rules defines, above this crate):
+// crates/blaze_rules/tests/source_manifest_action_test.rs `test_simple_file_writing`.
 
 /// Tests that the source-only formatting strategy includes relative paths only (i.e. not
 /// symlinks).
-#[test]
-#[ignore = "needs PythonUtils.GET_INIT_PY_FILES (rules/python; analysisMock.pySupport())"]
-fn test_source_only_formatting() {}
+// Moved: `test_source_only_formatting` runs in blaze_rules (it needs file types or the Python support that blaze_rules defines, above this crate):
+// crates/blaze_rules/tests/source_manifest_action_test.rs `test_source_only_formatting`.
 
 /// Test that a directory which has only a .so file in the manifest triggers the inclusion of a
 /// __init__.py file for that directory.
-#[test]
-#[ignore = "needs PythonUtils.GET_INIT_PY_FILES (rules/python; analysisMock.pySupport())"]
-fn test_swig_libraries_trigger_init_dot_py_inclusion() {}
+// Moved: `test_swig_libraries_trigger_init_dot_py_inclusion` runs in blaze_rules (it needs file types or the Python support that blaze_rules defines, above this crate):
+// crates/blaze_rules/tests/source_manifest_action_test.rs `test_swig_libraries_trigger_init_dot_py_inclusion`.
 
-#[test]
-#[ignore = "needs PythonUtils.GET_INIT_PY_FILES (rules/python; analysisMock.pySupport())"]
-fn test_no_python_or_swig_libraries_do_not_trigger_init_dot_py_inclusion() {}
+// Moved: `test_no_python_or_swig_libraries_do_not_trigger_init_dot_py_inclusion` runs in blaze_rules (it needs file types or the Python support that blaze_rules defines, above this crate):
+// crates/blaze_rules/tests/source_manifest_action_test.rs `test_no_python_or_swig_libraries_do_not_trigger_init_dot_py_inclusion`.
 
 #[test]
 fn test_get_mnemonic() {

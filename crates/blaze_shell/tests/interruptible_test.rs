@@ -75,8 +75,8 @@ impl Drop for Fixture {
 
 /// Test that interrupting a thread in an "uninterruptible" Command.execute marks the thread as
 /// interrupted, and does not terminate the subprocess.
+// Java: src/test/java/com/google/devtools/build/lib/shell/InterruptibleTest.java:98 InterruptibleTest.uninterruptibleCommandRunsToCompletion
 #[test]
-#[ignore = "takes 20 seconds (the script sleeps 20s); run with --ignored"]
 fn uninterruptible_command_runs_to_completion() {
     let mut f = start_interrupter("uninterruptible");
     let result = f

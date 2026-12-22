@@ -470,13 +470,13 @@ impl ExtendedEventHandler for NoopEventHandler {
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:123 EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:209 EvaluationContext.Builder.setUnnecessaryTemporaryStateDropperReceiver
 // PORT: skipped, partial reevaluation is not ported (stage 0b of docs/skyframe-restart.md): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox
-// PORT: skipped, external deps (Environment.dependOnFuture) are not ported (stage 0b): NodeEntryVisitor.registerExternalDeps
+// PORT: skipped, external deps are registered only by the restart form of Environment.dependOnFuture (stage 0b; the blocking form waits within the run, `Environment::depend_on_future`): NodeEntryVisitor.registerExternalDeps
 // PORT: skipped, the blocking engine has no Evaluate runnable to make (stage 0b): ParallelEvaluatorContext.RunnableMaker.make
 // PORT: ported elsewhere, in evaluator.rs (the flag `Run::aborting`, read in `Run::enqueue_evaluation`): NodeEntryVisitor.shouldPreventNewEvaluations
 // PORT: ported elsewhere, in evaluator.rs (`Run::note_crash` keeps the first crash, `Run::propagate_crash_if_any` rethrows it; without the "Crashes detected: " error event of AbstractParallelEvaluator.java:923-927): NodeEntryVisitor.noteCrash, NodeEntryVisitor.getCrashes
 // PORT: ported elsewhere, in evaluator.rs (`Run::exception_latch_released_for_testing`): NodeEntryVisitor.getExceptionLatchForTestingOnly
 // PORT: skipped, accessors of the evaluation's context, whose fields the code reads directly (`Run` and `EvaluationContext` in this file): ParallelEvaluatorContext.getGraph, ParallelEvaluatorContext.getMinimalVersion, ParallelEvaluatorContext.getVisitor, ParallelEvaluatorContext.getProgressReceiver, ParallelEvaluatorContext.getEmittedEventState
-// PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager, ParallelEvaluatorContext.getExecutor
+// PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager
 // PORT: skipped, the receiver holds only the reporter, so `report_stored` (this file) takes the reporter as an argument: ParallelEvaluatorContext.NestedSetEventReceiver.<init>
 // PORT: ported elsewhere, in evaluator.rs (`Run::state_cache`, which the evaluation's environments read): ParallelEvaluatorContext.stateCache
 // PORT: skipped, an error or an interrupt ends the evaluation through Result values (`SchedulerError`), not a thrown scheduler exception: SchedulerException.ofInterruption, SchedulerException.getFailedValue, SchedulerException.getErrorInfo, SchedulerException.getRdepsToBubbleUpTo
@@ -3759,6 +3759,13 @@ impl<'e> Run<'e> {
         }
 
         if node.lock().restart_requested() {
+            // PORT: the key's compute state is kept here (no `state_cache.invalidate`), also when
+            // the discarded run returned a value or threw: this run stands for Java's run that
+            // read the rewound dep as missing and returned null there, after which Java keeps the
+            // state; it invalidates a key's state only on an exception
+            // (AbstractParallelEvaluator.java:480), `Reset` (:576), commit (:605) and an undone
+            // previously requested dep (:797), and every state when error bubbling starts
+            // (ParallelEvaluator.java:295).
             // A dep registered while the function ran was found undone (rewound): the thread that
             // registered it evaluated it, and it signalled this node; or the function read a dep
             // `Rewound`, which signalled it before it was rewound, and nothing evaluated it again
@@ -5164,13 +5171,17 @@ impl<'e> Run<'e> {
                 }
                 if child_error_state != DependencyState::Done {
                     // The child in error may have transitioned from done to dirty between when
-                    // this node discovered the error and now. Java notifies the graph
-                    // inconsistency receiver, THROWING by default.
-                    panic!(
-                        "IllegalStateException: Unexpected inconsistency: {:?}, [{:?}], \
-                         BUILDING_PARENT_FOUND_UNDONE_CHILD",
-                        key, child_error_key
-                    );
+                    // this node discovered the error and now. Notify the graph inconsistency
+                    // receiver so that we can crash if that's unexpected. The child is not
+                    // enqueued: the evaluation is about to stop.
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:657 AbstractParallelEvaluator.Evaluate.run
+                    self.ev
+                        .graph_inconsistency_receiver()
+                        .note_inconsistency_and_maybe_throw(
+                            key,
+                            Some(std::slice::from_ref(&child_error_key)),
+                            Inconsistency::BuildingParentFoundUndoneChild,
+                        );
                 }
             }
             self.prevent_new_evaluations();

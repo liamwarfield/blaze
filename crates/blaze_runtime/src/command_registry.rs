@@ -98,12 +98,13 @@ pub fn get_common_options(suppliers: &[Arc<dyn BlazeModule>]) -> Vec<OptionsClas
 /// PORT: java-hash-order. Java collects the classes in a `HashSet` and returns them in hash
 /// order; Blaze keeps the first-seen order. The order only affects which class an
 /// `OptionsParser` lists first, which is not observable for the W1 commands.
-/// PORT: the rule class provider argument is replaced by
-/// [`crate::fragment_options::fragment_options_classes`] (Bazel's fragment registry, from `blaze_build_config`).
+/// PORT: the rule class provider argument is the configuration part of the runtime's providers
+/// (`blaze_build_config` `BazelRuleClassProvider`), which holds the fragment registry.
 // Java: com/google/devtools/build/lib/runtime/BlazeCommandUtils.java:74 BlazeCommandUtils.getOptions
 pub fn get_options(
     annotation: &CommandAnnotation,
     modules: &[Arc<dyn BlazeModule>],
+    rule_class_provider: &blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider,
 ) -> Vec<OptionsClassRef> {
     let mut options = get_common_options(modules);
     for class in (annotation.options)() {
@@ -111,7 +112,7 @@ pub fn get_options(
     }
 
     if annotation.uses_configuration_options {
-        for class in crate::fragment_options::fragment_options_classes() {
+        for class in crate::fragment_options::fragment_options_classes(rule_class_provider) {
             add_option_class(&mut options, class);
         }
     }
@@ -123,7 +124,7 @@ pub fn get_options(
     }
 
     for base in annotation.inherits_options_from {
-        for class in get_options(base, modules) {
+        for class in get_options(base, modules, rule_class_provider) {
             add_option_class(&mut options, class);
         }
     }
@@ -840,7 +841,11 @@ mod tests {
 
     fn parser_for(annotation: &CommandAnnotation) -> OptionsParser {
         let modules = crate::bazel_modules::bazel_modules();
-        let classes = get_options(annotation, &modules);
+        let classes = get_options(
+            annotation,
+            &modules,
+            &blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider::create(),
+        );
         OptionsParser::builder()
             .options_classes(&classes)
             .allow_residue(annotation.allow_residue)
@@ -860,7 +865,11 @@ mod tests {
         let modules = crate::bazel_modules::bazel_modules();
         let mut all = Vec::new();
         for annotation in ALL_COMMANDS {
-            for class in get_options(annotation, &modules) {
+            for class in get_options(
+                annotation,
+                &modules,
+                &blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider::create(),
+            ) {
                 add_option_class(&mut all, class);
             }
         }
@@ -1000,7 +1009,11 @@ mod tests {
     #[test]
     fn get_options_includes_inherited_and_fragment_options() {
         let modules = crate::bazel_modules::bazel_modules();
-        let info = get_options(&INFO_COMMAND, &modules);
+        let info = get_options(
+            &INFO_COMMAND,
+            &modules,
+            &blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider::create(),
+        );
         // From build (inherited), its configuration options and its module options.
         for class in [
             BuildRequestOptions::class(),
@@ -1012,7 +1025,11 @@ mod tests {
         ] {
             assert!(info.iter().any(|c| std::ptr::eq(*c, class)));
         }
-        let version = get_options(&VERSION_COMMAND, &modules);
+        let version = get_options(
+            &VERSION_COMMAND,
+            &modules,
+            &blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider::create(),
+        );
         assert!(
             !version
                 .iter()

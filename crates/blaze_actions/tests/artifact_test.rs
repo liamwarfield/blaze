@@ -183,10 +183,8 @@ fn test_comparison() {
     assert_eq!(Artifact::exec_path_comparator(&b, &a), Ordering::Greater);
 }
 
-#[test]
-#[ignore = "needs JavaSemantics.JAVA_SOURCE / CppFileTypes; CppFileTypes is in blaze_rules, which \
-            depends on this crate"]
-fn test_get_filename() {}
+// Moved: `test_get_filename` runs in blaze_rules (it needs file types or the Python support that blaze_rules defines, above this crate):
+// crates/blaze_rules/tests/artifact_test.rs `test_get_filename`.
 
 #[test]
 fn test_get_extension() {

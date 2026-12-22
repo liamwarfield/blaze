@@ -2624,6 +2624,45 @@ fn depend_on_future_is_cancelled_when_the_evaluation_is_interrupted() {
     })
 }
 
+/// `dependOnFuture` during error bubbling: no wait. A function re-run by error bubbling depends on
+/// a pending future that nothing completes, before it requests its dep in error; the call returns
+/// at once with the future recorded, `values_missing()` is true, and the evaluation ends with the
+/// dep's error. Java's `dependOnFuture` only records the future in every mode
+/// (AbstractSkyFunctionEnvironment.java:105-115), and bubbling neither waits for nor cancels it
+/// (ParallelEvaluator.java:290 `bubbleErrorUp`). Review A-1 of 2026-12-22.
+///
+/// PORT: Blaze only (in normal evaluation the blocking form waits; stage 0b brings Java's).
+#[test]
+fn depend_on_future_does_not_wait_during_error_bubbling() {
+    within_a_minute(|| {
+        let future = SettableFuture::create();
+        let bubbling_returned = Arc::new(AtomicBool::new(false));
+        let tester = new_tester();
+        tester.set_has_error("error", true);
+        {
+            let (future, bubbling_returned) = (future.clone(), bubbling_returned.clone());
+            tester.set_builder("parent", move |_, env| {
+                if env.in_error_bubbling() {
+                    env.depend_on_future(future.clone())?;
+                    assert!(env.values_missing());
+                    assert!(!future.is_done());
+                    env.get_value(T("error"))?;
+                    bubbling_returned.store(true, Ordering::SeqCst);
+                    return Ok(None);
+                }
+                env.get_value(T("error"))?;
+                Ok(None)
+            });
+        }
+        let ev = tester_evaluator(tester);
+        let result = eval(&ev, false, 2, &[k("parent")]);
+        assert!(result.has_error());
+        assert!(bubbling_returned.load(Ordering::SeqCst));
+        assert!(!future.is_done());
+        assert!(!future.is_cancelled());
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // SkyKeyComputeState (Environment::get_state).
 

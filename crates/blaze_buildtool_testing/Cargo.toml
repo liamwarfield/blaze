@@ -35,3 +35,8 @@ blaze_buildtool = { path = "../blaze_buildtool" }
 # cache's stores and DigestUtil.
 blaze_remote = { path = "../blaze_remote" }
 serde_json.workspace = true
+# ConvenienceSymlinkTest (tests/convenience_symlink_test.rs): its options class, fragment, mock
+# rules and transitions.
+blaze_packages = { path = "../blaze_packages" }
+blaze_optdefs = { path = "../blaze_optdefs" }
+blaze_options = { path = "../blaze_options" }

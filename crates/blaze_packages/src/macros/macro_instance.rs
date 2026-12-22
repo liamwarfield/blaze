@@ -39,6 +39,25 @@ pub struct MacroInstance {
     same_name_depth: i32,
 }
 
+// Java: com/google/devtools/build/lib/packages/MacroInstance.java:107 MacroInstance.equals
+impl PartialEq for MacroInstance {
+    fn eq(&self, other: &Self) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        self.container == other.container
+            && self.package_metadata == other.package_metadata
+            && self.package_declarations == other.package_declarations
+            && self.parent == other.parent
+            && self.generator_name == other.generator_name
+            && self.build_file_location == other.build_file_location
+            && self.parent_call_stack == other.parent_call_stack
+            // MacroClass keeps identity equality (MacroClass.java:57).
+            && Arc::ptr_eq(&self.macro_class, &other.macro_class)
+            && self.same_name_depth == other.same_name_depth
+    }
+}
+
 impl MacroInstance {
     // Java: com/google/devtools/build/lib/packages/MacroInstance.java:85 MacroInstance.<init>
     pub fn new(

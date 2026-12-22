@@ -134,10 +134,13 @@
 //!
 //! ## Not ported
 //!
-//! Engine API of `com.google.devtools.build.skyframe` that has no port here. Where a Java method
-//! has a Rust counterpart to hang it on, calling it fails with `unported!`.
+//! Engine API of `com.google.devtools.build.skyframe` that has no port here, and what stands in
+//! for it until its stage.
 //!
-//! * `Environment.registerDependencies`: dead at the pin, not in the API (docs/not-ported.md).
+//! * `Environment.registerDependencies`: not in the API. Its one call is
+//!   `BzlLoadFunction.java:307`, in bzl inlining, which is not ported and is reached at the pin
+//!   only by tests (`BuildViewTestCase.java:388`); docs/not-ported.md, the two rows of
+//!   2026-12-22.
 //! * The restart form of `Environment.dependOnFuture` (stage 0b): a function waits for its
 //!   future ([`Environment::depend_on_future`]) instead of returning and running again.
 //! * `ConcurrentSkyFunctionEnvironment` (stage 2).
@@ -343,11 +346,18 @@ pub trait Key: fmt::Debug + Eq + Hash + Send + Sync + 'static {
 
     /// Java: `SkyKey.supportsPartialReevaluation`: the key's node is ready to be evaluated again
     /// as soon as any one of its unfinished deps is done, not only once all of them are.
+    ///
+    /// PORT: only the node entry reads it; the evaluator ignores it until restart plan stage 0b
+    /// (partial reevaluation in the evaluator). Do not set it on a product key before then.
     // Java: com/google/devtools/build/skyframe/SkyKey.java:85 SkyKey.supportsPartialReevaluation
     const SUPPORTS_PARTIAL_REEVALUATION: bool = false;
 
     /// Java: `SkyKey.skipsBatchPrefetch`; by default [`Key::SUPPORTS_PARTIAL_REEVALUATION`]. A
     /// node whose key skips it keeps its deps in a `GroupedDeps` with a lookup set.
+    ///
+    /// PORT: only the node entry reads it; the evaluator's batch prefetch ignores it until restart
+    /// plan stage 0b (stage 2 for a product key, `GlobsValue`). Do not set it on a product key
+    /// before then.
     // Java: com/google/devtools/build/skyframe/SkyKey.java:75 SkyKey.skipsBatchPrefetch
     const SKIPS_BATCH_PREFETCH: bool = Self::SUPPORTS_PARTIAL_REEVALUATION;
 }

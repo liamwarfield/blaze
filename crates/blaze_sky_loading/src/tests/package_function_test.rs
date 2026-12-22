@@ -2328,20 +2328,53 @@ fn test_discrepancy_between_globbing_errors() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Not ported yet.
-// ---------------------------------------------------------------------------------------------
+/// A test `PackageOverheadEstimator` answering a fixed overhead (Java: the mock's
+/// `thenReturn(OptionalLong.of(42))`).
+struct FixedOverheadEstimator(i64);
 
-macro_rules! ignored {
-    ($($name:ident: $reason:literal,)*) => {
-        $(
-            #[test]
-            #[ignore = $reason]
-            fn $name() {}
-        )*
-    };
+impl blaze_packages::package::package_overhead_estimator::PackageOverheadEstimator
+    for FixedOverheadEstimator
+{
+    fn estimate_package_overhead(&self, _pkg: &blaze_packages::package::Packageoid) -> Option<i64> {
+        Some(self.0)
+    }
 }
 
-ignored! {
-    test_package_overhead_passed_to_validation_logic: "PackageOverheadEstimator is not ported (Java mocks it and captures the overhead passed to PackageValidator)",
+/// A test `PackageValidator` keeping the overhead of each package it validates (Java: the
+/// mock's `ArgumentCaptor<Package>`).
+struct OverheadCapturingValidator(std::sync::Mutex<Vec<Option<i64>>>);
+
+impl blaze_packages::package::PackageValidator for OverheadCapturingValidator {
+    fn validate(
+        &self,
+        pkg: &blaze_packages::package::Package,
+        _event_handler: &dyn blaze_events::ExtendedEventHandler,
+    ) -> Result<(), blaze_packages::package::InvalidPackageException> {
+        self.0.lock().unwrap().push(pkg.get_package_overhead());
+        Ok(())
+    }
+}
+
+// Java: PackageFunctionTest.testPackageOverheadPassedToValidationLogic
+#[test]
+fn test_package_overhead_passed_to_validation_logic() {
+    let mut s = setup();
+    file(&s, "pkg/BUILD", "# Contents doesn't matter, it's all fake");
+
+    let validator = Arc::new(OverheadCapturingValidator(
+        std::sync::Mutex::new(Vec::new()),
+    ));
+    s.config.package_factory =
+        Arc::new(blaze_packages::build::package_factory::PackageFactory::new(
+            s.config.rule_class_provider.clone(),
+            blaze_packages::package::PackageSettings::default(),
+            validator.clone(),
+            Arc::new(FixedOverheadEstimator(42)),
+        ));
+
+    let (result, _events) = eval(&s, "pkg");
+    assert!(!result.has_error(), "{result:?}");
+
+    let packages = validator.0.lock().unwrap();
+    assert_eq!(packages.first().copied(), Some(Some(42)), "{packages:?}");
 }

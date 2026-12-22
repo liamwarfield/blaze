@@ -1691,11 +1691,13 @@ fn transitive_digest_matches_java_formula() {
     );
 }
 
-// Not a Java test.
+// Not a Java test: the bundled @_builtins exports.bzl and STARLARK_BUILTINS evaluate without
+// error on Bazel's Starlark environment (the rule-definition builtins the bundled files call),
+// with builtins injection on (`--experimental_builtins_bzl_path=%bundled%`, the default).
 #[test]
-#[ignore = "TestSetup::new's minimal Starlark environment (blaze_starlark's builtins only) has no rule-definition builtins (provider(), rule(), ...), which the bundled @_builtins .bzl files call"]
 fn builtins_exports_evaluate() {
-    let s = TestSetup::new(FakeRepos::default());
+    let mut s = TestSetup::with_bazel_rules(FakeRepos::default());
+    s.semantics.experimental_builtins_bzl_path = "%bundled%".to_owned();
     let evaluator = s.evaluator();
     let result = evaluate(
         &evaluator,

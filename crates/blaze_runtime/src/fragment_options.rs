@@ -6,10 +6,13 @@
 use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
 use blaze_options::definition::OptionsClassRef;
 
-/// The registered `FragmentOptions` classes, ordered by Java binary class name.
+/// The `FragmentOptions` classes registered in `rule_class_provider`'s fragment registry, ordered
+/// by Java binary class name.
 // Java: com/google/devtools/build/lib/analysis/config/FragmentRegistry.java:85 FragmentRegistry.getOptionsClasses
-pub fn fragment_options_classes() -> Vec<OptionsClassRef> {
-    BazelRuleClassProvider::create()
+pub fn fragment_options_classes(
+    rule_class_provider: &BazelRuleClassProvider,
+) -> Vec<OptionsClassRef> {
+    rule_class_provider
         .get_options_classes()
         .iter()
         .map(|c| c.options_class())
@@ -59,7 +62,7 @@ mod tests {
             ProtoConfigurationOptions::class(),
             PythonOptions::class(),
         ];
-        let actual = fragment_options_classes();
+        let actual = fragment_options_classes(&BazelRuleClassProvider::create());
         assert_eq!(actual.len(), 17);
         assert_eq!(actual.len(), expected.len());
         for (a, e) in actual.iter().zip(expected.iter()) {
@@ -70,7 +73,7 @@ mod tests {
     #[test]
     fn fragment_options_build_an_options_parser() {
         blaze_options::OptionsParser::builder()
-            .options_classes(&fragment_options_classes())
+            .options_classes(&fragment_options_classes(&BazelRuleClassProvider::create()))
             .build()
             .unwrap_or_else(|e| panic!("{}", e.get_message()));
     }

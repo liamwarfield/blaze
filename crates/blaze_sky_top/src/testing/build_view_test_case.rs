@@ -1550,9 +1550,26 @@ impl BuildViewTestCase {
         self.command_token += 1;
     }
 
+    /// Resets the SkyframeExecutor, as if a clean had been executed: the graph is dropped and
+    /// the `BuildViewForTesting` is kept. The harness prepares package loading again at the next
+    /// command (Java's `reinitializeSkyframeExecutor`).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:265 AnalysisTestCase.cleanSkyframe
+    pub fn clean_skyframe(&mut self) {
+        self.drop_graph();
+    }
+
     /// Ends the command and drops the graph: where Java builds a new `SkyframeExecutor`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1176 SkyframeExecutor.resetEvaluator
     fn reset_graph(&mut self) {
+        self.drop_graph();
+        // Java builds a new BuildViewForTesting with the new executor.
+        // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
+        self.new_build_view_for_testing();
+    }
+
+    /// Ends the command and drops the graph (`skyframeExecutor.resetEvaluator()`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1176 SkyframeExecutor.resetEvaluator
+    fn drop_graph(&mut self) {
         self.end_command();
         // Java's old result keeps reading the old executor's graph (AnalysisTestCase.java:157).
         if let Some(detached) = &self.result_graph
@@ -1564,9 +1581,6 @@ impl BuildViewTestCase {
                 .set((evaluator, blaze_util::build_arena::lease()));
         }
         self.incremental.reset_evaluator();
-        // Java builds a new BuildViewForTesting with the new executor.
-        // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
-        self.new_build_view_for_testing();
     }
 
     /// `new BuildViewForTesting(...)`: the state of
@@ -1877,7 +1891,11 @@ impl BuildViewTestCase {
                 tsgm: self.tsgm.clone(),
                 batch: false,
                 track_incremental_state: true,
-                discard_analysis_cache: false,
+                // `if (discardAnalysisCache) buildView.clearAnalysisCache(...)` after the update.
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:432 AnalysisTestCase.update
+                discard_analysis_cache: options
+                    .get_options::<AnalysisOptions>()
+                    .is_some_and(|o| o.discard_analysis_cache),
                 keep_state_after_build: true,
             }),
             workspace: self.root_directory.clone(),
@@ -2019,18 +2037,39 @@ impl BuildViewTestCase {
         ));
         let mut executor = self.new_executor(&options, &build_options);
         if !options.get_skipped_args().is_empty() {
-            // Java BuildViewTestCase.useConfiguration parses every argument with
-            // createBuildOptionsForTesting (PARSED_FLAGS), which loads the Starlark build settings;
-            // AnalysisTestCase.useConfiguration parses the skipped ones with a
-            // StarlarkOptionsParser over the executor's target loader, to the same options.
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:311 AnalysisTestCase.useConfiguration
             // PORT: the executor's baseline is fixed at construction (module documentation), so
             // the build settings are loaded by an executor with the native options, and the
             // configurations are created by a new one with the parsed options.
-            let mut args = self.get_defaults_for_configuration();
-            args.extend(self.configuration_args.iter().cloned());
-            build_options = Arc::new(self.create_build_options_for_testing(&executor, args)?);
+            build_options = Arc::new(if self.kind == TestCaseKind::Analysis {
+                // AnalysisTestCase.useConfiguration parses the native arguments with its full
+                // options parser (the package and language options among them) and only the
+                // skipped ones with a StarlarkOptionsParser over the executor's target loader,
+                // which adds the Starlark options to that parser:
+                // `BuildOptions.of(fragment options classes, optionsParser)`.
+                // PORT: the skipped arguments are parsed by PARSED_FLAGS (the same Starlark
+                // options parser, ParsedFlagsFunction), and its Starlark options are added to
+                // the native options.
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:311 AnalysisTestCase.useConfiguration
+                let starlark =
+                    self.create_build_options_for_testing(&executor, options.get_skipped_args())?;
+                let mut builder = build_options.to_builder();
+                builder.add_starlark_options(starlark.get_starlark_options().clone());
+                // The parser's scope types go with its Starlark options.
+                builder.add_scope_type_map(starlark.get_scope_type_map().clone());
+                builder.build()
+            } else {
+                // BuildViewTestCase.useConfiguration parses every argument with
+                // createBuildOptionsForTesting (PARSED_FLAGS), which loads the Starlark build
+                // settings.
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
+                let mut args = self.get_defaults_for_configuration();
+                args.extend(self.configuration_args.iter().cloned());
+                self.create_build_options_for_testing(&executor, args)?
+            });
             executor.after_command();
+            // The first executor gives its graph back before the next one takes it (an executor
+            // that still holds the graph would make the next one start from a new graph).
+            drop(executor);
             executor = self.new_executor(&options, &build_options);
         }
         if self.loading_only {
@@ -2853,6 +2892,9 @@ impl BuildViewTestCase {
             .get_options::<AnalysisOptions>()
             .unwrap_or_else(Options::<AnalysisOptions>::get_defaults);
         let handler = self.event_handler();
+        // Java's update creates the configuration and throws its InvalidConfigurationException.
+        self.try_ensure_executor()
+            .map_err(UpdateError::InvalidConfiguration)?;
         let state = self.state();
         let loading_result = match state.executor.load_target_patterns_with_filters(
             handler.clone(),

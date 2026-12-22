@@ -40,7 +40,9 @@ impl TestDirectory {
             std::process::id(),
             n
         ));
-        let _ = std::fs::remove_dir_all(&base);
+        // A directory a dead process of the same id left behind.
+        remove_test_directory(&fs.get_path(&platform_to_internal(base.as_os_str())))
+            .expect("remove a stale test directory");
         std::fs::create_dir_all(&base).expect("create the test directory");
         // The real path, so that paths compare equal to what the file system reports.
         let base = std::fs::canonicalize(&base).expect("canonicalize the test directory");
@@ -51,7 +53,31 @@ impl TestDirectory {
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(os(&self.root));
+        // A failure fails the test, except while the test already fails (a second panic would
+        // abort the run).
+        if let Err(e) = remove_test_directory(&self.root)
+            && !std::thread::panicking()
+        {
+            panic!(
+                "removing the test directory {} failed: {e}",
+                self.root.get_path_string()
+            );
+        }
+    }
+}
+
+/// Removes a test directory and everything under it, if it exists, read-only directories
+/// included (`std::fs::remove_dir_all` stops at those and leaves the tree behind).
+///
+/// PORT: Blaze's own (the directory exists for the PORT of the module documentation; Java's
+/// `InMemoryFileSystem` ends with the test, FoundationTestCase.java:116). The removal is
+/// `Path.deleteTreesBelow`, as `BuildIntegrationTestCase` empties its root.
+// Java: com/google/devtools/build/lib/vfs/Path.java:689 Path.deleteTreesBelow
+fn remove_test_directory(root: &Path) -> std::io::Result<()> {
+    root.delete_trees_below()?;
+    match std::fs::remove_dir(os(root)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
     }
 }
 
@@ -191,5 +217,30 @@ impl Scratch {
             std::fs::Permissions::from_mode(mode),
         )
         .expect("chmod scratch file");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A read-only directory with a file in it under the test directory (as a tree artifact
+    /// leaves one) does not keep the test directory from being removed.
+    #[test]
+    fn test_directory_with_a_read_only_directory_is_removed() {
+        let dir = TestDirectory::new();
+        let root = os(&dir.root);
+        let read_only = std::path::Path::new(&root).join("out/tree");
+        std::fs::create_dir_all(&read_only).expect("create the directory");
+        std::fs::write(read_only.join("file"), "x").expect("write the file");
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555))
+            .expect("make the directory read-only");
+        drop(dir);
+        assert!(
+            !std::path::Path::new(&root).exists(),
+            "{} is left behind",
+            std::path::Path::new(&root).display()
+        );
     }
 }

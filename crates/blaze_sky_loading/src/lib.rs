@@ -74,6 +74,7 @@ pub mod package_pieces;
 pub mod package_progress_receiver;
 pub mod parallel_visitor;
 pub mod path_fragment_prefix_trie;
+pub mod pattern_expanding_error;
 pub mod pkgcache;
 pub mod precomputed;
 pub mod prepare_deps;

@@ -366,6 +366,96 @@ fn test_bad_readdir_keep_going() {
     );
 }
 
+/// The objects of type `T` posted on `events`.
+fn posted<T: Clone + 'static>(events: &StoredEventHandler) -> Vec<T> {
+    events
+        .get_posts()
+        .iter()
+        .filter_map(|p| {
+            let any: &dyn std::any::Any = &**p;
+            any.downcast_ref::<T>().cloned()
+        })
+        .collect()
+}
+
+/// A pattern whose package does not exist: without keep-going, one `PatternExpandingError.failed`
+/// is posted before the throw, with the exception's message; with keep-going, one `skipped`.
+/// No Java test asserts these posts; the build event file shows them (an aborted `pattern` or
+/// `patternSkipped` event).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:155 SkyframeTargetPatternEvaluator.preloadTargetPatterns
+// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:157 SkyframeTargetPatternEvaluator.preloadTargetPatterns
+#[test]
+fn failed_pattern_posts_pattern_expanding_error() {
+    use crate::pattern_expanding_error::PatternExpandingError;
+    let s = TestSetup::with_bazel_rules(FakeRepos::default());
+    let pattern = "//nosuchpkg:all".to_owned();
+
+    let events = Arc::new(StoredEventHandler::new());
+    let e = match manager(&s).preload_target_patterns(
+        events.clone(),
+        TargetPattern::default_parser(),
+        std::slice::from_ref(&pattern),
+        false,
+    ) {
+        Err(PreloadTargetPatternsError::TargetParsing(e)) => e,
+        other => panic!("expected TargetParsingException: {:?}", other.map(|_| ())),
+    };
+    assert_eq!(
+        posted::<PatternExpandingError>(&events),
+        [PatternExpandingError::failed(
+            vec![pattern.clone()],
+            e.get_message()
+        )]
+    );
+
+    let events = Arc::new(StoredEventHandler::new());
+    let result = manager(&s)
+        .preload_target_patterns(
+            events.clone(),
+            TargetPattern::default_parser(),
+            std::slice::from_ref(&pattern),
+            true,
+        )
+        .expect("keep-going");
+    assert!(result[&pattern].is_empty());
+    assert_eq!(
+        posted::<PatternExpandingError>(&events),
+        [PatternExpandingError::skipped(&pattern, e.get_message())]
+    );
+}
+
+/// A pattern that does not parse posts a `ParsingFailedEvent` with the parser's message, with
+/// and without keep-going.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:209 SkyframeTargetPatternEvaluator.createPatternLookup
+#[test]
+fn unparsable_pattern_posts_parsing_failed_event() {
+    use crate::pattern_expanding_error::ParsingFailedEvent;
+    let s = TestSetup::with_bazel_rules(FakeRepos::default());
+    let pattern = "///foo".to_owned();
+    for keep_going in [false, true] {
+        let events = Arc::new(StoredEventHandler::new());
+        let outcome = manager(&s).preload_target_patterns(
+            events.clone(),
+            TargetPattern::default_parser(),
+            std::slice::from_ref(&pattern),
+            keep_going,
+        );
+        let posts = posted::<ParsingFailedEvent>(&events);
+        assert_eq!(posts.len(), 1, "keep_going={keep_going}: {posts:?}");
+        assert_eq!(posts[0].get_pattern(), pattern);
+        if !keep_going {
+            match outcome {
+                Err(PreloadTargetPatternsError::TargetParsing(e)) => {
+                    assert_eq!(posts[0].get_message(), e.get_message())
+                }
+                other => panic!("expected TargetParsingException: {:?}", other.map(|_| ())),
+            }
+        } else {
+            assert!(outcome.expect("keep-going")[&pattern].is_empty());
+        }
+    }
+}
+
 /// PREPARE_DEPS_OF_PATTERN's exception for each cause: both wrap the cause's message; the
 /// failure detail is the ProcessPackageDirectoryException's own (`e.getDetailedExitCode()`, its
 /// message) for that cause, and the wrapping message for an InconsistentFilesystemException;

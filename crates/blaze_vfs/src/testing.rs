@@ -47,6 +47,11 @@ pub struct Hooks {
     /// (FileFunctionTest.testFilesystemInconsistencies_GetFastDigestAndIsReadableFailure throws
     /// `IOException("isReadable failed")` for one base name).
     pub is_readable: Option<PathHook<io::Result<bool>>>,
+    /// `delete(path)`: the role of a Java test file system that overrides `delete`
+    /// (ProgressReportingTest's `createFileSystem` at ProgressReportingTest.java:53, whose
+    /// `delete` at :62 reports the path to the test before deleting). A hook that only observes
+    /// the call returns `None`, so the delegate still deletes.
+    pub delete: Option<PathHook<io::Result<bool>>>,
 }
 
 /// A [`FileSystem`] that delegates to `delegate` except where a [`Hooks`] entry answers.
@@ -114,6 +119,14 @@ impl FileSystem for FaultInjectingFileSystem {
     }
 
     fn delete(&self, path: &PathFragment) -> io::Result<bool> {
+        if let Some(r) = self
+            .hooks
+            .delete
+            .as_ref()
+            .and_then(|h| h(path.get_path_string()))
+        {
+            return r;
+        }
         self.delegate.delete(path)
     }
 

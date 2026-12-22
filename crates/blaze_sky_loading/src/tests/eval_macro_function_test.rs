@@ -6,16 +6,30 @@
 
 use std::sync::Arc;
 
-use blaze_cmdline::PackageIdentifier;
+use blaze_cmdline::{Label, PackageIdentifier, repository_mapping};
 use blaze_events::StoredEventHandler;
+use blaze_packages::attribute::attr;
 use blaze_packages::exceptions::NoSuchPackageException;
+use blaze_packages::macros::{MacroClass, MacroClassBuilder, MacroInstance};
+use blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR;
+use blaze_packages::package::rule_factory::BuildLangTypedAttributeValuesMap;
 use blaze_packages::package::{
-    PackagePiece, PackagePieceIdentifier, PackagePieceIdentifierForBuildFile,
-    PackagePieceIdentifierForMacro,
+    MacroFrame, PackageLimits, PackagePiece, PackagePieceIdentifier,
+    PackagePieceIdentifierForBuildFile, PackagePieceIdentifierForMacro, PackageSettings,
+    Packageoid, TargetDefinitionContext,
 };
-use blaze_packages::target::{RuleOrMacroInstance, Target};
-use blaze_packages::types::AttrValue;
+use blaze_packages::rule_class::{RuleClass, RuleClassBuilder, RuleClassType, StarlarkCallable};
+use blaze_packages::target::{Rule, RuleOrMacroInstance, Target};
+use blaze_packages::types::{AttrValue, Type};
 use blaze_skyframe::{EvaluationResult, SkyKey};
+use blaze_vfs::{
+    DigestHashFunction, FileSystemRef, InMemoryFileSystem, Path, PathFragment, Root, RootedPath,
+};
+use indexmap::IndexMap;
+use starlark::environment::{Globals, Module};
+use starlark::eval::Evaluator;
+use starlark::syntax::{AstModule, Dialect};
+use starlark::values::{OwnedFrozenValue, Value};
 
 use crate::package_pieces::{EvalMacroKey, NoSuchMacroInstanceException};
 use crate::test_util::evaluate;
@@ -748,12 +762,394 @@ fn identifier_equality() {
     ]);
 }
 
+// ---- PackagePieceTest's piece-builder tests (fixtures of PackagePieceTest.java:63-81, 229-318)
+
+/// The test's macro implementations (Java `PackagePieceTest.setUp`): `noop_impl` and
+/// `fail_impl` of a frozen module. The owned values keep the module's heap alive.
+// PORT: Java evaluates with `StarlarkGlobalsImpl.getUtilToplevels()`; the two functions use
+// only `fail`, which starlark-rust's standard globals have.
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:81 PackagePieceTest.setUp
+struct PackagePieceTestSetUp {
+    noop_macro_implementation: OwnedFrozenValue,
+    fail_macro_implementation: OwnedFrozenValue,
+}
+
+fn package_piece_test_set_up() -> PackagePieceTestSetUp {
+    let frozen = Module::with_temp_heap(|module| {
+        let ast = AstModule::parse(
+            "PackagePieceTest.bzl",
+            "def noop_impl(name, visibility, **kwargs):\n    pass\n\n\
+             def fail_impl(name, visibility, **kwargs):\n    fail(\"always fails\")\n"
+                .to_owned(),
+            &Dialect::Extended,
+        )
+        .expect("parses");
+        let globals = Globals::standard();
+        let mut eval = Evaluator::new(&module);
+        eval.eval_module(ast, &globals).expect("evaluates");
+        drop(eval);
+        module.freeze().expect("freezes")
+    });
+    PackagePieceTestSetUp {
+        noop_macro_implementation: frozen.get("noop_impl").expect("noop_impl"),
+        fail_macro_implementation: frozen.get("fail_impl").expect("fail_impl"),
+    }
+}
+
+fn callable(v: &OwnedFrozenValue) -> StarlarkCallable {
+    StarlarkCallable::of_owned(v.value().unpack_frozen().expect("frozen"), v)
+}
+
+/// Java `FAKE_BZL_LABEL`.
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:75 PackagePieceTest.FAKE_BZL_LABEL
+fn fake_bzl_label() -> Label {
+    Label::parse_canonical_unchecked("//fake:fake.bzl")
+}
+
+/// Java `FAUX_TEST_CLASS`.
+// PORT: Java sets a Mockito mock as the configured target function; the test's noop function
+// stands in (it is never called).
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:63 PackagePieceTest.FAUX_TEST_CLASS
+fn faux_test_class(set_up: &PackagePieceTestSetUp) -> Arc<RuleClass> {
+    Arc::new(
+        RuleClassBuilder::new("faux_test", RuleClassType::Test, false, &[])
+            .add(attr("tags", Type::StringList).nonconfigurable("tags aren't"))
+            .add(attr("size", Type::String).nonconfigurable("size isn't"))
+            .add(&attr("timeout", Type::String))
+            .add(&attr("flaky", Type::Boolean))
+            .add(&attr("shard_count", Type::Integer))
+            .add(&attr("local", Type::Boolean))
+            .set_configured_target_function(callable(&set_up.noop_macro_implementation))
+            .build(),
+    )
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:229 PackagePieceTest.minimalBuildFilePieceBuilder
+fn minimal_build_file_piece_builder(name: &str) -> TargetDefinitionContext {
+    let pkg_id = PackageIdentifier::create_in_main_repo_str(name);
+    let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
+    let mut builder = TargetDefinitionContext::new_package_piece_for_build_file_builder(
+        PackageSettings::default(),
+        PackagePieceIdentifierForBuildFile::new(pkg_id),
+        /* filename= */
+        RootedPath::to_rooted_path(
+            Root::from_path(Path::create_from_str("/irrelevantRoot", &fs)),
+            &PathFragment::create(&format!("{name}/BUILD")),
+        ),
+        "workspace".to_owned(),
+        /* associated_module_name= */ None,
+        /* associated_module_version= */ None,
+        /* no_implicit_file_export= */ true,
+        // StarlarkSemantics.DEFAULT: the key is "+incompatible_simplify_..." (default true,
+        // BuildLanguageOptions.java:1159).
+        /* simplify_unconditional_selects_in_rule_attrs= */
+        true,
+        /* repository_mapping= */ repository_mapping::EMPTY.clone(),
+        // PORT: Java passes null (never read here); the empty mapping stands in.
+        /* main_repository_mapping= */
+        repository_mapping::EMPTY.clone(),
+        NOOP_ESTIMATOR.clone(),
+        /* generator_map= */ None,
+        /* config_setting_visibility_policy= */ None,
+        /* globber= */ None,
+        /* enable_name_conflict_checking= */ true,
+        /* track_full_macro_information= */ false,
+        PackageLimits::default(),
+    );
+    builder.set_loads_from_modules(Vec::new());
+    builder
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:256 PackagePieceTest.minimalMacroPieceBuilder
+fn minimal_macro_piece_builder(
+    macro_: Arc<MacroInstance>,
+    parent_identifier: PackagePieceIdentifier,
+    piece_for_build_file: &PackagePiece,
+) -> TargetDefinitionContext {
+    TargetDefinitionContext::new_package_piece_for_macro_builder(
+        piece_for_build_file.get_metadata().clone(),
+        piece_for_build_file.get_declarations().clone(),
+        macro_,
+        parent_identifier,
+        /* simplify_unconditional_selects_in_rule_attrs= */ true,
+        // PORT: Java passes null (never read here); the empty mapping stands in.
+        /* main_repository_mapping= */
+        repository_mapping::EMPTY.clone(),
+        NOOP_ESTIMATOR.clone(),
+        /* enable_name_conflict_checking= */ true,
+        /* track_full_macro_information= */ false,
+        PackageLimits::default(),
+        /* existing_rules_map_for_finalizer= */ None,
+    )
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:277 PackagePieceTest.addRule
+fn add_rule(
+    target_definition_context: &mut TargetDefinitionContext,
+    label: Label,
+    rule_class: &Arc<RuleClass>,
+) -> Arc<Rule> {
+    let mut rule =
+        target_definition_context.create_rule(label, rule_class, /* thread_call_stack= */ &[]);
+    rule.populate_output_files(
+        &StoredEventHandler::new(),
+        &target_definition_context.get_package_identifier().clone(),
+    )
+    .expect("output files");
+    let rule = Arc::new(rule);
+    target_definition_context
+        .add_rule(rule.clone())
+        .expect("no name conflict");
+    rule
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:289 PackagePieceTest.noopMacroClass
+fn noop_macro_class(set_up: &PackagePieceTestSetUp, name: &str) -> Arc<MacroClass> {
+    Arc::new(
+        MacroClassBuilder::new(callable(&set_up.noop_macro_implementation))
+            .set_name(name.to_owned())
+            .set_defining_bzl_label(fake_bzl_label())
+            .build(),
+    )
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:296 PackagePieceTest.failMacroClass
+fn fail_macro_class(set_up: &PackagePieceTestSetUp, name: &str) -> Arc<MacroClass> {
+    Arc::new(
+        MacroClassBuilder::new(callable(&set_up.fail_macro_implementation))
+            .set_name(name.to_owned())
+            .set_defining_bzl_label(fake_bzl_label())
+            .build(),
+    )
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackagePieceTest.java:304 PackagePieceTest.addMacro
+fn add_macro(
+    target_definition_context: &mut TargetDefinitionContext,
+    macro_class: &Arc<MacroClass>,
+    macro_instance_name: &str,
+) -> Arc<MacroInstance> {
+    let mut macro_ = target_definition_context
+        .create_macro(
+            macro_class,
+            macro_instance_name,
+            /* same_name_depth= */ 1,
+            &[],
+        )
+        .expect("label");
+    Module::with_temp_heap(|module| {
+        let heap = module.heap();
+        let values = BuildLangTypedAttributeValuesMap::new(IndexMap::from([
+            (
+                "name".to_owned(),
+                heap.alloc_str(macro_instance_name).to_value(),
+            ),
+            ("visibility".to_owned(), Value::new_none()),
+        ]));
+        macro_class
+            .get_attribute_provider()
+            .populate_rule_attribute_values(
+                &mut macro_,
+                target_definition_context,
+                &values,
+                /* fail_on_unknown_attributes= */ true,
+                /* is_starlark= */ true,
+            )
+            .expect("populates");
+    });
+    let macro_ = Arc::new(macro_);
+    target_definition_context
+        .add_macro(macro_.clone())
+        .expect("no name conflict");
+    macro_
+}
+
+fn rule_count(piece: &PackagePiece) -> usize {
+    piece
+        .get_targets()
+        .values()
+        .filter(|t| matches!(t, Target::Rule(_)))
+        .count()
+}
+
+fn assert_packageoid_is(target: &Target, piece: &Arc<PackagePiece>) {
+    match target.get_packageoid() {
+        Packageoid::PackagePiece(p) => assert!(Arc::ptr_eq(&p, piece)),
+        Packageoid::Package(_) => panic!("expected the package piece"),
+    }
+}
+
 // Java: PackagePieceTest.packagePieceForBuildFileBuilder_basicFunctionality
 #[test]
-#[ignore = "builds a piece directly with PackagePiece.ForBuildFile.newBuilder and a test PackageSettings / rule class provider; not ported yet (the piece builders are covered through EVAL_MACRO and PACKAGE above)"]
-fn package_piece_for_build_file_builder_basic_functionality() {}
+fn package_piece_for_build_file_builder_basic_functionality() {
+    let set_up = package_piece_test_set_up();
+    let faux_test_class = faux_test_class(&set_up);
+    let mut builder = minimal_build_file_piece_builder("test_pkg");
+    add_rule(
+        &mut builder,
+        Label::parse_canonical_unchecked("//test_pkg:foo"),
+        &faux_test_class,
+    );
+    let macro_class = fail_macro_class(&set_up, "my_macro"); // would fail if expanded
+    add_macro(&mut builder, &macro_class, "bar");
+    builder.build_partial().expect("buildPartial");
+    let build_file_piece = builder.finish_build_piece();
+    assert_eq!(
+        build_file_piece.get_package_identifier().clone(),
+        PackageIdentifier::create_in_main_repo_str("test_pkg")
+    );
+    assert_eq!(
+        build_file_piece.get_metadata().build_file_label,
+        Label::parse_canonical_unchecked("//test_pkg:BUILD")
+    );
+    assert_eq!(
+        *build_file_piece
+            .get_build_file()
+            .expect("BUILD file")
+            .get_label(),
+        Label::parse_canonical_unchecked("//test_pkg:BUILD")
+    );
+    assert_eq!(build_file_piece.get_targets().len(), 2); // BUILD file + foo
+    assert_eq!(rule_count(&build_file_piece), 1);
+    let foo = build_file_piece.get_target("foo").expect("foo");
+    assert_eq!(
+        *foo.get_label(),
+        Label::parse_canonical_unchecked("//test_pkg:foo")
+    );
+    assert_eq!(foo.get_rule_class(), faux_test_class.get_name());
+    assert_packageoid_is(foo, &build_file_piece);
+    assert!(foo.get_declaring_macro().is_none());
+    assert_eq!(
+        foo.get_declaring_package(),
+        PackageIdentifier::create_in_main_repo_str("test_pkg")
+    );
+    let bar = build_file_piece.get_macro_by_name("bar").expect("bar");
+    assert_eq!(bar.get_name(), "bar");
+    assert!(Arc::ptr_eq(bar.get_macro_class(), &macro_class));
+    assert!(Arc::ptr_eq(
+        bar.get_package_metadata(),
+        build_file_piece.get_metadata()
+    ));
+}
 
 // Java: PackagePieceTest.packagePieceForMacroBuilder_basicFunctionality
 #[test]
-#[ignore = "builds a piece directly with PackagePiece.ForMacro.newBuilder and a hand-made MacroInstance; not ported yet (the piece builders are covered through EVAL_MACRO and PACKAGE above)"]
-fn package_piece_for_macro_builder_basic_functionality() {}
+fn package_piece_for_macro_builder_basic_functionality() {
+    let set_up = package_piece_test_set_up();
+    let faux_test_class = faux_test_class(&set_up);
+    let foo_macro_class = noop_macro_class(&set_up, "foo_macro");
+    let bar_macro_class = noop_macro_class(&set_up, "bar_macro");
+    let mut build_file_piece_builder = minimal_build_file_piece_builder("test_pkg");
+    let foo_macro = add_macro(&mut build_file_piece_builder, &foo_macro_class, "foo");
+    build_file_piece_builder
+        .build_partial()
+        .expect("buildPartial");
+    let build_file_piece = build_file_piece_builder.finish_build_piece();
+    let mut foo_macro_piece_builder = minimal_macro_piece_builder(
+        foo_macro.clone(),
+        build_file_piece.get_identifier(),
+        &build_file_piece,
+    );
+    // Normally, the macro frame would be set by MacroClass#executeMacroImplementation
+    let _ =
+        foo_macro_piece_builder.set_current_macro_frame(Some(MacroFrame::new(foo_macro.clone())));
+    add_rule(
+        &mut foo_macro_piece_builder,
+        Label::parse_canonical_unchecked("//test_pkg:foo_test"),
+        &faux_test_class,
+    );
+    let foo_bar_macro = add_macro(&mut foo_macro_piece_builder, &bar_macro_class, "foo_bar");
+    foo_macro_piece_builder
+        .build_partial()
+        .expect("buildPartial");
+    let foo_macro_piece = foo_macro_piece_builder.finish_build_piece();
+    let mut foo_bar_macro_piece_builder = minimal_macro_piece_builder(
+        foo_bar_macro.clone(),
+        foo_macro_piece.get_identifier(),
+        &build_file_piece,
+    );
+    let _ = foo_bar_macro_piece_builder
+        .set_current_macro_frame(Some(MacroFrame::new(foo_bar_macro.clone())));
+    add_rule(
+        &mut foo_bar_macro_piece_builder,
+        Label::parse_canonical_unchecked("//test_pkg:foo_bar_test"),
+        &faux_test_class,
+    );
+    foo_bar_macro_piece_builder
+        .build_partial()
+        .expect("buildPartial");
+    let foo_bar_macro_piece = foo_bar_macro_piece_builder.finish_build_piece();
+
+    assert!(Arc::ptr_eq(
+        foo_macro_piece.get_evaluated_macro().expect("macro"),
+        &foo_macro
+    ));
+    assert!(Arc::ptr_eq(
+        foo_bar_macro_piece.get_evaluated_macro().expect("macro"),
+        &foo_bar_macro
+    ));
+
+    // PORT: weaker than Java's check. Java's isSameInstanceAs shows that the macro builder kept
+    // the very `Declarations` object it was handed: one object shared by the BUILD file piece
+    // and every macro piece of the package, never copied or rebuilt on the way. A Rust piece
+    // holds its own copy (`PackageDeclarations::copy_for_packageoid`, blaze_packages
+    // package/package.rs:547), because Blaze keeps a packageoid's error status (`contains_errors`,
+    // the failure detail) on its declarations, and one piece's errors must not mark the others.
+    // So the declarations are compared by value: equal package args, make env and loads, not
+    // one shared object.
+    assert!(Arc::ptr_eq(
+        foo_macro_piece.get_metadata(),
+        build_file_piece.get_metadata()
+    ));
+    assert!(**foo_macro_piece.get_declarations() == **build_file_piece.get_declarations());
+    assert!(Arc::ptr_eq(
+        foo_bar_macro_piece.get_metadata(),
+        build_file_piece.get_metadata()
+    ));
+    assert!(**foo_bar_macro_piece.get_declarations() == **build_file_piece.get_declarations());
+
+    assert_eq!(foo_macro_piece.get_targets().len(), 1);
+    assert_eq!(rule_count(&foo_macro_piece), 1);
+    let foo_test = foo_macro_piece.get_target("foo_test").expect("foo_test");
+    assert_eq!(
+        *foo_test.get_label(),
+        Label::parse_canonical_unchecked("//test_pkg:foo_test")
+    );
+    assert_eq!(foo_test.get_rule_class(), faux_test_class.get_name());
+    assert_packageoid_is(foo_test, &foo_macro_piece);
+    assert!(Arc::ptr_eq(
+        foo_test.get_declaring_macro().expect("declaring macro"),
+        &foo_macro
+    ));
+    assert_eq!(
+        foo_test.get_declaring_package(),
+        fake_bzl_label().get_package_identifier().clone()
+    );
+
+    assert!(Arc::ptr_eq(
+        foo_macro_piece
+            .get_macro_by_name("foo_bar")
+            .expect("foo_bar"),
+        &foo_bar_macro
+    ));
+
+    assert_eq!(foo_bar_macro_piece.get_targets().len(), 1);
+    assert_eq!(rule_count(&foo_bar_macro_piece), 1);
+    let foo_bar_test = foo_bar_macro_piece
+        .get_target("foo_bar_test")
+        .expect("foo_bar_test");
+    assert_eq!(
+        *foo_bar_test.get_label(),
+        Label::parse_canonical_unchecked("//test_pkg:foo_bar_test")
+    );
+    assert_eq!(foo_bar_test.get_rule_class(), faux_test_class.get_name());
+    assert_packageoid_is(foo_bar_test, &foo_bar_macro_piece);
+    assert!(Arc::ptr_eq(
+        foo_bar_test.get_declaring_macro().expect("declaring macro"),
+        &foo_bar_macro
+    ));
+    assert_eq!(
+        foo_bar_test.get_declaring_package(),
+        fake_bzl_label().get_package_identifier().clone()
+    );
+}

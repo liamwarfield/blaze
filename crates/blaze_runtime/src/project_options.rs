@@ -65,6 +65,8 @@ pub struct BuildProjectOptionsApplier {
     /// Posts the final `CanonicalCommandLineEvent` of the updated parser to the command's build
     /// event stream (`None` without a stream).
     pub post_canonical_command_line: Option<Box<dyn Fn(&OptionsParser) + Send + Sync>>,
+    /// The runtime's configuration provider (`runtime.createBuildOptions`).
+    pub rule_class_provider: Arc<BazelRuleClassProvider>,
 }
 
 impl BuildProjectOptionsApplier {
@@ -72,6 +74,7 @@ impl BuildProjectOptionsApplier {
         options: Arc<OptionsParser>,
         relative_working_directory: PathFragment,
         reporter: Arc<dyn ExtendedEventHandler>,
+        rule_class_provider: Arc<BazelRuleClassProvider>,
     ) -> Self {
         BuildProjectOptionsApplier {
             options,
@@ -79,6 +82,7 @@ impl BuildProjectOptionsApplier {
             reporter,
             updated_options: Mutex::new(None),
             post_canonical_command_line: None,
+            rule_class_provider,
         }
     }
 
@@ -171,7 +175,7 @@ impl ProjectOptionsApplier for BuildProjectOptionsApplier {
         }
         // buildOptions = runtime.createBuildOptions(optionsParser)
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:400 BuildTool.buildTargets
-        let build_options = create_build_options(&BazelRuleClassProvider::create(), &parser);
+        let build_options = create_build_options(&self.rule_class_provider, &parser);
         *self.updated_options.lock() = Some(Arc::new(parser));
         Ok(build_options)
     }

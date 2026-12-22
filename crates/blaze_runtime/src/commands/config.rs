@@ -16,7 +16,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::{BuildConfigurationValue, GlobalStateProvider};
 use blaze_build_config::config_output::{self, ConfigurationForOutput, FragmentOptionsForOutput};
@@ -97,7 +96,11 @@ impl BlazeCommand for ConfigCommand {
             } else {
                 &JsonOutputFormatter
             };
-        let rule_class_provider = BazelRuleClassProvider::create();
+        let rule_class_provider = env
+            .get_runtime()
+            .get_rule_class_provider()
+            .configuration
+            .clone();
         // getFragmentDefs(...getFragmentRegistry()): config_output reads the registry's
         // fragments and their required options in that order.
         // Java: com/google/devtools/build/lib/runtime/commands/ConfigCommand.java:270 ConfigCommand.getFragmentDefs

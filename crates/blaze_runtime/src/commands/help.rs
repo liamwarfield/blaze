@@ -272,6 +272,7 @@ impl HelpCommand {
     ) {
         // First startup_options
         let options_suppliers = runtime.get_blaze_modules();
+        let rule_class_provider = &runtime.get_rule_class_provider().configuration;
         let commands_by_name = Self::get_sorted_commands(runtime);
 
         let options: Vec<OptionsClassRef> = BlazeRuntime::get_startup_options(options_suppliers);
@@ -279,7 +280,11 @@ impl HelpCommand {
 
         for (name, command) in &commands_by_name {
             let annotation = command.annotation();
-            let options = crate::command_registry::get_options(annotation, options_suppliers);
+            let options = crate::command_registry::get_options(
+                annotation,
+                options_suppliers,
+                rule_class_provider,
+            );
             command_option_visitor(name, annotation, &build_parser(&options));
         }
     }
@@ -488,7 +493,9 @@ impl HtmlEmitter<'_> {
                 for class in (annotation.options)() {
                     add_class(&mut options, class);
                 }
-                for class in crate::fragment_options::fragment_options_classes() {
+                for class in crate::fragment_options::fragment_options_classes(
+                    &runtime.get_rule_class_provider().configuration,
+                ) {
                     add_class(&mut options, class);
                 }
                 self.append_options_html(&mut result, &options, &options_to_ignore, None);
@@ -1099,6 +1106,7 @@ impl BlazeCommand for HelpCommand {
             command.annotation(),
             help_options.help_verbosity,
             runtime.get_blaze_modules(),
+            &runtime.get_rule_class_provider().configuration,
             product_name,
         ));
 

@@ -880,6 +880,65 @@ impl BuildIntegrationTestCase {
         top_level_target_configurations.pop()
     }
 
+    /// `getResult().getActualTargets()`: the top-level configured targets of the last build.
+    ///
+    /// PORT: the fixture keeps no `BuildResult`; these are the top-level targets the last build
+    /// analyzed, as its `BuildResultListener` saw them (see [`Self::get_target_configuration_key`]).
+    // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:192 BuildResult.getActualTargets
+    pub fn get_actual_targets(&self) -> Vec<blaze_analysis::configured_target::ConfiguredTarget> {
+        self.get_build_result_listener().get_analyzed_targets()
+    }
+
+    /// The configuration value of `key` in the graph the server kept, if it has one.
+    ///
+    /// PORT: Java asks the Skyframe executor (`getConfiguration(eventHandler, key)`), which
+    /// evaluates the key; here the value is read from the kept graph, where every configuration
+    /// the last build used is done.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2092 SkyframeExecutor.getConfiguration
+    fn get_configuration_in_kept_graph(
+        &self,
+        key: &blaze_build_config::build_configuration_key::BuildConfigurationKey,
+    ) -> Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>> {
+        let graph = self.get_kept_evaluator()?;
+        graph.get_done_values().into_iter().find_map(|(k, v)| {
+            let graph_key =
+                k.downcast::<blaze_build_config::build_configuration_key::BuildConfigurationKey>()?;
+            if graph_key != key {
+                return None;
+            }
+            v.downcast::<blaze_build_config::build_configuration_value::BuildConfigurationValue>()
+                .ok()
+        })
+    }
+
+    /// `getConfigurationFromLastBuildResult(ct)`: the configuration of `ct`; `None` for a target
+    /// in the null configuration.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:818 BuildIntegrationTestCase.getConfigurationFromLastBuildResult
+    pub fn get_configuration_from_last_build_result(
+        &self,
+        ct: &blaze_analysis::configured_target::ConfiguredTarget,
+    ) -> Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>> {
+        let key = ct.get_configuration_key()?;
+        self.get_configuration_in_kept_graph(&key)
+    }
+
+    /// `getTargetConfiguration()`: the configuration of the last build's top-level targets if
+    /// they all have the same one, else the build's top-level configuration; `None` before the
+    /// first build.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:831 BuildIntegrationTestCase.getTargetConfiguration
+    pub fn get_target_configuration(
+        &self,
+    ) -> Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>> {
+        let base_configuration = self.get_target_configuration_from_last_build_result();
+        let key = self.get_target_configuration_key()?;
+        if let Some(base) = &base_configuration
+            && base.get_key() == key
+        {
+            return base_configuration;
+        }
+        self.get_configuration_in_kept_graph(&key)
+    }
+
     /// The configured targets of the kept graph's done configured-target values, with their keys.
     fn configured_targets_in_kept_graph(
         &self,

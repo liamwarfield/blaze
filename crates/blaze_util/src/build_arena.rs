@@ -34,7 +34,10 @@
 //! its frozen values without owning the heap, as this arena keeps it.
 //!
 //! Batch mode, the in-process mode and test binaries never call [`release_if_unused`]: there
-//! everything still lives until the process ends, as before. Concurrent executors in one process
+//! everything still lives until the process ends, as before. Test binaries never call
+//! [`end_command`] either, so a per-command slot there lives as long as the test process, across
+//! the fixtures that share it: a memo keyed by an address must also check that a hit was taken
+//! on the same heap (blaze_analysis `ConvertedTransitions` compares heap stamps). Concurrent executors in one process
 //! (cargo tests) are safe by rule 1.
 //!
 //! Release order: the graph is gone first (rule 1 and 2); then the slots in the order of

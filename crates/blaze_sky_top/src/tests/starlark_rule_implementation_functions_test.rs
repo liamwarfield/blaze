@@ -436,19 +436,51 @@ fn test_multiple_lazy_args_mixed_with_strings() {
     );
 }
 
-/// `paramFileArgsForAction(action)`: the arguments of the first command line of the action that
-/// has a parameter file (`paramFileCommandLineForAction`).
+/// `paramFileArgsForAction(action)`: locates the first parameter file used by the action and
+/// returns its args.
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:926 BuildViewTestCase.paramFileArgsForAction
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:911 BuildViewTestCase.paramFileCommandLineForAction
-fn param_file_args_for_action(action: &SpawnAction) -> Option<Vec<String>> {
-    for pair in action.get_command_lines().unpack() {
-        if pair.param_file_info.is_some() {
-            return Some(pair.command_line.arguments().unwrap());
+fn param_file_args_for_action(
+    t: &mut BuildViewTestCase,
+    action: &ActionRef,
+) -> Option<Vec<String>> {
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:911 BuildViewTestCase.paramFileCommandLineForAction
+    if let Some(spawn_action) = action.as_any().downcast_ref::<SpawnAction>() {
+        for pair in spawn_action.get_command_lines().unpack() {
+            if pair.param_file_info.is_some() {
+                return Some(pair.command_line.arguments().unwrap());
+            }
         }
     }
-    // PORT: not ported, the fallback `paramFileWriteActionForAction` (a ParameterFileWriteAction
-    // among the inputs); the case below has a param file in its command lines.
-    panic!("unported: BuildViewTestCase.paramFileWriteActionForAction")
+    let parameter_file_write_action = param_file_write_action_for_action(t, action)?;
+    let command_line = parameter_file_write_action
+        .as_any()
+        .downcast_ref::<ParameterFileWriteAction>()
+        .expect("a ParameterFileWriteAction")
+        .get_command_line();
+    Some(command_line.arguments().unwrap())
+}
+
+/// `paramFileWriteActionForAction(action)`: the generating action of the first input (not a
+/// special artifact) that is a `ParameterFileWriteAction`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:964 BuildViewTestCase.paramFileWriteActionForAction
+fn param_file_write_action_for_action(
+    t: &mut BuildViewTestCase,
+    action: &ActionRef,
+) -> Option<ActionRef> {
+    for input in action.get_inputs().to_list().iter() {
+        if !input.is_special_artifact_instance() {
+            let generating_action = t.get_generating_action(input);
+            if let Some(generating_action) = generating_action
+                && generating_action
+                    .as_any()
+                    .downcast_ref::<ParameterFileWriteAction>()
+                    .is_some()
+            {
+                return Some(generating_action);
+            }
+        }
+    }
+    None
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2581 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFile
@@ -483,7 +515,7 @@ fn test_lazy_args_with_param_file() {
     let output = t.get_bin_artifact("out", &ct);
     let action = t.get_generating_action(&output).expect("generating action");
     assert_eq!(
-        param_file_args_for_action(as_spawn_action(&action)),
+        param_file_args_for_action(&mut t, &action),
         Some(vec!["--foo".to_owned()])
     );
 }
