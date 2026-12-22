@@ -74,6 +74,10 @@ From the audit of ignored tests at `2e043e0` (docs/reviews/2026-12-04-audit-igno
 section 4, where every row is listed with its Java lines). Such a test keeps its Java name and
 is marked `#[ignore = "not applicable (root, 2026-12-04, <category>): <reason>"]`; the count of
 ignored tests leaves these rows out and gives their number beside it.
+Amended 2026-12-22 (root, after the user's decision of that day that every `unported!(` and
+`unimplemented!(` goes first): the test keeps its stub only where its body can be written. A
+stub whose body could only be an `unimplemented!` call is removed; it stays counted in its row
+here, and the row names it.
 
 | Category | Tests | Why |
 | --- | ---: | --- |
