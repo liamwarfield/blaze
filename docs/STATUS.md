@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 16:52 (root).** Engine re-check 4 returned PASS at `3634468a` (the code
+of checkpoint 57o, `b02f625e`); the STOP of 15:36 is lifted. Its four S4 findings: R-2 corrected
+in `PORTING.md` by root; R-1, R-4 and the `lib.rs` half of R-2 are with the engine owner; R-3
+goes into erratum 11. Next for the engine: the owner refreshes the erratum 11 draft (it is of
+2026-12-13), then a new reviewer task reviews it, then stage 0b. In work at the owners: the
+`BuildFailedException` message step (server-5 stages, Analysis 2 runs it, after trim and bsl);
+the set split oracle record and port (config); exec-6's steps A, B, 6, C; the patch owner's ev1,
+tp1, jsrc; the change-pruning question (engine owner). No guard and no suite has run on 57o.
+Details: `docs/decisions.md`, entry of 16:52.
+
 **State on 2026-12-22, 16:41 (root).** Checkpoint 57o is `b02f625e` (binary
 `~/.cache/blaze/work/root-runs/blaze-b02f625`; check and build from a clean copy passed, no
 tests run by it): 0 `unported!(`, 0 `unimplemented!(`, 393 `#[ignore]`. It holds the engine's

@@ -164,7 +164,12 @@ same option names, defaults, converters, tags and help text.
     - `env.get_parallel_evaluation_executor`;
     - the per-key keep_going predicate (`EvaluationContext::keep_going_predicate`);
     - `SkyframeLookupResult::query_dep`;
-    - `EvaluationProgressReceiver`, `SkyFunction.Reset` (rewinding) and `EventFilter`.
+    - `EvaluationProgressReceiver`, `SkyFunction.Reset` (rewinding) and `EventFilter`;
+    - parallel, interruptible invalidation (`InvalidatingNodeVisitor`, `EagerInvalidator`;
+      `invalidation.rs`): an interrupt stops a visitation and the next run goes on from the
+      pending set;
+    - graph statistics (`Evaluator::post_logging_stats`, `evaluation_stats.rs`);
+    - Skyfocus support (`Evaluator::skyfocus_supported`, `skyfocus_support.rs`).
   - **In the blocking form** until stage 0b of `docs/skyframe-restart.md`.
     `env.depend_on_future` makes the calling thread wait for the future in normal evaluation,
     and the function goes on in the same run. During error bubbling it is Java's: no wait, and
@@ -174,13 +179,10 @@ same option names, defaults, converters, tags and help text.
     (`Key::SUPPORTS_PARTIAL_REEVALUATION`, `PartialReevaluationMailbox`) and
     `Key::SKIPS_BATCH_PREFETCH`. The evaluator ignores both, so do not set them on a product key
     before then. `GlobsValue`'s `skipsBatchPrefetch` comes with stage 2.
-  - **Absent, each open under the restart model:**
-    - `ConcurrentSkyFunctionEnvironment` (stage 2, with GLOBS): state machines run one after the
-      other today.
-    - Parallel, interruptible invalidation (`InvalidatingNodeVisitor`, `EagerInvalidator`;
-      stage 0b): invalidation is sequential and runs to completion today.
+  - **Absent, open under the restart model:** `ConcurrentSkyFunctionEnvironment` (stage 2, with
+    GLOBS): state machines run one after the other today.
   - **Absent, with no stage:** max transitive source versions (no Bazel function reads them),
-    Skyfocus, graph statistics (`postLoggingStats`), key interning.
+    key interning.
   - **Not applicable**, with its rows in `docs/not-ported.md` (the two rows of 2026-12-22):
     `env.register_dependencies`. Its one call at the pin is `BzlLoadFunction.java:307`, in bzl
     inlining, which is not ported and is reached at the pin only by tests
