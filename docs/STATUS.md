@@ -58,6 +58,27 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 15:12 (root).** Checkpoint 57n is `62fa38c2`, binary
+`~/.cache/blaze/work/root-runs/blaze-62fa38c`. At it `crates/` holds 0 `unported!(`, 0
+`unimplemented!(`, 0 `todo!(`; 430 `#[ignore]`. What the count does not see is listed in the
+decisions entry of this time.
+
+- Running: guard then server-mode suite on 57n (`root-runs/chain-57n.sh`, log
+  `chain-57n.log`; suite label `blaze-62fa38c-daemon`); a Fable engine reviewer on `62fa38c2`
+  (report `docs/reviews/2026-12-22-engine-steps.md`).
+- Awake: engine (plans stage 0b; lands nothing of it before the erratum 11 review), Analysis 2
+  (26 diff-reset tests, small fixtures), server-5 (the six places that use Bazel's fixed option
+  list, a harness piece, a two-command probe), config (the aborted `pattern` event, three
+  harness tests), exec-6 (ConvenienceSymlinkTest waits on server-5), patch owner (stale stubs,
+  `Artifact.isFileType`, the flaky `heap_stamp.rs:179` panic). Resting: remote-9, query-6.
+  Asleep: sweep, repo-tests-1.
+- Known failing: `skymeld_parallelism_test` overlap 0 (stays failing; a session refused the
+  ignore line and root did not add it). Flaky: `heap_stamp.rs:179` in `blaze_sky_top` starlark
+  transition tests.
+- Next reviewer tasks, one at a time: the other crates' landings of 12-22; erratum 11.
+- For the user, new today: two sessions' permission checks refused steps (decisions, same
+  entry); nothing was done around them.
+
 **State on 2026-12-22, 14:32 (root).** Checkpoint 57m is `d46b4b24` (code `5cb2e046`), binary
 `~/.cache/blaze/work/root-runs/blaze-d46b4b2`. Counts at it: `unported!(` 2, `unimplemented!(`
 14, `#[ignore]` 482. In the tree at 14:32: 1, 10, 470. No guard or suite has run on 57m.
