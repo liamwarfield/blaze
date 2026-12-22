@@ -11,10 +11,10 @@ use crate::util::shell_escaper::ShellEscaper;
 pub struct ScriptUtil;
 
 // The Java class picks a `ScriptEmitter` by OS once; each function below tests the OS itself.
-// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.emitBeginIsolate, ScriptUtil.emitEndIsolate
-// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.emitChangeDirectory, ScriptUtil.emitEnvPrefix
-// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.emitSetEnvVar, ScriptUtil.emitUnsetEnvVar
-// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.emitCommandElement, ScriptUtil.emitExec
+// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.ScriptEmitter.emitBeginIsolate, ScriptUtil.WindowsScriptEmitter.emitBeginIsolate, ScriptUtil.ScriptEmitter.emitEndIsolate, ScriptUtil.WindowsScriptEmitter.emitEndIsolate
+// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.ScriptEmitter.emitChangeDirectory, ScriptUtil.WindowsScriptEmitter.emitChangeDirectory, ScriptUtil.ScriptEmitter.emitEnvPrefix, ScriptUtil.WindowsScriptEmitter.emitEnvPrefix
+// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.ScriptEmitter.emitSetEnvVar, ScriptUtil.WindowsScriptEmitter.emitSetEnvVar, ScriptUtil.ScriptEmitter.emitUnsetEnvVar, ScriptUtil.WindowsScriptEmitter.emitUnsetEnvVar
+// PORT: skipped, the ScriptEmitter interface and the Windows emitter (Linux only; the OS test stays): ScriptUtil.ScriptEmitter.emitCommandElement, ScriptUtil.WindowsScriptEmitter.emitCommandElement, ScriptUtil.ScriptEmitter.emitExec, ScriptUtil.WindowsScriptEmitter.emitExec
 
 fn is_windows() -> bool {
     OS::get_current() == OS::Windows

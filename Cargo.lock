@@ -389,6 +389,7 @@ dependencies = [
  "blaze_events",
  "blaze_optdefs",
  "blaze_options",
+ "blaze_protos",
  "blaze_sky_top",
  "blaze_skyframe",
  "blaze_starlark",
@@ -990,6 +991,7 @@ dependencies = [
  "starlark_derive",
  "starlark_map",
  "starlark_syntax",
+ "tempfile",
  "thiserror",
 ]
 

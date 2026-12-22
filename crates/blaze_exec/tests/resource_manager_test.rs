@@ -920,6 +920,9 @@ fn test_acquire_with_worker_acquire_and_release() {
 // replace the first (same priority), so each step gets a fresh worker whose status starts at
 // NOT_STARTED and checks the status (and worker code) the call left; every expected status
 // outranks NOT_STARTED, so the call shows in the state.
+// What Java's spy verifies and this test cannot see: that each step calls `maybeUpdateStatus`
+// exactly once (a second identical call would fail `verify`), and that the call is made on a
+// status that is already pending kill.
 #[test]
 fn test_invalidate_and_close() {
     let f = configure_resource_manager();

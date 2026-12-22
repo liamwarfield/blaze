@@ -25,13 +25,13 @@ fn test_command_echo() {
 fn test_linux_sandboxed_command_echo() {}
 
 #[test]
-#[ignore = "needs LinuxSandboxCommandLineBuilder (lib/sandbox) and the cpu_time_spender test binary"]
+#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; LinuxSandboxCommandLineBuilder is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_linux_sandbox_test.rs when the binary is"]
 fn test_linux_sandboxed_command_with_statistics_spend_user_time() {}
 
 #[test]
-#[ignore = "needs LinuxSandboxCommandLineBuilder (lib/sandbox) and the cpu_time_spender test binary"]
+#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; LinuxSandboxCommandLineBuilder is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_linux_sandbox_test.rs when the binary is"]
 fn test_linux_sandboxed_command_with_statistics_spend_system_time() {}
 
 #[test]
-#[ignore = "needs LinuxSandboxCommandLineBuilder (lib/sandbox) and the cpu_time_spender test binary"]
+#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; LinuxSandboxCommandLineBuilder is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_linux_sandbox_test.rs when the binary is"]
 fn test_linux_sandboxed_command_with_statistics_spend_user_and_system_time() {}

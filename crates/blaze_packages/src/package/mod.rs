@@ -11,6 +11,7 @@ pub mod globber;
 pub mod package;
 pub mod package_args;
 pub mod package_loading_listener;
+pub mod package_overhead_estimator;
 pub mod package_piece;
 pub mod package_validator;
 pub mod packageoid;

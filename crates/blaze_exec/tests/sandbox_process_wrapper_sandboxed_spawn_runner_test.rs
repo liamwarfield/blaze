@@ -149,15 +149,19 @@ struct Fixture {
     env: ExecCommandEnvironment,
 }
 
-/// `runtimeWrapper.newCommand()` + `setAvailableResources(LocalHostCapacity...)`; `None` when the
-/// oracle's process-wrapper is not available.
-fn create_command_environment(sandbox_flags: &[&str]) -> Option<Fixture> {
-    let home = std::env::var("HOME").ok()?;
+/// `runtimeWrapper.newCommand()` + `setAvailableResources(LocalHostCapacity...)`.
+fn create_command_environment(sandbox_flags: &[&str]) -> Fixture {
+    let home = std::env::var("HOME").expect("HOME is set");
     let install_base = std::path::Path::new(&home).join(ORACLE_INSTALL_BASE);
-    if !install_base.join("process-wrapper").exists() {
-        eprintln!("skipped: {} has no process-wrapper", install_base.display());
-        return None;
-    }
+    // SpawnRunnerTestUtil.copyToolIntoPath: `checkState(sourceToolFile.exists(), "tool not
+    // found")`: a missing tool fails the test.
+    // Java: src/test/java/com/google/devtools/build/lib/sandbox/SpawnRunnerTestUtil.java:196 SpawnRunnerTestUtil.copyToolIntoPath
+    let tool = install_base.join("process-wrapper");
+    assert!(
+        tool.exists(),
+        "IllegalStateException: tool not found: {}",
+        tool.display()
+    );
     let tmp = tempfile::tempdir().unwrap();
     let fs: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
     let test_root = fs.get_path(tmp.path().to_str().unwrap());
@@ -198,11 +202,11 @@ fn create_command_environment(sandbox_flags: &[&str]) -> Option<Fixture> {
         jobs: None,
         command_id: String::new(),
     };
-    Some(Fixture {
+    Fixture {
         _tmp: tmp,
         test_root,
         env,
-    })
+    }
 }
 
 /// `new SpawnBuilder(args...).build()`.
@@ -220,9 +224,7 @@ fn spawn(args: &[&str]) -> SimpleSpawn {
 
 #[test]
 fn process_wrapper_sandboxed_spawn_runner_can_run_echo() {
-    let Some(f) = create_command_environment(&[]) else {
-        return;
-    };
+    let f = create_command_environment(&[]);
     // TODO(b/62588075) Currently no process-wrapper support in windows.
 
     let exec_root = &f.env.exec_root;

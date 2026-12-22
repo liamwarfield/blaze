@@ -192,7 +192,7 @@ impl JdkServerCertVerifier {
     }
 
     /// The host `X509TrustManagerImpl.checkIdentity` checks: the requested host with one
-    /// trailing dot removed ("Remove the ending dot, which is not allowed in SNIHostName").
+    /// trailing dot removed, as Utilities.java:105 does before an SNI host name is formed.
     // Java: sun/security/ssl/X509TrustManagerImpl.java:405 X509TrustManagerImpl.checkIdentity
     fn identity_host<'a>(&'a self, name: &'a str) -> &'a str {
         let host = self.requested_host.as_deref().unwrap_or(name);

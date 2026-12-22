@@ -186,7 +186,14 @@ fn starlark_function_to_string(f: starlark::values::Value<'_>) -> String {
         if f.get_type() == "builtin_function_or_method" {
             return f.callable_name();
         }
-        // Another callable (a provider, a rule, a repository rule): its class's own toString.
+        // Another callable (a provider, a rule, a repository rule, a macro, a subrule): its
+        // class's own toString, as for a module extension's implementation
+        // (starlark/repository_module.rs, module_extension_java_to_string).
+        if let Some(s) = blaze_packages::starlark_defs::attr_module::java_to_string_of_value(f)
+            .or_else(|| blaze_starlark::java_object::java_to_string(f))
+        {
+            return s;
+        }
         blaze_util::unported!(
             "StarlarkCallable.toString",
             "a repository rule implementation that is not a function: {}",

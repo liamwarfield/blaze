@@ -117,7 +117,7 @@ impl ViewCreationFailedException {
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:126 SkyframeErrorProcessor.ErrorProcessingResult.newBuilder
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:160 SkyframeErrorProcessor.ErrorProcessingResult.AggregatingBuilder.build
 // PORT: skipped, a private constructor of a static class: SkyframeErrorProcessor.<init>
-// PORT: skipped, logging only (BugReport.logUnexpected and logger lines, not shown to the user): SkyframeErrorProcessor.assertValidAnalysisException SkyframeErrorProcessor.assertValidAnalysisOrExecutionException SkyframeErrorProcessor.logUnexpectedExceptionOrigin SkyframeErrorProcessor.logUnexpectedException SkyframeErrorProcessor.isExecutionCauseWorthLogging
+// PORT: skipped, logging only (BugReport.logUnexpected and logger lines, not shown to the user): SkyframeErrorProcessor.assertValidAnalysisException SkyframeErrorProcessor.assertValidAnalysisOrExecutionException SkyframeErrorProcessor.logUnexpectedExceptionOrigin SkyframeErrorProcessor.logUnexpectedException
 // PORT: skipped, BuildViewTestCase only (inBuildViewTest: no event bus): SkyframeErrorProcessor.isValidErrorKeyType
 #[derive(Debug, Default)]
 pub struct ErrorProcessingResult {

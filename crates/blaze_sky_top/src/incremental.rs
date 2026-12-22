@@ -273,6 +273,12 @@ pub struct SkyframeIncrementalState {
     /// limit, size 0).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:473 SkyframeExecutor.cpuBoundSemaphore
     cpu_bound_semaphore: Mutex<Option<Arc<blaze_util::semaphore::Semaphore>>>,
+    /// The `fragmentFactory` of the executor's `BuildConfigurationFunction`. Java registers one
+    /// function instance per evaluator: the factory serves every command of the server and is
+    /// replaced only when `resetEvaluator` builds the functions again (`init`).
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:47 BuildConfigurationFunction.fragmentFactory
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:882 SkyframeExecutor.skyFunctions
+    fragment_factory: Mutex<Arc<blaze_build_config::fragment::FragmentFactory>>,
 }
 
 /// The diff awareness of the server's package path entries.
@@ -418,6 +424,7 @@ impl SkyframeIncrementalState {
             skyfocus: Mutex::new(crate::skyfocus::SkyfocusServerState::default()),
             action_count_by_mnemonic: Arc::default(),
             action_lookup_progress_state: Arc::default(),
+            fragment_factory: Mutex::new(Arc::default()),
             cpu_bound_semaphore: Mutex::new(Some(
                 crate::skyframe_executor::default_cpu_bound_semaphore(),
             )),
@@ -472,6 +479,12 @@ impl SkyframeIncrementalState {
         &self,
     ) -> Arc<crate::skyframe_progress_receiver::ActionLookupValueProgressState> {
         self.action_lookup_progress_state.clone()
+    }
+
+    /// The `BuildConfigurationFunction` fragment factory of the current evaluator (see the
+    /// field).
+    pub fn fragment_factory(&self) -> Arc<blaze_build_config::fragment::FragmentFactory> {
+        self.fragment_factory.lock().clone()
     }
 
     /// The server's Skyfocus state (see `crate::skyfocus`).
@@ -588,6 +601,43 @@ impl SkyframeIncrementalState {
             debug("delete: on the kept graph");
             kept.evaluator.delete(|k, _| delete_predicate(k));
         }
+    }
+
+    /// `handleAnalysisInvalidatingChange` on the server's graph (the graph the current executor
+    /// holds, or else the kept graph; nothing when there is neither): the invalidated action
+    /// lookup keys are forgotten and the analysis nodes deleted, as `sync` does for a discarded
+    /// analysis. The configuration kept is the one of the last executor's top-level options
+    /// (Java: `getSkyframeBuildView().getBuildConfiguration()`). For callers that drop the
+    /// configured targets without a configuration change (Java `BuildViewTestCase.createBuildView`).
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:672 SequencedSkyframeExecutor.handleAnalysisInvalidatingChange
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1218 SkyframeExecutor.handleAnalysisInvalidatingChange
+    pub fn handle_analysis_invalidating_change(&self) {
+        // PORT: skipped (rust-idiom): analysisCacheInvalidated = true and
+        // skyframeBuildView.clearLegacyData(): Blaze's executor is made per command and starts
+        // without them.
+        self.action_lookup_progress_state
+            .clear_invalidated_action_lookup_keys();
+        let inner = self.inner.lock();
+        let current = inner.last_top_level_build_options.clone();
+        let evaluator = match inner.handed_out.as_ref().and_then(|w| w.upgrade()) {
+            Some(evaluator) => evaluator,
+            None => match &inner.kept {
+                Some(kept) => kept.evaluator.clone(),
+                None => return,
+            },
+        };
+        drop(inner);
+        debug("delete: analysis invalidating change");
+        evaluator
+            .delete(|k, v| should_delete_on_analysis_invalidating_change(k, v, current.as_ref()));
+    }
+
+    /// `lastAnalysisDiscarded = true` of `discardPreExecutionCache`: the analysis values were
+    /// cleared now (`SkyframeExecutor.clearAnalysisCache`), and the next command's sync deletes
+    /// them (`dropConfiguredTargetsNow`, SkyframeExecutor.java:3012).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1360 SkyframeExecutor.discardPreExecutionCache
+    pub fn note_pre_execution_cache_discarded(&self) {
+        self.inner.lock().last_analysis_discarded = true;
     }
 
     /// Records the evaluator built for `handle` (an `Arc` now) as the one a `delete` during the
@@ -767,6 +817,9 @@ impl SkyframeIncrementalState {
         // remember its top-level evaluations).
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1184 SkyframeExecutor.resetEvaluator
         *self.skyfocus.lock() = crate::skyfocus::SkyfocusServerState::default();
+        // Java: init() registers new SkyFunctions, a new BuildConfigurationFunction among them.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1188 SkyframeExecutor.resetEvaluator
+        *self.fragment_factory.lock() = Arc::default();
     }
 
     /// `RegistryFunction.LAST_INVALIDATION` as `BazelRepositoryModule.getPrecomputedValues`

@@ -141,6 +141,28 @@ fn check_syntax_bad_non_literal_argument_to_include() {
     );
 }
 
+// Patch 0103: Java's parser folds `"a" + "b"` into one StringLiteral
+// (net/starlark/java/syntax/Parser.java:1045 Parser.optimizeBinOpExpression), so the `include`
+// check (bazel/bzlmod/CompiledModuleFile.java:125 `instanceof StringLiteral`) sees a literal.
+#[test]
+fn check_syntax_good_include_of_folded_literal() {
+    let program = "include(\"//:a\" + \".MODULE.bazel\")\n";
+    assert_eq!(
+        check_syntax(program).unwrap(),
+        vec![include("//:a.MODULE.bazel", false, 1, 1)]
+    );
+}
+
+// A `+` with an operand that is not a string literal is not folded: still an operation.
+#[test]
+fn check_syntax_bad_include_of_literal_plus_identifier() {
+    let program = "foo = '.MODULE.bazel'\ninclude('//:a' + foo)\n";
+    assert!(
+        check_syntax_error(program)
+            .contains("the `include` directive MUST be called with one positional string literal")
+    );
+}
+
 #[test]
 fn check_syntax_bad_non_literal_dev_dependency() {
     let program = "dev = True\ninclude('hello', dev_dependency = dev)\n";

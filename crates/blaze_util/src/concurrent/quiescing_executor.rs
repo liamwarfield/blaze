@@ -60,6 +60,16 @@ pub trait QuiescingExecutor: Executor {
     // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:77 QuiescingExecutor.getInterruptionLatchForTestingOnly
     fn get_interruption_latch_for_testing_only(&self) -> Arc<CountDownLatch>;
 
+    /// `blockNewActions()`: whether a task started now returns without running.
+    ///
+    /// PORT: Java's method is `protected` in `AbstractQueueVisitor`, read only by its own tasks
+    /// before they run (AbstractQueueVisitor.java:429-433). Blaze's Skyframe engine (blocking
+    /// engine, deleted in stage 7) computes keys inline, outside the visitor's tasks, so it
+    /// reads the visitor's answer through this trait to start no computation that Java's
+    /// visitor would not run (engine re-check 2 of 2026-12-13, N3; root's ruling).
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:489 AbstractQueueVisitor.blockNewActions
+    fn block_new_actions(&self) -> bool;
+
     /// `this instanceof MultiThreadPoolsQuiescingExecutor`: this executor as one, if it is one.
     ///
     /// PORT: Java tests the class (NodeEntryVisitor.java:244-245); a trait object answers here.

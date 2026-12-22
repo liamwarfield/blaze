@@ -2505,8 +2505,6 @@ my_rule(name = "test")
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProviderTest.java:2191 StarlarkRuleTransitionProviderTest.testTransitionsStillTriggerWhenOnlyRuleAttributesChange
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
-#[allow(unreachable_code)] // the statements after the unported! call stay, in the Java order
 fn test_transitions_still_trigger_when_only_rule_attributes_change() {
     let mut t = set_up();
     t.scratch.file(
@@ -2561,10 +2559,13 @@ my_rule(
 )
 "#],
     );
-    // skyframeExecutor.invalidateFilesUnderPathForTesting(reporter,
-    //     ModifiedFileSet.builder().modify(PathFragment.create("test/BUILD")).build(),
-    //     Root.fromPath(rootDirectory));
-    blaze_util::unported!("SkyframeExecutor.invalidateFilesUnderPathForTesting");
+    let root = blaze_vfs::Root::from_path(t.root_directory.clone());
+    t.invalidate_files_under_path_for_testing(
+        blaze_vfs::ModifiedFileSet::builder()
+            .modify(blaze_vfs::PathFragment::create("test/BUILD"))
+            .build(),
+        &root,
+    );
     let target = configured_target(&mut t, "//test:buildme");
     assert_eq!(
         with_dummy_test_options(&mut t, &target, |o| o.foo.clone()),

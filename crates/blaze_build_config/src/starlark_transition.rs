@@ -161,6 +161,26 @@ impl JavaObject {
                 format!("{{{}}}", entries.join(", "))
             }
             JavaObject::StarlarkValue(v) | JavaObject::Other(v) => v.java_to_string(),
+            // RangeList does not override toString, so it prints as a Java collection
+            // (`[0, 1, 2]`), not as its repr (`range(0, 3)`).
+            // Java: net/starlark/java/eval/RangeList.java:54 RangeList
+            // Java: java/util/AbstractCollection.java AbstractCollection.toString
+            JavaObject::StarlarkObject {
+                type_name, object, ..
+            } if type_name == "range" => match object {
+                Some(_) => blaze_options::value::java_list_to_string(
+                    crate::function_transition_util::starlark_object_iterable(self)
+                        .expect("a range is iterable")
+                        .iter()
+                        .map(crate::build_options::StarlarkOptionValue::java_to_string),
+                ),
+                // Only `to_java_object` without an owner keeps no object (an
+                // analysis_test_transition's settings, blaze_analysis config/transitions.rs).
+                None => blaze_util::unported!(
+                    "RangeList.toString",
+                    "a range kept without its Starlark object"
+                ),
+            },
             // PORT: see the variant: its repr.
             JavaObject::StarlarkObject { repr, .. } => repr.clone(),
         }
@@ -585,6 +605,45 @@ pub fn from_java_in<'v>(
     module: &starlark::environment::Module<'v>,
 ) -> Option<Value<'v>> {
     from_java_with(x, module.heap(), Some(module))
+}
+
+/// [`from_java_in`] for a transition's input setting: a `StarlarkList`, `Dict` or `Tuple` is a
+/// Starlark value, which `Starlark.fromJava` passes on unchanged, and it is frozen: a transition
+/// made it, and its `Mutability` closed when that transition's function returned. A Java `List`
+/// read from an option is copied into a new, mutable list (`StarlarkList.copyOf(mu, ..)`).
+/// Oracle (Bazel 9.3.2, ~/.cache/blaze/work/config-cluster/frozen-probe, 2026-12-13): a second
+/// transition that mutates a list or dict the first one stored fails with "trying to mutate a
+/// frozen list value" / "... dict value"; one that appends to `--copt` succeeds.
+///
+/// PORT: Blaze keeps a stored list or dict as its entries (`JavaObject::StarlarkList`,
+/// `JavaObject::Map`), so it builds an equal value and freezes it, where Java hands on the one
+/// object; equality is by content and a frozen value is never mutated, so Starlark code cannot
+/// tell the copy from the object.
+///
+/// PORT: a set is not handled here: `JavaObject::Set` stands both for a `StarlarkSet` (stored
+/// by a transition: frozen in Java) and for a Java `Set` (a string_set setting's command-line
+/// value: copied into a mutable `StarlarkSet` in Java), so it stays a mutable copy.
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:436 RegularTransition.createBuildSettingsDict
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:556 RegularTransition.evaluate
+// Java: net/starlark/java/eval/Starlark.java:198 Starlark.fromJava
+fn from_java_input<'v>(
+    x: &JavaObject,
+    module: &starlark::environment::Module<'v>,
+) -> Option<Value<'v>> {
+    match x {
+        JavaObject::StarlarkList(_) | JavaObject::Map(_) | JavaObject::Tuple(_) => {
+            let frozen = starlark::environment::Module::with_temp_heap(|temp| {
+                let value = from_java_in(x, &temp)?;
+                temp.set("value", value);
+                Some(temp.freeze().expect("freezes"))
+            })?;
+            Some(blaze_starlark::eval::frozen_into(
+                module,
+                &frozen.get("value").expect("the frozen value"),
+            ))
+        }
+        _ => from_java_in(x, module),
+    }
 }
 
 fn from_java_with<'v>(
@@ -1450,7 +1509,7 @@ impl StarlarkDefinedConfigTransition {
                         .map(|(k, v, _)| {
                             (
                                 k.as_str(),
-                                from_java_in(v, module).expect("convertible after fallback"),
+                                from_java_input(v, module).expect("convertible after fallback"),
                             )
                         })
                         .collect();
@@ -2399,5 +2458,39 @@ mod tests {
             assert_eq!(back.to_repr(), "1.5");
             assert_eq!(back.get_type(), "float");
         });
+    }
+
+    /// A range a transition returned prints as a Java collection where Java calls `toString`
+    /// (an option's cache key, the elements of a list option's conversion). Oracle: the
+    /// configuration with `bytecode_optimizers = {"Opt": range(3)}` has the checksum of the one
+    /// with `{"Opt": "[0, 1, 2]"}` (oracle_configurations_test.rs).
+    #[test]
+    fn range_object_java_to_string_is_abstract_collection_text() {
+        let frozen = starlark::environment::Module::with_temp_heap(|module| {
+            let ast = starlark::syntax::AstModule::parse(
+                "t.bzl",
+                "a = range(3)\nb = range(1, 7, 2)\nc = range(0)\nd = {\"Opt\": range(3)}\n"
+                    .to_owned(),
+                &starlark::syntax::Dialect::Extended,
+            )
+            .unwrap();
+            let globals = starlark::environment::Globals::standard();
+            let mut eval = starlark::eval::Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            module.freeze()
+        })
+        .unwrap();
+        for (name, repr, text) in [
+            ("a", "range(0, 3)", "[0, 1, 2]"),
+            ("b", "range(1, 7, 2)", "[1, 3, 5]"),
+            ("c", "range(0, 0)", "[]"),
+            ("d", "{\"Opt\": range(0, 3)}", "{Opt=[0, 1, 2]}"),
+        ] {
+            let owned = frozen.get(name).unwrap();
+            let java = to_java_object_owned(owned.value(), Some(&owned));
+            assert_eq!(java.starlark_repr(), repr, "{name}");
+            assert_eq!(java.java_to_string(), text, "{name}");
+        }
     }
 }

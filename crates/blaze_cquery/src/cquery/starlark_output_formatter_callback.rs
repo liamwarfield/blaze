@@ -91,8 +91,8 @@ fn with_get_configuration<R>(
     //    `with_get_configuration` is still on the stack.
     // 3. `get_configuration` is a shared borrow held for this whole call, so its referent lives
     //    (and is not mutated through a unique borrow) whenever the pointer is reachable (2).
-    // 4. `current_get_configuration` is the only reader; it dereferences the value present at
-    //    the time of the call and keeps no copy. The `ConfigurationLookup` in the thread payload
+    // 4. `current_get_configuration` is the only reader; it reads through the pointer only
+    //    while the call runs and keeps no copy. The `ConfigurationLookup` in the thread payload
     //    (which may outlive the call) holds no pointer: it reads the thread-local each time, and
     //    outside a call finds `None` (the `expect` panics) instead of a stale pointer.
     // 5. Nested calls (none today) save and restore in stack order, so (2) holds for each level.

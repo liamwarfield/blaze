@@ -646,7 +646,7 @@ impl SettableSpawnResultFuture {
 struct PhaserState {
     /// The number of registered parties.
     parties: i32,
-    /// The number of registered parties that have not arrived at the (single) phase yet.
+    /// How many parties of the single phase are still to arrive.
     unarrived: i32,
     /// Whether the phaser has terminated (`onAdvance` returns true: we only use a single phase).
     terminated: bool,

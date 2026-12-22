@@ -231,6 +231,12 @@ impl QuiescingExecutor for MultiExecutorQueueVisitor {
         self.visitor.get_interruption_latch_for_testing_only()
     }
 
+    // PORT: readable through the trait (see the trait).
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:489 AbstractQueueVisitor.blockNewActions
+    fn block_new_actions(&self) -> bool {
+        self.visitor.block_new_actions()
+    }
+
     // PORT: Java's `instanceof MultiThreadPoolsQuiescingExecutor` (see the trait).
     fn as_multi_thread_pools(&self) -> Option<&dyn MultiThreadPoolsQuiescingExecutor> {
         Some(self)

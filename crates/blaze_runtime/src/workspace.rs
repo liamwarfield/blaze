@@ -23,7 +23,8 @@ pub type BuiltinModules =
 // command from the command's options (`blaze_sky_top::skyframe_executor::SkyframeExecutor::create`,
 // with the repository functions of `blaze_repo_rules::setup` and the workspace status of
 // `blaze_actions`), keeping only its graph between commands:
-// PORT: skipped, executor built per command: WorkspaceBuilder.build, WorkspaceBuilder.setSkyframeExecutorFactory
+// PORT: skipped, executor built per command: WorkspaceBuilder.setSkyframeExecutorFactory
+// PORT: ported elsewhere, in blaze_sky_top/src/skyframe_executor.rs: WorkspaceBuilder.build
 // PORT: skipped, a sizing hint of the cache's maps: WorkspaceBuilder.getSyscallCacheInitialCapacity
 // PORT: skipped, executor built per command: WorkspaceBuilder.addSkyFunction, WorkspaceBuilder.addSkyFunctions
 // PORT: skipped, executor built per command: WorkspaceBuilder.setRepoContentsCachePathSupplier

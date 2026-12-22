@@ -36,8 +36,9 @@ pub trait JavaHashCode {
     }
 
     /// `getClass().getName()` (`HashMap.TreeNode.tieBreakOrder`'s first criterion). The default
-    /// (all keys of one class) leaves the order of equal-hash keys to identity hash codes, which
-    /// the shared port reports as `unported!`.
+    /// (all keys of one class) leaves the order of equal-hash keys to identity hash codes, for
+    /// which the shared port uses its stand-in (PORT: java-identity-hash, root's ruling
+    /// 2026-12-04).
     fn java_class_name(&self) -> &str {
         ""
     }
@@ -601,8 +602,9 @@ pub fn java_hash_map_table_size_for(initial_capacity: i32) -> usize {
 /// [`java_hash_map_order`] for a map whose table starts with `table_size` slots (a power of
 /// two: 16 for `new HashMap<>()`, [`java_hash_map_table_size_for`]`(c)` for
 /// `new HashMap<>(c)`), with the keys' Java `hashCode()` given by `hash_code`. The keys are of
-/// one Java class that is not `Comparable` (two of them with equal hash codes in a tree bin are
-/// `unported!`: Java orders them by identity hash codes).
+/// one Java class that is not `Comparable`: two of them with equal hash codes in a tree bin are
+/// ordered by identity hash codes, for which the shared port uses its stand-in (PORT:
+/// java-identity-hash, root's ruling 2026-12-04).
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 pub fn java_hash_map_order_by<K: PartialEq, V>(
     table_size: usize,
@@ -620,8 +622,8 @@ pub fn java_hash_map_order_by<K: PartialEq, V>(
 
 /// [`java_hash_map_order_by`] for keys of classes that are not `Comparable`, of possibly several
 /// classes: `class_name` is each key's `getClass().getName()`, which `tieBreakOrder` compares
-/// first for two keys with equal hash codes in a tree bin (keys of one class then stay
-/// `unported!`: identity hash codes).
+/// first for two keys with equal hash codes in a tree bin (keys of one class then go by the
+/// identity stand-in, PORT: java-identity-hash, root's ruling 2026-12-04).
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 pub fn java_hash_map_order_by_class<K: PartialEq, V>(
     table_size: usize,
@@ -712,20 +714,83 @@ mod java_hash_map_tests {
         assert_eq!(names, vec!["five", "six", "two"]);
     }
 
-    // A tree bin (9 nodes in a table of 64+ slots) is ported (blaze_util::java_hash_map, rows
-    // from the JDK); two keys of a class that is not Comparable with equal hash codes are
-    // ordered by identity hash codes in Java, which stays unported.
-    #[test]
-    #[should_panic(expected = "tieBreakOrder")]
-    fn equal_hashes_of_a_class_that_is_not_comparable_fail_loudly() {
-        // 25 keys in distinct bins grow the table to 64 slots (16 -> 32 at the 13th put, 32 -> 64
-        // at the 25th); then nine keys with one hash code collide in bin 63.
-        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    /// `H` as a key of the shared table (a wrapper, so that `H` keeps one `java_hash_code`).
+    #[derive(PartialEq, Eq, Debug, Clone)]
+    struct TableKey(H);
+
+    impl blaze_util::java_hash_map::JavaHashKey for TableKey {
+        fn java_hash_code(&self) -> i32 {
+            self.0.0
+        }
+
+        fn compare_comparable(&self, _other: &Self) -> Option<std::cmp::Ordering> {
+            None
+        }
+
+        fn java_class_name(&self) -> &str {
+            ""
+        }
+    }
+
+    /// 25 keys in distinct bins grow the table to 64 slots (16 -> 32 at the 13th put, 32 -> 64
+    /// at the 25th); then nine keys with one hash code collide in bin 63, which becomes a tree
+    /// bin at the ninth.
+    fn fillers_then_nine_equal_hashes() -> Vec<(H, ())> {
         let mut entries: Vec<(H, ())> = (0..25).map(|i| (H(i, "filler"), ())).collect();
-        for name in names {
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
             entries.push((H(63 + 64, name), ()));
         }
-        java_hash_map_order(entries);
+        entries
+    }
+
+    /// Two keys of one class that is not `Comparable`, with equal hash codes in a tree bin: Java
+    /// breaks the tie by class name, then by `System.identityHashCode` (JDK 25.0.1
+    /// java/util/HashMap.java:2059 `TreeNode.tieBreakOrder`). The shared port uses its identity
+    /// stand-in (PORT: java-identity-hash, blaze_util::java_class::identity_hash_code_of_address;
+    /// root's ruling 2026-12-04: any consistent value gives an order a real Bazel run could
+    /// produce), so the order inside the bin is one of the orders Java could print, chosen by the
+    /// stand-in. What does not depend on it: the other bins keep Java's order, the tree bin is
+    /// last (bin 63) and holds each colliding key once, a table iterates the same way twice, and
+    /// every key is found again by lookup after treeification.
+    ///
+    /// PORT: root's ruling 2026-12-13 named a second assertion, "the same order on a second map
+    /// built from the same entries in the same insertion order". The stand-in is derived from
+    /// the node's address at insertion (`JavaHashTable::fresh_identity`, an XOR of address bits,
+    /// across the node vector's reallocations), so a second map holds the same order only when
+    /// the allocator hands out the same addresses. Root withdrew that assertion the same day:
+    /// Java's own order for such keys goes by `identityHashCode` and differs between two maps too.
+    // Java (JDK): java/util/HashMap.java HashMap.TreeNode.tieBreakOrder
+    #[test]
+    fn equal_hashes_of_a_class_that_is_not_comparable_go_by_the_identity_stand_in() {
+        let entries = fillers_then_nine_equal_hashes();
+        let names: Vec<&str> = java_hash_map_order(entries.clone())
+            .into_iter()
+            .map(|(k, ())| k.1)
+            .collect();
+        assert_eq!(names.len(), 34);
+        assert_eq!(&names[..25], &["filler"; 25][..]);
+        let mut in_tree_bin: Vec<&str> = names[25..].to_vec();
+        in_tree_bin.sort_unstable();
+        assert_eq!(in_tree_bin, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+
+        let mut table = blaze_util::java_hash_map::JavaHashTable::new();
+        for (key, ()) in entries.iter().cloned() {
+            table.put(TableKey(key), ());
+        }
+        let first: Vec<H> = table.keys().map(|k| k.0.clone()).collect();
+        let second: Vec<H> = table.keys().map(|k| k.0.clone()).collect();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 34);
+        let fillers: Vec<i32> = first[..25].iter().map(|k| k.0).collect();
+        assert_eq!(fillers, (0..25).collect::<Vec<i32>>());
+        for (key, ()) in entries {
+            let key = TableKey(key);
+            assert!(
+                table.contains_key(&key),
+                "{key:?} not found after treeification"
+            );
+            assert_eq!(table.get(&key), Some(&()));
+        }
     }
 }
 

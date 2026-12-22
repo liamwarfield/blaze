@@ -1039,16 +1039,17 @@ mod tests {
         BugReport::set_runtime(runtime.clone());
         let args = vec!["build".to_owned()];
 
-        // A panic on the command thread (an `unported!` site).
+        // A panic on the command thread: BugReportTest's crash (CrashType.CRASH,
+        // BugReportTest.java:101).
         let result = catch_crash(&args, || {
-            blaze_util::unported!("Foo.bar");
+            panic!("IllegalStateException: Crashed");
         })
         .unwrap_err();
         assert_eq!(result.get_exit_code().get_numeric_exit_code(), 37);
         assert!(result.shutdown());
         assert_eq!(
             result.get_failure_detail().map(|f| f.message.as_str()),
-            Some("Crashed: (panic) blaze: not ported yet: Foo.bar")
+            Some("Crashed: (java.lang.IllegalStateException) Crashed")
         );
         let fatal = fatal_events(&runtime.events);
         assert_eq!(fatal.len(), 1);
@@ -1062,7 +1063,7 @@ mod tests {
             "{}",
             lines[1]
         );
-        assert_eq!(lines[2], "blaze: not ported yet: Foo.bar");
+        assert_eq!(lines[2], "IllegalStateException: Crashed");
         assert_eq!(lines[3], "stack backtrace:");
         // The backtrace starts at the panicking function, not in the hook.
         assert!(

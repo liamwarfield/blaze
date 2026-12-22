@@ -63,6 +63,37 @@ pub fn register_debug_prints() {
         });
         register_to_string::<RepositoryMappingValue>(repository_mapping_value_to_string);
         register_to_string::<RepoFileValue>(repo_file_value_to_string);
+        // The query values (SkyQuery, genquery and the loading-phase traversals).
+        register_to_string::<crate::prepare_deps::CollectPackagesUnderDirectoryValue>(
+            collect_packages_under_directory_value_to_string,
+        );
+        register_to_string::<crate::transitive_traversal::TransitiveTraversalValue>(|v| {
+            transitive_traversal_value_to_string(v.get_kind(), v.get_error_message(), v.get_providers())
+        });
+        // The singletons: Java's one INSTANCE prints one identity hash for every node.
+        register_to_string::<crate::prepare_deps::CollectTargetsInPackageValue>(|_| {
+            collect_targets_in_package_value_to_string()
+        });
+        register_to_string::<crate::prepare_deps::PrepareDepsOfTargetsUnderDirectoryValue>(|_| {
+            prepare_deps_of_targets_under_directory_value_to_string()
+        });
+        // Object.toString with the class's own hashCode, 42.
+        // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternValue.java:60 PrepareDepsOfPatternValue.hashCode
+        register_to_string::<crate::prepare_deps::PrepareDepsOfPatternValue>(|_| {
+            prepare_deps_of_pattern_value_to_string()
+        });
+        // No toString of their own: Object.toString of each value.
+        // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternsValue.java:48 PrepareDepsOfPatternsValue
+        register_to_string::<crate::prepare_deps::PrepareDepsOfPatternsValue>(|v| {
+            identity_to_string("com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternsValue", v)
+        });
+        // Java: com/google/devtools/build/lib/skyframe/RecursivePkgValue.java:37 RecursivePkgValue
+        register_to_string::<crate::recursive_pkg::RecursivePkgValue>(|v| {
+            identity_to_string("com.google.devtools.build.lib.skyframe.RecursivePkgValue", v)
+        });
+        register_to_string::<crate::transitive_target::TransitiveTargetValue>(|v| {
+            identity_to_string(transitive_target_value_class(v.encountered_loading_error()), v)
+        });
         // The values of this crate's precomputed variables (`<BuildVariable ...>`).
         // Java: com/google/devtools/build/lib/packages/RuleVisibility.java:101 RuleVisibility.PRIVATE.toString
         register_precomputed_to_string::<blaze_packages::package::RuleVisibility>(|v| {
@@ -713,6 +744,99 @@ mod starlark_semantics_tests {
     }
 }
 
+/// The stand-in object of a Java singleton: [`blaze_util::java_class::identity_hash_code`] drops
+/// the low four address bits, so each anchor takes its own 16 bytes (two one-byte statics side by
+/// side would print one hash); the atomic keeps two anchors from being merged into one.
+/// PORT: java-identity-hash: the JVM picks a singleton's identity hash per run; the anchor's
+/// address-derived hash is fixed for the process and differs from the oracle's number.
+#[repr(align(16))]
+struct SingletonAnchor(#[allow(dead_code)] std::sync::atomic::AtomicU8);
+
+/// `Object.toString` of the `CollectTargetsInPackageValue.INSTANCE` singleton: one identity hash
+/// for every node (Rust makes a unit value per node, so a static stands for the one object).
+// Java: com/google/devtools/build/lib/skyframe/CollectTargetsInPackageValue.java:30 CollectTargetsInPackageValue.INSTANCE
+fn collect_targets_in_package_value_to_string() -> String {
+    static INSTANCE: SingletonAnchor = SingletonAnchor(std::sync::atomic::AtomicU8::new(0));
+    identity_to_string(
+        "com.google.devtools.build.lib.skyframe.CollectTargetsInPackageValue",
+        &INSTANCE,
+    )
+}
+
+/// `Object.toString` of the `PrepareDepsOfTargetsUnderDirectoryValue.INSTANCE` singleton.
+// Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfTargetsUnderDirectoryValue.java:46 PrepareDepsOfTargetsUnderDirectoryValue.INSTANCE
+fn prepare_deps_of_targets_under_directory_value_to_string() -> String {
+    static INSTANCE: SingletonAnchor = SingletonAnchor(std::sync::atomic::AtomicU8::new(0));
+    identity_to_string(
+        "com.google.devtools.build.lib.skyframe.PrepareDepsOfTargetsUnderDirectoryValue",
+        &INSTANCE,
+    )
+}
+
+/// The Java class of a `TransitiveTargetValue`: the base class, or the subclass that
+/// `unsuccessfulTransitiveLoading` makes.
+// Java: com/google/devtools/build/lib/skyframe/TransitiveTargetValue.java:34 TransitiveTargetValue
+// Java: com/google/devtools/build/lib/skyframe/TransitiveTargetValue.java:54 TransitiveTargetValue.UnsuccessfulTransitiveTargetValue
+fn transitive_target_value_class(encountered_loading_error: bool) -> &'static str {
+    if encountered_loading_error {
+        "com.google.devtools.build.lib.skyframe.TransitiveTargetValue$UnsuccessfulTransitiveTargetValue"
+    } else {
+        "com.google.devtools.build.lib.skyframe.TransitiveTargetValue"
+    }
+}
+
+/// `Object.toString` of `PrepareDepsOfPatternValue`, whose `hashCode` is 42.
+// Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternValue.java:60 PrepareDepsOfPatternValue.hashCode
+// Java (JDK): java/lang/Object.java Object.toString
+fn prepare_deps_of_pattern_value_to_string() -> String {
+    blaze_util::java_class::object_to_string(
+        "com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternValue",
+        42,
+    )
+}
+
+/// `MoreObjects.toStringHelper(this)` of the two subclasses: the simple class name, then the
+/// fields; the map prints as `ImmutableMap.toString` (`{k=v, ...}`).
+// Java: com/google/devtools/build/lib/skyframe/CollectPackagesUnderDirectoryValue.java:114 CollectPackagesUnderDirectoryValue.NoErrorCollectPackagesUnderDirectoryValue.toString
+// Java: com/google/devtools/build/lib/skyframe/CollectPackagesUnderDirectoryValue.java:167 CollectPackagesUnderDirectoryValue.ErrorCollectPackagesUnderDirectoryValue.toString
+fn collect_packages_under_directory_value_to_string(
+    value: &crate::prepare_deps::CollectPackagesUnderDirectoryValue,
+) -> String {
+    let subdirectories = value
+        .get_subdirectory_transitively_contains_packages_or_errors()
+        .iter()
+        .map(|(path, contains)| format!("{path}={contains}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match value.get_error_message() {
+        None => format!(
+            "NoErrorCollectPackagesUnderDirectoryValue{{isDirectoryPackage={}, \
+             subdirectoryTransitivelyContainsPackagesOrErrors={{{subdirectories}}}}}",
+            value.is_directory_package()
+        ),
+        Some(error_message) => format!(
+            "ErrorCollectPackagesUnderDirectoryValue{{errorMessage={error_message}, \
+             subdirectoryTransitivelyContainsPackagesOrErrors={{{subdirectories}}}}}"
+        ),
+    }
+}
+
+/// `MoreObjects.toStringHelper(this)` of the two subclasses.
+// Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalValue.java:172 TransitiveTraversalValue.TransitiveTraversalValueWithoutError.toString
+// Java: com/google/devtools/build/lib/skyframe/TransitiveTraversalValue.java:201 TransitiveTraversalValue.TransitiveTraversalValueWithError.toString
+fn transitive_traversal_value_to_string(
+    kind: &str,
+    error_message: Option<&str>,
+    providers: &blaze_packages::rule_class::advertised_provider_set::AdvertisedProviderSet,
+) -> String {
+    match error_message {
+        None => {
+            format!("TransitiveTraversalValueWithoutError{{kind={kind}, providers={providers}}}")
+        }
+        Some(error) => format!("TransitiveTraversalValueWithError{{error={error}, kind={kind}}}"),
+    }
+}
+
 /// `Object.toString()` of a value whose hash code is (or depends on) an identity hash code: the
 /// class name and `System.identityHashCode`, whose stand-in is
 /// [`blaze_util::java_class::identity_hash_code`] (PORT: java-identity-hash: Java assigns it
@@ -895,6 +1019,159 @@ mod file_state_value_tests {
             file_state_value_to_string(&value),
             "RegularFileStateValueWithMetadata{metadata=RemoteFileArtifactValue{digest=abcd, \
              size=3, locationIndex=0}}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod query_value_tests {
+    use std::sync::Arc;
+
+    use blaze_packages::rule_class::AdvertisedProviderSet;
+    use blaze_vfs::{
+        DigestHashFunction, FileSystemRef, InMemoryFileSystem, Path, PathFragment, Root, RootedPath,
+    };
+    use indexmap::IndexMap;
+
+    use super::{
+        collect_packages_under_directory_value_to_string,
+        collect_targets_in_package_value_to_string, prepare_deps_of_pattern_value_to_string,
+        prepare_deps_of_targets_under_directory_value_to_string, transitive_target_value_class,
+        transitive_traversal_value_to_string,
+    };
+    use crate::prepare_deps::CollectPackagesUnderDirectoryValue;
+
+    // The oracle's texts: Bazel 9.3.2, 2026-12-13, `dump --skyframe=value` after `query
+    // 'deps(//dp/...)'`, `query 'deps(//dp:a)'` and `query --universe_scope=//dp/...
+    // --order_output=no 'deps(//dp:a)'` (dp/BUILD: filegroup a over genrule b and //dp/sub:c;
+    // dp/sub/BUILD: filegroup c over c.txt); ~/.cache/blaze/work/query-6/dp-oracle-1.dump, the
+    // workspace path written as /workspace here.
+
+    fn rooted(relative: &str) -> RootedPath {
+        let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
+        RootedPath::to_rooted_path(
+            Root::from_path(Path::create_from_str("/workspace", &fs)),
+            &PathFragment::create(relative),
+        )
+    }
+
+    /// dp-oracle-1.dump:65 and :998.
+    #[test]
+    fn no_error_collect_packages_under_directory_value_prints_as_java() {
+        let leaf = CollectPackagesUnderDirectoryValue::of_no_error(true, IndexMap::new());
+        assert_eq!(
+            collect_packages_under_directory_value_to_string(&leaf),
+            "NoErrorCollectPackagesUnderDirectoryValue{isDirectoryPackage=true, \
+             subdirectoryTransitivelyContainsPackagesOrErrors={}}"
+        );
+        let mut subdirectories = IndexMap::new();
+        subdirectories.insert(rooted("dp/sub"), true);
+        let parent = CollectPackagesUnderDirectoryValue::of_no_error(true, subdirectories);
+        assert_eq!(
+            collect_packages_under_directory_value_to_string(&parent),
+            "NoErrorCollectPackagesUnderDirectoryValue{isDirectoryPackage=true, \
+             subdirectoryTransitivelyContainsPackagesOrErrors={[/workspace]/[dp/sub]=true}}"
+        );
+    }
+
+    /// No oracle line: Java's dump stops at the first node in error (a NullPointerException,
+    /// dump.rs's panic), which a failing package always makes. The text is the Java
+    /// `toStringHelper` of CollectPackagesUnderDirectoryValue.java:167.
+    #[test]
+    fn error_collect_packages_under_directory_value_prints_as_java() {
+        let mut subdirectories = IndexMap::new();
+        subdirectories.insert(rooted("a/b"), false);
+        let value = CollectPackagesUnderDirectoryValue::of_error("boom".to_owned(), subdirectories);
+        assert_eq!(
+            collect_packages_under_directory_value_to_string(&value),
+            "ErrorCollectPackagesUnderDirectoryValue{errorMessage=boom, \
+             subdirectoryTransitivelyContainsPackagesOrErrors={[/workspace]/[a/b]=false}}"
+        );
+    }
+
+    /// dp-oracle-1.dump:1046 and :1466.
+    #[test]
+    fn transitive_traversal_value_without_error_prints_as_java() {
+        let empty = AdvertisedProviderSet::empty();
+        assert_eq!(
+            transitive_traversal_value_to_string("filegroup rule", None, &empty),
+            "TransitiveTraversalValueWithoutError{kind=filegroup rule, providers=allowed \
+             built-in providers=[], allowed Starlark providers=[]}"
+        );
+        assert_eq!(
+            transitive_traversal_value_to_string("source file", None, &empty),
+            "TransitiveTraversalValueWithoutError{kind=source file, providers=allowed built-in \
+             providers=[], allowed Starlark providers=[]}"
+        );
+    }
+
+    /// No oracle line (a target in error is an error node too); the Java `toStringHelper` of
+    /// TransitiveTraversalValue.java:201.
+    #[test]
+    fn transitive_traversal_value_with_error_prints_as_java() {
+        assert_eq!(
+            transitive_traversal_value_to_string(
+                "genrule rule",
+                Some("no such target"),
+                &AdvertisedProviderSet::empty()
+            ),
+            "TransitiveTraversalValueWithError{error=no such target, kind=genrule rule}"
+        );
+    }
+
+    /// dp2-prov-oracle-1.dump:116 (a `toolchain` rule): Java prints the builtin provider's Class
+    /// object.
+    #[test]
+    fn transitive_traversal_value_with_builtin_providers_prints_as_java() {
+        let providers = AdvertisedProviderSet::builder()
+            .add_builtin("DeclaredToolchainInfo")
+            .build();
+        assert_eq!(
+            transitive_traversal_value_to_string("toolchain rule", None, &providers),
+            "TransitiveTraversalValueWithoutError{kind=toolchain rule, providers=allowed \
+             built-in providers=[class \
+             com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo], allowed \
+             Starlark providers=[]}"
+        );
+    }
+
+    /// dp-oracle-1.dump:1010.
+    #[test]
+    fn prepare_deps_of_pattern_value_prints_its_hash_code_42() {
+        assert_eq!(
+            prepare_deps_of_pattern_value_to_string(),
+            "com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternValue@2a"
+        );
+    }
+
+    /// dp-oracle-1.dump:554 and :1211 (one hash for both CollectTargetsInPackageValue nodes),
+    /// :245 and :1490 (one for both PrepareDepsOfTargetsUnderDirectoryValue nodes).
+    #[test]
+    fn singleton_values_print_one_identity_hash() {
+        let a = collect_targets_in_package_value_to_string();
+        assert!(
+            a.starts_with("com.google.devtools.build.lib.skyframe.CollectTargetsInPackageValue@")
+        );
+        assert_eq!(a, collect_targets_in_package_value_to_string());
+        let b = prepare_deps_of_targets_under_directory_value_to_string();
+        assert!(b.starts_with(
+            "com.google.devtools.build.lib.skyframe.PrepareDepsOfTargetsUnderDirectoryValue@"
+        ));
+        assert_eq!(b, prepare_deps_of_targets_under_directory_value_to_string());
+        assert_ne!(a.rsplit('@').next(), b.rsplit('@').next());
+    }
+
+    /// dp-oracle-1.dump:914 (the base class); the subclass's binary name from
+    /// TransitiveTargetValue.java:54.
+    #[test]
+    fn transitive_target_value_class_names() {
+        assert_eq!(
+            transitive_target_value_class(false),
+            "com.google.devtools.build.lib.skyframe.TransitiveTargetValue"
+        );
+        assert_eq!(
+            transitive_target_value_class(true),
+            "com.google.devtools.build.lib.skyframe.TransitiveTargetValue$UnsuccessfulTransitiveTargetValue"
         );
     }
 }

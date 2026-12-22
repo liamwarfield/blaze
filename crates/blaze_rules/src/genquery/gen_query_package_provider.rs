@@ -225,10 +225,65 @@ impl Key for GenQueryScopeKey {
     // Default `values_equal` (never equal): Java's Value has no `equals`.
 }
 
-// Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProviderFactory.java:103 GenQueryPackageProviderFactory.Value
+// Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProviderFactory.java:108 GenQueryPackageProviderFactory.Value
 #[derive(Debug)]
 pub struct GenQueryScopeValue {
     gen_query_package_provider: Arc<GenQueryPackageProvider>,
+}
+
+/// The binary name of Java's `GenQueryPackageProviderFactory.Value`.
+const GEN_QUERY_SCOPE_VALUE_CLASS: &str =
+    "com.google.devtools.build.lib.rules.genquery.GenQueryPackageProviderFactory$Value";
+
+/// Registers GENQUERY_SCOPE's `debugPrint` (once per process): Java's `Value` has no `toString`,
+/// so `dump --skyframe=value` prints `Object.toString`, the class and an identity hash code
+/// (PORT: java-identity-hash, [`blaze_util::java_class::identity_hash_code`]).
+// Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProviderFactory.java:108 GenQueryPackageProviderFactory.Value
+pub fn register_debug_print() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        blaze_skyframe::dump::register_to_string::<GenQueryScopeValue>(
+            gen_query_scope_value_to_string,
+        );
+    });
+}
+
+// Java (JDK): java/lang/Object.java Object.toString
+fn gen_query_scope_value_to_string(value: &GenQueryScopeValue) -> String {
+    blaze_util::java_class::object_to_string(
+        GEN_QUERY_SCOPE_VALUE_CLASS,
+        blaze_util::java_class::identity_hash_code(value),
+    )
+}
+
+#[cfg(test)]
+mod gen_query_scope_value_tests {
+    use std::sync::Arc;
+
+    use indexmap::IndexMap;
+
+    use super::{GenQueryPackageProvider, GenQueryScopeValue, gen_query_scope_value_to_string};
+
+    fn value() -> GenQueryScopeValue {
+        GenQueryScopeValue {
+            gen_query_package_provider: Arc::new(GenQueryPackageProvider::new(
+                IndexMap::new(),
+                IndexMap::new(),
+            )),
+        }
+    }
+
+    /// `Object.toString`: the binary name of the nested class, `@`, and a hash per object.
+    #[test]
+    fn gen_query_scope_value_prints_object_to_string() {
+        let (a, b) = (value(), value());
+        let text = gen_query_scope_value_to_string(&a);
+        assert!(text.starts_with(
+            "com.google.devtools.build.lib.rules.genquery.GenQueryPackageProviderFactory$Value@"
+        ));
+        assert_eq!(text, gen_query_scope_value_to_string(&a));
+        assert_ne!(text, gen_query_scope_value_to_string(&b));
+    }
 }
 
 /// `BrokenQueryScopeException`.

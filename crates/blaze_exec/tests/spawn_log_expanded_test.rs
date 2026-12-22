@@ -105,9 +105,9 @@ fn test_runfiles_directory_input() {
     base::test_runfiles_directory_input(T);
 }
 
-#[test]
-#[ignore = "needs PythonUtils.GetInitPyFiles (BazelPyBuiltins.GET_INIT_PY_FILES, SpawnLogContextTestBase.java:2189), ported in blaze_rules python/python_utils.rs:33, which blaze_exec's tests cannot reach (no dev-dependency on blaze_rules)"]
-fn test_runfiles_empty_input() {}
+// test_runfiles_empty_input: moved: runs as
+// blaze_rules::spawn_log_runfiles_empty_input_test::expanded::test_runfiles_empty_input
+// (it needs BazelPyBuiltins.GET_INIT_PY_FILES, which only blaze_rules reaches).
 
 #[test]
 fn test_runfiles_mixed_roots() {

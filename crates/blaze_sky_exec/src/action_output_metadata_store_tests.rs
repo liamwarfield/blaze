@@ -772,7 +772,7 @@ fn inject_remote_tree_artifact_metadata() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:534 ActionOutputMetadataStoreTest.getMetadataFromFilesetMapping
 #[test]
-#[ignore = "skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact; a fileset input reaching the input map panics (action_execution_function.rs, ActionInputMapHelper.addToMap)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset expansion (RuleClass.Builder.setOutputFileKind has no caller)"]
 fn get_metadata_from_fileset_mapping() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:554 ActionOutputMetadataStoreTest.omitRegularArtifact

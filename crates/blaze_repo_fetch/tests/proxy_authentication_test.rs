@@ -27,11 +27,11 @@ use blaze_repo_fetch::downloader::http_connector::UrlConnection;
 use blaze_repo_fetch::downloader::jdk_http_auth::{JvmNetState, ntlm_type3_recomputed};
 use blaze_repo_fetch::downloader::proxy_helper::{ProxyInfo, create_proxy_info_in};
 use blaze_repo_fetch::downloader::socket_transport::open_in;
-use blaze_repo_fetch::errors::IoException;
+use blaze_repo_fetch::errors::{IoException, IoExceptionKind};
 use blaze_repo_fetch::uri::JavaUri;
 use blaze_util::string_encoding::latin1_decode;
 
-const SCHEMES: [(&str, &str); 8] = [
+const SCHEMES: [(&str, &str); 11] = [
     ("basic", "Basic realm=\"blaze-proxy\""),
     (
         "basicutf8",
@@ -45,13 +45,24 @@ const SCHEMES: [(&str, &str); 8] = [
         "digest256",
         "Digest realm=\"blaze-proxy\", nonce=\"0123456789abcdef\", qop=\"auth\", algorithm=SHA-256",
     ),
+    (
+        "digestnononce",
+        "Digest realm=\"blaze-proxy\", qop=\"auth\", algorithm=SHA-256",
+    ),
     ("negotiate", "Negotiate"),
     ("ntlm", "NTLM"),
+    // Not base64: '%' is outside the alphabet.
+    ("ntlmbad", "NTLM %%%%"),
     // A CHALLENGE_MESSAGE (MS-NLMP §2.2.1.2) with Unicode and target information (`ntlm2`),
     // and one with OEM strings and none (`ntlm2oem`): challenge 0123456789abcdef, target BLAZE.
     (
         "ntlm2",
         "NTLM TlRMTVNTUAACAAAACgAKADAAAAAFgoEAASNFZ4mrze8AAAAAAAAAABIAEgA6AAAAQgBMAEEAWgBFAAIACgBCAEwAQQBaAEUAAAAAAA==",
+    ),
+    // `ntlm2` with the target information buffer at offset 0x7ffffffc: its end passes 2^31.
+    (
+        "ntlm2big",
+        "NTLM TlRMTVNTUAACAAAACgAKADAAAAAFgoEAASNFZ4mrze8AAAAAAAAAABIAEgD8//9/QgBMAEEAWgBFAAIACgBCAEwAQQBaAEUAAAAAAA==",
     ),
     (
         "ntlm2oem",
@@ -162,7 +173,8 @@ fn response(spec: &str, connect: bool) -> (Vec<u8>, bool) {
     }
     let (kind, schemes) = spec.split_once(':').unwrap();
     let mut out = String::from("HTTP/1.1 407 Proxy Authentication Required\r\n");
-    for s in schemes.split('+') {
+    // An empty list ("407:") sends no Proxy-Authenticate header.
+    for s in schemes.split('+').filter(|s| !s.is_empty()) {
         let value = SCHEMES.iter().find(|(n, _)| *n == s).unwrap().1;
         out.push_str(&format!("Proxy-Authenticate: {value}\r\n"));
     }
@@ -235,6 +247,15 @@ fn fake_proxy(responses: Vec<String>) -> (u16, Received) {
 enum Outcome {
     Response(i32, Vec<u8>),
     Error(String),
+    /// An `UnknownHostException` (its message), which HttpConnector reports as "Unknown host: "
+    /// followed by the message and does not retry.
+    UnknownHost(String),
+    /// An `IllegalArgumentException` (its message), which HttpConnector reports as an
+    /// UnrecoverableHttpException with that message.
+    IllegalArgument(String),
+    /// A Java unchecked exception nothing catches (the server crashes): the panic's text,
+    /// `Throwable.toString()` of the exception. Nothing is opened after it.
+    Crash(String),
 }
 
 fn read_body(mut c: UrlConnection) -> Result<Vec<u8>, IoException> {
@@ -564,11 +585,37 @@ fn open_all(state: &JvmNetState, s: &Scenario, port: u16, opens: &[usize]) -> Ve
             }
             headers.push(("Accept-Encoding".to_string(), "gzip".to_string()));
             headers.push(("User-Agent".to_string(), "Bazel/release 9.3.2".to_string()));
-            // A path that is not ported panics (`unported!`) and fails the test with its message.
-            outcomes.push(match open_in(state, &url, &proxy, &headers, 5000, 5000) {
+            // A path that is not ported panics (`unported!`) and fails the test with its message;
+            // a panic that stands for a Java unchecked exception (its text starts with the
+            // class, `java.`) is the crash.
+            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                open_in(state, &url, &proxy, &headers, 5000, 5000)
+            }));
+            let opened = match opened {
+                Ok(opened) => opened,
+                Err(p) => {
+                    let text = p
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    if !text.starts_with("java.") {
+                        std::panic::resume_unwind(p);
+                    }
+                    outcomes.push(Outcome::Crash(text));
+                    return outcomes;
+                }
+            };
+            outcomes.push(match opened {
                 Ok(c) => {
                     let code = c.get_response_code();
                     Outcome::Response(code, read_body(c).unwrap())
+                }
+                Err(e) if e.kind == IoExceptionKind::UnknownHostException => {
+                    Outcome::UnknownHost(e.get_message().to_string())
+                }
+                Err(e) if e.kind == IoExceptionKind::IllegalArgumentException => {
+                    Outcome::IllegalArgument(e.get_message().to_string())
                 }
                 Err(e) => Outcome::Error(e.get_message().to_string()),
             });
@@ -1075,6 +1122,18 @@ fn socks_tunnel(mut client: TcpStream, log: &Mutex<SocksLog>) {
     }
 }
 
+/// `v4reject`: the 8-byte SOCKS4 reply CD 91 (request rejected), then whatever the client sends
+/// until it closes.
+fn socks_reject_v4(client: &mut TcpStream, pre: &mut Vec<u8>) {
+    let mut reply = vec![0u8, 0x5b];
+    reply.extend_from_slice(&[0; 6]);
+    if client.write_all(&reply).is_ok() {
+        let mut rest = Vec::new();
+        let _ = client.read_to_end(&mut rest);
+        pre.extend_from_slice(&rest);
+    }
+}
+
 /// One connection of the scripted SOCKS server, answered by `spec` (`scripts/proxy/fake-socks
 /// help`). The bytes received before the tunnel go to the log; a granted CONNECT continues in
 /// [`socks_tunnel`].
@@ -1091,6 +1150,10 @@ fn socks_serve(mut client: TcpStream, spec: &str, conn: usize, log: &Arc<Mutex<S
                 // SOCKS 4a: the domain name follows the user id.
                 socks_read_until_nul(&mut client, &mut pre)?;
             }
+            if spec == "v4reject" {
+                socks_reject_v4(&mut client, &mut pre);
+                return Some(false);
+            }
             if spec != "v4ok" {
                 return Some(false);
             }
@@ -1106,6 +1169,10 @@ fn socks_serve(mut client: TcpStream, spec: &str, conn: usize, log: &Arc<Mutex<S
         let n = socks_read(&mut client, &mut pre, 1)?;
         socks_read(&mut client, &mut pre, n[0] as usize)?;
         if spec == "v4ok" {
+            return Some(false);
+        }
+        if spec == "v4reject" {
+            socks_reject_v4(&mut client, &mut pre);
             return Some(false);
         }
         if spec == "v5none" {
@@ -1207,14 +1274,16 @@ fn oracle_connections(name: &str) -> usize {
 }
 
 /// Runs `opens` connection objects through the scenario's SOCKS proxy in a fresh JVM state
-/// with the recording's system properties (`startup-options.txt`: `-Duser.name=socksuser`, which
-/// the JDK sends as the SOCKS user name, and `-DsocksProxyVersion` where given), and checks every
+/// with the recording's system properties (`startup-options.txt` where present:
+/// `-Duser.name=socksuser`, which the JDK sends as the SOCKS user name, and `-DsocksProxyVersion`
+/// where given), and checks every
 /// byte each connection sent before its tunnel, the HTTP request heads through the tunnels and
 /// the number of connections against the oracle's.
 ///
 /// PORT: the recordings ran the oracle with `--host_jvm_args=-D...`; a JVM started with them has
 /// them as system properties before anything runs, which is what setting them in the fresh
-/// state does.
+/// state does. A target host under `.invalid` (RFC 6761: never resolves; recorded in a network
+/// namespace with loopback only) is marked as unknown to the resolver, so no lookup is made.
 fn run_socks(
     name: &str,
     opens: usize,
@@ -1233,7 +1302,15 @@ fn run_socks(
         .collect();
     let (port, log) = fake_socks(specs);
     let state = JvmNetState::new();
-    let options = std::fs::read_to_string(data_dir(name).join("startup-options.txt")).unwrap();
+    for url in &s.urls {
+        if let Some(host) = JavaUri::create(url).unwrap().get_host()
+            && host.ends_with(".invalid")
+        {
+            state.set_unresolvable_host(host);
+        }
+    }
+    let options =
+        std::fs::read_to_string(data_dir(name).join("startup-options.txt")).unwrap_or_default();
     for option in options.lines() {
         let property = option
             .strip_prefix("--host_jvm_args=-D")
@@ -1350,4 +1427,116 @@ fn https_socks5_noauth() {
 fn http_socks4_v4() {
     let o = run_socks("http-socks4-v4", 1, 1, 1);
     assert_response(&o[0], 200);
+}
+
+/// A target name that does not resolve (`origin.invalid`): SOCKS5 sends the name itself (ATYP
+/// 03, its length, its bytes, the port), and the request follows through the tunnel.
+#[test]
+fn http_socks5_domain() {
+    let o = run_socks("http-socks5-domain", 1, 1, 1);
+    assert_response(&o[0], 200);
+}
+
+/// A server that answers the SOCKS5 greeting as a SOCKS4 server would: the JDK falls back to
+/// SOCKS4, which cannot carry a name, so the connection ends before any SOCKS4 request in an
+/// `UnknownHostException` with an empty message; Bazel reports "Unknown host: " and does not
+/// retry (one connection).
+#[test]
+fn http_socks5_v4reject_domain() {
+    let o = run_socks("http-socks5-v4reject-domain", 1, 1, 0);
+    match &o[0] {
+        Outcome::UnknownHost(m) => assert_eq!(m, ""),
+        other => panic!("{other:?}"),
+    }
+}
+
+// --- Unchecked exceptions while a challenge is answered -----------------------------------------
+
+/// The `Caused by:` lines of the oracle's crash report (`stderr.txt`), the exception that left
+/// HttpConnector first, after the Skyframe and Starlark wrappers.
+fn oracle_causes(name: &str) -> Vec<String> {
+    std::fs::read_to_string(data_dir(name).join("stderr.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("Caused by: "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A crash: the panic's text is the oracle's exception chain after the
+/// `Starlark$UncheckedEvalException` line of its report (each further cause on a `Caused by: `
+/// line).
+fn assert_crash(o: &Outcome, name: &str) {
+    let causes = oracle_causes(name);
+    let i = causes
+        .iter()
+        .position(|c| c.starts_with("net.starlark.java.eval.Starlark$UncheckedEvalException: "))
+        .expect("the Starlark wrapper");
+    match o {
+        Outcome::Crash(text) => assert_eq!(text, &causes[i + 1..].join("\nCaused by: ")),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A proxy's NTLM type 2 that is not base64, through the proxy: the decoder's
+/// IllegalArgumentException leaves `getResponseCode` inside a RuntimeException, which nothing
+/// catches (the server crashes, exit 37).
+#[test]
+fn http_407ntlm_bad() {
+    let o = run("http-407ntlm-bad", 1, false, 2);
+    assert_crash(&o[0], "http-407ntlm-bad");
+}
+
+/// The same in a tunnel: the IllegalArgumentException leaves `connect()` as it is, and
+/// HttpConnector reports its message (UnrecoverableHttpException).
+#[test]
+fn https_407ntlm_bad() {
+    let o = run("https-407ntlm-bad", 1, false, 2);
+    match &o[0] {
+        Outcome::IllegalArgument(m) => assert_eq!(m, "Illegal base64 character 25"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A 407 without `Proxy-Authenticate` after the type 1: a NullPointerException, wrapped by
+/// `getResponseCode` through the proxy.
+#[test]
+fn http_407ntlm_noheader() {
+    let o = run("http-407ntlm-noheader", 1, false, 2);
+    assert_crash(&o[0], "http-407ntlm-noheader");
+}
+
+/// The same in a tunnel: the NullPointerException itself.
+#[test]
+fn https_407ntlm_noheader() {
+    let o = run("https-407ntlm-noheader", 1, false, 2);
+    assert_crash(&o[0], "https-407ntlm-noheader");
+}
+
+/// The Digest answer of the first download is cached; the second download's challenge has no
+/// nonce, and the cached object's `setNonce(null)` throws a NullPointerException.
+#[test]
+fn mirror_407digest_cached_nononce() {
+    let o = run("mirror-407digest-cached-nononce", 1, false, 3);
+    assert_response(&o[0], 200);
+    assert_crash(&o[1], "mirror-407digest-cached-nononce");
+}
+
+/// The same through a tunnel: the first download's tunnel is answered and TLS fails; its retry
+/// sends the cached answer first and gets the challenge without a nonce.
+#[test]
+fn mirror_https_407digest_cached_nononce() {
+    let o = run_opens("mirror-https-407digest-cached-nononce", &[2, 0], false, 3);
+    assert_tls_after_tunnel(&o[0]);
+    assert_crash(&o[1], "mirror-https-407digest-cached-nononce");
+}
+
+/// A type 2 whose target information ends past 2^31: the NTLMException, no type 3
+/// ("Authentication failure", retried); the retry's type 2 is the same and gets no answer, so
+/// the 407 is the response.
+#[test]
+fn http_407ntlm2big() {
+    let o = run("http-407ntlm2big", 2, false, 3);
+    assert_error(&o[0], "Authentication failure");
+    assert_response(&o[1], 407);
 }

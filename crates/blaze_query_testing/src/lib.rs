@@ -26,9 +26,12 @@
 //!
 //! Differences from Java (each also a `PORT:` note where it applies):
 //!
-//! - **The executor.** Java keeps one executor and calls `maybeHandleDiffs` after changing files;
-//!   the harness's executor is rebuilt after any scratch file changes (the next query sees the
-//!   new files), so no diff handling is needed.
+//! - **The executor.** Java keeps one executor per helper. The harness keeps one graph for the
+//!   test case and makes an executor per command over it (`BuildViewTestCase`'s module
+//!   documentation); as in Java, a scratch write alone checks nothing, so a package loaded before
+//!   stays as it was until the test invalidates it. `maybeHandleDiffs` is Java's
+//!   `handleDiffsForTesting` (every file of the workspace checked), applied by the next query's
+//!   command-start sync.
 //! - **File system.** Java's workspace is `/workspace` of an in-memory file system; here it is a
 //!   temporary directory, so messages that contain the workspace path are compared with
 //!   [`QueryHelper::get_root_directory`].
@@ -319,20 +322,26 @@ impl QueryHelper {
     }
 
     /// `useRuleClassProvider(ruleClassProvider)`: the loading and analysis phases use the given
-    /// rule classes. For the post-analysis kinds, `PostAnalysisQueryHelper.AnalysisHelper` also
+    /// rule classes. For the loading kinds, `initTargetPatternEvaluator` with the provider (a new
+    /// executor, nothing evaluated, no file written); for the post-analysis kinds,
+    /// `AnalysisTestCase.useRuleClassProvider`, and `PostAnalysisQueryHelper.AnalysisHelper` then
     /// runs `update()` (an analysis of no targets).
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:374 SkyframeQueryHelper.useRuleClassProvider
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:161 PostAnalysisQueryHelper.useRuleClassProvider
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:379 PostAnalysisQueryHelper.AnalysisHelper.useRuleClassProvider
     pub fn use_rule_class_provider(
         &mut self,
-        rule_class_provider: blaze_sky_top::skyframe_executor::RuleClassProviders,
+        rule_class_provider: impl Into<Arc<blaze_sky_top::skyframe_executor::RuleClassProviders>>,
     ) {
-        self.t.use_rule_class_provider(rule_class_provider);
-        if self.kind.is_post_analysis() {
-            if let Err(e) = self.t.update(&[]) {
-                panic!("PostAnalysisQueryHelper.AnalysisHelper.update failed: {e:?}");
-            }
+        let rule_class_provider = rule_class_provider.into();
+        if !self.kind.is_post_analysis() {
+            self.t
+                .use_rule_class_provider_for_loading(rule_class_provider);
+            return;
+        }
+        self.t.use_shared_rule_class_provider(rule_class_provider);
+        if let Err(e) = self.t.update(&[]) {
+            panic!("PostAnalysisQueryHelper.AnalysisHelper.update failed: {e:?}");
         }
     }
 
@@ -480,12 +489,25 @@ impl QueryHelper {
         PathFragment::create(".bazelignore")
     }
 
-    /// `maybeHandleDiffs()`.
+    /// `maybeHandleDiffs()`: for the loading kinds, `handleDiffsForTesting` when the executor
+    /// has diff awareness, which the query executor always has (its builder's default
+    /// `diffAwarenessFactories` is an empty list, so `diffAwarenessManager` is set,
+    /// SequencedSkyframeExecutor.java:831, SkyframeExecutor.java:751); for the post-analysis
+    /// kinds, `AbstractQueryHelper`'s, which does nothing.
     ///
-    /// PORT: the harness rebuilds its executor after any scratch file changes, so the next
-    /// query reads the new files without diff handling.
+    /// PORT: applied by the next query's command-start sync (`BuildViewTestCase`'s module
+    /// documentation).
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:175 SkyframeQueryHelper.maybeHandleDiffs
-    pub fn maybe_handle_diffs(&mut self) {}
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryHelper.java:144 AbstractQueryHelper.maybeHandleDiffs
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:175 SkyframeQueryHelper.maybeHandleDiffs
+    pub fn maybe_handle_diffs(&mut self) {
+        if self.kind.is_post_analysis() {
+            // Do nothing.
+            return;
+        }
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3716 SkyframeExecutor.hasDiffAwareness
+        self.t.handle_diffs_for_testing();
+    }
 
     /// `setLazyMacroExpansionPackages(value)`, with the value in the option's syntax (`*` is
     /// `LazyMacroExpansionPackages.ALL`): `initTargetPatternEvaluator` sets

@@ -2,8 +2,7 @@
 //! named `<name>_deleting`) and `DirtyingInvalidatorTest` (`<name>_dirtying`).
 //!
 //! PORT: Java evaluates with a `ParallelEvaluator` made on the test's graph; here an evaluator
-//! (whose graph the invalidators are run on) evaluates. Invalidation is not interruptible here
-//! (`invalidation.rs`), so the interrupt tests are ignored stubs.
+//! (whose graph the invalidators are run on) evaluates.
 
 use super::invalidation_progress_receiver::{
     InvalidationProgressReceiver, InvalidationProgressReceiverAdapter, InvalidationState,
@@ -12,6 +11,8 @@ use super::*;
 use crate::invalidation::{DeletingInvalidationState, EagerInvalidator, InvalidationType};
 use crate::node_entry::NodeEntry;
 use crate::progress::DirtyAndInflightTrackingProgressReceiver;
+use blaze_util::concurrent::count_down_latch::CountDownLatch;
+use blaze_util::thread_interrupt::{self, InterruptedException, ThreadInterrupt};
 
 /// The suite: Java's `DeletingInvalidatorTest` or `DirtyingInvalidatorTest`.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +34,43 @@ struct Fixture {
     tester: Arc<Tester>,
     ev: Evaluator,
     state: Mutex<State>,
+    /// Java: the test's `visitor` field (`AtomicReference<InvalidatingNodeVisitor<?>>`), of which
+    /// the tests read only the interruption latch.
+    visitor_interruption_latch: VisitorLatch,
+    /// Java: `TrackingAwaiter.INSTANCE`'s recorded exceptions (asserted empty by the
+    /// interrupt tests, as Java's `@After` does).
+    awaiter_errors: Arc<Mutex<Vec<String>>>,
+}
+
+type VisitorLatch = Arc<Mutex<Option<Arc<CountDownLatch>>>>;
+
+/// `visitor.get().getInterruptionLatchForTestingOnly()`.
+fn interruption_latch(visitor: &VisitorLatch) -> Arc<CountDownLatch> {
+    visitor
+        .lock()
+        .clone()
+        .expect("NullPointerException: no visitor ran")
+}
+
+/// Java: `TrackingAwaiter.awaitLatchAndTrackExceptions(latch, errorMessage)`.
+// Java: src/test/java/com/google/devtools/build/skyframe/TrackingAwaiter.java:72 TrackingAwaiter.awaitLatchAndTrackExceptions
+// Java: src/test/java/com/google/devtools/build/skyframe/TrackingAwaiter.java:55 TrackingAwaiter.waitAndMaybeThrowInterrupt
+fn await_latch_and_track_exceptions(
+    errors: &Mutex<Vec<String>>,
+    latch: &CountDownLatch,
+    error_message: &str,
+) {
+    if latch.await_uninterruptibly(WAIT_TIMEOUT) {
+        // Latch was released. We can ignore the interrupt state.
+        return;
+    }
+    let e = if thread_interrupt::interrupted() {
+        "InterruptedException".to_string()
+    } else {
+        format!("AssertionError: {error_message}")
+    };
+    errors.lock().push(format!("{error_message}: {e}"));
+    panic!("{e}");
 }
 
 impl Fixture {
@@ -51,7 +89,15 @@ impl Fixture {
                     State::Dirtying(crate::invalidation::InvalidationState::dirtying())
                 }
             }),
+            visitor_interruption_latch: Arc::new(Mutex::new(None)),
+            awaiter_errors: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/skyframe/TrackingAwaiter.java:90 TrackingAwaiter.assertNoErrors
+    fn assert_no_awaiter_errors(&self) {
+        let errors = std::mem::take(&mut *self.awaiter_errors.lock());
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:76 EagerInvalidatorTest.expectedState
@@ -79,7 +125,7 @@ impl Fixture {
         &self,
         progress_receiver: &Arc<DirtyAndInflightTrackingProgressReceiver>,
         keys: &[SkyKey],
-    ) {
+    ) -> Result<(), InterruptedException> {
         let diff: Vec<SkyKey> = keys.to_vec();
         match &mut *self.state.lock() {
             State::Deleting(state) => {
@@ -92,7 +138,9 @@ impl Fixture {
                     state,
                     true,
                 ) {
-                    v.run();
+                    *self.visitor_interruption_latch.lock() =
+                        Some(v.get_interruption_latch_for_testing_only());
+                    v.run()?;
                 }
             }
             State::Dirtying(state) => {
@@ -102,10 +150,13 @@ impl Fixture {
                     progress_receiver,
                     state,
                 ) {
-                    v.run();
+                    *self.visitor_interruption_latch.lock() =
+                        Some(v.get_interruption_latch_for_testing_only());
+                    v.run()?;
                 }
             }
         }
+        Ok(())
     }
 
     fn state_is_empty(&self) -> bool {
@@ -115,14 +166,89 @@ impl Fixture {
         }
     }
 
+    /// `state.getInvalidationsForTesting()`.
+    fn invalidations_for_testing(&self) -> HashSet<(SkyKey, InvalidationType)> {
+        match &*self.state.lock() {
+            State::Deleting(s) => s.get_invalidations_for_testing(),
+            State::Dirtying(s) => s.get_invalidations_for_testing(),
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:134 DeletingInvalidatorTest.defaultInvalidationType
+    // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:793 DirtyingInvalidatorTest.defaultInvalidationType
+    fn default_invalidation_type(&self) -> InvalidationType {
+        match self.suite {
+            Suite::Deleting => InvalidationType::Deleted,
+            Suite::Dirtying => InvalidationType::Changed,
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:101 EagerInvalidatorTest.assertChanged
+    fn assert_changed(&self, key: &SkyKey) {
+        let entry = self.ev.graph.get_if_present(key);
+        if self.gc_expected() {
+            assert!(entry.is_none());
+        } else {
+            assert!(entry.unwrap().lock().entry.is_changed());
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:110 EagerInvalidatorTest.assertDirtyAndNotChanged
+    fn assert_dirty_and_not_changed(&self, key: &SkyKey) {
+        let entry = self.ev.graph.get_if_present(key);
+        if self.gc_expected() {
+            assert!(entry.is_none());
+        } else {
+            let entry = entry.unwrap();
+            let state = entry.lock();
+            assert!(state.entry.is_dirty());
+            assert!(!state.entry.is_changed());
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:440 EagerInvalidatorTest.constructLargeGraph
+    fn construct_large_graph(&self, size: usize) -> Vec<SkyKey> {
+        let mut random = JavaRandom::new(random_seed());
+        let mut values = Vec::with_capacity(size);
+        for i in 0..size {
+            let i_string = leak(i.to_string());
+            let i_key = nk(i_string);
+            self.tester.set_key(i_key.clone(), i_string);
+            self.tester.set(i_string, i_string);
+            for j in 0..i {
+                if random.next_int(3) == 0 {
+                    self.tester
+                        .add_dependency_key(i_key.clone(), nk(leak(j.to_string())));
+                }
+            }
+            values.push(i_key);
+        }
+        values
+    }
+
+    /// Returns a subset of `nodes` that are still valid and so can be invalidated.
+    // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:459 EagerInvalidatorTest.getValuesToInvalidate
+    fn get_values_to_invalidate(&self, nodes: &[SkyKey]) -> HashSet<(SkyKey, InvalidationType)> {
+        let mut result = HashSet::new();
+        let mut random = JavaRandom::new(random_seed());
+        for node in nodes {
+            if !self.is_invalidated(node) && (result.is_empty() || random.next_int(3) == 0) {
+                // Add at least one node, if we can.
+                result.insert((node.clone(), self.default_invalidation_type()));
+            }
+        }
+        result
+    }
+
     // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:167 EagerInvalidatorTest.invalidateWithoutError
     fn invalidate_without_error(
         &self,
         progress_receiver: &Arc<DirtyAndInflightTrackingProgressReceiver>,
         keys: &[SkyKey],
-    ) {
-        self.invalidate(progress_receiver, keys);
+    ) -> Result<(), InterruptedException> {
+        self.invalidate(progress_receiver, keys)?;
         assert!(self.state_is_empty());
+        Ok(())
     }
 
     // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:92 EagerInvalidatorTest.isInvalidated
@@ -211,6 +337,84 @@ fn set_of(keys: &[SkyKey]) -> HashSet<SkyKey> {
     keys.iter().cloned().collect()
 }
 
+/// An `InvalidationProgressReceiver` made of a closure.
+struct OnInvalidated<F: Fn(&SkyKey, InvalidationState) + Send + Sync>(F);
+
+impl<F: Fn(&SkyKey, InvalidationState) + Send + Sync> InvalidationProgressReceiver
+    for OnInvalidated<F>
+{
+    fn invalidated(&self, sky_key: &SkyKey, state: InvalidationState) {
+        (self.0)(sky_key, state)
+    }
+}
+
+fn receiver_of(
+    f: impl Fn(&SkyKey, InvalidationState) + Send + Sync + 'static,
+) -> Arc<DirtyAndInflightTrackingProgressReceiver> {
+    Arc::new(DirtyAndInflightTrackingProgressReceiver::new(Arc::new(
+        InvalidationProgressReceiverAdapter(OnInvalidated(f)),
+    )))
+}
+
+/// Java: `TestUtils.getRandomSeed()`: 301 unless `TEST_RANDOM_SEED` is set.
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:114 TestUtils.getRandomSeed
+fn random_seed() -> i64 {
+    match std::env::var("TEST_RANDOM_SEED") {
+        Ok(value) if !value.is_empty() => value
+            .parse::<i32>()
+            .expect("RuntimeException: TEST_RANDOM_SEED must be an integer")
+            .into(),
+        _ => 301,
+    }
+}
+
+/// `java.util.Random` with a seed: the JDK's linear congruential generator (a copy of
+/// `blaze_remote/tests/util/java_random.rs`, `new` and `nextInt` only).
+// PORT: JDK class Random, behaviour from its documented contract; not a port of its source
+struct JavaRandom {
+    seed: u64,
+}
+
+impl JavaRandom {
+    const MULTIPLIER: u64 = 0x5DEECE66D;
+    const ADDEND: u64 = 0xB;
+    const MASK: u64 = (1 << 48) - 1;
+
+    fn new(seed: i64) -> JavaRandom {
+        JavaRandom {
+            seed: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK,
+        }
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.seed = self
+            .seed
+            .wrapping_mul(Self::MULTIPLIER)
+            .wrapping_add(Self::ADDEND)
+            & Self::MASK;
+        (self.seed >> (48 - bits)) as i64 as i32
+    }
+
+    fn next_int(&mut self, bound: i32) -> i32 {
+        assert!(bound > 0, "bound must be positive");
+        let mut r = self.next(31);
+        let m = bound - 1;
+        if (bound & m) == 0 {
+            r = ((i64::from(bound) * i64::from(r)) >> 31) as i32;
+        } else {
+            let mut u = r;
+            loop {
+                r = u % bound;
+                if u.wrapping_sub(r).wrapping_add(m) >= 0 {
+                    break;
+                }
+                u = self.next(31);
+            }
+        }
+        r
+    }
+}
+
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:192 EagerInvalidatorTest.receiverWorks
 fn receiver_works(suite: Suite) {
     let f = Fixture::new(suite);
@@ -225,11 +429,13 @@ fn receiver_works(suite: Suite) {
     f.assert_value_value("ab", "ab");
 
     f.tester.set_key(a_key.clone(), "c");
-    f.invalidate_without_error(&receiver, std::slice::from_ref(&a_key));
+    f.invalidate_without_error(&receiver, std::slice::from_ref(&a_key))
+        .expect("InterruptedException");
     assert_eq!(*invalidated.lock(), set_of(&[a_key.clone(), k("ab")]));
     f.assert_value_value("ab", "cb");
     f.tester.set_key(b_key.clone(), "d");
-    f.invalidate_without_error(&receiver, std::slice::from_ref(&b_key));
+    f.invalidate_without_error(&receiver, std::slice::from_ref(&b_key))
+        .expect("InterruptedException");
     assert_eq!(*invalidated.lock(), set_of(&[a_key, k("ab"), b_key]));
 }
 
@@ -247,7 +453,8 @@ fn receiver_is_notified_about_nodes_in_error(suite: Suite) {
     f.eval(false, &[k("ab")]);
 
     // When "a" is invalidated,
-    f.invalidate_without_error(&receiver, std::slice::from_ref(&a_key));
+    f.invalidate_without_error(&receiver, std::slice::from_ref(&a_key))
+        .expect("InterruptedException");
 
     // Then the invalidation receiver is notified of both "a" and "ab"'s invalidations.
     assert_eq!(*invalidated.lock(), set_of(&[a_key, k("ab")]));
@@ -258,12 +465,14 @@ fn invalidate_values_not_in_graph(suite: Suite) {
     let f = Fixture::new(suite);
     let (receiver, invalidated) = recording_receiver(Some(InvalidationState::Dirty));
     let a_key = nk("a");
-    f.invalidate_without_error(&receiver, std::slice::from_ref(&a_key));
+    f.invalidate_without_error(&receiver, std::slice::from_ref(&a_key))
+        .expect("InterruptedException");
     assert!(invalidated.lock().is_empty());
     f.tester.set_key(a_key.clone(), "a");
     let r = f.eval(false, std::slice::from_ref(&a_key));
     assert_eq!(*r.get(&N("a")).unwrap(), "a");
-    f.invalidate_without_error(&receiver, &[nk("b")]);
+    f.invalidate_without_error(&receiver, &[nk("b")])
+        .expect("InterruptedException");
     assert!(invalidated.lock().is_empty());
 }
 
@@ -276,7 +485,8 @@ fn invalidated_values_are_gced_as_expected(suite: Suite) {
     // Java: a WeakReference to the HeavyValue.
     let weak_ref = Arc::downgrade(r.get_dyn(&key).unwrap());
     drop(r);
-    f.invalidate(&null_receiver(), std::slice::from_ref(&key));
+    f.invalidate(&null_receiver(), std::slice::from_ref(&key))
+        .expect("InterruptedException");
     // Java: tester = null; heavyValue = null (the tester's constant is a copy here).
     if f.gc_expected() {
         assert!(weak_ref.upgrade().is_none());
@@ -312,7 +522,8 @@ fn reverse_deps_consistent(suite: Suite) {
         set_of(&[k("ab_c"), k("bc")])
     );
 
-    f.invalidate_without_error(&null_receiver(), std::slice::from_ref(&ab_key));
+    f.invalidate_without_error(&null_receiver(), std::slice::from_ref(&ab_key))
+        .expect("InterruptedException");
     f.eval(false, &[]);
 
     // The graph values should be gone.
@@ -356,7 +567,8 @@ fn deep_graph(suite: Suite) {
         f.eval(false, &[k(leak(i.to_string()))]);
     }
     f.eval(false, &[k("0")]);
-    f.invalidate_without_error(&null_receiver(), &[leaf_key]);
+    f.invalidate_without_error(&null_receiver(), &[leaf_key])
+        .expect("InterruptedException");
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:474 EagerInvalidatorTest.allNodesProcessed
@@ -367,19 +579,233 @@ fn all_nodes_processed(suite: Suite) {
     let keys_to_delete: Vec<SkyKey> = (0..default_thread_count - 1)
         .map(|i| nk(leak(format!("key{i}"))))
         .collect();
-    f.invalidate(&null_receiver(), &keys_to_delete);
+    f.invalidate(&null_receiver(), &keys_to_delete)
+        .expect("InterruptedException");
     assert!(f.state_is_empty());
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:486 EagerInvalidatorTest.deletingInsideForkJoinPoolWorks
-// PORT: the invalidator runs on the calling thread; here the calling thread is another
-// evaluator-free thread, as Java's is a fork-join worker.
+// PORT: Java's `submit(...).get()` is an `execute` here whose result comes back on a channel;
+// the outer pool is shut down at the end (Java leaves it to idle out).
 fn deleting_inside_fork_join_pool_works(suite: Suite) {
+    use blaze_util::concurrent::executor::{Executor, ExecutorService};
+    use blaze_util::concurrent::fork_join_pool::{
+        DefaultForkJoinWorkerThreadFactory, ForkJoinPool,
+    };
     let f = Arc::new(Fixture::new(suite));
+    let outer_pool = ForkJoinPool::with_factory(
+        1,
+        Box::new(DefaultForkJoinWorkerThreadFactory::new()),
+        false,
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
     let f2 = f.clone();
-    std::thread::spawn(move || f2.invalidate(&null_receiver(), &[nk("a")]))
-        .join()
-        .unwrap();
+    outer_pool.execute(Box::new(move || {
+        let result = f2.invalidate(&null_receiver(), &[nk("a")]);
+        sender.send(result).unwrap();
+    }));
+    match receiver
+        .recv()
+        .expect("ExecutionException: the task did not finish")
+    {
+        Ok(()) => {}
+        Err(InterruptedException) => panic!("IllegalStateException: InterruptedException"),
+    }
+    outer_pool.shutdown();
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:349 EagerInvalidatorTest.interruptChild
+fn interrupt_child(suite: Suite) {
+    let f = Fixture::new(suite);
+    let num_values = 50; // More values than the invalidator has threads.
+    let mut family = Vec::with_capacity(num_values);
+    let child = nk("child");
+    f.tester.set_key(child.clone(), "child");
+    family.push(child.clone());
+    for i in 1..num_values {
+        let member = k(leak(i.to_string()));
+        // CONCATENATE is the tester's default computer.
+        f.tester
+            .add_dependency_key(member.clone(), family[i - 1].clone());
+        family.push(member);
+    }
+    let parent = k("parent");
+    f.tester
+        .add_dependency_key(parent.clone(), family[num_values - 1].clone());
+    f.eval(false, std::slice::from_ref(&parent));
+    let main_thread = ThreadInterrupt::current();
+    let bad_key: Arc<Mutex<Option<SkyKey>>> = Arc::new(Mutex::new(None));
+    let receiver = {
+        let child = child.clone();
+        let bad_key = bad_key.clone();
+        let visitor = f.visitor_interruption_latch.clone();
+        receiver_of(move |sky_key, _state| {
+            if *sky_key == child {
+                // Interrupt on the very first invalidate
+                main_thread.interrupt();
+            } else if sky_key.function_name() != <T as Key>::FUNCTION {
+                // All other invalidations should have the GraphTester's key type.
+                // Exceptions thrown here may be silently dropped, so keep track of errors
+                // ourselves.
+                *bad_key.lock() = Some(sky_key.clone());
+            }
+            match interruption_latch(&visitor).await_timeout(Duration::from_secs(2 * 60 * 60)) {
+                Ok(released) => assert!(released),
+                // We may well have thrown here because by the time we try to await, the main
+                // thread is already interrupted.
+                Err(InterruptedException) => thread_interrupt::interrupt_current(),
+            }
+        })
+    };
+    assert!(
+        f.invalidate_without_error(&receiver, std::slice::from_ref(&child))
+            .is_err()
+    );
+    assert_eq!(*bad_key.lock(), None);
+    assert!(!f.state_is_empty());
+    let invalidated = Arc::new(Mutex::new(HashSet::new()));
+    assert!(!f.is_invalidated(&parent));
+    assert!(
+        f.ev.graph
+            .get_if_present(&parent)
+            .unwrap()
+            .lock()
+            .entry
+            .get_value()
+            .is_some()
+    );
+    let receiver2 = {
+        let invalidated = invalidated.clone();
+        receiver_of(move |sky_key, _state| {
+            invalidated.lock().insert(sky_key.clone());
+        })
+    };
+    f.invalidate_without_error(&receiver2, &[])
+        .expect("InterruptedException");
+    assert!(invalidated.lock().contains(&parent));
+    assert!(f.invalidations_for_testing().is_empty());
+
+    // Regression test coverage:
+    // "all pending values are marked changed on interrupt".
+    assert!(f.is_invalidated(&child));
+    f.assert_changed(&child);
+    for member in &family[1..] {
+        f.assert_dirty_and_not_changed(member);
+    }
+    f.assert_dirty_and_not_changed(&parent);
+    f.assert_no_awaiter_errors();
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:502 EagerInvalidatorTest.interruptRecoversNextTime
+fn interrupt_recovers_next_time(suite: Suite) {
+    let f = Fixture::new(suite);
+    let dep = nk("dep");
+    let to_delete = nk("top");
+    f.tester
+        .add_dependency_key(to_delete.clone(), dep.clone())
+        .with_key(to_delete.clone(), |s| s.value = Some("top".to_string()));
+    f.tester.set_key(dep, "dep");
+    f.eval(false, std::slice::from_ref(&to_delete));
+    let main_thread = ThreadInterrupt::current();
+    let receiver = {
+        let visitor = f.visitor_interruption_latch.clone();
+        let errors = f.awaiter_errors.clone();
+        receiver_of(move |_sky_key, _state| {
+            main_thread.interrupt();
+            // Wait for the main thread to be interrupted uninterruptibly, because the
+            // main thread is going to interrupt us, and we don't want to get into an
+            // interrupt fight. Only if we get interrupted without the main thread also
+            // being interrupted will this throw an InterruptedException.
+            await_latch_and_track_exceptions(
+                &errors,
+                &interruption_latch(&visitor),
+                "Main thread was not interrupted",
+            );
+        })
+    };
+    assert!(
+        f.invalidate_without_error(&receiver, std::slice::from_ref(&to_delete))
+            .is_err()
+    );
+    f.invalidate_without_error(&null_receiver(), &[])
+        .expect("InterruptedException");
+    f.eval(false, std::slice::from_ref(&to_delete));
+    f.invalidate_without_error(&null_receiver(), std::slice::from_ref(&to_delete))
+        .expect("InterruptedException");
+    f.eval(false, std::slice::from_ref(&to_delete));
+    f.assert_no_awaiter_errors();
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:538 EagerInvalidatorTest.interruptThreadInReceiver
+fn interrupt_thread_in_receiver(suite: Suite) {
+    let f = Fixture::new(suite);
+    let mut random = JavaRandom::new(random_seed());
+    let graph_size = 1000;
+    let tries = 5;
+    let values = f.construct_large_graph(graph_size);
+    f.eval(false, &values);
+    let main_thread = ThreadInterrupt::current();
+    for run in 0..tries + 1 {
+        let values_to_invalidate = f.get_values_to_invalidate(&values);
+        // Find how many invalidations will actually be enqueued for invalidation in the first
+        // round, so that we can interrupt before all of them are done.
+        let pending = f.invalidations_for_testing();
+        let mut valid_values_to_do = values_to_invalidate.difference(&pending).count();
+        for pair in &pending {
+            if !f.is_invalidated(&pair.0) {
+                valid_values_to_do += 1;
+            }
+        }
+        let count_down_start = if valid_values_to_do > 0 {
+            random.next_int(i32::try_from(valid_values_to_do).unwrap())
+        } else {
+            0
+        };
+        let count_down_to_interrupt = Arc::new(CountDownLatch::new(count_down_start as u64));
+        // Make sure final invalidation finishes.
+        let receiver = if run == tries {
+            null_receiver()
+        } else {
+            let main_thread = main_thread.clone();
+            let visitor = f.visitor_interruption_latch.clone();
+            let errors = f.awaiter_errors.clone();
+            receiver_of(move |_sky_key, _state| {
+                count_down_to_interrupt.count_down();
+                if count_down_to_interrupt.get_count() == 0 {
+                    main_thread.interrupt();
+                    // Wait for the main thread to be interrupted uninterruptibly, because the
+                    // main thread is going to interrupt us, and we don't want to get into an
+                    // interrupt fight. Only if we get interrupted without the main thread also
+                    // being interrupted will this throw an InterruptedException.
+                    await_latch_and_track_exceptions(
+                        &errors,
+                        &interruption_latch(&visitor),
+                        "Main thread was not interrupted",
+                    );
+                }
+            })
+        };
+        // PORT: Java passes the keys as a `HashSet`'s array (its iteration order); here they go
+        // in the order of `values`, once each.
+        let keys: Vec<SkyKey> = values
+            .iter()
+            .filter(|key| {
+                values_to_invalidate.contains(&((*key).clone(), f.default_invalidation_type()))
+            })
+            .cloned()
+            .collect();
+        match f.invalidate(&receiver, &keys) {
+            Ok(()) => assert!(f.invalidations_for_testing().is_empty()),
+            Err(InterruptedException) => assert!(run < tries),
+        }
+        if f.state_is_empty() {
+            // Ran out of values to invalidate.
+            break;
+        }
+    }
+
+    f.eval(false, &values);
+    f.assert_no_awaiter_errors();
 }
 
 macro_rules! suite_tests {
@@ -413,6 +839,11 @@ suite_tests! {
     deleting_inside_fork_join_pool_works:
         deleting_inside_fork_join_pool_works_deleting,
         deleting_inside_fork_join_pool_works_dirtying;
+    interrupt_child: interrupt_child_deleting, interrupt_child_dirtying;
+    interrupt_recovers_next_time:
+        interrupt_recovers_next_time_deleting, interrupt_recovers_next_time_dirtying;
+    interrupt_thread_in_receiver:
+        interrupt_thread_in_receiver_deleting, interrupt_thread_in_receiver_dirtying;
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:730 DeletingInvalidatorTest.dirtyTrackingProgressReceiverWorksWithDeletingInvalidator
@@ -432,7 +863,8 @@ fn dirty_tracking_progress_receiver_works_with_deleting_invalidator() {
         &mut state1,
     )
     .expect("NullPointerException")
-    .run();
+    .run()
+    .expect("InterruptedException");
     assert_eq!(
         receiver.get_unenqueued_dirty_keys(),
         set_of(&[diff[0].clone(), k("ab")])
@@ -444,7 +876,8 @@ fn dirty_tracking_progress_receiver_works_with_deleting_invalidator() {
     };
     EagerInvalidator::create_deleting_visitor_if_needed(&f.ev.graph, diff, &receiver, state, true)
         .expect("NullPointerException")
-        .run();
+        .run()
+        .expect("InterruptedException");
     assert!(receiver.get_unenqueued_dirty_keys().is_empty());
 }
 
@@ -456,7 +889,8 @@ fn dirty_tracking_progress_receiver_works_with_dirtying_invalidator() {
     let receiver = null_receiver();
 
     // Dirty the node, and ensure that the tracker is aware of it:
-    f.invalidate(&receiver, &[nk("a")]);
+    f.invalidate(&receiver, &[nk("a")])
+        .expect("InterruptedException");
     assert_eq!(receiver.get_unenqueued_dirty_keys().len(), 2);
 }
 
@@ -492,23 +926,8 @@ macro_rules! ignored {
     };
 }
 
-// Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:349 EagerInvalidatorTest.interruptChild
-// Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:502 EagerInvalidatorTest.interruptRecoversNextTime
-// Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:538 EagerInvalidatorTest.interruptThreadInReceiver
 // Java: src/test/java/com/google/devtools/build/skyframe/EagerInvalidatorTest.java:666 DeletingInvalidatorTest.interruptDuringRewind_parentAlreadySignaled
 ignored! {
-    interrupt_child_deleting: "EagerInvalidatorTest.interruptChild",
-        "invalidation is not interruptible here (invalidation.rs)";
-    interrupt_child_dirtying: "EagerInvalidatorTest.interruptChild",
-        "invalidation is not interruptible here (invalidation.rs)";
-    interrupt_recovers_next_time_deleting: "EagerInvalidatorTest.interruptRecoversNextTime",
-        "invalidation is not interruptible here (invalidation.rs)";
-    interrupt_recovers_next_time_dirtying: "EagerInvalidatorTest.interruptRecoversNextTime",
-        "invalidation is not interruptible here (invalidation.rs)";
-    interrupt_thread_in_receiver_deleting: "EagerInvalidatorTest.interruptThreadInReceiver",
-        "invalidation is not interruptible here (invalidation.rs)";
-    interrupt_thread_in_receiver_dirtying: "EagerInvalidatorTest.interruptThreadInReceiver",
-        "invalidation is not interruptible here (invalidation.rs)";
     interrupt_during_rewind_parent_already_signaled:
         "DeletingInvalidatorTest.interruptDuringRewind_parentAlreadySignaled",
         "SkyFunction.Reset and node rewinding are not ported";

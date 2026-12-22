@@ -240,7 +240,7 @@ pub trait ActionExecutionContext: ActionContextRegistry {
     // Java: com/google/devtools/build/lib/actions/ArtifactPathResolver.java:38 ArtifactPathResolver.convertPath
     // Java: com/google/devtools/build/lib/actions/ArtifactPathResolver.java:45 ArtifactPathResolver.forExecRoot
     // Java: com/google/devtools/build/lib/actions/ArtifactPathResolver.java:70 ArtifactPathResolver.IdentityResolver.<init>
-    // PORT: skipped, read only by ActionExecutionContext.getRoot (no caller) and the include scanner (unported!): ArtifactPathResolver.transformRoot ArtifactPathResolver.IdentityResolver.transformRoot ArtifactPathResolver.TransformResolver.transformRoot
+    // PORT: skipped, readers at the pin: getRoot of ActionExecutionContext (no caller), the remote include extraction of SpawnIncludeScanner (not applicable, blaze_rules includescanning/mod.rs), and the ports of deleteOutput (actions/action_execution.rs delete_outputs) and fileArtifactValueFromArtifact (blaze_sky_exec, which reads only the rooted path's asPath()), which take the artifact's own root: ArtifactPathResolver.transformRoot ArtifactPathResolver.IdentityResolver.transformRoot ArtifactPathResolver.TransformResolver.transformRoot
     // PORT: skipped, no caller at the pin: ArtifactPathResolver.withTransformedFileSystem
     fn convert_path(&self, path: &Path) -> Path {
         match self.get_action_file_system() {

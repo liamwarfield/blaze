@@ -718,7 +718,7 @@ fn transform(root: &Element, out: &OutputStream) {
 
 /// `TransformerFactory.newInstance().newTransformer()` with `INDENT=yes` writing the document
 /// (XML version 1.1) to a `StreamResult`: the JDK's Xalan serializer (`ToXMLStream`). The
-/// result is a string of chars, each written as UTF-8 (the internal strings' chars, so non-ASCII
+/// serializer emits chars, each written as UTF-8 (the internal strings' chars, so non-ASCII
 /// bytes come out double-encoded, as in Java).
 ///
 /// What this reproduces (checked against the oracle, `query --output=xml`): the declaration
@@ -875,7 +875,7 @@ mod tests {
     }
 
     // ToStream.flushWriter (JDK 25, ToStream.java:286) wraps the flush's IOException too. A unit test
-    // with a failing writer, for the same reason as above; no oracle comparison.
+    // with a failing writer, on the grounds given above; no oracle comparison.
     #[test]
     #[should_panic(expected = "java.lang.IllegalStateException: XML output failed")]
     fn transform_crashes_when_out_fails_to_flush() {

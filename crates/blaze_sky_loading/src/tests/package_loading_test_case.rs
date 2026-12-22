@@ -96,6 +96,8 @@ impl PackageLoadingTestCase {
                 self.setup.config.rule_class_provider.clone(),
                 blaze_packages::package::PackageSettings::default(),
                 validator,
+                // Java: com/google/devtools/build/lib/packages/PackageFactory.java:104 PackageFactory.BuilderForTesting.packageOverheadEstimator (NOOP_ESTIMATOR)
+                blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR.clone(),
             ));
     }
 

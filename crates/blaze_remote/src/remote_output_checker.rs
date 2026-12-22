@@ -73,7 +73,7 @@ impl ConcurrentArtifactPathTrie {
         // the comparator sorts all children of a path right after the path itself, if such a
         // prefix exists, it must thus sort right before execPath (or be equal to it).
         let paths = self.paths.read();
-        // `paths.floor(execPath)`: the greatest element less than or equal to `execPath`.
+        // `paths.floor(execPath)`: the last entry that sorts at or before `execPath`.
         let floor_path = paths
             .range((
                 Bound::Unbounded,

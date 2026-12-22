@@ -274,7 +274,7 @@ fn real_main() -> i32 {
             &inspector,
             reporter.as_ref(),
             &mut out,
-            None,
+            &mut NoRepoDefinitions,
         );
         out.flush().ok();
         exit_code(&r)
@@ -289,5 +289,34 @@ fn exit_code(r: &ModCommandResult) -> i32 {
         ModCommandResult::Failure { exit_code, .. } => *exit_code,
         // ExitCode.INTERRUPTED
         ModCommandResult::Interrupted { .. } => 8,
+    }
+}
+
+/// `mod show_repo` needs a `RepoDefinitionValue` evaluator, which this dev tool does not have;
+/// the server's backend is `blaze_runtime`'s (`commands/mod_command.rs`).
+struct NoRepoDefinitions;
+
+impl blaze_bzlmod::modcommand::mod_command::ShowRepoBackend for NoRepoDefinitions {
+    fn evaluate_repo_definitions(
+        &mut self,
+        _repos: &[blaze_cmdline::RepositoryName],
+    ) -> Result<Option<Option<String>>, ()> {
+        panic!(
+            "blaze-mod-dev has no RepoDefinitionValue evaluator: run `mod show_repo` through blaze"
+        )
+    }
+
+    fn is_not_found(&self, _repo: &blaze_cmdline::RepositoryName) -> bool {
+        unreachable!("show_repo stops at evaluate_repo_definitions in blaze-mod-dev")
+    }
+
+    fn print(
+        &self,
+        _printer: &mut blaze_bzlmod::modcommand::output_formatters::Printer<'_>,
+        _output_format: blaze_optdefs::misc::mod_options::OutputFormat,
+        _key: &str,
+        _repo: &blaze_cmdline::RepositoryName,
+    ) {
+        unreachable!("show_repo stops at evaluate_repo_definitions in blaze-mod-dev")
     }
 }

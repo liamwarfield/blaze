@@ -34,14 +34,16 @@ use crate::workspace::BlazeWorkspace;
 // PORT: skipped, built per command: CommandEnvironment.getActionTempsDirectory, CommandEnvironment.getOutputService
 // PORT: skipped, built per command: CommandEnvironment.getWorkspaceInfoFromDiff, CommandEnvironment.getLocalResourceManager
 // PORT: skipped, built per command: CommandEnvironment.recordLastExecutionTime
-// PORT: skipped, built per command: CommandEnvironment.determineOutputFileSystem, CommandEnvironment.getOutputDirectoryHelper
-// PORT: skipped, built per command: CommandEnvironment.getSyscallCache, CommandEnvironment.getXattrProvider
+// PORT: skipped, built per command: CommandEnvironment.getOutputDirectoryHelper
+// PORT: ported elsewhere, in blaze_sky_top/src/build_tool.rs: CommandEnvironment.determineOutputFileSystem
+// PORT: skipped, built per command: CommandEnvironment.getXattrProvider
+// PORT: ported elsewhere, in blaze_sky_top/src/skyframe_executor.rs: CommandEnvironment.getSyscallCache
 // PORT: skipped, built per command: CommandEnvironment.getBuildResultListener
 // PORT: skipped, built per command: CommandEnvironment.getCommandLinePathFactory
 // PORT: skipped, built per command: CommandEnvironment.additionalConfigurationChangeEvent
 // PORT: skipped, built per command: CommandEnvironment.getAdditionalConfigurationChangeEvent
 // PORT: skipped, built per command: CommandEnvironment.getHttpDownloader, CommandEnvironment.getDownloaderDelegate
-// PORT: skipped, built per command: CommandEnvironment.getClock, CommandEnvironment.getBuildRequestId
+// PORT: skipped, built per command: CommandEnvironment.getClock
 // PORT: skipped, built per command: CommandEnvironment.getVersionGetter, CommandEnvironment.setVersionGetter
 // PORT: skipped, built per command: CommandEnvironment.getUseFakeStampData, CommandEnvironment.setUseFakeStampData
 // Getters that no Bazel code reads (Google-internal extensions and services):

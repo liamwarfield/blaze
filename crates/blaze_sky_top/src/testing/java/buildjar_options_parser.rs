@@ -722,7 +722,7 @@ fn integer_parse_int(s: &str) -> Result<i32, OptionsParserError> {
         let multmin = limit / RADIX;
         let mut result = -(digit & 0xFF);
         let mut in_range = true;
-        // Accumulating negatively avoids surprises near MAX_VALUE.
+        // The sum is kept at or below zero: i32 reaches one further below zero than above.
         while i < len {
             digit = digit_of(units[i]);
             i += 1;

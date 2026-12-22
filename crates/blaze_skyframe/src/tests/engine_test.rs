@@ -1002,3 +1002,129 @@ fn existing_entry_read_adds_no_dependency() {
     );
     assert_eq!(tester.evaluator.get_direct_deps(&k("top")), vec![k("set")]);
 }
+
+/// A child that panics while its sibling in the same batch waits: the evaluation ends with the
+/// crash (root's S1 of 2026-12-13, the hang in `BatchGuard::join` under
+/// `get_values_and_exceptions`; `get_module_files`' shape).
+///
+/// Java: the unchecked exception leaves `Evaluate.run` (AbstractParallelEvaluator.java:548) to the
+/// visitor's critical-error path, which interrupts the tasks in flight
+/// (AbstractQueueVisitor.java:643 `interruptInFlightTasks`) and waits for them to end
+/// (AbstractQueueVisitor.java:593 `reallyAwaitTermination`); the evaluation then rethrows the
+/// crash. A sibling that waits interruptibly ends at the interrupt, so `evaluate` returns.
+#[test]
+fn batch_child_panic_interrupts_its_waiting_sibling() {
+    use blaze_util::concurrent::count_down_latch::CountDownLatch;
+    let b_started = Latch::new(1);
+    let never = Arc::new(CountDownLatch::new(1));
+    let b_interrupted = Arc::new(AtomicBool::new(false));
+    let tester = new_tester();
+    {
+        let b_started = b_started.clone();
+        tester.set_builder("a", move |_, _| {
+            b_started.wait("b did not start");
+            panic!("IllegalArgumentException: a crashed");
+        });
+    }
+    {
+        let b_started = b_started.clone();
+        let never = never.clone();
+        let b_interrupted = b_interrupted.clone();
+        tester.set_builder("b", move |_, _| {
+            b_started.count_down();
+            match never.await_() {
+                Ok(()) => panic!("nobody opens the latch"),
+                Err(_) => {
+                    b_interrupted.store(true, Ordering::SeqCst);
+                    Err(Interrupted.into())
+                }
+            }
+        });
+    }
+    tester.add_dependency("p", "a").add_dependency("p", "b");
+    tester.with("p", |s| s.batch = true);
+    let ev = Arc::new(tester_evaluator(tester));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    {
+        let ev = ev.clone();
+        std::thread::spawn(move || {
+            let r = catch_unwind(AssertUnwindSafe(|| ev.evaluate(&[k("p")], &ctx(false, 4))));
+            let _ = sender.send(r.err().map(|p| crash_text(&*p)));
+        });
+    }
+    let crash = receiver
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("evaluate did not end: the crash left the evaluation waiting");
+    let crash = crash.expect("evaluate returned instead of rethrowing the crash");
+    assert!(crash.contains("a crashed"), "{crash}");
+    assert!(b_interrupted.load(Ordering::SeqCst));
+}
+
+/// The same, with a sibling that does not see interrupts: Java waits for it
+/// (AbstractQueueVisitor.java:593 `reallyAwaitTermination` waits for every task in flight after
+/// interrupting them), so `evaluate` ends only once the sibling ends, and then with the crash.
+#[test]
+fn batch_child_panic_waits_for_an_uninterruptible_sibling() {
+    use blaze_util::concurrent::count_down_latch::CountDownLatch;
+    let b_started = Latch::new(1);
+    let a_crashing = Latch::new(1);
+    let release_b = Arc::new(CountDownLatch::new(1));
+    let tester = new_tester();
+    {
+        let b_started = b_started.clone();
+        let a_crashing = a_crashing.clone();
+        tester.set_builder("a", move |_, _| {
+            b_started.wait("b did not start");
+            a_crashing.count_down();
+            panic!("IllegalArgumentException: a crashed");
+        });
+    }
+    {
+        let b_started = b_started.clone();
+        let release_b = release_b.clone();
+        tester.set_builder("b", move |_, _| {
+            b_started.count_down();
+            assert!(
+                release_b.await_uninterruptibly(WAIT_TIMEOUT),
+                "b was not released"
+            );
+            Ok(Some("b".to_string()))
+        });
+    }
+    tester.add_dependency("p", "a").add_dependency("p", "b");
+    tester.with("p", |s| s.batch = true);
+    let ev = Arc::new(tester_evaluator(tester));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    {
+        let ev = ev.clone();
+        std::thread::spawn(move || {
+            let r = catch_unwind(AssertUnwindSafe(|| ev.evaluate(&[k("p")], &ctx(false, 4))));
+            let _ = sender.send(r.err().map(|p| crash_text(&*p)));
+        });
+    }
+    a_crashing.wait("a did not crash");
+    // The crash is recorded and the sibling still runs: the evaluation waits for it.
+    assert!(
+        receiver.recv_timeout(Duration::from_millis(300)).is_err(),
+        "evaluate ended while a task was still in flight"
+    );
+    release_b.count_down();
+    let crash = receiver
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("evaluate did not end after the sibling ended");
+    let crash = crash.expect("evaluate returned instead of rethrowing the crash");
+    assert!(crash.contains("a crashed"), "{crash}");
+}
+
+/// The text of a crash rethrown by `evaluate`.
+fn crash_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&'static str>()
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| "<payload not text>".to_string())
+}

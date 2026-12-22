@@ -1,6 +1,6 @@
 //! The Java tests of this package that are not ported, one ignored stub each, under the Java
 //! name. Running one (`--ignored`) fails with the reason: none of them passes silently. A test
-//! ruled not applicable has a comment naming it and its row instead of a stub.
+//! ruled not applicable keeps its stub, the ruling in its reason (docs/not-ported.md:73-75).
 //!
 //! Generated from the `@Test` methods of `ParallelEvaluatorTest` and `MemoizingEvaluatorTest`
 //! at the pin that have no `// Java: <Class>.<method>` port in this directory or in `tests.rs`.
@@ -27,13 +27,25 @@ mod parallel_evaluator_test {
         unimplemented!("not ported: ParallelEvaluatorTest.dependsOnKeyAndFuture")
     }
 
-    // Not applicable, not ported: ParallelEvaluatorTest.validateExceptionTypeInDifferentPosition
-    // (ParallelEvaluatorTest.java:2488); category `jvm`, docs/not-ported.md:82 (no row of its own;
-    // audit row docs/reviews/2026-12-04-audit-ignored-tests.md:1975).
+    // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2488 ParallelEvaluatorTest.validateExceptionTypeInDifferentPosition
+    #[test]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): SkyFunctionException.validateExceptionType checks the Java exception classes given to \
+                getValueOrThrow (a supertype of RuntimeException is an IllegalStateException); \
+                get_value_or_throw takes one concrete Rust error type, there is no class to check"]
+    fn validate_exception_type_in_different_position() {
+        unimplemented!("not ported: ParallelEvaluatorTest.validateExceptionTypeInDifferentPosition")
+    }
 
-    // Not applicable, not ported: ParallelEvaluatorTest.validateExceptionTypeWithDifferentException
-    // (ParallelEvaluatorTest.java:2527); category `jvm`, docs/not-ported.md:82 (no row of its own;
-    // audit row docs/reviews/2026-12-04-audit-ignored-tests.md:1976).
+    // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2527 ParallelEvaluatorTest.validateExceptionTypeWithDifferentException
+    #[test]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): SkyFunctionException.validateExceptionType checks the Java exception classes given to \
+                getValueOrThrow (Exception, NullPointerException, InterruptedException); \
+                get_value_or_throw takes one concrete Rust error type, there is no class to check"]
+    fn validate_exception_type_with_different_exception() {
+        unimplemented!(
+            "not ported: ParallelEvaluatorTest.validateExceptionTypeWithDifferentException"
+        )
+    }
 
     // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3014 ParallelEvaluatorTest.skyKeyComputeState
     #[test]
@@ -140,10 +152,16 @@ mod parallel_evaluator_test {
 }
 
 mod memoizing_evaluator_test {
-    // Not applicable, not ported:
-    // MemoizingEvaluatorTest.injectGraphTransformer_transformedGraphUsedForInMemoryGraph
-    // (MemoizingEvaluatorTest.java:186); category `jvm`, docs/not-ported.md:82 (no row of its own;
-    // audit row docs/reviews/2026-12-04-audit-ignored-tests.md:1977).
+    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:186 MemoizingEvaluatorTest.injectGraphTransformer_transformedGraphUsedForInMemoryGraph
+    #[test]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): the graph is the concrete InMemoryGraphImpl; injectGraphTransformerForTesting is \
+                ported as a listener hook on it (graph_listener.rs), so getInMemoryGraph cannot \
+                return a substituted (mock) graph"]
+    fn inject_graph_transformer_transformed_graph_used_for_in_memory_graph() {
+        unimplemented!(
+            "not ported: MemoizingEvaluatorTest.injectGraphTransformer_transformedGraphUsedForInMemoryGraph"
+        )
+    }
 
     // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5702 MemoizingEvaluatorTest.externalDep
     #[test]

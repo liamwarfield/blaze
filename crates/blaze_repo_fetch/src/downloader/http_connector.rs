@@ -395,7 +395,22 @@ impl HttpConnector {
         let mut connect_timeout = self.scale(MIN_CONNECT_TIMEOUT_MS);
         loop {
             let attempt: Result<Option<UrlConnection>, IoException> = (|| {
-                let proxy_info = self.proxy_helper.create_proxy_if_needed(&url)?;
+                // `createProxyIfNeeded` is inside the `try` whose `catch (IllegalArgumentException
+                // e)` (`HttpConnector.java:245-246`) throws `UnrecoverableHttpException` with the
+                // same message: a malformed escape in the proxy's user info is not retried.
+                let proxy_info = self
+                    .proxy_helper
+                    .create_proxy_if_needed(&url)
+                    .map_err(|e| {
+                        if e.kind == IoExceptionKind::IllegalArgumentException {
+                            IoException::of(
+                                IoExceptionKind::UnrecoverableHttpException,
+                                e.get_message(),
+                            )
+                        } else {
+                            e
+                        }
+                    })?;
                 // Java: `catch (IllegalArgumentException e) { throw new
                 // UnrecoverableHttpException(e.getMessage()); }` around the whole attempt; the
                 // request properties are what throws it (`checkMessageHeader`).
@@ -478,6 +493,15 @@ impl HttpConnector {
                             IoException::of(IoExceptionKind::UnrecoverableHttpException, message);
                         ex.add_suppressed(e);
                         return Err(ex);
+                    }
+                    // An IllegalArgumentException out of `connect()` (a proxy's NTLM type 2
+                    // that is not base64, in a tunnel): no retry.
+                    // Java: com/google/devtools/build/lib/bazel/repository/downloader/HttpConnector.java:188 HttpConnector.connect
+                    Err(e) if e.kind == IoExceptionKind::IllegalArgumentException => {
+                        return Err(IoException::of(
+                            IoExceptionKind::UnrecoverableHttpException,
+                            e.get_message(),
+                        ));
                     }
                     Err(e) => return Err(e),
                 };

@@ -365,58 +365,63 @@ fn process_graph_for_dump_command(
         .collect()
 }
 
-/// `dumpValues`: each done node's canonical name, its value's `debugPrint`, and an empty line.
-///
-/// PORT: a value type without a registered `debugPrint` (see [`register_to_string`]) fails
-/// loudly, naming every such type among the selected nodes; Java prints them with their own
-/// `toString`, which for the types not registered is either not ported yet or
-/// `Object.toString` (class name and identity hash code).
+/// `dumpValues` into a string: [`dump_values_to`] with a string as the stream.
 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:336 AbstractInMemoryMemoizingEvaluator.dumpValues
 pub fn dump_values(evaluator: &Evaluator, filter: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::new();
+    dump_values_to(evaluator, filter, &mut |text| out.push_str(text));
+    out
+}
+
+/// The message of the `NullPointerException` Java's `dumpValues` throws at a node that holds only
+/// an error (its value is null): the oracle's text (Bazel 9.3.2, `dump --skyframe=value` after a
+/// query over a package with a syntax error, 2026-12-13,
+/// ~/.cache/blaze/work/query-6/dp2-broken-oracle.err).
+const DUMP_VALUES_NULL_VALUE_MESSAGE: &str = "Cannot invoke \
+     \"com.google.devtools.build.skyframe.SkyValue.debugPrint(java.io.PrintStream)\" because the \
+     return value of \"com.google.devtools.build.skyframe.InMemoryNodeEntry.getValue()\" is null";
+
+/// `dumpValues`: each done node's canonical name, its value's `debugPrint`, and an empty line,
+/// written to `out` node by node as Java prints to its stream. A failure at a node (a node that
+/// holds only an error, or a value type without a printer) leaves the lines of the nodes before
+/// it, and the failing node's name, written.
+///
+/// PORT: a value type without a registered `debugPrint` (see [`register_to_string`]) fails
+/// loudly at its node; Java prints it with its own `toString`, which for the types not
+/// registered is either not ported yet or `Object.toString` (class name and identity hash code).
+// Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:336 AbstractInMemoryMemoizingEvaluator.dumpValues
+pub fn dump_values_to(
+    evaluator: &Evaluator,
+    filter: &dyn Fn(&str) -> bool,
+    out: &mut dyn FnMut(&str),
+) {
     static SKYFRAME_VALUES: Once = Once::new();
     SKYFRAME_VALUES.call_once(register_skyframe_values);
     let entries = process_graph_for_dump_command(evaluator, filter);
-    let prints = DEBUG_PRINTS.read();
-    let mut missing: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for entry in &entries {
-        if let Some(value) = &entry.value {
-            let value: &(dyn Any + Send + Sync) = value.as_ref();
-            if !prints.contains_key(&value.type_id()) {
-                let function = entry.key.function_name().0.to_owned();
-                missing
-                    .entry(function)
-                    .or_insert_with(|| (entry.canonical_name.clone(), 0))
-                    .1 += 1;
-            }
-        }
-    }
-    if !missing.is_empty() {
-        let list: Vec<String> = missing
-            .iter()
-            .map(|(function, (first, n))| format!("{function} ({n} nodes, first {first})"))
-            .collect();
-        blaze_util::unported!(
-            "SkyValue.debugPrint",
-            "the Java toString of the values of {}",
-            list.join(", ")
-        );
-    }
-    let mut out = String::new();
-    for entry in &entries {
-        out.push_str(&entry.canonical_name);
-        out.push('\n');
-        // Java: entry.getValue().debugPrint(out); a node holding only an error has a null value.
+        // out.println(entry.getKey().getCanonicalName())
+        out(&format!("{}\n", entry.canonical_name));
+        // entry.getValue().debugPrint(out); a node holding only an error has a null value.
+        // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:343 AbstractInMemoryMemoizingEvaluator.dumpValues
         let Some(value) = &entry.value else {
-            panic!(
-                "java.lang.NullPointerException: the value of {} (an error) in dumpValues",
+            panic!("java.lang.NullPointerException: {DUMP_VALUES_NULL_VALUE_MESSAGE}");
+        };
+        let value: &(dyn Any + Send + Sync) = value.as_ref();
+        let text = DEBUG_PRINTS
+            .read()
+            .get(&value.type_id())
+            .map(|debug_print| debug_print(value));
+        let Some(text) = text else {
+            blaze_util::unported!(
+                "SkyValue.debugPrint",
+                "the Java toString of the value of {}",
                 entry.canonical_name
             );
         };
-        let value: &(dyn Any + Send + Sync) = value.as_ref();
-        out.push_str(&prints[&value.type_id()](value));
-        out.push('\n');
+        out(&text);
+        // out.println()
+        out("\n");
     }
-    out
 }
 
 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:349 AbstractInMemoryMemoizingEvaluator.dumpDeps
@@ -598,6 +603,100 @@ mod tests {
             java_instant_to_string(&before(31_557_014_167_219_200, 0)),
             "-1000000000-01-01T00:00:00Z"
         );
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct Failing(u32);
+    impl Key for Failing {
+        type Value = PrintedValue;
+        // After PRINTED in the canonical-name order of the dump.
+        const FUNCTION: SkyFunctionName = SkyFunctionName("ZFAILING");
+        const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    }
+
+    /// A printed node, a node holding only an error, and a node of an unregistered type.
+    fn evaluator_with_error() -> Evaluator {
+        register_to_string::<PrintedValue>(|v| format!("printed {}", v.0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Printed, _>(|k: &Printed, _env| Ok(Some(PrintedValue(k.0 * 10))))
+            .typed_function::<Failing, _>(|_: &Failing, _env| {
+                Err(crate::SkyFunctionException::persistent(std::io::Error::other("bad")).into())
+            })
+            .typed_function::<Unprinted, _>(|_: &Unprinted, _env| Ok(Some(UnprintedValue)))
+            .build();
+        let _ = ev.evaluate(
+            &[
+                SkyKey::new(Printed(1)),
+                SkyKey::new(Failing(1)),
+                SkyKey::new(Unprinted(1)),
+            ],
+            &EvaluationContext {
+                keep_going: true,
+                parallelism: 2,
+                thread_stack_size: 16 << 20,
+                ..EvaluationContext::default()
+            },
+        );
+        ev
+    }
+
+    /// Runs `dump_values_to` and returns what it wrote and its panic message, if any.
+    fn dump_until_failure(
+        ev: &Evaluator,
+        filter: &dyn Fn(&str) -> bool,
+    ) -> (String, Option<String>) {
+        let mut written = String::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dump_values_to(ev, filter, &mut |text| written.push_str(text))
+        }));
+        let message = result.err().map(|payload| {
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default()
+        });
+        (written, message)
+    }
+
+    /// The oracle writes every node before the error node, then that node's name, then crashes
+    /// with the NullPointerException (1,045 lines out in dp2-broken-oracle.dump, the last
+    /// `PACKAGE_ERROR:dp/bad`).
+    #[test]
+    fn dump_values_writes_the_nodes_before_an_error_node() {
+        let ev = evaluator_with_error();
+        // Every evaluation injects the ERROR_TRANSIENCE node (as Java's does: dp-oracle-1.dump:28),
+        // which sorts first; the filter selects this test's two nodes.
+        let (written, message) = dump_until_failure(&ev, &|name| {
+            name.starts_with("PRINTED:") || name.starts_with("ZFAILING:")
+        });
+        assert_eq!(
+            written,
+            "PRINTED:Printed(1)\nprinted 10\n\nZFAILING:Failing(1)\n"
+        );
+        assert_eq!(
+            message.as_deref(),
+            Some(
+                "java.lang.NullPointerException: Cannot invoke \
+                 \"com.google.devtools.build.skyframe.SkyValue.debugPrint(java.io.PrintStream)\" \
+                 because the return value of \
+                 \"com.google.devtools.build.skyframe.InMemoryNodeEntry.getValue()\" is null"
+            )
+        );
+    }
+
+    /// A value type without a printer fails at its node, after the nodes before it are written.
+    #[test]
+    fn dump_values_checks_the_printer_at_the_node() {
+        let ev = evaluator_with_error();
+        let (written, message) = dump_until_failure(&ev, &|name| {
+            name.starts_with("PRINTED:") || name.starts_with("UNPRINTED:")
+        });
+        assert_eq!(
+            written,
+            "PRINTED:Printed(1)\nprinted 10\n\nUNPRINTED:Unprinted(1)\n"
+        );
+        assert!(message.unwrap().contains("SkyValue.debugPrint"));
     }
 
     #[test]

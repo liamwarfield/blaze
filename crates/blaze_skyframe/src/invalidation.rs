@@ -1,21 +1,34 @@
 //! Ports of `InvalidatingNodeVisitor` (with `DirtyingNodeVisitor`, `DeletingNodeVisitor` and the
 //! invalidation states) and `EagerInvalidator`.
 //!
-//! PORT: Java runs the visitors on a fork-join pool and lets an interrupt stop a visitation, the
-//! pending set (`InvalidationState.pendingValues`) keeping what was not done for the next run.
-//! Here a visitation runs on the calling thread, depth first, and is never interrupted (the
-//! evaluator checks its interrupt flag after invalidation); every effect and every check is
-//! Java's. The pending set is kept as in Java (it is empty after every run).
+//! Each visitor runs on a `ForkJoinQuiescingExecutor` that owns a fork-join pool of its own
+//! (`dirty node visitor`, `deleting node visitor`, one thread per processor) with the visitor's
+//! error classifier (InvalidatingNodeVisitor.java:79-103, :243, :420). An interrupt of the calling
+//! thread stops a visitation: the pending set (`InvalidationState.pendingValues`) keeps what was
+//! not done, and the next run starts from it (InvalidatingNodeVisitor.java:170-226).
 
 use crate::FunctionHermeticity;
 use crate::SkyKey;
-use crate::in_memory_graph::InMemoryGraphImpl;
+use crate::in_memory_graph::{InMemoryGraphImpl, Node};
 use crate::node_entry::{DirtyType, NodeEntry};
 use crate::progress::{DirtyAndInflightTrackingProgressReceiver, EvaluationProgressReceiver};
 use crate::reverse_deps_utility::java_list;
 use blaze_util::check_state;
+#[cfg(test)]
+use blaze_util::concurrent::count_down_latch::CountDownLatch;
+use blaze_util::concurrent::error_classifier::{ErrorClassification, ErrorClassifier};
+use blaze_util::concurrent::executor::Executor;
+use blaze_util::concurrent::fork_join_quiescing_executor::ForkJoinQuiescingExecutor;
+use blaze_util::concurrent::named_fork_join_pool::new_named_pool_with_stack_size;
+use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
+use blaze_util::concurrent::throwable::Throwable;
+use blaze_util::thread_interrupt::{self, InterruptedException};
 use indexmap::IndexSet;
-use std::collections::HashSet;
+use parking_lot::{Condvar, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:155 InvalidatingNodeVisitor.InvalidationType
@@ -28,13 +41,142 @@ pub(crate) enum InvalidationType {
     Deleted,
 }
 
+/// The number of threads of a visitor's pool: one per processor, read once.
+///
+/// PORT: JDK `Runtime.availableProcessors`, behaviour from its documented contract (the number of
+/// processors available to the process); not a port of its source.
+// Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:74 InvalidatingNodeVisitor.DEFAULT_THREAD_COUNT
+pub(crate) fn default_thread_count() -> usize {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    *COUNT.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
+/// The stack of a visitor's workers.
+///
+/// PORT: no Java counterpart (Java's workers have the JVM's default stack). The dirtying visitor
+/// recurses up to `SAFE_STACK_DEPTH` levels on one worker (InvalidatingNodeVisitor.java:403,
+/// :507-517), a depth chosen for the JVM's frames; Rust's frames, unoptimised ones above all, are
+/// larger, so the stack is sized for the depth.
+const VISITOR_THREAD_STACK_SIZE: usize = 64 << 20;
+
+/// The visitors' error classifier.
+// Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:79 InvalidatingNodeVisitor.errorClassifier
+struct InvalidationErrorClassifier;
+
+impl ErrorClassifier for InvalidationErrorClassifier {
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:82 InvalidatingNodeVisitor.errorClassifier.classifyException
+    fn classify_exception(&self, _e: &Throwable) -> ErrorClassification {
+        // `e instanceof RuntimeException`: every throwable that is not an `Error` is a panic,
+        // Java's unchecked exception (blaze_util throwable.rs). A checked exception cannot leave
+        // a task's `Runnable.run`, so the `NOT_CRITICAL` branch has no counterpart.
+        ErrorClassification::CriticalAndLog
+    }
+}
+
+/// The executor of a visitor, owning a new pool named `pool_name`.
+// Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:95 InvalidatingNodeVisitor.<init>
+fn new_executor(pool_name: &str) -> ForkJoinQuiescingExecutor {
+    ForkJoinQuiescingExecutor::new_builder()
+        .with_ownership_of(new_named_pool_with_stack_size(
+            pool_name,
+            default_thread_count(),
+            VISITOR_THREAD_STACK_SIZE,
+        ))
+        .set_error_classifier(Arc::new(InvalidationErrorClassifier))
+        .build()
+}
+
+/// A shared reference whose lifetime is erased, so that a visitor's tasks, which its pool
+/// requires to be `'static`, can hold it.
+///
+/// PORT: no Java counterpart (Java's tasks hold the visitor's fields). SAFETY: an `Erased` is made
+/// from a reference that its visitor holds for the visitor's lifetime, and it is read only by the
+/// visitor's `run` and by the tasks that `run` hands to the executor. `run` does not return or
+/// unwind before every such task has ended or been dropped unrun ([`Drain`]), so no read outlives
+/// the borrow.
+struct Erased<T: Sync>(*const T);
+
+// SAFETY: see the type; `T` is `Sync`, so a shared reference to it may cross threads.
+unsafe impl<T: Sync> Send for Erased<T> {}
+// SAFETY: as above.
+unsafe impl<T: Sync> Sync for Erased<T> {}
+
+impl<T: Sync> Erased<T> {
+    fn new(r: &T) -> Erased<T> {
+        Erased(r as *const T)
+    }
+
+    fn get(&self) -> &T {
+        // SAFETY: see the type.
+        unsafe { &*self.0 }
+    }
+}
+
+/// The tasks a visitor has handed to its executor that have neither ended nor been dropped.
+///
+/// PORT: no Java counterpart; it bounds the lifetime of [`Erased`]. The executor's wait returns
+/// once its task count is zero, except when it rethrows a catastrophe, which it does before that
+/// wait (`AbstractQueueVisitor.reallyAwaitTermination`); `run` then waits here before it unwinds.
+#[derive(Default)]
+struct Drain {
+    live: Mutex<usize>,
+    zero: Condvar,
+}
+
+/// One task's share of a [`Drain`], held by the task's closure.
+struct DrainToken(Arc<Drain>);
+
+impl Drain {
+    fn token(self: &Arc<Drain>) -> DrainToken {
+        *self.live.lock() += 1;
+        DrainToken(Arc::clone(self))
+    }
+
+    fn wait_until_drained(&self) {
+        let mut live = self.live.lock();
+        while *live > 0 {
+            self.zero.wait(&mut live);
+        }
+    }
+}
+
+impl Drop for DrainToken {
+    fn drop(&mut self) {
+        let mut live = self.0.live.lock();
+        *live -= 1;
+        if *live == 0 {
+            self.0.zero.notify_all();
+        }
+    }
+}
+
+/// What a visitor's task holds: the visitor's shared part and the task's share of its [`Drain`].
+///
+/// PORT: no Java counterpart. The fields drop in their order: the task lets go of `core` before
+/// its token, so the last reference to `core`, which owns the executor and its pool, is dropped by
+/// the visitor on the thread that ran `run`, never by a worker of that pool.
+struct Held<C> {
+    core: Arc<C>,
+    _token: DrainToken,
+}
+
+/// Waits, when dropped (on return or while unwinding), until the visitor's tasks are drained.
+struct WaitDrained<'a>(&'a Drain);
+
+impl Drop for WaitDrained<'_> {
+    fn drop(&mut self) {
+        self.0.wait_until_drained();
+    }
+}
+
 /// Invalidation state object that keeps track of which nodes need to be invalidated, but have not
 /// been dirtied/deleted yet. This supports interrupts - by only deleting a node from this set
 /// when all its parents have been invalidated, we ensure that no information is lost when an
 /// interrupt comes in.
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:170 InvalidatingNodeVisitor.InvalidationState
 pub(crate) struct InvalidationState {
-    pending_values: IndexSet<(SkyKey, InvalidationType)>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:171 InvalidationState.pendingValues
+    pending_values: Mutex<IndexSet<(SkyKey, InvalidationType)>>,
     default_update_type: InvalidationType,
 }
 
@@ -42,7 +184,7 @@ impl InvalidationState {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:176 InvalidationState.<init>
     fn new(default_update_type: InvalidationType) -> Self {
         InvalidationState {
-            pending_values: IndexSet::new(),
+            pending_values: Mutex::new(IndexSet::new()),
             default_update_type,
         }
     }
@@ -50,18 +192,20 @@ impl InvalidationState {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:180 InvalidationState.update
     pub(crate) fn update(&mut self, diff: impl IntoIterator<Item = SkyKey>) {
         let t = self.default_update_type;
-        self.pending_values.extend(diff.into_iter().map(|k| (k, t)));
+        self.pending_values
+            .get_mut()
+            .extend(diff.into_iter().map(|k| (k, t)));
     }
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:186 InvalidationState.isEmpty
     pub(crate) fn is_empty(&self) -> bool {
-        self.pending_values.is_empty()
+        self.pending_values.lock().is_empty()
     }
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:191 InvalidationState.getInvalidationsForTesting
     #[cfg(test)]
     pub(crate) fn get_invalidations_for_testing(&self) -> HashSet<(SkyKey, InvalidationType)> {
-        self.pending_values.iter().cloned().collect()
+        self.pending_values.lock().iter().cloned().collect()
     }
 
     /// Java: `new DirtyingInvalidationState()`.
@@ -74,8 +218,10 @@ impl InvalidationState {
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:202 InvalidatingNodeVisitor.DeletingInvalidationState
 pub(crate) struct DeletingInvalidationState {
     base: InvalidationState,
-    done_keys_with_rdeps_to_remove: IndexSet<SkyKey>,
-    visited_keys_across_interruptions: IndexSet<SkyKey>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:212 DeletingInvalidationState.doneKeysWithRdepsToRemove
+    done_keys_with_rdeps_to_remove: Mutex<IndexSet<SkyKey>>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:214 DeletingInvalidationState.visitedKeysAcrossInterruptions
+    visited_keys_across_interruptions: Mutex<IndexSet<SkyKey>>,
 }
 
 impl DeletingInvalidationState {
@@ -83,8 +229,8 @@ impl DeletingInvalidationState {
     pub(crate) fn new() -> Self {
         DeletingInvalidationState {
             base: InvalidationState::new(InvalidationType::Deleted),
-            done_keys_with_rdeps_to_remove: IndexSet::new(),
-            visited_keys_across_interruptions: IndexSet::new(),
+            done_keys_with_rdeps_to_remove: Mutex::new(IndexSet::new()),
+            visited_keys_across_interruptions: Mutex::new(IndexSet::new()),
         }
     }
 
@@ -94,7 +240,7 @@ impl DeletingInvalidationState {
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:219 DeletingInvalidationState.isEmpty
     pub(crate) fn is_empty(&self) -> bool {
-        self.base.is_empty() && self.done_keys_with_rdeps_to_remove.is_empty()
+        self.base.is_empty() && self.done_keys_with_rdeps_to_remove.lock().is_empty()
     }
 
     #[cfg(test)]
@@ -103,20 +249,37 @@ impl DeletingInvalidationState {
     }
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:223 DeletingInvalidationState.clear
-    fn clear(&mut self) {
-        self.done_keys_with_rdeps_to_remove = IndexSet::new();
-        self.visited_keys_across_interruptions = IndexSet::new();
+    fn clear(&self) {
+        *self.done_keys_with_rdeps_to_remove.lock() = IndexSet::new();
+        *self.visited_keys_across_interruptions.lock() = IndexSet::new();
     }
 }
+
+/// The class names the visitors' timing logs are filed under (Java logs under its caller's site,
+/// `withInjectedLogSite(callerOf(AutoProfiler.class))`).
+const VISITOR_CLASS: &str = "com.google.devtools.build.skyframe.InvalidatingNodeVisitor";
+const DELETING_CLASS: &str =
+    "com.google.devtools.build.skyframe.InvalidatingNodeVisitor$DeletingNodeVisitor";
+const DIRTYING_CLASS: &str =
+    "com.google.devtools.build.skyframe.InvalidatingNodeVisitor$DirtyingNodeVisitor";
 
 /// A node-deleting implementation.
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:229 InvalidatingNodeVisitor.DeletingNodeVisitor
 pub(crate) struct DeletingNodeVisitor<'a> {
-    graph: &'a InMemoryGraphImpl,
-    progress_receiver: &'a DirtyAndInflightTrackingProgressReceiver,
-    visited: HashSet<SkyKey>,
+    core: Arc<DeletingCore>,
+    _borrow: PhantomData<&'a mut DeletingInvalidationState>,
+}
+
+/// What the deleting visitor's tasks share.
+struct DeletingCore {
+    graph: Erased<InMemoryGraphImpl>,
+    progress_receiver: Erased<DirtyAndInflightTrackingProgressReceiver>,
+    state: Erased<DeletingInvalidationState>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:230 DeletingNodeVisitor.visited
+    visited: Mutex<HashSet<SkyKey>>,
     traverse_graph: bool,
-    state: &'a mut DeletingInvalidationState,
+    executor: ForkJoinQuiescingExecutor,
+    drain: Arc<Drain>,
 }
 
 impl<'a> DeletingNodeVisitor<'a> {
@@ -128,100 +291,188 @@ impl<'a> DeletingNodeVisitor<'a> {
         traverse_graph: bool,
     ) -> Self {
         DeletingNodeVisitor {
-            graph,
-            progress_receiver,
-            visited: HashSet::new(),
-            traverse_graph,
-            state,
+            core: Arc::new(DeletingCore {
+                graph: Erased::new(graph),
+                progress_receiver: Erased::new(progress_receiver),
+                state: Erased::new(&*state),
+                visited: Mutex::new(HashSet::new()),
+                traverse_graph,
+                executor: new_executor("deleting node visitor"),
+                drain: Arc::new(Drain::default()),
+            }),
+            _borrow: PhantomData,
         }
     }
 
     /// Initiates visitation and waits for completion.
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:112 InvalidatingNodeVisitor.run
-    pub(crate) fn run(&mut self) {
-        let _logged = LoggedInvalidation::start(self.state.base.pending_values.len());
-        // Make a copy to avoid concurrent modification confusing us as to which nodes were passed
-        // by the caller, and which are added by other threads during the run.
-        let pending_list: Vec<(SkyKey, InvalidationType)> =
-            self.state.base.pending_values.iter().cloned().collect();
-        self.run_internal(pending_list);
+    pub(crate) fn run(&mut self) -> Result<(), InterruptedException> {
+        let pending = &self.core.state.get().base.pending_values;
+        {
+            let _logged = LoggedInvalidation::start(
+                VISITOR_CLASS,
+                "run",
+                format!("invalidation of {} nodes", pending.lock().len()),
+            );
+            // Make a copy to avoid concurrent modification confusing us as to which nodes were
+            // passed by the caller, and which are added by other threads during the run. Since no
+            // tasks have been started yet, this is thread-safe.
+            let pending_list: Vec<(SkyKey, InvalidationType)> =
+                pending.lock().iter().cloned().collect();
+            DeletingCore::run_internal(&self.core, pending_list)?;
+        }
+        let pending = pending.lock();
         check_state!(
-            self.state.base.pending_values.is_empty(),
+            pending.is_empty(),
             "All dirty nodes should have been processed: {}",
-            java_list(self.state.base.pending_values.iter().map(PairDebug))
+            java_list(pending.iter().map(PairDebug))
         );
+        Ok(())
     }
 
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:146 InvalidatingNodeVisitor.getInterruptionLatchForTestingOnly
+    #[cfg(test)]
+    pub(crate) fn get_interruption_latch_for_testing_only(&self) -> Arc<CountDownLatch> {
+        self.core.executor.get_interruption_latch_for_testing_only()
+    }
+}
+
+impl DeletingCore {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:249 DeletingNodeVisitor.runInternal
-    fn run_internal(&mut self, pending_list: Vec<(SkyKey, InvalidationType)>) {
-        // PORT: Java starts DEFAULT_THREAD_COUNT jobs, each visiting a chunk of the list.
-        self.visit(pending_list.into_iter().map(|(k, _)| k).collect());
-        let deleted_keys: HashSet<SkyKey> = self
-            .state
+    fn run_internal(
+        core: &Arc<DeletingCore>,
+        pending_list: Vec<(SkyKey, InvalidationType)>,
+    ) -> Result<(), InterruptedException> {
+        let _drained = WaitDrained(&core.drain);
+        {
+            let _logged = LoggedInvalidation::start(
+                DELETING_CLASS,
+                "runInternal",
+                format!("invalidation enqueuing for {} nodes", pending_list.len()),
+            );
+            // To avoid contention and scheduling too many jobs for our #cpus, we start
+            // DEFAULT_THREAD_COUNT jobs, each processing a chunk of the pending visitations.
+            let list_size = pending_list.len();
+            let num_threads = default_thread_count().min(list_size);
+            let keys: Arc<Vec<SkyKey>> =
+                Arc::new(pending_list.into_iter().map(|(k, _)| k).collect());
+            for i in 0..num_threads {
+                let start_index = i * list_size / num_threads;
+                let end_index = (i + 1) * list_size / num_threads;
+                let held = Held {
+                    core: Arc::clone(core),
+                    _token: core.drain.token(),
+                };
+                let keys = Arc::clone(&keys);
+                core.executor.execute(Box::new(move || {
+                    let held = held;
+                    held.core.visit(keys[start_index..end_index].to_vec());
+                }));
+            }
+        }
+        {
+            let _logged = LoggedInvalidation::start(
+                DELETING_CLASS,
+                "runInternal",
+                "invalidation graph traversal".to_string(),
+            );
+            core.executor
+                .await_quiescence(/* interrupt_workers= */ true)?;
+        }
+        core.drain.wait_until_drained();
+        let state = core.state.get();
+        let deleted_keys: HashSet<SkyKey> = state
             .visited_keys_across_interruptions
+            .lock()
             .iter()
             .cloned()
             .collect();
-        for key in &self.state.done_keys_with_rdeps_to_remove {
-            if let Some(node) = self.graph.get_if_present(key) {
-                node.lock()
-                    .entry
-                    .remove_reverse_deps_from_done_entry_due_to_deletion(&deleted_keys);
+        let done_keys: Vec<SkyKey> = state
+            .done_keys_with_rdeps_to_remove
+            .lock()
+            .iter()
+            .cloned()
+            .collect();
+        // TODO(b/150299871) of the Java: this is uninterruptible.
+        {
+            let _logged = LoggedInvalidation::start(
+                DELETING_CLASS,
+                "runInternal",
+                format!(
+                    "reverse dep removal of {} deleted rdeps from {} deps",
+                    deleted_keys.len(),
+                    done_keys.len()
+                ),
+            );
+            // PORT: Java's `forEachEntry` with a parallelism threshold of 1024 splits the map over
+            // the common pool; here the entries are visited in turn. Each removal touches only its
+            // own entry, so the order is not observable.
+            let graph = core.graph.get();
+            for key in &done_keys {
+                if let Some(node) = graph.get_if_present(key) {
+                    node.lock()
+                        .entry
+                        .remove_reverse_deps_from_done_entry_due_to_deletion(&deleted_keys);
+                }
             }
+            state.clear();
         }
-        self.state.clear();
+        Ok(())
     }
 
-    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:302 DeletingNodeVisitor.visit
-    fn visit(&mut self, keys: Vec<SkyKey>) {
-        // PORT: Java's recursive task submission is a work list.
-        let mut work: Vec<SkyKey> = vec![];
-        self.enqueue(keys, &mut work);
-        while let Some(key) = work.pop() {
-            self.delete(key, &mut work);
-        }
-    }
-
-    /// The first half of Java's `visit`: marks unvisited keys pending and queues them.
-    fn enqueue(&mut self, keys: Vec<SkyKey>, work: &mut Vec<SkyKey>) {
-        let mut unvisited_keys = vec![];
-        for key in keys {
-            if self.visited.insert(key.clone()) {
-                unvisited_keys.push(key);
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:300 DeletingNodeVisitor.visit
+    fn visit(self: &Arc<DeletingCore>, keys: Vec<SkyKey>) {
+        let graph = self.graph.get();
+        let unvisited_keys: Vec<SkyKey> = {
+            let mut visited = self.visited.lock();
+            keys.into_iter()
+                .filter(|key| visited.insert(key.clone()))
+                .collect()
+        };
+        {
+            let mut pending = self.state.get().base.pending_values.lock();
+            for key in &unvisited_keys {
+                pending.insert((key.clone(), InvalidationType::Deleted));
             }
-        }
-        for key in &unvisited_keys {
-            self.state
-                .base
-                .pending_values
-                .insert((key.clone(), InvalidationType::Deleted));
         }
         // graph.getBatch(null, Reason.INVALIDATION, unvisitedKeys): Java's notifying graph of
         // tests tells its listener GET_BATCH for every key first.
-        // PORT: the entries are read when each key's task runs (`get_if_present` in `delete`); the
-        // in-memory graph changes only by this visitor's removals while it runs.
+        // PORT: the entries are read when each key's task runs (`get_if_present` in `delete`);
+        // only that task removes its key (the `visited` set), so it reads the entry Java's batch
+        // read.
         // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:106 NotifyingHelper.NotifyingProcessableGraph.getBatch
         for key in &unvisited_keys {
             notify_graph_listener!(
-                self.graph,
+                graph,
                 key,
                 GetBatch,
                 Before,
                 crate::graph_listener::Context::Reason(crate::graph_listener::Reason::Invalidation)
             );
         }
-        // Java executes one task per key; the work list takes them last first.
-        work.extend(unvisited_keys.into_iter().rev());
+        for key in unvisited_keys {
+            let held = Held {
+                core: Arc::clone(self),
+                _token: self.drain.token(),
+            };
+            self.executor.execute(Box::new(move || {
+                let held = held;
+                held.core.delete(key);
+            }));
+        }
     }
 
     /// The task Java's `visit` executes for one key.
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:315 DeletingNodeVisitor.visit
-    fn delete(&mut self, key: SkyKey, work: &mut Vec<SkyKey>) {
+    fn delete(self: &Arc<DeletingCore>, key: SkyKey) {
+        let graph = self.graph.get();
+        let state = self.state.get();
         let invalidation_pair = (key.clone(), InvalidationType::Deleted);
-        let Some(node) = self.graph.get_if_present(&key) else {
-            self.state
+        let Some(node) = graph.get_if_present(&key) else {
+            state
                 .base
                 .pending_values
+                .lock()
                 .shift_remove(&invalidation_pair);
             return;
         };
@@ -233,17 +484,19 @@ impl<'a> DeletingNodeVisitor<'a> {
                 // listener first (outside the node's lock here, so that a listener may read the
                 // graph).
                 // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:382 NotifyingHelper.NotifyingNodeEntry.getAllDirectDepsForIncompleteNode
-                if self.graph.listeners_for_testing.is_installed() && !node.lock().entry.is_done() {
+                if graph.listeners_for_testing.is_installed() && !node.lock().entry.is_done() {
                     notify_graph_listener!(
-                        self.graph,
+                        graph,
                         &key,
                         GetAllDirectDepsForIncompleteNode,
                         Before,
                         crate::graph_listener::Context::Entry
                     );
                 }
-                let mut state = node.lock();
-                let rdeps = state.entry.get_all_reverse_deps_for_node_being_deleted();
+                let mut node_state = node.lock();
+                let rdeps = node_state
+                    .entry
+                    .get_all_reverse_deps_for_node_being_deleted();
                 // Unregister this node as an rdep from its direct deps, since reverse dep edges
                 // cannot point to non-existent nodes. To know whether the child has this node as
                 // an "in-progress" rdep to be signaled, or just as a known rdep, we look at the
@@ -254,10 +507,10 @@ impl<'a> DeletingNodeVisitor<'a> {
                 // node as an rdep from the correct list of rdeps in the child -- because of our
                 // compact storage of rdeps, checking which list contains this parent could be
                 // expensive.
-                let direct_deps: Vec<SkyKey> = if state.entry.is_done() {
-                    state.entry.get_direct_deps()
+                let direct_deps: Vec<SkyKey> = if node_state.entry.is_done() {
+                    node_state.entry.get_direct_deps()
                 } else {
-                    state
+                    node_state
                         .entry
                         .get_all_direct_deps_for_incomplete_node()
                         .into_iter()
@@ -265,27 +518,27 @@ impl<'a> DeletingNodeVisitor<'a> {
                 };
                 (rdeps, direct_deps)
             };
-            self.enqueue(rdeps, work);
+            self.visit(rdeps);
 
             // No need to do reverse dep surgery on nodes that are deleted/about to be deleted
             // anyway.
-            let filtered: Vec<SkyKey> = direct_deps
-                .into_iter()
-                .filter(|k| {
-                    !self.state.visited_keys_across_interruptions.contains(k)
-                        && !self
-                            .state
-                            .base
-                            .pending_values
-                            .contains(&(k.clone(), InvalidationType::Deleted))
-                })
-                .collect();
+            let filtered: Vec<SkyKey> = {
+                let visited_across = state.visited_keys_across_interruptions.lock();
+                let pending = state.base.pending_values.lock();
+                direct_deps
+                    .into_iter()
+                    .filter(|k| {
+                        !visited_across.contains(k)
+                            && !pending.contains(&(k.clone(), InvalidationType::Deleted))
+                    })
+                    .collect()
+            };
             // graph.getBatchMap(key, Reason.INVALIDATION, ...), through the notifying graph of
             // tests.
             // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:138 NotifyingHelper.NotifyingProcessableGraph.getBatchMap
             for dep_key in &filtered {
                 notify_graph_listener!(
-                    self.graph,
+                    graph,
                     dep_key,
                     GetBatch,
                     Before,
@@ -294,14 +547,14 @@ impl<'a> DeletingNodeVisitor<'a> {
                     )
                 );
             }
-            for (dep_key, dep) in self.graph.get_batch_map(&filtered) {
+            for (dep_key, dep) in graph.get_batch_map(&filtered) {
                 if dep.lock().entry.is_done() {
-                    self.state.done_keys_with_rdeps_to_remove.insert(dep_key);
+                    state.done_keys_with_rdeps_to_remove.lock().insert(dep_key);
                     continue;
                 }
                 // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:269 NotifyingHelper.NotifyingNodeEntry.removeReverseDep
                 notify_graph_listener!(
-                    self.graph,
+                    graph,
                     &dep_key,
                     RemoveReverseDep,
                     Before,
@@ -309,7 +562,7 @@ impl<'a> DeletingNodeVisitor<'a> {
                 );
                 dep.lock().entry.remove_reverse_dep(key.clone());
                 notify_graph_listener!(
-                    self.graph,
+                    graph,
                     &dep_key,
                     RemoveReverseDep,
                     After,
@@ -319,25 +572,27 @@ impl<'a> DeletingNodeVisitor<'a> {
         }
 
         // Allow custom key-specific logic to update dirtiness status.
-        self.progress_receiver.deleted(&key);
+        self.progress_receiver.get().deleted(&key);
         // Actually remove the node.
         // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingInMemoryGraph.java:81 NotifyingInMemoryGraph.remove
         notify_graph_listener!(
-            self.graph,
+            graph,
             &key,
             Remove,
             Before,
             crate::graph_listener::Context::Null
         );
-        self.graph.remove(&key);
+        graph.remove(&key);
 
         // Remove the node from the set and add it to global visited as the last operation.
-        self.state
+        state
             .visited_keys_across_interruptions
+            .lock()
             .insert(key.clone());
-        self.state
+        state
             .base
             .pending_values
+            .lock()
             .shift_remove(&invalidation_pair);
     }
 }
@@ -345,19 +600,29 @@ impl<'a> DeletingNodeVisitor<'a> {
 /// A node-dirtying implementation.
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:402 InvalidatingNodeVisitor.DirtyingNodeVisitor
 pub(crate) struct DirtyingNodeVisitor<'a> {
-    graph: &'a InMemoryGraphImpl,
-    progress_receiver: &'a DirtyAndInflightTrackingProgressReceiver,
-    pending_visitations: &'a mut InvalidationState,
-    changed: HashSet<SkyKey>,
-    dirtied: HashSet<SkyKey>,
+    core: Arc<DirtyingCore>,
+    _borrow: PhantomData<&'a mut InvalidationState>,
 }
 
-/// One pending call of Java's recursive `visit`.
-struct VisitTask {
-    keys: Vec<SkyKey>,
-    invalidation_type: InvalidationType,
-    enqueueing_key_for_existence_check: Option<SkyKey>,
+/// What the dirtying visitor's tasks share.
+struct DirtyingCore {
+    graph: Erased<InMemoryGraphImpl>,
+    progress_receiver: Erased<DirtyAndInflightTrackingProgressReceiver>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:92 InvalidatingNodeVisitor.pendingVisitations
+    pending_visitations: Erased<InvalidationState>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:405 DirtyingNodeVisitor.changed
+    changed: Mutex<HashSet<SkyKey>>,
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:408 DirtyingNodeVisitor.dirtied
+    dirtied: Mutex<HashSet<SkyKey>>,
+    executor: ForkJoinQuiescingExecutor,
+    drain: Arc<Drain>,
 }
+
+/// The entries of one `getBatchMap` call, shared by the tasks of the keys it read.
+type Entries = Arc<HashMap<SkyKey, Arc<Node>>>;
+
+// Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:403 DirtyingNodeVisitor.SAFE_STACK_DEPTH
+const SAFE_STACK_DEPTH: usize = 1 << 9;
 
 impl<'a> DirtyingNodeVisitor<'a> {
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:412 DirtyingNodeVisitor.<init>
@@ -367,46 +632,118 @@ impl<'a> DirtyingNodeVisitor<'a> {
         state: &'a mut InvalidationState,
     ) -> Self {
         DirtyingNodeVisitor {
-            graph,
-            progress_receiver,
-            pending_visitations: state,
-            changed: HashSet::new(),
-            dirtied: HashSet::new(),
+            core: Arc::new(DirtyingCore {
+                graph: Erased::new(graph),
+                progress_receiver: Erased::new(progress_receiver),
+                pending_visitations: Erased::new(&*state),
+                changed: Mutex::new(HashSet::new()),
+                dirtied: Mutex::new(HashSet::new()),
+                executor: new_executor("dirty node visitor"),
+                drain: Arc::new(Drain::default()),
+            }),
+            _borrow: PhantomData,
         }
     }
 
     /// Initiates visitation and waits for completion.
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:112 InvalidatingNodeVisitor.run
-    pub(crate) fn run(&mut self) {
-        let _logged = LoggedInvalidation::start(self.pending_visitations.pending_values.len());
-        let pending_list: Vec<(SkyKey, InvalidationType)> = self
-            .pending_visitations
-            .pending_values
-            .iter()
-            .cloned()
-            .collect();
-        // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:128 InvalidatingNodeVisitor.runInternal
-        let mut work: Vec<VisitTask> = vec![];
-        for (key, invalidation_type) in pending_list.into_iter().rev() {
-            check_state!(invalidation_type != InvalidationType::Deleted, "{:?}", key);
-            work.push(VisitTask {
-                keys: vec![key],
-                invalidation_type,
-                enqueueing_key_for_existence_check: None,
-            });
+    pub(crate) fn run(&mut self) -> Result<(), InterruptedException> {
+        let pending = &self.core.pending_visitations.get().pending_values;
+        {
+            let _logged = LoggedInvalidation::start(
+                VISITOR_CLASS,
+                "run",
+                format!("invalidation of {} nodes", pending.lock().len()),
+            );
+            // Make a copy to avoid concurrent modification confusing us as to which nodes were
+            // passed by the caller, and which are added by other threads during the run. Since no
+            // tasks have been started yet, this is thread-safe.
+            let pending_list: Vec<(SkyKey, InvalidationType)> =
+                pending.lock().iter().cloned().collect();
+            DirtyingCore::run_internal(&self.core, pending_list)?;
         }
-        while let Some(task) = work.pop() {
-            self.visit(task, &mut work);
-        }
+        let pending = pending.lock();
         check_state!(
-            self.pending_visitations.pending_values.is_empty(),
+            pending.is_empty(),
             "All dirty nodes should have been processed: {}",
-            java_list(
-                self.pending_visitations
-                    .pending_values
-                    .iter()
-                    .map(PairDebug)
-            )
+            java_list(pending.iter().map(PairDebug))
+        );
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:146 InvalidatingNodeVisitor.getInterruptionLatchForTestingOnly
+    #[cfg(test)]
+    pub(crate) fn get_interruption_latch_for_testing_only(&self) -> Arc<CountDownLatch> {
+        self.core.executor.get_interruption_latch_for_testing_only()
+    }
+}
+
+impl DirtyingCore {
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:128 InvalidatingNodeVisitor.runInternal
+    fn run_internal(
+        core: &Arc<DirtyingCore>,
+        pending_list: Vec<(SkyKey, InvalidationType)>,
+    ) -> Result<(), InterruptedException> {
+        let _drained = WaitDrained(&core.drain);
+        {
+            let _logged = LoggedInvalidation::start(
+                VISITOR_CLASS,
+                "runInternal",
+                "invalidation enqueuing".to_string(),
+            );
+            for (key, invalidation_type) in pending_list {
+                let held = Held {
+                    core: Arc::clone(core),
+                    _token: core.drain.token(),
+                };
+                core.executor.execute(Box::new(move || {
+                    let held = held;
+                    held.core.visit_keys(vec![key], invalidation_type);
+                }));
+            }
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.executor
+                .await_quiescence(/* interrupt_workers= */ true)
+        })) {
+            Ok(result) => result,
+            Err(payload) => {
+                // TODO(mschaller) of the Java: Remove this wrapping after debugging the
+                // invalidation-after-OOMing-eval problem. The wrapping provides a stack trace
+                // showing what caused the invalidation.
+                // `throw new IllegalStateException(e)`: the new exception's message is the cause's
+                // `toString()`. PORT: an `IllegalStateException` is a panic whose message starts
+                // with its class name (`check_state!`).
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&'static str>().copied());
+                match message {
+                    Some(message) if message.starts_with("IllegalStateException") => {
+                        panic!("IllegalStateException: java.lang.{message}")
+                    }
+                    _ => std::panic::resume_unwind(payload),
+                }
+            }
+        }
+    }
+
+    // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:424 DirtyingNodeVisitor.visit
+    fn visit_keys(
+        self: &Arc<DirtyingCore>,
+        keys: Vec<SkyKey>,
+        invalidation_type: InvalidationType,
+    ) {
+        check_state!(
+            invalidation_type != InvalidationType::Deleted,
+            "{}",
+            java_list(keys.iter())
+        );
+        self.visit(
+            keys,
+            invalidation_type,
+            /* depth_for_overflow_check= */ 0,
+            None,
         );
     }
 
@@ -436,60 +773,64 @@ impl<'a> DirtyingNodeVisitor<'a> {
     /// If either of the above tests shows that we have already started a task to mark this
     /// entry dirty/changed, or that it is already marked dirty/changed, we do not continue this
     /// task.
-    ///
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:456 DirtyingNodeVisitor.visit
-    fn visit(&mut self, task: VisitTask, work: &mut Vec<VisitTask>) {
-        let VisitTask {
-            keys,
-            invalidation_type,
-            enqueueing_key_for_existence_check,
-        } = task;
+    fn visit(
+        self: &Arc<DirtyingCore>,
+        keys: Vec<SkyKey>,
+        invalidation_type: InvalidationType,
+        depth_for_overflow_check: usize,
+        enqueueing_key_for_existence_check: Option<SkyKey>,
+    ) {
+        let graph = self.graph.get();
         let is_changed = invalidation_type == InvalidationType::Changed;
         let mut keys_to_get: Vec<SkyKey> = Vec::with_capacity(keys.len());
-        for key in keys {
-            let set_to_check = if is_changed {
-                &mut self.changed
+        {
+            let mut set_to_check = if is_changed {
+                self.changed.lock()
             } else {
-                &mut self.dirtied
+                self.dirtied.lock()
             };
-            if set_to_check.insert(key.clone()) {
-                if is_changed && key.hermeticity() == FunctionHermeticity::Hermetic {
-                    panic!(
-                        "IllegalStateException: Nodes with hermetic functions cannot be marked \
-                         'changed': {:?} function:{} hermeticity:{}",
-                        key,
-                        key.function_name(),
-                        hermeticity_name(key.hermeticity())
-                    );
+            for key in keys {
+                if set_to_check.insert(key.clone()) {
+                    if is_changed && key.hermeticity() == FunctionHermeticity::Hermetic {
+                        drop(set_to_check);
+                        panic!(
+                            "IllegalStateException: Nodes with hermetic functions cannot be \
+                             marked 'changed': {:?} function:{} hermeticity:{}",
+                            key,
+                            key.function_name(),
+                            hermeticity_name(key.hermeticity())
+                        );
+                    }
+                    keys_to_get.push(key);
                 }
-                keys_to_get.push(key);
             }
         }
-        for key in &keys_to_get {
-            self.pending_visitations
-                .pending_values
-                .insert((key.clone(), invalidation_type));
+        {
+            let mut pending = self.pending_visitations.get().pending_values.lock();
+            for key in &keys_to_get {
+                pending.insert((key.clone(), invalidation_type));
+            }
         }
         // graph.getBatchMap(null, Reason.INVALIDATION, keysToGet), through the notifying graph of
         // tests.
         // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:138 NotifyingHelper.NotifyingProcessableGraph.getBatchMap
         for key in &keys_to_get {
             notify_graph_listener!(
-                self.graph,
+                graph,
                 key,
                 GetBatch,
                 Before,
                 crate::graph_listener::Context::Reason(crate::graph_listener::Reason::Invalidation)
             );
         }
-        let entries = self.graph.get_batch_map(&keys_to_get);
+        let entries: Entries = Arc::new(graph.get_batch_map(&keys_to_get).into_iter().collect());
         if let Some(enqueueing_key) = &enqueueing_key_for_existence_check
             && entries.len() != keys_to_get.len()
         {
-            let present: HashSet<&SkyKey> = entries.iter().map(|(k, _)| k).collect();
             let missing_keys: Vec<&SkyKey> = keys_to_get
                 .iter()
-                .filter(|k| !present.contains(k))
+                .filter(|k| !entries.contains_key(*k))
                 .take(10)
                 .collect();
             panic!(
@@ -499,24 +840,57 @@ impl<'a> DirtyingNodeVisitor<'a> {
                 enqueueing_key
             );
         }
-        // PORT: Java dirties the last key on this thread and submits the others; all are queued
-        // here, in key order.
-        for key in keys_to_get.into_iter().rev() {
-            self.dirty_key_and_visit_parents(key, &entries, invalidation_type, work);
+        let Some(last_parent) = keys_to_get.pop() else {
+            return;
+        };
+        for key in keys_to_get {
+            let held = Held {
+                core: Arc::clone(self),
+                _token: self.drain.token(),
+            };
+            let entries = Arc::clone(&entries);
+            self.executor.execute(Box::new(move || {
+                let held = held;
+                held.core
+                    .dirty_key_and_visit_parents(key, &entries, invalidation_type, 0);
+            }));
+        }
+        if depth_for_overflow_check > SAFE_STACK_DEPTH {
+            log_stack_too_deep(&last_parent, enqueueing_key_for_existence_check.as_ref());
+            let held = Held {
+                core: Arc::clone(self),
+                _token: self.drain.token(),
+            };
+            self.executor.execute(Box::new(move || {
+                let held = held;
+                held.core
+                    .dirty_key_and_visit_parents(last_parent, &entries, invalidation_type, 0);
+            }));
+            return;
+        }
+        if !thread_interrupt::interrupted() {
+            self.dirty_key_and_visit_parents(
+                last_parent,
+                &entries,
+                invalidation_type,
+                depth_for_overflow_check + 1,
+            );
         }
     }
 
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:519 DirtyingNodeVisitor.dirtyKeyAndVisitParents
     fn dirty_key_and_visit_parents(
-        &mut self,
+        self: &Arc<DirtyingCore>,
         key: SkyKey,
-        entries: &[(SkyKey, std::sync::Arc<crate::in_memory_graph::Node>)],
+        entries: &Entries,
         invalidation_type: InvalidationType,
-        work: &mut Vec<VisitTask>,
+        depth_for_overflow_check: usize,
     ) {
+        let graph = self.graph.get();
+        let pending = &self.pending_visitations.get().pending_values;
         let pair = (key.clone(), invalidation_type);
-        let Some((_, node)) = entries.iter().find(|(k, _)| *k == key) else {
-            self.pending_visitations.pending_values.shift_remove(&pair);
+        let Some(node) = entries.get(&key) else {
+            pending.lock().shift_remove(&pair);
             return;
         };
 
@@ -524,7 +898,7 @@ impl<'a> DirtyingNodeVisitor<'a> {
         // The entry's calls are separate steps, as Java's `synchronized` methods are (a node
         // another visitor dirties in between makes `markDirty` return null, handled below).
         notify_graph_listener!(
-            self.graph,
+            graph,
             &key,
             IsChanged,
             Before,
@@ -534,7 +908,7 @@ impl<'a> DirtyingNodeVisitor<'a> {
         let already_marked = entry_is_changed
             || (!is_changed && {
                 notify_graph_listener!(
-                    self.graph,
+                    graph,
                     &key,
                     IsDirty,
                     Before,
@@ -545,7 +919,7 @@ impl<'a> DirtyingNodeVisitor<'a> {
         if already_marked {
             // If this node is already marked changed, or we are only marking this node dirty,
             // and it already is, move along.
-            self.pending_visitations.pending_values.shift_remove(&pair);
+            pending.lock().shift_remove(&pair);
             return;
         }
 
@@ -557,7 +931,7 @@ impl<'a> DirtyingNodeVisitor<'a> {
 
         // This entry remains in the graph in this dirty state until it is re-evaluated.
         notify_graph_listener!(
-            self.graph,
+            graph,
             &key,
             MarkDirty,
             Before,
@@ -567,10 +941,10 @@ impl<'a> DirtyingNodeVisitor<'a> {
             let mut state = node.lock();
             let r = state.entry.mark_dirty(dirty_type);
             state.refresh_snapshot();
-            r.map(|r| (r, dirty_type))
+            r
         };
         notify_graph_listener!(
-            self.graph,
+            graph,
             &key,
             MarkDirty,
             After,
@@ -581,23 +955,50 @@ impl<'a> DirtyingNodeVisitor<'a> {
                 }
             )
         );
-        let Some((marked_dirty_result, dirty_type)) = marked_dirty_result else {
+        let Some(marked_dirty_result) = marked_dirty_result else {
             // Another thread has already dirtied this node. Don't do anything in this thread.
-            self.pending_visitations.pending_values.shift_remove(&pair);
+            pending.lock().shift_remove(&pair);
             return;
         };
 
-        self.progress_receiver.dirtied(&key, dirty_type);
-        self.pending_visitations.pending_values.shift_remove(&pair);
+        self.progress_receiver.get().dirtied(&key, dirty_type);
+        pending.lock().shift_remove(&pair);
 
         // Propagate dirtiness upwards and mark this node dirty/changed. Reverse deps should only
         // be marked dirty (because only a dependency of theirs has changed).
-        work.push(VisitTask {
-            keys: marked_dirty_result.get_reverse_deps_unsafe().to_vec(),
-            invalidation_type: InvalidationType::Dirtied,
-            enqueueing_key_for_existence_check: Some(key),
-        });
+        self.visit(
+            marked_dirty_result.get_reverse_deps_unsafe().to_vec(),
+            InvalidationType::Dirtied,
+            depth_for_overflow_check,
+            Some(key),
+        );
     }
+}
+
+/// `logger.atInfo().atMostEvery(1, MINUTES).log("Stack depth too deep to safely recurse for %s
+/// (%s)", lastParent, enqueueingKeyForExistenceCheck)`.
+///
+/// PORT: Flogger's rate limit, behaviour from its documented contract (at most one record per
+/// period for the log site); not a port of its source.
+fn log_stack_too_deep(last_parent: &SkyKey, enqueueing_key: Option<&SkyKey>) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    {
+        let mut last = LAST.lock();
+        if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(now);
+    }
+    let enqueueing = match enqueueing_key {
+        Some(key) => format!("{key:?}"),
+        None => "null".to_string(),
+    };
+    blaze_util::server_logger::info(
+        DIRTYING_CLASS,
+        "visit",
+        &format!("Stack depth too deep to safely recurse for {last_parent:?} ({enqueueing})"),
+    );
 }
 
 /// Java's `FunctionHermeticity.toString()` (the enum constant's name).
@@ -641,7 +1042,7 @@ impl EagerInvalidator {
         progress_receiver: &DirtyAndInflightTrackingProgressReceiver,
         state: &mut DeletingInvalidationState,
         traverse_graph: bool,
-    ) {
+    ) -> Result<(), InterruptedException> {
         if let Some(mut visitor) = EagerInvalidator::create_deleting_visitor_if_needed(
             graph,
             diff,
@@ -649,8 +1050,9 @@ impl EagerInvalidator {
             state,
             traverse_graph,
         ) {
-            visitor.run();
+            visitor.run()?;
         }
+        Ok(())
     }
 
     // Java: com/google/devtools/build/skyframe/EagerInvalidator.java:54 EagerInvalidator.createDeletingVisitorIfNeeded
@@ -696,34 +1098,43 @@ impl EagerInvalidator {
         diff: impl IntoIterator<Item = SkyKey>,
         progress_receiver: &DirtyAndInflightTrackingProgressReceiver,
         state: &mut InvalidationState,
-    ) {
+    ) -> Result<(), InterruptedException> {
         if let Some(mut visitor) = EagerInvalidator::create_invalidating_visitor_if_needed(
             graph,
             diff,
             progress_receiver,
             state,
         ) {
-            visitor.run();
+            visitor.run()?;
         }
+        Ok(())
     }
 }
 
-/// `GoogleAutoProfilerUtils.logged("invalidation of " + n + " nodes", MIN_TIME_FOR_LOGGING)` of
-/// `InvalidatingNodeVisitor.run`: when dropped (the end of the try block), logs the time spent if
-/// it reached 10 ms, under the caller's log site (`withInjectedLogSite(callerOf(AutoProfiler))`).
+/// `GoogleAutoProfilerUtils.logged(description, MIN_TIME_FOR_LOGGING)` of the visitors: when
+/// dropped (the end of the try block), logs the time spent if it reached 10 ms, under the
+/// caller's log site (`withInjectedLogSite(callerOf(AutoProfiler))`).
 struct LoggedInvalidation {
+    class_name: &'static str,
+    method_name: &'static str,
     description: String,
-    start: std::time::Instant,
+    start: Instant,
 }
 
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:109 InvalidatingNodeVisitor.MIN_TIME_FOR_LOGGING
-const MIN_TIME_FOR_LOGGING: std::time::Duration = std::time::Duration::from_millis(10);
+const MIN_TIME_FOR_LOGGING: Duration = Duration::from_millis(10);
 
 impl LoggedInvalidation {
-    fn start(pending: usize) -> LoggedInvalidation {
+    fn start(
+        class_name: &'static str,
+        method_name: &'static str,
+        description: String,
+    ) -> LoggedInvalidation {
         LoggedInvalidation {
-            description: format!("invalidation of {pending} nodes"),
-            start: std::time::Instant::now(),
+            class_name,
+            method_name,
+            description,
+            start: Instant::now(),
         }
     }
 }
@@ -736,8 +1147,8 @@ impl Drop for LoggedInvalidation {
             return;
         }
         blaze_util::server_logger::info(
-            "com.google.devtools.build.skyframe.InvalidatingNodeVisitor",
-            "run",
+            self.class_name,
+            self.method_name,
             &format!(
                 "Spent {} milliseconds doing {}",
                 elapsed.as_millis(),

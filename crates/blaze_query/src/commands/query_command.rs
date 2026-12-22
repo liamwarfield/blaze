@@ -50,8 +50,6 @@ use crate::query::output::output_formatters;
 use crate::query::output::query_options as query_options_util;
 use crate::query::output::query_output_utils;
 
-/// `ExitCode.PARTIAL_ANALYSIS_FAILURE`.
-pub const PARTIAL_ANALYSIS_FAILURE: i32 = 3;
 /// `ExitCode.ANALYSIS_FAILURE`.
 pub const ANALYSIS_FAILURE: i32 = 7;
 /// `(metadata).exit_code` of `Interrupted.Code.INTERRUPTED`.
@@ -273,8 +271,7 @@ pub fn exec_internal(
             if query_eval_result.get_success() {
                 return DetailedExitCode::success();
             }
-            DetailedExitCode::of_exit_code(
-                PARTIAL_ANALYSIS_FAILURE,
+            partial_failure_result(
                 query_eval_result
                     .get_detailed_exit_code()
                     .get_failure_detail()
@@ -283,6 +280,17 @@ pub fn exec_internal(
             )
         }
     }
+}
+
+/// The result of a query that failed under --keep_going: always
+/// `ExitCode.PARTIAL_ANALYSIS_FAILURE` itself (TESTS_FAILED has the same number, 3), with the
+/// evaluation's failure detail.
+// Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:210 QueryEnvironmentBasedCommand.execInternal
+fn partial_failure_result(failure_detail: FailureDetail) -> DetailedExitCode {
+    DetailedExitCode::of_code(
+        blaze_util::ExitCode::PARTIAL_ANALYSIS_FAILURE,
+        failure_detail,
+    )
 }
 
 // Java: com/google/devtools/build/lib/runtime/commands/QueryEnvironmentBasedCommand.java:221 QueryEnvironmentBasedCommand.getUniverseScope
@@ -617,8 +625,8 @@ fn finalize_blaze_command_result(exit_code: i32, e: &QueryException) -> Detailed
 }
 
 /// `java.io.BufferedOutputStream` over the query output stream: bytes reach the stream when the
-/// buffer would overflow, for a write as large as the buffer, and on `flush`; a failed write keeps
-/// the buffered bytes.
+/// buffer has no room left, when one write is at least the buffer's size, and on `flush`; a
+/// failed write keeps the buffered bytes.
 // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream
 struct BufferedOutputStream {
     out: OutputStream,
@@ -651,9 +659,8 @@ impl std::io::Write for BufferedOutputStream {
     // Java (JDK): java/io/BufferedOutputStream.java BufferedOutputStream.write(byte[], int, int)
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         if b.len() >= self.size {
-            // If the request length exceeds the size of the output buffer, flush the output
-            // buffer and then write the data directly. In this way buffered streams will
-            // cascade harmlessly.
+            // One write of at least the buffer's size: empty the buffer, then pass the bytes on
+            // unbuffered (a chain of buffered streams then copies them only once).
             self.flush_buffer()?;
             self.out.borrow_mut().write_all(b)?;
             return Ok(b.len());
@@ -680,6 +687,20 @@ pub fn new_output_stream<W: std::io::Write + 'static>(w: W) -> OutputStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name, not only the number: the oracle's server log for `query --keep_going` over a
+    /// package with a syntax error says `Exit status was
+    /// DetailedExitCode{exitCode=PARTIAL_ANALYSIS_FAILURE, ...` (Bazel 9.3.2, 2026-12-13,
+    /// ~/.cache/blaze/work/query-6/dp2-broken-oracle-server.log:44); Blaze's said TESTS_FAILED.
+    #[test]
+    fn partial_failure_result_is_partial_analysis_failure() {
+        let result = partial_failure_result(FailureDetail::default());
+        assert_eq!(
+            result.get_exit_code_value().name(),
+            "PARTIAL_ANALYSIS_FAILURE"
+        );
+        assert_eq!(result.get_exit_code(), 3);
+    }
 
     // Java prints `e.getMessage()` of the IOException in "I/O error: ..." and "Failed to flush
     // query results: ..." (QueryCommand.java:170/:173/:197/:221): the OS error's text, without

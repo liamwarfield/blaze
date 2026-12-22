@@ -14,7 +14,7 @@ use regex::Regex;
 use super::jdk_http_auth::JvmNetState;
 use crate::authandtls::basic_http_authentication_encode;
 use crate::downloader::http_utils;
-use crate::errors::IoException;
+use crate::errors::{IoException, IoExceptionKind};
 use crate::uri::JavaUri;
 
 /// `java.net.Proxy.Type`.
@@ -141,12 +141,12 @@ fn java_split_comma(s: &str) -> Vec<&str> {
         comma = match_end;
     }
     if entries.is_empty() {
-        // If no match was found, return this.
+        // No separator: the whole input is the one entry.
         return vec![s];
     }
-    // Add remaining segment.
+    // The text after the last separator.
     entries.push(&s[index..]);
-    // Construct result: trailing empty strings are removed.
+    // Limit 0: empty entries at the end are dropped.
     while entries.last() == Some(&"") {
         entries.pop();
     }
@@ -158,11 +158,14 @@ fn non_empty(s: Option<&String>) -> Option<&String> {
 }
 
 /// Java `URLDecoder.decode(s, UTF_8)`: `s` and the result are Unicode strings. A malformed escape
-/// is Java's `IllegalArgumentException` (a panic), not an `IOException`.
+/// is Java's `IllegalArgumentException`, carried as an `IoException` of that kind with its
+/// message; `HttpConnector` (`HttpConnector.java:245-246`) turns it into
+/// `UnrecoverableHttpException`.
 // Java (JDK): java/net/URLDecoder.java:171 URLDecoder.decode (see
-// blaze_bzlmod_model::java_uri::url_decoder_decode_utf8)
+// blaze_bzlmod_model::java_uri::try_url_decoder_decode_utf8)
 fn url_decode(s: &str) -> Result<String, IoException> {
-    Ok(blaze_bzlmod_model::java_uri::url_decoder_decode_utf8(s))
+    blaze_bzlmod_model::java_uri::try_url_decoder_decode_utf8(s)
+        .map_err(|message| IoException::of(IoExceptionKind::IllegalArgumentException, message))
 }
 
 impl ProxyHelper {

@@ -1,6 +1,7 @@
 //! Port of `lib/actions/ActionOwner.java`, with the parts of `BuildConfigurationInfo`,
 //! `BuildConfigurationEvent` and `AspectDescriptor` it carries.
 
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use blaze_events::location::Location;
 use blaze_protos::build_event_stream;
 use indexmap::IndexMap;
 
+use super::command_line_limits::CommandLineLimits;
 use super::platform_info::PlatformInfoRef;
 
 /// The `BuildConfigurationEvent` of a configuration: its event id (the configuration checksum) and
@@ -24,37 +26,91 @@ pub struct BuildConfigurationEvent {
     pub configuration: build_event_stream::Configuration,
 }
 
-/// The parts of a configuration that actions see.
+/// The parts of a configuration that actions see. Implemented by `BuildConfigurationValue`
+/// (blaze_build_config), the configuration of every rule's actions, and by
+/// [`AutoBuildConfigurationInfo`].
 // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:31 BuildConfigurationInfo
-// PORT: Java's interface is implemented by `BuildConfigurationValue` (blaze_build_config) and by
-// `AutoBuildConfigurationInfo`; a plain struct here, built by the analysis layer from its
-// configuration.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BuildConfigurationInfo {
-    pub mnemonic: String,
-    pub checksum: String,
-    pub build_configuration_event: Option<BuildConfigurationEvent>,
-    pub is_tool_configuration: bool,
-    /// `getCommandLineLimits().maxLength`.
-    pub command_line_limits_max_length: i32,
+pub trait BuildConfigurationInfo: Send + Sync + fmt::Debug {
+    /// Returns the configuration-dependent string for this configuration (also the name of the
+    /// configuration's base output directory).
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:38 BuildConfigurationInfo.getMnemonic
+    fn get_mnemonic(&self) -> &str;
+
+    /// Returns the cache key of the build options used to create this configuration.
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:41 BuildConfigurationInfo.checksum
+    fn checksum(&self) -> &str;
+
+    /// Returns the `BuildEvent` of the configuration (`@Nullable`: an
+    /// `AutoBuildConfigurationInfo` may have none).
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:47 BuildConfigurationInfo.toBuildEvent
+    fn to_build_event(&self) -> Option<&BuildConfigurationEvent>;
+
+    /// Returns true if this is a tool-related configuration.
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:51 BuildConfigurationInfo.isToolConfiguration
+    fn is_tool_configuration(&self) -> bool;
+
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:53 BuildConfigurationInfo.getCommandLineLimits
+    fn get_command_line_limits(&self) -> CommandLineLimits;
+
+    /// The object itself, for a downcast to its class.
+    // PORT: Java casts the interface to its class; the one cast at the pin is
+    // TestActionBuilderTest.java:1142 (`(BuildConfigurationValue)
+    // action.getOwner().getBuildConfigurationInfo()`); the main source has none.
+    fn as_any(&self) -> &dyn Any;
 }
 
-impl BuildConfigurationInfo {
+/// An auto value class of [`BuildConfigurationInfo`]: a convenient way of creating one with only
+/// the four fields given.
+// Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:60 BuildConfigurationInfo.AutoBuildConfigurationInfo
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoBuildConfigurationInfo {
+    mnemonic: String,
+    checksum: String,
+    build_configuration_event: Option<BuildConfigurationEvent>,
+    is_tool_configuration: bool,
+}
+
+impl AutoBuildConfigurationInfo {
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:61 AutoBuildConfigurationInfo.create
     pub fn create(
         mnemonic: impl Into<String>,
         checksum: impl Into<String>,
         build_configuration_event: Option<BuildConfigurationEvent>,
         is_tool_configuration: bool,
-    ) -> BuildConfigurationInfo {
-        BuildConfigurationInfo {
+    ) -> AutoBuildConfigurationInfo {
+        AutoBuildConfigurationInfo {
             mnemonic: mnemonic.into(),
             checksum: checksum.into(),
             build_configuration_event,
             is_tool_configuration,
-            // Java: AutoBuildConfigurationInfo.getCommandLineLimits returns UNLIMITED.
-            command_line_limits_max_length: i32::MAX,
         }
+    }
+}
+
+impl BuildConfigurationInfo for AutoBuildConfigurationInfo {
+    fn get_mnemonic(&self) -> &str {
+        &self.mnemonic
+    }
+
+    fn checksum(&self) -> &str {
+        &self.checksum
+    }
+
+    fn to_build_event(&self) -> Option<&BuildConfigurationEvent> {
+        self.build_configuration_event.as_ref()
+    }
+
+    fn is_tool_configuration(&self) -> bool {
+        self.is_tool_configuration
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationInfo.java:71 AutoBuildConfigurationInfo.getCommandLineLimits
+    fn get_command_line_limits(&self) -> CommandLineLimits {
+        CommandLineLimits::UNLIMITED
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -79,8 +135,7 @@ pub struct AspectDescriptor {
 /// the analysis and actions packages, the RuleConfiguredTarget provides an instance of this class.
 // Java: com/google/devtools/build/lib/actions/ActionOwner.java:40 ActionOwner
 // PORT: Java's `LiteActionOwner` and `FullActionOwner` (a memory optimization) are one struct
-// shared behind an `Arc` so cloning an owner onto every action of a target is O(1) and shares
-// the `BuildConfigurationInfo` across targets in the same configuration.
+// shared behind an `Arc` so cloning an owner onto every action of a target is O(1).
 #[derive(Clone)]
 pub struct ActionOwner(Arc<ActionOwnerInner>);
 
@@ -150,7 +205,7 @@ struct ActionOwnerInner {
     label: Option<Label>,
     location: Location,
     target_kind: Arc<str>,
-    build_configuration_info: Arc<BuildConfigurationInfo>,
+    build_configuration_info: Arc<dyn BuildConfigurationInfo>,
     execution_platform: Option<PlatformInfoRef>,
     aspect_descriptors: Option<Box<Vec<AspectDescriptor>>>,
     exec_properties: Arc<IndexMap<String, String>>,
@@ -163,31 +218,7 @@ impl ActionOwner {
         label: Option<Label>,
         location: Location,
         target_kind: impl Into<String>,
-        build_configuration_info: BuildConfigurationInfo,
-        execution_platform: Option<PlatformInfoRef>,
-        aspect_descriptors: Vec<AspectDescriptor>,
-        exec_properties: IndexMap<String, String>,
-    ) -> ActionOwner {
-        Self::create_shared(
-            label,
-            location,
-            target_kind,
-            Arc::new(build_configuration_info),
-            execution_platform,
-            aspect_descriptors,
-            exec_properties,
-        )
-    }
-
-    /// Creates a new `ActionOwner` sharing a cached [`BuildConfigurationInfo`].
-    // Java: com/google/devtools/build/lib/actions/ActionOwner.java:56 ActionOwner.create
-    // PORT: no Java counterpart for the shared `Arc<BuildConfigurationInfo>` parameter
-    // (performance, 43a077f9); otherwise `create`.
-    pub fn create_shared(
-        label: Option<Label>,
-        location: Location,
-        target_kind: impl Into<String>,
-        build_configuration_info: Arc<BuildConfigurationInfo>,
+        build_configuration_info: Arc<dyn BuildConfigurationInfo>,
         execution_platform: Option<PlatformInfoRef>,
         aspect_descriptors: Vec<AspectDescriptor>,
         exec_properties: IndexMap<String, String>,
@@ -228,12 +259,12 @@ impl ActionOwner {
             label,
             location,
             target_kind,
-            BuildConfigurationInfo::create(
+            Arc::new(AutoBuildConfigurationInfo::create(
                 build_configuration_mnemonic,
                 configuration_checksum,
                 build_configuration_event,
                 is_tool_configuration,
-            ),
+            )),
             execution_platform,
             aspect_descriptors,
             exec_properties,
@@ -277,34 +308,31 @@ impl ActionOwner {
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:139 ActionOwner.getBuildConfigurationInfo
-    pub fn get_build_configuration_info(&self) -> &BuildConfigurationInfo {
-        &self.0.build_configuration_info
+    pub fn get_build_configuration_info(&self) -> &dyn BuildConfigurationInfo {
+        &*self.0.build_configuration_info
     }
 
     /// Returns the mnemonic for the configuration for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:142 ActionOwner.getBuildConfigurationMnemonic
     pub fn get_build_configuration_mnemonic(&self) -> &str {
-        &self.0.build_configuration_info.mnemonic
+        self.0.build_configuration_info.get_mnemonic()
     }
 
     /// Returns the short cache key for the configuration of this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:152 ActionOwner.getConfigurationChecksum
     pub fn get_configuration_checksum(&self) -> &str {
-        &self.0.build_configuration_info.checksum
+        self.0.build_configuration_info.checksum()
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:161 ActionOwner.getBuildConfigurationEvent
     pub fn get_build_configuration_event(&self) -> Option<&BuildConfigurationEvent> {
-        self.0
-            .build_configuration_info
-            .build_configuration_event
-            .as_ref()
+        self.0.build_configuration_info.to_build_event()
     }
 
     /// Returns whether the configuration for this `ActionOwner` is a tool configuration.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:169 ActionOwner.isBuildConfigurationForTool
     pub fn is_build_configuration_for_tool(&self) -> bool {
-        self.0.build_configuration_info.is_tool_configuration
+        self.0.build_configuration_info.is_tool_configuration()
     }
 
     /// Returns the execution platform for this `ActionOwner`, if any.

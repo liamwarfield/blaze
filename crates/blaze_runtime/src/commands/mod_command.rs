@@ -229,7 +229,7 @@ fn mod_exec_internal(
         &inspector,
         reporter.as_ref(),
         &mut out,
-        Some(&mut show_repo_backend),
+        &mut show_repo_backend,
     );
     let _ = out.flush();
     if let ModCommandResult::Interrupted { message } = result {

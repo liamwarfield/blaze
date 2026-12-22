@@ -14,23 +14,25 @@ use indexmap::IndexMap;
 const ORACLE_INSTALL_BASE: &str =
     ".cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9";
 
-/// `getLinuxSandboxPath()`; `None` when the oracle's linux-sandbox is not available (as the
-/// sandboxed spawn runner tests of this crate do).
+/// `getLinuxSandboxPath()`.
 // Java: com/google/devtools/build/lib/shell/CommandUsingLinuxSandboxTest.java:50 CommandUsingLinuxSandboxTest.getLinuxSandboxPath
-fn get_linux_sandbox_path() -> Option<Path> {
-    let home = std::env::var("HOME").ok()?;
+fn get_linux_sandbox_path() -> Path {
+    let home = std::env::var("HOME").expect("HOME is set");
     let install_base = std::path::Path::new(&home).join(ORACLE_INSTALL_BASE);
     let linux_sandbox = install_base.join("linux-sandbox");
-    if !linux_sandbox.exists() {
-        eprintln!("skipped: {} has no linux-sandbox", install_base.display());
-        return None;
-    }
+    // Java runs the tool from the runfiles, where the test's data dependency puts it; a
+    // missing one fails the test.
+    assert!(
+        linux_sandbox.exists(),
+        "the oracle's linux-sandbox is missing: {}",
+        linux_sandbox.display()
+    );
     // createFileSystem(): new UnixFileSystem(DigestHashFunction.SHA256, "").
     let test_fs = UnixFileSystem::create(DigestHashFunction::Sha256);
-    Some(Path::create(
+    Path::create(
         PathFragment::create(linux_sandbox.to_str().unwrap()),
         &test_fs,
-    ))
+    )
 }
 
 /// `System.getenv()`.
@@ -42,9 +44,7 @@ fn getenv() -> IndexMap<String, String> {
 #[test]
 fn test_linux_sandboxed_command_echo() {
     // assumeTrue(OS.getCurrent() != OS.WINDOWS) and != OS.DARWIN: Blaze runs on Linux only.
-    let Some(linux_sandbox_path) = get_linux_sandbox_path() else {
-        return;
-    };
+    let linux_sandbox_path = get_linux_sandbox_path();
     let command_arguments = ["echo", "sleep furiously"];
 
     let full_command_line =

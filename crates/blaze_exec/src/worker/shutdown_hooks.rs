@@ -9,14 +9,18 @@
 //! down, as in Java.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use parking_lot::Mutex;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
-static HOOKS: LazyLock<Mutex<BTreeMap<u64, Hook>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+/// A registered hook with its Java thread's name.
+type NamedHook = (String, Hook);
+
+static HOOKS: LazyLock<Mutex<BTreeMap<u64, NamedHook>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -78,12 +82,34 @@ pub fn destroy_and_wait_at_exit(process: &dyn blaze_shell::Subprocess) {
     }
 }
 
+/// The counter behind the names of threads made without one; the first is number 0.
+// Java: java/lang/Thread.java:1059 Thread.ThreadNumbering.next (JDK)
+static THREAD_NUMBER: AtomicU32 = AtomicU32::new(0);
+
+/// The name a thread made without one gets: `Thread-` and the next number of the counter.
+///
+/// This is the process's one counter, as Java's is one per JVM: every port of a `new Thread`
+/// without a name draws from it (the hooks here, and the thread of `blaze_server`'s
+/// `ShutdownHooks`); no other counter is to be made.
+///
+/// PORT: the JVM's counter also counts every other unnamed thread the JVM and Bazel made before,
+/// so the number here is smaller than the one the oracle would print; only the crash line of a
+/// failing hook shows it.
+// Java: java/lang/Thread.java:1067 Thread.genThreadName (JDK)
+pub fn gen_thread_name() -> String {
+    format!("Thread-{}", THREAD_NUMBER.fetch_add(1, Ordering::SeqCst))
+}
+
 /// A registered hook; [`remove_shutdown_hook`] takes it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShutdownHookId(u64);
 
-/// `Runtime.getRuntime().addShutdownHook(hook)`. Panics with Java's `IllegalStateException`
-/// text once shutdown is in progress.
+/// `Runtime.getRuntime().addShutdownHook(new Thread(hook))`. Panics with Java's
+/// `IllegalStateException` text once shutdown is in progress.
+///
+/// The hook gets its thread's name here: every Java caller makes the unnamed thread right
+/// before it registers it (SingleplexWorker.java:155, WorkerMultiplexer.java:220,
+/// VirtualCgroup.java:94), and an unnamed thread is named when it is made (Thread.java:711).
 pub fn add_shutdown_hook(hook: Hook) -> ShutdownHookId {
     if SHUTTING_DOWN.load(Ordering::SeqCst) {
         panic!("java.lang.IllegalStateException: Shutdown in progress");
@@ -95,8 +121,14 @@ pub fn add_shutdown_hook(hook: Hook) -> ShutdownHookId {
         }
     }
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-    HOOKS.lock().insert(id, hook);
+    HOOKS.lock().insert(id, (gen_thread_name(), hook));
     ShutdownHookId(id)
+}
+
+/// The thread name a registered hook got, for the tests.
+#[cfg(test)]
+fn hook_thread_name_for_testing(id: ShutdownHookId) -> Option<String> {
+    HOOKS.lock().get(&id.0).map(|(name, _)| name.clone())
 }
 
 /// `Runtime.getRuntime().removeShutdownHook(hook)`. Returns false once shutdown is in progress
@@ -156,7 +188,7 @@ pub fn run_shutdown_hooks() {
     // latest first, so that a worker's hook (registered when its process starts) ends the worker
     // before the hook of `VirtualCgroup.deleteInstance` (registered when the server's cgroup is
     // made) removes the cgroup the worker was in; a cgroup with a process cannot be removed.
-    let hooks: Vec<Hook> = std::mem::take(&mut *HOOKS.lock())
+    let hooks: Vec<NamedHook> = std::mem::take(&mut *HOOKS.lock())
         .into_values()
         .rev()
         .collect();
@@ -164,28 +196,92 @@ pub fn run_shutdown_hooks() {
     // running; it reaches the uncaught exception handler. Here a panicking hook is caught, the
     // rest run, then the panics are reported.
     let mut panics = Vec::new();
-    for hook in hooks {
+    for (thread_name, hook) in hooks {
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook())) {
-            panics.push(payload);
+            panics.push((thread_name, payload));
         }
     }
-    for payload in panics {
-        report_hook_panic(&*payload);
+    for (thread_name, payload) in panics {
+        report_hook_panic_in(&thread_name, &*payload);
     }
     // The next `Shutdown` slot: `DeleteOnExitHook`.
     run_delete_on_exit();
 }
 
-/// An uncaught exception of a shutdown hook's thread: the default uncaught exception handler.
-pub fn report_hook_panic(payload: &(dyn std::any::Any + Send)) {
+/// A panic that escaped the hook run on `thread_name`: it goes to the process-wide crash
+/// handler when one is set, and otherwise stderr gets the JVM's own line.
+// Java: java/lang/Thread.java:2555 Thread.dispatchUncaughtException (JDK)
+// Java: java/lang/ThreadGroup.java:569 ThreadGroup.uncaughtException (JDK)
+pub fn report_hook_panic_in(thread_name: &str, payload: &(dyn std::any::Any + Send)) {
+    let message = blaze_util::uncaught_exception::panic_message(payload);
     match blaze_util::uncaught_exception::get_default_uncaught_exception_handler() {
         Some(handler) => handler(
-            &blaze_util::uncaught_exception::panic_message(payload),
+            &message,
             blaze_util::uncaught_exception::CrashContextKind::Halt,
         ),
-        None => eprintln!(
-            "Exception in thread \"Thread-shutdown-hook\": {}",
-            blaze_util::uncaught_exception::panic_message(payload)
-        ),
+        None => eprintln!("{}", uncaught_exception_line(thread_name, &message)),
+    }
+}
+
+/// The first line the JVM prints for an uncaught exception when no default handler is set: the
+/// thread's name in double quotes after `Exception in thread`, one space, then the first line
+/// of the stack trace (the throwable's `toString`, which the panic message stands for).
+///
+/// PORT: Java goes on with the stack frames; a panic has none to print.
+///
+/// In the product this branch is not reached: every entry point installs the default handler
+/// before a command runs, so before any hook can be registered (BlazeRuntime.java:1611;
+/// `blaze_runtime/src/runtime.rs:391` `BlazeRuntime::main`, `:635` `batch_main`, `:810`
+/// `server_main_single_command`). Only tests, which install no handler, print this line. The
+/// branch stays, as Java has it.
+// Java: java/lang/ThreadGroup.java:578 ThreadGroup.uncaughtException (JDK)
+pub fn uncaught_exception_line(thread_name: &str, message: &str) -> String {
+    format!("Exception in thread \"{thread_name}\" {message}")
+}
+
+/// An uncaught exception of a shutdown hook whose thread `blaze_exec` did not name (the hook of
+/// `blaze_server`'s `ShutdownHooks`, run from `blaze_runtime`).
+///
+/// PORT: Java's thread there is unnamed too (ShutdownHooks.java:34), so its name is a
+/// `Thread-<n>` drawn when `ShutdownHooks.createAndRegister` runs; `blaze_server` does not keep
+/// one yet (row for the server thread: draw it with [`gen_thread_name`] at registration and
+/// call [`report_hook_panic_in`]). Until then the current thread's name is printed.
+pub fn report_hook_panic(payload: &(dyn std::any::Any + Send)) {
+    blaze_util::uncaught_exception::handle_uncaught_exception(
+        payload,
+        blaze_util::uncaught_exception::CrashContextKind::Halt,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Before: the line read `Exception in thread "Thread-shutdown-hook": boom` (the old format
+    /// at this file's :187, by reading; the function is new, so no run of the old code).
+    // Java: java/lang/ThreadGroup.java:578 ThreadGroup.uncaughtException (JDK 25.0.2, the
+    // oracle's embedded JDK)
+    #[test]
+    fn uncaught_exception_line_has_the_jvm_form() {
+        assert_eq!(
+            uncaught_exception_line("Thread-7", "java.lang.IllegalStateException: boom"),
+            "Exception in thread \"Thread-7\" java.lang.IllegalStateException: boom"
+        );
+    }
+
+    /// Each hook is named when it is registered, from the counter of unnamed threads.
+    // Java: java/lang/Thread.java:711 and :1067 (JDK 25.0.2)
+    #[test]
+    fn a_hook_is_named_thread_and_the_next_number_at_registration() {
+        let number = |id| -> u32 {
+            let name = hook_thread_name_for_testing(id).unwrap();
+            name.strip_prefix("Thread-").unwrap().parse().unwrap()
+        };
+        let first = add_shutdown_hook(Arc::new(|| {}));
+        let second = add_shutdown_hook(Arc::new(|| {}));
+        let (a, b) = (number(first), number(second));
+        assert!(remove_shutdown_hook(first));
+        assert!(remove_shutdown_hook(second));
+        assert!(b > a, "{b} after {a}");
     }
 }

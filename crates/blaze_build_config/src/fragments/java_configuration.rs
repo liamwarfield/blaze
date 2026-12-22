@@ -549,7 +549,7 @@ mod tests {
         let message = payload.downcast_ref::<String>().expect("a message").clone();
         assert_eq!(
             message,
-            "IllegalStateException: class com.google.devtools.build.lib.rules.java.JavaConfiguration \
+            "java.lang.IllegalStateException: class com.google.devtools.build.lib.rules.java.JavaConfiguration \
              lacks constructor(BuildOptions)\n\
              Caused by: java.lang.reflect.InvocationTargetException\n\
              Caused by: java.lang.ClassCastException: class java.lang.String cannot be cast to \
@@ -590,7 +590,7 @@ mod tests {
         let message = payload.downcast_ref::<String>().expect("a message").clone();
         assert_eq!(
             message,
-            "IllegalStateException: class com.google.devtools.build.lib.rules.java.JavaConfiguration \
+            "java.lang.IllegalStateException: class com.google.devtools.build.lib.rules.java.JavaConfiguration \
              lacks constructor(BuildOptions)\n\
              Caused by: java.lang.reflect.InvocationTargetException\n\
              Caused by: java.lang.ClassCastException: class net.starlark.java.eval.StarlarkInt$Int32 \

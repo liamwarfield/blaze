@@ -1044,19 +1044,16 @@ fn noblock_for_lock_without_batch_fails_on_the_client_lock() {
 }
 
 // Java: src/test/shell/integration/client_test.sh:465 test_noblock_for_lock_reuse_server
-#[test]
-#[ignore = "needs a long-lived server (W8): expects the server's \"Another command (pid=...) is running. Exiting immediately.\""]
-fn test_noblock_for_lock_reuse_server() {}
+// moved: runs as crates/blaze/tests/client_server_lock_test.rs test_noblock_for_lock_reuse_server
+// (it needs a long-lived server).
 
 // Java: src/test/shell/integration/client_test.sh:498 test_noblock_for_lock_new_server
-#[test]
-#[ignore = "needs a long-lived server (W8): expects KillRunningServer's \"Exiting because the lock is held and --noblock_for_lock was given\""]
-fn test_noblock_for_lock_new_server() {}
+// moved: runs as crates/blaze/tests/client_server_lock_test.rs test_noblock_for_lock_new_server
+// (it needs a long-lived server).
 
 // Java: src/test/shell/integration/client_test.sh:286 test_multiple_commands_same_output_base
-#[test]
-#[ignore = "needs genrule builds through the blaze binary and a long-lived server (W8): expects \"(pid=...) ... on the (client|server)...\" wait messages"]
-fn test_multiple_commands_same_output_base() {}
+// moved: runs as crates/blaze/tests/client_server_lock_test.rs test_multiple_commands_same_output_base
+// (it needs genrule builds through the blaze binary and a long-lived server).
 
 // ---------------------------------------------------------------------------------------------
 // A live server of another tool in the output base (review 2026-11-18, S2-1)

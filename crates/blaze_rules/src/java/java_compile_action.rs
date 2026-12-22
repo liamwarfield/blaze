@@ -503,7 +503,7 @@ impl JavaCompileAction {
     }
 
     fn command_line_limits(&self) -> CommandLineLimits {
-        CommandLineLimits::new(self.configuration.get_command_line_limits_max_length() as i64)
+        self.configuration.get_command_line_limits()
     }
 
     /// Compute a reduced classpath that is comprised of the header jars of all the direct

@@ -1101,9 +1101,7 @@ fn configured_target_info(target: &Target) -> ConfiguredTargetInfo {
 
 /// `BuildConfigurationValue.toBuildEvent()`.
 fn configuration_event(configuration: &BuildConfigurationValue) -> Arc<dyn BuildEvent> {
-    Arc::new(blaze_analysis::rule::config_util::to_build_event(
-        configuration,
-    ))
+    Arc::new(configuration.to_build_event().clone())
 }
 
 /// `BuildEventServiceModule.createAbruptExitException`: the message is `message + " " +

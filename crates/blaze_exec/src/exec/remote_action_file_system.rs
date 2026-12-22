@@ -756,7 +756,7 @@ impl RemoteActionFileSystem {
     }
 }
 
-// PORT: skipped, `blaze_vfs`'s `FileSystem` has no file-system-type, xattr or byte-channel method (the overrides would only delegate to the local file system): RemoteActionFileSystem.getFileSystemType, RemoteActionFileSystem.createReadWriteByteChannel, RemoteActionFileSystem.getxattr
+// PORT: skipped, `blaze_vfs`'s `FileSystem` has no file-system-type method (the override would only delegate to the local file system): RemoteActionFileSystem.getFileSystemType
 impl FileSystem for RemoteActionFileSystem {
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:257 RemoteActionFileSystem.getHostFileSystem
     fn get_host_file_system(&self) -> Option<FileSystemRef> {

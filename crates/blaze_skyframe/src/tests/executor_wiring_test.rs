@@ -691,3 +691,99 @@ fn execution_phase_keys_that_ask_for_regular_keys_keep_the_execution_pools_order
     let order: Vec<u32> = ran.iter().map(|(k, _)| *k).collect();
     assert_eq!(order, vec![0, 4, 3, 2, 1], "{ran:?}");
 }
+
+/// Engine re-check 2 of 2026-12-13, N3: `Top` asks for `keys`, execution-phase keys whose pool
+/// was shut down, so the visitor refuses their tasks. Returns whether the evaluation ended by
+/// throwing the refusal, and how many times `Act`'s function ran.
+///
+/// Java: nobody evaluates the key of a refused task. The refusal is the visitor's error
+/// (AbstractQueueVisitor.java:332-339 `executeWithExecutorService`, :382-396 `recordError`); from
+/// then on a fail-fast visitor blocks new actions (:489-492) and a task started returns unrun
+/// (:429-433); the parent, never signalled, is not run again; the evaluating thread's wait
+/// throws the refusal (:586, `awaitQuiescence`). Blaze's requester is a blocked frame that must
+/// neither wait for the dropped task nor compute its key itself.
+fn evaluate_with_a_refused_execution_pool(keys: Vec<Act>) -> (Option<bool>, usize) {
+    use blaze_util::concurrent::executor::{ExecutorService, RejectedExecutionException};
+    let execution = new_named_pool("wiring-execution", 1);
+    execution.shutdown();
+    let executor: Arc<dyn QuiescingExecutor> = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("wiring-regular", 1),
+            new_named_pool("wiring-cpu-heavy", 1),
+            Some(execution),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    let act_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let refused = within(120, {
+        let act_runs = act_runs.clone();
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Top, _>(move |_, env| {
+                    let values = if keys.len() == 1 {
+                        vec![env.get_value(keys[0].clone())?]
+                    } else {
+                        env.get_values_typed(&keys)?
+                    };
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some(
+                        values
+                            .into_iter()
+                            .map(|v| (*v.expect("a value")).clone())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ))
+                })
+                .typed_function::<Act, _>(move |k, _| {
+                    act_runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("act{}", k.0)))
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: 1,
+                executor: Some(executor),
+                ..EvaluationContext::default()
+            };
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = ev.evaluate(&[SkyKey::new(Top(0))], &ctx);
+            }))
+            .err()
+            .map(|payload| {
+                payload
+                    .downcast_ref::<RejectedExecutionException>()
+                    .is_some()
+            })
+        }
+    });
+    (refused, act_runs.load(Ordering::SeqCst))
+}
+
+/// N3: a batch's tasks that the executor refuses do not leave their requester waiting, and
+/// nobody evaluates their keys.
+#[test]
+fn a_batch_task_the_executor_refuses_does_not_leave_its_requester_waiting() {
+    let (refused, act_runs) = evaluate_with_a_refused_execution_pool(vec![Act(1), Act(2)]);
+    assert_eq!(
+        refused,
+        Some(true),
+        "the evaluation must end with the executor's refusal"
+    );
+    assert_eq!(act_runs, 0, "a refused key was evaluated");
+}
+
+/// N3, the one-key hand-off (`Run::compute_in_pool`): before N3 its requester computed the
+/// refused key itself.
+#[test]
+fn a_hand_off_the_executor_refuses_is_not_computed_by_its_requester() {
+    let (refused, act_runs) = evaluate_with_a_refused_execution_pool(vec![Act(1)]);
+    assert_eq!(
+        refused,
+        Some(true),
+        "the evaluation must end with the executor's refusal"
+    );
+    assert_eq!(act_runs, 0, "a refused key was evaluated");
+}

@@ -74,7 +74,8 @@ pub struct BuildDriverValue {
 // Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:220 TopLevelStatusEvents.AspectAnalyzedEvent.getType
 // Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:118 TopLevelStatusEvents.TopLevelEntityAnalysisConcludedEvent.getType
 // PORT: skipped, posted by the execution progress receiver, not through this function's posted types: TopLevelStatusEvents.TopLevelTargetBuiltEvent.getType
-// PORT: skipped, the built aspects of the build result are read from the evaluation (blaze_runtime top_level_aspect_built), not collected from events: TopLevelStatusEvents.AspectBuiltEvent.aspectKey TopLevelStatusEvents.AspectBuiltEvent.create TopLevelStatusEvents.AspectBuiltEvent.getType
+// PORT: skipped, the built aspects of the build result are read from the evaluation (blaze_runtime top_level_aspect_built), not collected from events: TopLevelStatusEvents.AspectBuiltEvent.aspectKey TopLevelStatusEvents.AspectBuiltEvent.getType
+// PORT: ported elsewhere, in blaze_sky_exec/src/events.rs: TopLevelStatusEvents.AspectBuiltEvent.create
 // PORT: skipped, the private constructor of a holder class: TopLevelStatusEvents.<init>
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(non_camel_case_types)]

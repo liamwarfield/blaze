@@ -2053,6 +2053,25 @@ fn depth_guard_hands_deep_keys_to_fresh_threads() {
     assert_eq!(ev.live_threads(), 0);
 }
 
+/// The measurement counters (PORT: no Java counterpart; restart plan erratum 10, E1). At one
+/// thread a chain of 41 keys is computed inline on one task's stack: its depth is counted across
+/// the fresh threads (one each time a thread holds `max_inline_depth` keys: the keys at depths 5,
+/// 9, ..., 41).
+#[test]
+fn inline_depth_is_measured_across_fresh_threads() {
+    let ev = chain_evaluator();
+    let c = EvaluationContext {
+        max_inline_depth: 4,
+        thread_stack_size: 1 << 20,
+        ..ctx(false, 1)
+    };
+    let r = ev.evaluate(&[SkyKey::new(Chain(40, 0))], &c).unwrap();
+    assert_eq!(*r.get(&Chain(40, 0)).unwrap(), 40);
+    assert_eq!(ev.peak_inline_depth(), 41);
+    assert_eq!(ev.fresh_threads_started(), 10);
+    assert_eq!(ev.live_threads(), 0);
+}
+
 #[test]
 fn cycle_across_fresh_threads_is_detected_deterministically() {
     for keep_going in [false, true] {

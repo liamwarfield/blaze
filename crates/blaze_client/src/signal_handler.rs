@@ -104,11 +104,9 @@ pub(crate) fn send_action(action: CancelThreadAction) {
     if fd < 0 {
         return;
     }
-    let byte = action as u8;
-    // SAFETY: write(2) of one valid byte (async-signal-safe).
-    let written = unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
-    // PosixPipe::Send: write(2) of the whole buffer.
-    if written != 1 {
+    let msg = action as u8;
+    // `pipe_->Send(&msg, 1)` on the registered pipe's write end.
+    if !crate::util::file::posix_pipe_send(fd, &[msg]) {
         sig_print(b"\nCould not interrupt server (cannot write to client pipe)\n\n");
     }
 }
@@ -311,45 +309,30 @@ pub fn with_cancel_thread<R>(
     cancel: std::sync::Arc<dyn Fn() + Send + Sync>,
     command: impl FnOnce() -> R,
 ) -> R {
-    let mut fds: [libc::c_int; 2] = [-1, -1];
-    // SAFETY: fds is a valid array of two ints.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        // Java: src/main/cpp/blaze.cc:1728 BlazeServer::BlazeServer
-        crate::util::logging::bazel_die(
-            crate::util::exit_code::LOCAL_ENVIRONMENTAL_ERROR,
-            "src/main/cpp/blaze.cc",
-            1730,
-            format!(
-                "Couldn't create pipe: {}",
-                crate::util::errors::get_last_error_string()
-            ),
-        );
-    }
-    let (read_fd, write_fd) = (fds[0], fds[1]);
+    // Java: src/main/cpp/blaze.cc:1728 BlazeServer::BlazeServer (`pipe_.reset(CreatePipe())`;
+    // CreatePipe dies itself on failure, so the constructor's "Couldn't create pipe" at :1730
+    // is not reached on POSIX)
+    let pipe = crate::util::file::create_pipe();
+    let write_fd = pipe.send_socket();
     CANCEL_PIPE_WRITE.store(write_fd, Ordering::SeqCst);
-    /// Closes the pipe once the cancel thread is gone.
-    struct ClosePipe(libc::c_int, libc::c_int);
-    impl Drop for ClosePipe {
+    /// Takes the pipe away from the signal handler before the pipe is closed (it is dropped
+    /// after this guard).
+    struct Unregister(libc::c_int);
+    impl Drop for Unregister {
         fn drop(&mut self) {
             let _ =
-                CANCEL_PIPE_WRITE.compare_exchange(self.1, -1, Ordering::SeqCst, Ordering::SeqCst);
-            // SAFETY: descriptors created above, no longer used.
-            unsafe {
-                libc::close(self.0);
-                libc::close(self.1);
-            }
+                CANCEL_PIPE_WRITE.compare_exchange(self.0, -1, Ordering::SeqCst, Ordering::SeqCst);
         }
     }
-    let _close = ClosePipe(read_fd, write_fd);
+    let _unregister = Unregister(write_fd);
     std::thread::scope(|scope| {
+        let pipe = &pipe;
         scope.spawn(move || {
             loop {
-                let mut buf: u8 = 0;
-                // SAFETY: reads one byte into a valid buffer.
-                let n = unsafe { libc::read(read_fd, (&raw mut buf).cast(), 1) };
-                if n < 0
-                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                {
+                let mut buf = [0u8; 1];
+                let mut error = crate::util::file::IPipeError::OtherError;
+                let n = pipe.receive(&mut buf, Some(&mut error));
+                if n < 0 && error == crate::util::file::IPipeError::Interrupted {
                     continue;
                 } else if n != 1 {
                     crate::util::logging::bazel_die(
@@ -362,7 +345,7 @@ pub fn with_cancel_thread<R>(
                         ),
                     );
                 }
-                match buf {
+                match buf[0] {
                     b if b == CancelThreadAction::Nothing as u8 => {}
                     b if b == CancelThreadAction::Join as u8 => return,
                     b if b == CancelThreadAction::Cancel as u8 => {
@@ -377,19 +360,14 @@ pub fn with_cancel_thread<R>(
         });
         // The cancel thread is joined at the end of the execution of the command, also when the
         // command panics (the scope waits for the thread before the panic propagates).
-        struct JoinOnDrop(libc::c_int);
-        impl Drop for JoinOnDrop {
+        struct JoinOnDrop<'a>(&'a crate::util::file::PosixPipe);
+        impl Drop for JoinOnDrop<'_> {
             fn drop(&mut self) {
                 // Into this call's own pipe (the handler writes to the latest one).
-                let byte = CancelThreadAction::Join as u8;
-                // SAFETY: write(2) of one valid byte; the descriptor is open until the thread
-                // has joined.
-                unsafe {
-                    libc::write(self.0, (&raw const byte).cast(), 1);
-                }
+                self.0.send(&[CancelThreadAction::Join as u8]);
             }
         }
-        let _join = JoinOnDrop(write_fd);
+        let _join = JoinOnDrop(pipe);
         command()
     })
 }

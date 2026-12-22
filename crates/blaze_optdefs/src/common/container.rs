@@ -629,7 +629,8 @@ pub fn get_total_memory_size(fs: &Fs, host_total: i64) -> i64 {
                 limit_from_string(get_string_value(fs, Some(path), "memory.max").as_deref())
             }
         };
-        // Catch the cgroup memory limit exceeding host physical memory. Treat this as unlimited.
+        // A cgroup limit at or above the host's physical memory counts as no limit
+        // (CgroupMetrics.java:132-133).
         let limit = if subs_mem >= host_total {
             LONG_RETVAL_UNLIMITED
         } else {

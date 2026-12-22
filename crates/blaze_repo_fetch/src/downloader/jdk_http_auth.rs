@@ -442,22 +442,28 @@ impl DigestParameters {
     }
 
     // Java: sun/net/www/protocol/http/DigestAuthentication.java:239 Parameters.setNonce (JDK 25.0.1)
-    fn set_nonce(&mut self, s: Option<&str>) {
+    fn set_nonce(&mut self, s: Option<&str>) -> Result<(), JavaUnchecked> {
         // `if (nonce == null || !s.equals(nonce))`
         let changed = match (&self.nonce, s) {
             (None, _) => true,
             (Some(nonce), Some(s)) => s != nonce,
-            (Some(_), None) => blaze_util::unported!(
-                "DigestAuthentication.Parameters.setNonce",
-                "a Digest challenge without a nonce after one with a nonce (the JDK throws \
-                 NullPointerException)"
-            ),
+            // `s.equals` on a null `s`. The message is the JVM's text for it, as recorded
+            // (tests/data/proxy/mirror-407digest-cached-nononce/stderr.txt).
+            (Some(_), None) => {
+                return Err(JavaUnchecked {
+                    class: JavaUnchecked::NULL_POINTER,
+                    message: "Cannot invoke \"String.equals(Object)\" because \"<parameter1>\" \
+                              is null"
+                        .to_string(),
+                });
+            }
         };
         if changed {
             self.nonce = s.map(str::to_string);
             self.nc_count = 0;
             self.redo_cached_ha1 = true;
         }
+        Ok(())
     }
 
     // Java: sun/net/www/protocol/http/DigestAuthentication.java:247 Parameters.getCachedHA1 (JDK 25.0.1)
@@ -598,13 +604,18 @@ impl DigestAuthentication {
             Some(n) if !n.is_empty() => n,
             _ => return false,
         };
-        self.params.lock().unwrap().set_nonce(Some(new_nonce));
+        self.params
+            .lock()
+            .unwrap()
+            .set_nonce(Some(new_nonce))
+            .expect("a nonce is given");
         true
     }
 
     /// Takes the challenge's parameters and computes the answer for the request to
     /// `request_uri` with `method` (for a tunnel: `connectRequestURI` and `CONNECT`; through the
-    /// proxy: `getRequestURI` and the request's method); `None` when the JDK sends no answer.
+    /// proxy: `getRequestURI` and the request's method); `Ok(None)` when the JDK sends no
+    /// answer, `Err` for the NullPointerException of [`DigestParameters::set_nonce`].
     // Java: sun/net/www/protocol/http/DigestAuthentication.java:375 DigestAuthentication.setHeaders (JDK 25.0.1)
     fn set_headers(
         &self,
@@ -612,9 +623,21 @@ impl DigestAuthentication {
         p: &Challenge,
         request_uri: &str,
         method: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, JavaUnchecked> {
         let mut params = self.params.lock().unwrap();
-        params.set_nonce(p.find_value("nonce"));
+        params.set_nonce(p.find_value("nonce"))?;
+        Ok(self.set_headers_after_nonce(statics, p, &mut params, request_uri, method))
+    }
+
+    /// The rest of [`Self::set_headers`], after the nonce.
+    fn set_headers_after_nonce(
+        &self,
+        statics: &DigestStatics,
+        p: &Challenge,
+        params: &mut DigestParameters,
+        request_uri: &str,
+        method: &str,
+    ) -> Option<String> {
         params.opaque = p.find_value("opaque").map(str::to_string);
         params.set_qop(p.find_value("qop"));
         // Boolean.valueOf
@@ -640,7 +663,7 @@ impl DigestAuthentication {
             }
         }
 
-        if !set_algorithm_names(p, &mut params) {
+        if !set_algorithm_names(p, params) {
             return None;
         }
 
@@ -648,7 +671,7 @@ impl DigestAuthentication {
             params.set_new_cnonce();
         }
 
-        self.get_header_value_impl(statics, &mut params, request_uri, method)
+        self.get_header_value_impl(statics, params, request_uri, method)
     }
 
     /// Calculates the header value for the request URI and method.
@@ -951,22 +974,139 @@ fn validate_ntlm_credentials(pw: &PasswordAuthentication) -> Result<(), IoExcept
 #[derive(Debug)]
 struct NtlmException;
 
-/// `java.util.Base64.getDecoder()`: the standard alphabet; padding may be left out, and the
-/// unused low bits of the last character are not checked.
+/// A Java unchecked exception thrown while a proxy's challenge is answered: its class (fully
+/// qualified) and message. The caller passes it on in the form the JDK gives for its path (see
+/// `socket_transport`): wrapped in a `RuntimeException` by `getResponseCode`, or unwrapped out
+/// of `connect()` in a tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JavaUnchecked {
+    pub class: &'static str,
+    pub message: String,
+}
+
+impl JavaUnchecked {
+    pub const ILLEGAL_ARGUMENT: &'static str = "java.lang.IllegalArgumentException";
+    pub const NULL_POINTER: &'static str = "java.lang.NullPointerException";
+
+    /// `Throwable.toString()`: the class name, ": " and the message.
+    pub fn to_java_string(&self) -> String {
+        format!("{}: {}", self.class, self.message)
+    }
+}
+
+/// What answering a proxy's challenge can fail with: the JDK's IOException, or an unchecked
+/// exception.
+#[derive(Debug)]
+pub enum AuthError {
+    Io(IoException),
+    Unchecked(JavaUnchecked),
+}
+
+impl From<IoException> for AuthError {
+    fn from(e: IoException) -> Self {
+        AuthError::Io(e)
+    }
+}
+
+impl From<JavaUnchecked> for AuthError {
+    fn from(e: JavaUnchecked) -> Self {
+        AuthError::Unchecked(e)
+    }
+}
+
+/// `Base64.getDecoder().decode(String)`: the string's ISO-8859-1 bytes (`?` for a char above
+/// U+00FF) decoded with the standard alphabet, RFC 4648 section 4. Padding may be left out; the
+/// unused low bits of the last character are not checked. `Err` holds the message of the
+/// `IllegalArgumentException` the JDK throws:
+/// - one byte of input;
+/// - a byte outside the alphabet (its value as a signed byte, in hex);
+/// - a `=` that does not end a group properly;
+/// - a group cut off after one character;
+/// - anything after the padding.
 ///
-/// PORT: `base64` and the JDK differ only on input that is not base64 to begin with (the JDK
-/// throws `IllegalArgumentException`, which `setHeaders` does not catch; see
-/// [`NtlmAuthentication::set_headers`]).
-fn java_basic_base64_decode(s: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-    const DECODER: GeneralPurpose = GeneralPurpose::new(
-        &base64::alphabet::STANDARD,
-        GeneralPurposeConfig::new()
-            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true),
-    );
-    DECODER.decode(s).ok()
+/// The JDK's decoder takes whole groups of four in a fast loop first; that loop stops at the
+/// first byte outside the alphabet and leaves it to the byte-by-byte loop, so the byte-by-byte
+/// loop alone gives the same output and errors.
+// Java: java/util/Base64.java:592 Base64.Decoder.decode(String) (JDK 25.0.1)
+// Java: java/util/Base64.java:704 Base64.Decoder.decodedOutLength (JDK 25.0.1)
+// Java: java/util/Base64.java:810 Base64.Decoder.decode0 (JDK 25.0.1)
+fn java_base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    // RFC 4648 table 1; `=` is told apart below.
+    fn value(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a') as u32 + 26),
+            b'0'..=b'9' => Some((b - b'0') as u32 + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let src = latin1_encode_lossy(s);
+    let len = src.len();
+    // Base64.java:708-715: the output length is computed first; it refuses a single byte.
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len < 2 {
+        return Err("Input byte[] should at least have 2 bytes for base64 bytes".to_string());
+    }
+    let mut dst = Vec::with_capacity(len / 4 * 3 + 2);
+    let mut bits: u32 = 0;
+    // The bit position of the next character in its group: 18, 12, 6, 0.
+    let mut shift: i32 = 18;
+    let mut sp = 0;
+    while sp < len {
+        let b = src[sp];
+        sp += 1;
+        let Some(v) = value(b) else {
+            if b == b'=' {
+                // Base64.java:840-845: `=` first in a group, or after two characters without
+                // a second `=`, is wrong; otherwise the input ends here.
+                let bad_pair = shift == 6 && {
+                    if sp == len {
+                        true
+                    } else {
+                        sp += 1;
+                        src[sp - 1] != b'='
+                    }
+                };
+                if bad_pair || shift == 18 {
+                    return Err("Input byte array has wrong 4-byte ending unit".to_string());
+                }
+                break;
+            }
+            // Base64.java:850-852: `Integer.toString` of the signed byte, base 16.
+            let signed = b as i8 as i32;
+            let hex = if signed < 0 {
+                format!("-{:x}", -signed)
+            } else {
+                format!("{signed:x}")
+            };
+            return Err(format!("Illegal base64 character {hex}"));
+        };
+        bits |= v << shift;
+        shift -= 6;
+        if shift < 0 {
+            dst.extend_from_slice(&[(bits >> 16) as u8, (bits >> 8) as u8, bits as u8]);
+            shift = 18;
+            bits = 0;
+        }
+    }
+    // Base64.java:865-874: a group cut short.
+    match shift {
+        6 => dst.push((bits >> 16) as u8),
+        0 => dst.extend_from_slice(&[(bits >> 16) as u8, (bits >> 8) as u8]),
+        12 => return Err("Last unit does not have enough valid bits".to_string()),
+        _ => {}
+    }
+    // Base64.java:877-882: nothing may follow the padding.
+    if sp < len {
+        return Err(format!(
+            "Input byte array has incorrect ending byte at {sp}"
+        ));
+    }
+    Ok(dst)
 }
 
 /// The eight bytes of the client challenge (Java: `new java.util.Random().nextBytes`).
@@ -1075,14 +1215,11 @@ impl NtlmReader<'_> {
         if pos < 0 {
             return Err(NtlmException);
         }
-        if pos.checked_add(len as i32).is_none() {
-            // `pos + len` overflows: `copyOfRange` throws IllegalArgumentException, which
-            // nothing on the way catches.
-            blaze_util::unported!(
-                "NTLM.Reader.readSecurityBuffer",
-                "a type 2 security buffer whose end passes 2^31"
-            );
-        }
+        // When `pos + len` passes 2^31 the JDK's int end wraps, but `copyOfRange` subtracts the
+        // two in int as well (Arrays.java:3845), which gives `len` back; the copy then starts
+        // past the end of the message and fails with ArrayIndexOutOfBoundsException, which
+        // becomes the NTLMException (NTLM.java:171-173). `read_bytes` refuses such a start the
+        // same way (recorded: tests/data/proxy/http-407ntlm2big).
         self.read_bytes(pos as usize, len)
     }
 }
@@ -1176,10 +1313,11 @@ impl NtlmAuthentication {
 
     /// `setHeaders`: the header value answering `raw`, the chosen `Proxy-Authenticate` value.
     /// A bare `NTLM` (shorter than six characters) is answered with a type 1 message, anything
-    /// longer with a type 3 message for the type 2 message in base64 after `NTLM `. `None` when
-    /// the type 3 computation fails.
+    /// longer with a type 3 message for the type 2 message in base64 after `NTLM `. `Ok(None)`
+    /// when the type 3 computation fails; `Err` for a type 2 that is not base64 (the decoder's
+    /// `IllegalArgumentException`, which `setHeaders` lets through).
     // Java: sun/net/www/protocol/http/ntlm/NTLMAuthentication.java:209 NTLMAuthentication.setHeaders (JDK 25.0.1)
-    fn set_headers(&self, raw: &str) -> Option<String> {
+    fn set_headers(&self, raw: &str) -> Result<Option<String>, JavaUnchecked> {
         use base64::Engine as _;
         let encode = |msg: &[u8]| {
             format!(
@@ -1189,19 +1327,19 @@ impl NtlmAuthentication {
         };
         // `raw.length()` counts UTF-16 units; a header value is Latin-1, one unit per char.
         if raw.chars().count() < 6 {
-            return Some(encode(&self.type1()));
+            return Ok(Some(encode(&self.type1())));
         }
         let challenge: String = raw.chars().skip(5).collect();
-        let Some(type2) = java_basic_base64_decode(&challenge) else {
-            blaze_util::unported!(
-                "NTLMAuthentication.buildType3Msg",
-                "a Proxy-Authenticate NTLM value that is not base64 (the JDK's \
-                 IllegalArgumentException leaves the connection uncaught)"
-            )
-        };
+        // Java: sun/net/www/protocol/http/ntlm/NTLMAuthentication.java:235 NTLMAuthentication.buildType3Msg (JDK 25.0.1)
+        let type2 = java_base64_decode(&challenge).map_err(|message| JavaUnchecked {
+            class: JavaUnchecked::ILLEGAL_ARGUMENT,
+            message,
+        })?;
         let nonce = ntlm_client_nonce();
-        let msg = self.type3(&type2, &nonce, current_time_millis()).ok()?;
-        Some(encode(&msg))
+        Ok(self
+            .type3(&type2, &nonce, current_time_millis())
+            .ok()
+            .map(|msg| encode(&msg)))
     }
 
     /// `Client.type1`: the NEGOTIATE_MESSAGE of 32 bytes with flags 0x88207 (Unicode, OEM,
@@ -1356,6 +1494,8 @@ pub struct JvmNetState {
     ntlm_statics: OnceLock<NtlmStatics>,
     /// The host name [`Self::local_host_name`] gives instead of the machine's (tests).
     local_host_name: Mutex<Option<String>>,
+    /// Host names [`Self::is_unresolvable_host`] reports as unknown to the resolver (tests).
+    unresolvable_hosts: Mutex<HashSet<String>>,
     /// `Authenticator.getDefault()` as ProxyHelper sets it: the proxy credentials.
     default_authenticator: Mutex<Option<PasswordAuthentication>>,
     /// `AuthCacheImpl`: proxy answers by (host, port, realm, scheme) and, for preemptive use, by
@@ -1477,6 +1617,20 @@ impl JvmNetState {
     /// machine with that host name (`scripts/proxy/run` with `PROXY_RUN_HOSTNAME`).
     pub fn set_local_host_name(&self, name: &str) {
         *self.local_host_name.lock().unwrap() = Some(name.to_string());
+    }
+
+    /// Makes the resolver not know `host`: for tests that replay recordings of a name that did
+    /// not resolve (`scripts/proxy/run` with `PROXY_RUN_PRIVATE_NET`), without a lookup.
+    pub fn set_unresolvable_host(&self, host: &str) {
+        self.unresolvable_hosts
+            .lock()
+            .unwrap()
+            .insert(host.to_string());
+    }
+
+    /// Whether [`Self::set_unresolvable_host`] named `host`; such a name is not looked up.
+    pub fn is_unresolvable_host(&self, host: &str) -> bool {
+        self.unresolvable_hosts.lock().unwrap().contains(host)
     }
 
     /// `InetAddress.getLocalHost().getHostName()`, or "localhost" when `getLocalHost` throws
@@ -1631,27 +1785,32 @@ impl JvmNetState {
 
     /// The second stage of an NTLM exchange (`doingNTLMp2ndStage`): the NTLM answer `info`
     /// answers `raw`, the first `Proxy-Authenticate` value of the 407 that followed it (after
-    /// [`filter_ntlm_responses`]), normally the proxy's type 2 message. `None` when the answer
-    /// cannot be computed; the request then fails with "Authentication failure".
+    /// [`filter_ntlm_responses`]), normally the proxy's type 2 message. `Ok(None)` when the
+    /// answer cannot be computed; the request then fails with "Authentication failure". `Err`
+    /// for an unchecked exception: a 407 without `Proxy-Authenticate` (`raw` null), or a type 2
+    /// that is not base64.
     // Java: sun/net/www/protocol/http/HttpURLConnection.java:1478 HttpURLConnection.getInputStream0 (JDK 25.0.1)
     // Java: sun/net/www/protocol/http/HttpURLConnection.java:1944 HttpURLConnection.doTunneling0 (JDK 25.0.1)
     pub fn ntlm_second_stage(
         &self,
         info: &AuthenticationInfo,
         raw: Option<&str>,
-    ) -> Option<AuthenticationInfo> {
+    ) -> Result<Option<AuthenticationInfo>, JavaUnchecked> {
         let ntlm = info
             .ntlm
             .as_ref()
             .expect("the NTLM second stage follows an NTLM answer");
         let Some(raw) = raw else {
-            blaze_util::unported!(
-                "NTLMAuthentication.setHeaders",
-                "a 407 without Proxy-Authenticate in the second stage of NTLM (the JDK's \
-                 NullPointerException)"
-            )
+            // `setHeaders` takes `raw.length()` of the null header value. The message is the
+            // JVM's text for it, as recorded (tests/data/proxy/http-407ntlm-noheader/stderr.txt).
+            // Java: sun/net/www/protocol/http/ntlm/NTLMAuthentication.java:209 NTLMAuthentication.setHeaders (JDK 25.0.1)
+            return Err(JavaUnchecked {
+                class: JavaUnchecked::NULL_POINTER,
+                message: "Cannot invoke \"String.length()\" because \"<parameter3>\" is null"
+                    .to_string(),
+            });
         };
-        ntlm.set_headers(raw).map(|v| info.with_header_value(v))
+        Ok(ntlm.set_headers(raw)?.map(|v| info.with_header_value(v)))
     }
 
     /// `AuthenticationInfo.removeFromCache`.
@@ -1688,7 +1847,7 @@ impl JvmNetState {
         tunnel: bool,
         request_uri: &str,
         method: &str,
-    ) -> Result<Option<AuthenticationInfo>, IoException> {
+    ) -> Result<Option<AuthenticationInfo>, AuthError> {
         let selected = self.authentication_header(challenges, tunnel);
         if let Some(info) = proxy_authentication
             && info.scheme != AuthScheme::Ntlm
@@ -1737,7 +1896,8 @@ impl JvmNetState {
     /// `HttpURLConnection.getHttpProxyAuthentication`: the answer to a 407 from the proxy at
     /// `proxy_host:proxy_port` for the request to `request_uri` with `method`, or `None` when the
     /// JDK has none (no usable challenge, no credentials, a Digest it cannot compute). An error
-    /// is the JDK's IOException (a NUL in NTLM credentials).
+    /// is the JDK's IOException (a NUL in NTLM credentials) or an unchecked exception thrown by
+    /// `setHeaders`.
     pub fn get_http_proxy_authentication(
         &self,
         challenges: &[String],
@@ -1746,7 +1906,7 @@ impl JvmNetState {
         tunnel: bool,
         request_uri: &str,
         method: &str,
-    ) -> Result<Option<AuthenticationInfo>, IoException> {
+    ) -> Result<Option<AuthenticationInfo>, AuthError> {
         let selected = self.authentication_header(challenges, tunnel);
         self.proxy_authentication_for(selected, proxy_host, proxy_port, request_uri, method)
     }
@@ -1759,7 +1919,7 @@ impl JvmNetState {
         proxy_port: i32,
         request_uri: &str,
         method: &str,
-    ) -> Result<Option<AuthenticationInfo>, IoException> {
+    ) -> Result<Option<AuthenticationInfo>, AuthError> {
         let Some((scheme, challenge)) = selected else {
             return Ok(None);
         };
@@ -1783,10 +1943,10 @@ impl JvmNetState {
         // `ret.setHeaders(this, p, raw)`; when it fails there is no answer.
         Ok(match (&ret.digest, &ret.ntlm) {
             (Some(digest), _) => digest
-                .set_headers(self.digest_statics(), &challenge, request_uri, method)
+                .set_headers(self.digest_statics(), &challenge, request_uri, method)?
                 .map(|value| ret.with_header_value(value)),
             (None, Some(ntlm)) => ntlm
-                .set_headers(&challenge.raw)
+                .set_headers(&challenge.raw)?
                 .map(|value| ret.with_header_value(value)),
             // BasicAuthentication.setHeaders: its fixed value, always true.
             (None, None) => Some(ret),
@@ -1966,7 +2126,7 @@ mod tests {
             let c = challenge(DIGEST256);
             {
                 let mut p = d.params.lock().unwrap();
-                p.set_nonce(c.find_value("nonce"));
+                p.set_nonce(c.find_value("nonce")).unwrap();
                 p.set_qop(c.find_value("qop"));
                 p.charset = Some("ISO_8859_1".into());
                 assert!(set_algorithm_names(&c, &mut p));
@@ -2075,7 +2235,7 @@ mod tests {
             },
             digest_parameters("C"),
         );
-        d.params.lock().unwrap().set_nonce(Some("old"));
+        d.params.lock().unwrap().set_nonce(Some("old")).unwrap();
         d.params.lock().unwrap().nc_count = 3;
         assert!(!d.is_authorization_stale(&challenge("Digest nonce=\"new\"")));
         assert!(!d.is_authorization_stale(&challenge("Digest stale=TRUE, nonce=\"new\"")));
@@ -2203,7 +2363,7 @@ mod tests {
             recorded_ntlm_message("http-407ntlm2-ok", "02-c2.req")
         );
         assert_eq!(
-            c.set_headers("NTLM").unwrap(),
+            c.set_headers("NTLM").unwrap().unwrap(),
             "NTLM TlRMTVNTUAABAAAAB4IIAAAAAAAAAAAAAAAAAAAAAAA="
         );
     }
@@ -2269,7 +2429,7 @@ mod tests {
         let mut bad = b64(NTLM2);
         bad[44..48].copy_from_slice(&1000u32.to_le_bytes());
         assert!(c.type3(&bad, &[0; 8], 0).is_err());
-        assert_eq!(c.set_headers(&format!("NTLM {}", "QUFB")), None);
+        assert_eq!(c.set_headers(&format!("NTLM {}", "QUFB")), Ok(None));
     }
 
     #[test]
@@ -2346,6 +2506,7 @@ mod tests {
         assert_eq!(a, b);
         let t3 = s
             .ntlm_second_stage(&b, Some(&format!("NTLM {NTLM2}")))
+            .unwrap()
             .unwrap();
         assert!(t3.header_value().starts_with("NTLM TlRMTVNTUAADAAAA"));
     }
@@ -2365,7 +2526,106 @@ mod tests {
             let e = s
                 .get_http_proxy_authentication(&["NTLM".into()], "p", 1, true, "o:443", "CONNECT")
                 .unwrap_err();
-            assert_eq!(e.get_message(), message);
+            match e {
+                AuthError::Io(e) => assert_eq!(e.get_message(), message),
+                other => panic!("{other:?}"),
+            }
         }
+    }
+
+    #[test]
+    fn base64_decode_is_the_basic_decoder() {
+        let ok = |s: &str| java_base64_decode(s).unwrap();
+        assert_eq!(ok(""), b"");
+        assert_eq!(ok("aGVsbG8K"), b"hello\n");
+        // Padding may be left out; the unused low bits are not checked.
+        assert_eq!(ok("aGk="), b"hi");
+        assert_eq!(ok("aGk"), b"hi");
+        assert_eq!(ok("aGl="), b"hi");
+        assert_eq!(ok("YQ=="), b"a");
+        assert_eq!(ok("YQ"), b"a");
+    }
+
+    /// The `IllegalArgumentException` messages of `Base64.Decoder.decode` (Base64.java:713,
+    /// :842, :850, :872, :880); "%" is the recorded one (tests/data/proxy/http-407ntlm-bad).
+    #[test]
+    fn base64_decode_errors_are_the_jdks() {
+        let err = |s: &str| java_base64_decode(s).unwrap_err();
+        assert_eq!(err("%%%%"), "Illegal base64 character 25");
+        assert_eq!(
+            err("A"),
+            "Input byte[] should at least have 2 bytes for base64 bytes"
+        );
+        // A byte above 0x7f is printed as a signed byte.
+        assert_eq!(err("AA\u{e9}A"), "Illegal base64 character -17");
+        // A char above U+00FF is `?` in ISO-8859-1.
+        assert_eq!(err("AA\u{100}A"), "Illegal base64 character 3f");
+        assert_eq!(err("=AAA"), "Input byte array has wrong 4-byte ending unit");
+        assert_eq!(err("AA=A"), "Input byte array has wrong 4-byte ending unit");
+        assert_eq!(err("AA="), "Input byte array has wrong 4-byte ending unit");
+        assert_eq!(err("AAAAA"), "Last unit does not have enough valid bits");
+        assert_eq!(err("A="), "Last unit does not have enough valid bits");
+        assert_eq!(
+            err("AA==AA"),
+            "Input byte array has incorrect ending byte at 4"
+        );
+        assert_eq!(
+            err("AAA=A"),
+            "Input byte array has incorrect ending byte at 4"
+        );
+    }
+
+    /// A type 2 that is not base64: the decoder's IllegalArgumentException.
+    #[test]
+    fn ntlm_type2_not_base64_is_illegal_argument() {
+        let s = JvmNetState::new();
+        s.install_proxy_authenticator("user", "pass");
+        s.set_local_host_name("h");
+        let a = s
+            .get_http_proxy_authentication(&["NTLM".into()], "p", 1, false, "http://o/f", "GET")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            s.ntlm_second_stage(&a, Some("NTLM %%%%")),
+            Err(JavaUnchecked {
+                class: JavaUnchecked::ILLEGAL_ARGUMENT,
+                message: "Illegal base64 character 25".into(),
+            })
+        );
+    }
+
+    /// A 407 without `Proxy-Authenticate` in the second stage: the recorded NullPointerException.
+    #[test]
+    fn ntlm_second_stage_without_challenge_is_null_pointer() {
+        let s = JvmNetState::new();
+        s.install_proxy_authenticator("user", "pass");
+        s.set_local_host_name("h");
+        let a = s
+            .get_http_proxy_authentication(&["NTLM".into()], "p", 1, false, "http://o/f", "GET")
+            .unwrap()
+            .unwrap();
+        let e = s.ntlm_second_stage(&a, None).unwrap_err();
+        assert_eq!(
+            e.to_java_string(),
+            "java.lang.NullPointerException: Cannot invoke \"String.length()\" because \
+             \"<parameter3>\" is null"
+        );
+    }
+
+    /// A Digest challenge without a nonce for an object that has one: the recorded
+    /// NullPointerException.
+    #[test]
+    fn digest_nonce_dropped_is_null_pointer() {
+        let mut p = DigestParameters::new();
+        p.set_nonce(Some("n")).unwrap();
+        assert_eq!(p.set_nonce(Some("n")), Ok(()));
+        let e = p.set_nonce(None).unwrap_err();
+        assert_eq!(
+            e.to_java_string(),
+            "java.lang.NullPointerException: Cannot invoke \"String.equals(Object)\" because \
+             \"<parameter1>\" is null"
+        );
+        // Without a nonce yet, a missing one is taken.
+        assert_eq!(DigestParameters::new().set_nonce(None), Ok(()));
     }
 }

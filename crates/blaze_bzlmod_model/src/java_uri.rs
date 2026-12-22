@@ -72,7 +72,7 @@ pub fn exceptions_trim(s: &str) -> String {
         return String::new();
     }
     let mut sb = String::with_capacity(s.len());
-    // The initial value deals with leading spaces.
+    // Starts true so that spaces at the start are dropped.
     let mut in_space = true;
     for c in s.chars() {
         if c == ' ' {
@@ -85,7 +85,7 @@ pub fn exceptions_trim(s: &str) -> String {
         }
         sb.push(c);
     }
-    // The last char could be a space.
+    // A single space may remain at the end; drop it.
     if sb.ends_with(' ') {
         sb.pop();
     }
@@ -1241,6 +1241,16 @@ pub fn uri_list_to_string(uris: &[JavaUri]) -> String {
 // Java (JDK): java/net/URLDecoder.java:171 URLDecoder.decode, loop :206-227 (JDK 25.0.1 source;
 // the texts checked against the oracle's JDK 25.0.2, probe 2026-12-13)
 pub fn url_decoder_decode_utf8(s: &str) -> String {
+    try_url_decoder_decode_utf8(s)
+        .unwrap_or_else(|message| panic!("IllegalArgumentException: {message}"))
+}
+
+/// `url_decoder_decode_utf8` for a caller that catches the `IllegalArgumentException`: `Err`
+/// holds its message (`getMessage()`). `HttpConnector.connect` catches it
+/// (HttpConnector.java:245-246) when `ProxyHelper` decodes a proxy's user info
+/// (ProxyHelper.java:299-300) and throws an `UnrecoverableHttpException` with the message.
+// Java (JDK): java/net/URLDecoder.java:171 URLDecoder.decode, loop :206-227 (JDK 25.0.1 source)
+pub fn try_url_decoder_decode_utf8(s: &str) -> Result<String, String> {
     let units: Vec<u16> = s.encode_utf16().collect();
     let num_chars = units.len();
     let mut sb = String::with_capacity(s.len());
@@ -1253,7 +1263,7 @@ pub fn url_decoder_decode_utf8(s: &str) -> String {
         } else if c == u16::from(b'%') {
             let mut bytes = Vec::new();
             while (i + 2) < num_chars && c == u16::from(b'%') {
-                let v = (from_hex_digit(units[i + 1]) << 4) | from_hex_digit(units[i + 2]);
+                let v = (from_hex_digit(units[i + 1])? << 4) | from_hex_digit(units[i + 2])?;
                 bytes.push(v as u8);
                 i += 3;
                 if i < num_chars {
@@ -1262,9 +1272,7 @@ pub fn url_decoder_decode_utf8(s: &str) -> String {
             }
             // A '%' with fewer than two chars after it is an error (URLDecoder.java:220).
             if i < num_chars && c == u16::from(b'%') {
-                panic!(
-                    "IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern"
-                );
+                return Err("URLDecoder: Incomplete trailing escape (%) pattern".to_string());
             }
             sb.push_str(&blaze_util::string_encoding::java_new_string_utf8(&bytes));
         } else {
@@ -1279,25 +1287,36 @@ pub fn url_decoder_decode_utf8(s: &str) -> String {
             i = end;
         }
     }
-    sb
+    Ok(sb)
 }
 
-/// `HexFormat.fromHexDigits(s, i, i + 2)` digit by digit, with the `NumberFormatException`
-/// that `URLDecoder.decode` wraps.
+/// `HexFormat.fromHexDigits(s, i, i + 2)` digit by digit; `Err` is the message of the
+/// `IllegalArgumentException` into which `URLDecoder.decode` wraps the `NumberFormatException`.
 // Java (JDK): java/util/HexFormat.java:900 HexFormat.fromHexDigit, message :905 (JDK 25.0.1
 // source)
-fn from_hex_digit(ch: u16) -> u32 {
+fn from_hex_digit(ch: u16) -> Result<u32, String> {
     match char::from_u32(u32::from(ch)) {
-        Some(c) if c.is_ascii_hexdigit() => c.to_digit(16).expect("hex digit"),
-        Some(c) => panic!(
-            "IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern \
+        Some(c) if c.is_ascii_hexdigit() => Ok(c.to_digit(16).expect("hex digit")),
+        Some(c) => Err(format!(
+            "URLDecoder: Illegal hex characters in escape (%) pattern \
              - not a hexadecimal digit: \"{c}\" = {ch}"
-        ),
-        // Java prints the lone surrogate itself; a Rust string cannot hold it.
-        None => blaze_util::unported!(
-            "HexFormat.fromHexDigit",
-            "message of a surrogate char {ch:#x} in a URL escape"
-        ),
+        )),
+        // PORT: an unpaired surrogate (URLDecoder reads UTF-16 units, so a '%' before a
+        // supplementary char hands it the char's first unit). Java's message holds the unit; a
+        // Rust string cannot, so it holds '?', which is what every reader of Java's message
+        // gets: the server turns the message into bytes only where it leaves the process, and
+        // each of those places replaces an unpaired surrogate with '?': the terminal
+        // (AnsiTerminal.java:154 `getBytes()` with the server's `-Dfile.encoding=ISO-8859-1`,
+        // src/main/cpp/blaze.cc:431), java.log and the BEP's UTF-8 JSON. No code between reads
+        // the char. Oracle, 2026-12-13 (~/.cache/blaze/work/server-5/surr: a proxy user info
+        // "%<U+1F600>0", ProxyHelper.java:299): stderr, java.log and the BEP JSON file all hold
+        // `"?" = 55357`.
+        // Java (JDK): java/lang/String.java:1051 String.encode8859_1 (JDK 25.0.1 source)
+        // Java (JDK): java/lang/String.java:1360 String.encodeUTF8_UTF16 (JDK 25.0.1 source)
+        None => Err(format!(
+            "URLDecoder: Illegal hex characters in escape (%) pattern \
+             - not a hexadecimal digit: \"?\" = {ch}"
+        )),
     }
 }
 
@@ -1315,6 +1334,42 @@ mod url_decoder_tests {
 
     // Expected values: `URLDecoder.decode(s, UTF_8)` of the oracle's JDK 25.0.2 (oracle), probe
     // 2026-12-13 (scripts/jdk-probe).
+    // Expected value: the oracle's stderr bytes for a proxy user info "%<U+1F600>0" (the unpaired
+    // surrogate written as '?', see `from_hex_digit`), probe 2026-12-13
+    // (~/.cache/blaze/work/server-5/surr/oracle.err).
+    #[test]
+    fn url_decoder_message_of_a_surrogate_after_percent_holds_a_question_mark() {
+        assert_eq!(
+            decode_panic("%\u{1F600}0"),
+            "IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern \
+             - not a hexadecimal digit: \"?\" = 55357"
+        );
+    }
+
+    // Expected values: the oracle's stderr for a proxy user info "%<U+1F600>0"
+    // (HttpConnector.java:245-246 throws an UnrecoverableHttpException with the message; rc 32,
+    // ~/.cache/blaze/work/server-5/surr/oracle.err), probe 2026-12-13; the others as in
+    // `url_decoder_matches_the_oracle`.
+    #[test]
+    fn try_url_decoder_returns_the_message_of_a_malformed_escape() {
+        assert_eq!(
+            try_url_decoder_decode_utf8("%\u{1F600}0"),
+            Err(
+                "URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal \
+                 digit: \"?\" = 55357"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            try_url_decoder_decode_utf8("%4"),
+            Err("URLDecoder: Incomplete trailing escape (%) pattern".to_string())
+        );
+        assert_eq!(
+            try_url_decoder_decode_utf8("a+b%2Bc%C3%A9"),
+            Ok("a b+c\u{e9}".to_string())
+        );
+    }
+
     #[test]
     fn url_decoder_matches_the_oracle() {
         assert_eq!(url_decoder_decode_utf8("%41%42"), "AB");

@@ -1865,19 +1865,26 @@ impl SkyframeActionExecutor {
                 action_lookup_data,
             );
         }
-        // The wait gives the execution block's permit back and takes it again after it, where
+        // A wait gives the execution block's permit back and takes it again after it, where
         // Java's node returns (its `finally` releases the permit) and its restart acquires it
-        // (crate::action_execution_permit).
+        // (crate::action_execution_permit). Java waits only for a primary that is not done: a done
+        // one's result is read at once, with the permit held (ActionExecutionState.java:108).
         // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:115 ActionExecutionState.getResultOrDependOnFuture
-        permit.give_back();
+        if cell.get().is_none() {
+            permit.give_back();
+        }
         let waited = match wait_for_shared_result(&cell) {
             // Java: the primary action lost inputs and its state is not done; this node waits for
-            // its completion future (`obsolete` sets it) and restarts.
-            Err(ExecutionFailure::LostInputs(_)) => match rewind_signal.wait() {
-                Ok(RewindOutcome::Obsolete) => Err(ExecutionFailure::RestartNode),
-                Ok(RewindOutcome::Failed(failure)) => Err(failure),
-                Err(interrupted) => Err(interrupted),
-            },
+            // its completion future (`obsolete` sets it) and restarts, so this wait gives the
+            // permit back too.
+            Err(ExecutionFailure::LostInputs(_)) => {
+                permit.give_back();
+                match rewind_signal.wait() {
+                    Ok(RewindOutcome::Obsolete) => Err(ExecutionFailure::RestartNode),
+                    Ok(RewindOutcome::Failed(failure)) => Err(failure),
+                    Err(interrupted) => Err(interrupted),
+                }
+            }
             other => other,
         };
         // An interrupted wait ends without the permit: Java runs no restarted function after an

@@ -47,3 +47,8 @@ blaze_query = { path = "../blaze_query" }
 blaze_query_engine = { path = "../blaze_query_engine" }
 # Java: the .jdeps proto (src/main/protobuf/deps.proto) read by JavaCompileAction.
 prost.workspace = true
+
+[dev-dependencies]
+# The temporary roots of the spawn-log test fixture shared with blaze_exec's tests
+# (tests/spawn_log_runfiles_empty_input_test.rs).
+tempfile.workspace = true

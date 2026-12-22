@@ -102,14 +102,14 @@ impl fmt::Display for AdvertisedProviderSet {
         if self.can_have_any_provider() {
             return f.write_str("Any Provider");
         }
-        // PORT: Java prints the builtin provider Class objects ("[class a.b.C, ...]"); they are
-        // named by simple name here.
+        // Java prints the builtin providers' Class objects (`Class.toString`); they are stored
+        // by simple name here (`builtin_provider_class_to_string`).
         write!(
             f,
             "allowed built-in providers=[{}], allowed Starlark providers=[{}]",
             self.builtin_providers
                 .iter()
-                .map(String::as_str)
+                .map(|p| builtin_provider_class_to_string(p))
                 .collect::<Vec<_>>()
                 .join(", "),
             self.starlark_providers
@@ -120,6 +120,33 @@ impl fmt::Display for AdvertisedProviderSet {
         )
     }
 }
+
+/// `Class.toString()` ("class " and the binary name) of a builtin provider, by the simple name
+/// it is stored under. A provider not in the table is not ported: its binary name needs a
+/// source line and, for a nested class, an oracle record.
+fn builtin_provider_class_to_string(simple_name: &str) -> String {
+    match BUILTIN_PROVIDER_CLASSES
+        .iter()
+        .find(|(name, _)| *name == simple_name)
+    {
+        Some((_, binary_name)) => format!("class {binary_name}"),
+        None => blaze_util::unported!(
+            "AdvertisedProviderSet.toString",
+            "the Class object of the builtin provider {simple_name}"
+        ),
+    }
+}
+
+/// The builtin providers Blaze advertises: (simple name, `Class.getName()`).
+const BUILTIN_PROVIDER_CLASSES: &[(&str, &str)] = &[
+    // Java: com/google/devtools/build/lib/analysis/platform/DeclaredToolchainInfo.java:43 DeclaredToolchainInfo
+    // (advertised at rules/platform/ToolchainRule.java:47; oracle: a `toolchain` rule's
+    // TransitiveTraversalValue, ~/.cache/blaze/work/query-6/dp2-prov-oracle-1.dump:116)
+    (
+        "DeclaredToolchainInfo",
+        "com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo",
+    ),
+];
 
 /// Java `AdvertisedProviderSet.Builder`.
 // Java: com/google/devtools/build/lib/packages/AdvertisedProviderSet.java:158 AdvertisedProviderSet.Builder
@@ -189,5 +216,48 @@ impl AdvertisedProviderSetBuilder {
     pub fn add_starlark(&mut self, id: StarlarkProviderIdentifier) -> &mut Self {
         self.starlark_providers.insert(id);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Expected values: the oracle's `dump --skyframe=deps` lines of TransitiveTraversalValue
+    // (~/.cache/blaze/work/query-6/dp2-prov-oracle-1.dump:116 toolchain, :1088 filegroup).
+    #[test]
+    fn to_string_prints_a_builtin_provider_as_its_class() {
+        assert_eq!(
+            AdvertisedProviderSet::builder()
+                .add_builtin("DeclaredToolchainInfo")
+                .build()
+                .to_string(),
+            "allowed built-in providers=[class \
+             com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo], allowed \
+             Starlark providers=[]"
+        );
+    }
+
+    #[test]
+    fn to_string_of_an_empty_set() {
+        assert_eq!(
+            AdvertisedProviderSet::empty().to_string(),
+            "allowed built-in providers=[], allowed Starlark providers=[]"
+        );
+    }
+
+    // AdvertisedProviderSet.java:93.
+    #[test]
+    fn to_string_of_any_provider() {
+        assert_eq!(AdvertisedProviderSet::any().to_string(), "Any Provider");
+    }
+
+    #[test]
+    #[should_panic(expected = "AdvertisedProviderSet.toString")]
+    fn to_string_of_a_builtin_provider_without_a_known_class_is_unported() {
+        AdvertisedProviderSet::builder()
+            .add_builtin("X")
+            .build()
+            .to_string();
     }
 }

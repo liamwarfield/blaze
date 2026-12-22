@@ -815,6 +815,7 @@ fn create_dummy_package_builder() -> crate::package::TargetDefinitionContext {
         /* simplify_unconditional_selects_in_rule_attrs= */ true,
         blaze_cmdline::repository_mapping::EMPTY.clone(),
         blaze_cmdline::repository_mapping::EMPTY.clone(),
+        crate::package::package_overhead_estimator::NOOP_ESTIMATOR.clone(),
         None,
         None,
         None,

@@ -53,7 +53,7 @@ impl Ev {
     /// Writes the .bzl file (the lines executed so far, `lines`, one assignment per expression
     /// of `exprs`) and `//ev_test:BUILD`, which loads it and stores each expression's value
     /// (a string) in the `tags` of `//ev_test:ev_value_<i>`.
-    fn write(&self, t: &BuildViewTestCase, lines: &[&str], exprs: &[&str]) {
+    fn write(&self, t: &mut BuildViewTestCase, lines: &[&str], exprs: &[&str]) {
         let mut file: Vec<String> = self.lines.clone();
         file.extend(lines.iter().map(|l| (*l).to_owned()));
         let mut symbols = vec!["ev_loaded".to_owned()];
@@ -79,6 +79,17 @@ impl Ev {
         }
         let build: Vec<&str> = build.iter().map(String::as_str).collect();
         t.scratch.overwrite_file("ev_test/BUILD", &build);
+        // The stand-in rewrites its files in place (Java's evaluation test case has no graph):
+        // the next load must see them.
+        let root = blaze_vfs::Root::from_path(t.root_directory.clone());
+        t.invalidate_files_under_path_for_testing(
+            blaze_vfs::ModifiedFileSet::builder()
+                .modify(blaze_vfs::PathFragment::create("subrule_testing/BUILD"))
+                .modify(blaze_vfs::PathFragment::create("subrule_testing/label.bzl"))
+                .modify(blaze_vfs::PathFragment::create("ev_test/BUILD"))
+                .build(),
+            &root,
+        );
     }
 
     /// Java `ev.execAndExport(lines...)`: the lines execute without error; their globals stay

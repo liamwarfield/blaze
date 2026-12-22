@@ -706,15 +706,15 @@ impl RuleContext {
     pub fn create_action_owner(
         rule: &Rule,
         aspect_descriptors: &[AspectDescriptor],
-        build_configuration_value: &BuildConfigurationValue,
+        build_configuration_value: &Arc<BuildConfigurationValue>,
         exec_properties: IndexMap<String, String>,
         execution_platform: Option<Arc<PlatformInfo>>,
     ) -> ActionOwner {
-        ActionOwner::create_shared(
+        ActionOwner::create(
             Some(rule.get_label().clone()),
             rule.get_event_location(),
             blaze_packages::target::TargetData::get_target_kind(rule),
-            config_util::to_build_configuration_info_arc(build_configuration_value),
+            build_configuration_value.clone(),
             execution_platform.map(|p| p as blaze_actions::PlatformInfoRef),
             // PORT: the actions layer's AspectDescriptor (blaze_actions) is a converted copy of
             // the packages one.

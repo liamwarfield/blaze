@@ -58,7 +58,8 @@ pub enum TransitionFactory {
     // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTransitionFactory.java:45 ConfigFeatureFlagTransitionFactory
     // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTransitionFactory.java:156 ConfigFeatureFlagTransitionFactory.getAttributeName
     // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTransitionFactory.java:161 ConfigFeatureFlagTransitionFactory.equals
-    // PORT: skipped, TransitionFactory is never hashed here and no output prints a factory at the pin: ConfigFeatureFlagTransitionFactory.hashCode, ConfigFeatureFlagTransitionFactory.toString
+    // PORT: skipped, TransitionFactory is never hashed here: ConfigFeatureFlagTransitionFactory.hashCode
+    // PORT: ported elsewhere, in blaze_packages/src/starlark_defs/config_common.rs: ConfigFeatureFlagTransitionFactory.toString
     ConfigFeatureFlag { attribute_name: String },
     /// A native transition factory, named by its Java class simple name.
     ///

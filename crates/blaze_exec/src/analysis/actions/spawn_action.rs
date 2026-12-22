@@ -133,12 +133,10 @@ pub fn get_spawn_for_testing(action: &SpawnAction) -> Result<SimpleSpawn, GetSpa
 
 // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:391 SpawnAction.getCommandLineLimits
 fn get_command_line_limits(action: &SpawnAction) -> CommandLineLimits {
-    CommandLineLimits::new(
-        action
-            .get_owner()
-            .get_build_configuration_info()
-            .command_line_limits_max_length as i64,
-    )
+    action
+        .get_owner()
+        .get_build_configuration_info()
+        .get_command_line_limits()
 }
 
 /// `new ActionSpawn(arguments, parent, clientEnv, parent.getInputs(), additionalInputs,

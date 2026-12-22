@@ -13,6 +13,29 @@ const ALLOWED: &[&str] = &[
     "crates/starlark_conformance/",
 ];
 
+/// Whether `relative` lies in a crate's `src/tests/` directory and that crate's `lib.rs` declares
+/// the module only for tests (`#[cfg(test)]` on the line before `mod tests;`).
+// PORT: no Java counterpart
+fn in_test_only_tests_module(workspace: &Path, relative: &str) -> bool {
+    let Some(rest) = relative.strip_prefix("crates/") else {
+        return false;
+    };
+    let Some((krate, below)) = rest.split_once('/') else {
+        return false;
+    };
+    if !below.starts_with("src/tests/") {
+        return false;
+    }
+    let Ok(lib) = std::fs::read_to_string(workspace.join("crates").join(krate).join("src/lib.rs"))
+    else {
+        return false;
+    };
+    let lines: Vec<&str> = lib.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .any(|w| w[0] == "#[cfg(test)]" && w[1] == "mod tests;")
+}
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -44,7 +67,9 @@ fn every_evaluator_is_made_by_new_evaluator() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if ALLOWED.iter().any(|a| relative.starts_with(a)) {
+        if ALLOWED.iter().any(|a| relative.starts_with(a))
+            || in_test_only_tests_module(&workspace, &relative)
+        {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap();

@@ -725,6 +725,12 @@ impl Executor for AbstractQueueVisitor {
 }
 
 impl QuiescingExecutor for AbstractQueueVisitor {
+    // PORT: readable through the trait (see the trait); a subclass's override answers.
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:489 AbstractQueueVisitor.blockNewActions
+    fn block_new_actions(&self) -> bool {
+        self.core.hooks.block_new_actions(self)
+    }
+
     // PORT: no Java counterpart (blocking engine, deleted in stage 7; see the trait).
     fn executor_services(&self) -> Vec<Arc<dyn ExecutorService>> {
         vec![Arc::clone(&self.core.executor_service)]

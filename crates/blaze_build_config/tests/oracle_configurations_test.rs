@@ -151,6 +151,72 @@ fn empty_options_checksum() {
     assert_eq!(EMPTY_OPTIONS.checksum(), EMPTY);
 }
 
+/// The configuration a Starlark transition makes from the top-level one by storing
+/// `{"Opt": <value>}` into `--bytecode_optimizers` (a `Map<String, Label>` option that keeps the
+/// map as it is, FunctionTransitionUtil.java:678-681 and :724-725). Its checksum hashes the map's
+/// `toString` (BuildOptions.java:189, OptionsBase.java:111): a range prints as a Java collection
+/// (`{Opt=[0, 1, 2]}`), the same text as the String `"[0, 1, 2]"`. Expected: the oracle (Bazel
+/// 9.3.2, `build --nobuild //tp:c_<case>` in an empty module, exit 37: the crash names
+/// `BuildConfigurationKey[<checksum>]`; probe
+/// ~/.cache/blaze/work/config-cluster/hash-probe/run.sh, out/oracle-{range,strl,strr}.err,
+/// 2026-12-13; the configurations of that workspace: hash-probe/out/oracle-config.txt). The transition is loaded through `--experimental_exec_config`, the one way the
+/// harness loads a transition by label; only the loading options carry that flag.
+#[test]
+fn bytecode_optimizers_transition_checksums() {
+    const RANGE_OR_LIST_TEXT: &str =
+        "bd8296935b544f6e2fa013b2dfd819663ae5140dd353dd61ce0dbd1bbdb11be6";
+    const RANGE_REPR_STRING: &str =
+        "163813ac83d5e4b3b8610d983d566b12f9b9363b04ed71d3d724a53fe67be45c";
+    let semantics = Arc::new(StarlarkSemantics::default());
+    let top = top_level(&[]);
+    assert_eq!(top.checksum(), BROTLI_TOP_LEVEL);
+    // The rule is analysed in the test-trimmed configuration (the oracle's `config`: a7a71fd
+    // k8-fastbuild (test-trimmed)), and so is the transitioned dependency.
+    let from = test_trimming_trim(&top);
+    assert_eq!(from.checksum(), BROTLI_TRIMMED);
+    for (case, value, expected) in [
+        ("range", "range(3)", RANGE_OR_LIST_TEXT),
+        ("strl", "\"[0, 1, 2]\"", RANGE_OR_LIST_TEXT),
+        ("strr", "\"range(3)\"", RANGE_REPR_STRING),
+    ] {
+        let mut t = blaze_sky_top::testing::build_view_test_case::BuildViewTestCase::new();
+        t.scratch.file("tp/BUILD", &[]);
+        let body = format!(
+            "    return {{\"k\": {{\"//command_line_option:bytecode_optimizers\": {{\"Opt\": {value}}}}}}}"
+        );
+        t.scratch.file(
+            "tp/t.bzl",
+            &[
+                "def _impl(settings, attr):",
+                &body,
+                "t = transition(implementation = _impl, inputs = [], outputs = [\"//command_line_option:bytecode_optimizers\"])",
+            ],
+        );
+        let handler = t.event_handler();
+        let transition = t
+            .skyframe_executor()
+            .get_starlark_exec_transition(
+                &top_level(&["--experimental_exec_config=//tp:t.bzl%t"]),
+                handler,
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .expect("a Starlark transition");
+        let split = blaze_build_config::function_transition_util::function_split_transition_split(
+            &from,
+            &transition,
+            /* allow_immutable_flag_changes= */ false,
+            /* is_exec_transition_provider= */ false,
+            &semantics,
+            &NoopEventHandler,
+        )
+        .unwrap_or_else(|_| panic!("{case}: interrupted"));
+        let keys: Vec<&String> = split.keys().collect();
+        assert_eq!(keys, ["k"], "{case}");
+        let got = test_trimming_trim(&split["k"]).checksum().to_owned();
+        assert_eq!(got, expected, "{case} FAILED: got {got}");
+    }
+}
+
 // -------------------------------------------------------------------------------------------
 // Starlark (user-defined) flags. Expected checksums: the oracle's transcripts
 // `crates/blaze_sky_top/tests/data/flags_probe.oracle.txt` (scripts/w4/flags-probe: full

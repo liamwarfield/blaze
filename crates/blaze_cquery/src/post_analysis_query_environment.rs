@@ -333,8 +333,8 @@ fn hash_objects2(h1: i32, h2: i32) -> i32 {
     h2.wrapping_add(31i32.wrapping_mul(h1.wrapping_add(31)))
 }
 
-/// `List.hashCode()` (`ImmutableList`, `Lists.hashCodeImpl`) over the hash codes of the
-/// elements.
+/// `List.hashCode()` (`ImmutableList`, `Lists.hashCodeImpl`) over the elements'
+/// hash codes.
 // Java (JDK): java/util/List.java List.hashCode
 fn java_list_hash_code(element_hash_codes: impl IntoIterator<Item = i32>) -> i32 {
     let mut hash_code: i32 = 1;
@@ -3151,7 +3151,7 @@ mod tests {
     // StarlarkAspectClass.java:69, BzlLoadValue.java:190, AspectParameters.java:118).
     //
     // Expected values derived by hand from the Java formulas (all arithmetic mod 2^32, as Java
-    // int); `C` is the identity hash code of the `BzlLoadValue.Key` subclass, taken as 0 here
+    // int); `C` stands for the `BzlLoadValue.Key` subclass's identity hash, taken as 0 here
     // (`identity_zero`) so the arithmetic stays short:
     //
     //   "" .hashCode() = 0, "a" = 97, "b" = 98, "x" = 120, "y" = 121, "p" = 112, "v" = 118

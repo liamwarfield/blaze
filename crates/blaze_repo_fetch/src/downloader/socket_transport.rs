@@ -25,8 +25,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use super::http_connector::{HttpTransport, UrlConnection};
 use super::jdk_http_auth::{
-    AuthenticationInfo, JDK_USER_AGENT, JvmNetState, MAX_REDIRECTS, PROXY_AUTHORIZATION,
-    filter_ntlm_responses,
+    AuthError, AuthenticationInfo, JDK_USER_AGENT, JavaUnchecked, JvmNetState, MAX_REDIRECTS,
+    PROXY_AUTHORIZATION, filter_ntlm_responses,
 };
 use super::proxy_helper::{ProxyInfo, ProxyType};
 use super::streams::InputStream;
@@ -579,6 +579,52 @@ fn socket_exception(message: &str) -> IoException {
     IoException::of(IoExceptionKind::SocketException, message)
 }
 
+/// The `UnknownHostException` `SocksSocketImpl.connect` throws when a SOCKS4 request would have to
+/// carry a name that did not resolve. Its message is
+/// `formatMsg("%s", filterSocketInfo(epoint.toString()))`, which is empty.
+///
+/// PORT: the text depends on the security property `jdk.includeInExceptions`. The oracle's
+/// embedded JDK sets it to `hostInfoExclSocket` (its conf/security/java.security:1309), which
+/// enables host details for non-socket exceptions only (Exceptions.java:252-254), so the socket
+/// detail is the empty replacement (Exceptions.java:130-136) and the trimmed message is empty
+/// (Exceptions.java:238). Blaze has no security properties; recorded in
+/// tests/data/proxy/http-socks5-v4reject-domain ("Unknown host: " with nothing after it).
+// Java: java/net/SocksSocketImpl.java:335 SocksSocketImpl.connect (JDK 25.0.1)
+// Java: java/net/SocksSocketImpl.java:354 SocksSocketImpl.connect (JDK 25.0.1)
+// Java: jdk/internal/util/Exceptions.java:230 Exceptions.formatMsg (JDK 25.0.1)
+fn socks_unknown_host() -> IoException {
+    IoException::of(IoExceptionKind::UnknownHostException, "")
+}
+
+/// An unchecked exception thrown while the 407 of a request through the proxy is answered.
+/// `getInputStream0` keeps it and lets it go (HttpURLConnection.java:1723-1726);
+/// `getResponseCode`, which HttpConnector calls first (HttpConnector.java:163), asks again and
+/// gets it inside a new `RuntimeException` (:1320-1322), which nothing on the way catches: the
+/// panic crashes the server as in Java (recorded: tests/data/proxy/http-407ntlm-bad,
+/// http-407ntlm-noheader, mirror-407digest-cached-nononce). Its text is what the crash report
+/// prints for that wrapper: `Throwable.toString()` of the wrapper (whose message is the cause's
+/// `toString()`), then the cause on a `Caused by: ` line of its own.
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:1320 HttpURLConnection.getInputStream0 (JDK 25.0.1)
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:1723 HttpURLConnection.getInputStream0 (JDK 25.0.1)
+fn unchecked_in_get_response_code(u: JavaUnchecked) -> ! {
+    let cause = u.to_java_string();
+    panic!("java.lang.RuntimeException: {cause}\nCaused by: {cause}")
+}
+
+/// An unchecked exception thrown while the 407 of a tunnel's `CONNECT` is answered: it leaves
+/// `connect()` as it is, before `getResponseCode`. HttpConnector turns an
+/// IllegalArgumentException into an UnrecoverableHttpException (HttpConnector.java:188-190;
+/// here the `IllegalArgumentException` kind, which `HttpConnector.connect` maps) and rethrows any
+/// other (:299): the panic crashes the server (recorded: tests/data/proxy/https-407ntlm-bad,
+/// https-407ntlm-noheader, mirror-https-407digest-cached-nononce).
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:1944 HttpURLConnection.doTunneling0 (JDK 25.0.1)
+fn unchecked_in_connect(u: JavaUnchecked) -> IoException {
+    if u.class == JavaUnchecked::ILLEGAL_ARGUMENT {
+        return IoException::of(IoExceptionKind::IllegalArgumentException, u.message);
+    }
+    panic!("{}", u.to_java_string())
+}
+
 /// `SocksSocketImpl.remainingMillis`: the time left before `deadline` (`None`: no deadline),
 /// as a socket timeout (`None`: wait without a limit); `SocketTimeoutException` (no message) once
 /// it has passed.
@@ -738,9 +784,10 @@ fn socks_connect_v4(
 /// `connect(new InetSocketAddress(host, port), connectTimeout)`): SOCKS5 with the methods "no
 /// authentication" and "username/password", or SOCKS4 when `socksProxyVersion` is 4 or the
 /// server does not answer as a SOCKS5 server. The target is resolved here, as
-/// `InetSocketAddress` does, and sent as an address. Bazel's `socks://`, `socks4://` and
-/// `socks5://` all give a plain `Proxy.Type.SOCKS` (ProxyHelper.java:266), so the scheme does not
-/// choose the version.
+/// `InetSocketAddress` does, and sent as an address; a name that does not resolve is sent as a
+/// name (SOCKS5) or ends in an `UnknownHostException` (SOCKS4). Bazel's `socks://`, `socks4://`
+/// and `socks5://` all give a plain `Proxy.Type.SOCKS` (ProxyHelper.java:266), so the scheme
+/// does not choose the version.
 // Java: java/net/SocksSocketImpl.java:231 SocksSocketImpl.connect (JDK 25.0.1)
 // Java: sun/net/NetworkClient.java:161 NetworkClient.doConnect (JDK 25.0.1)
 fn connect_socks(
@@ -754,14 +801,18 @@ fn connect_socks(
     // `new InetSocketAddress(host, port)`: `InetAddress.getByName(host)`, IPv4 first; an
     // unresolved address when the name does not resolve.
     let host = connect_host(host);
-    let endpoint = (host, port).to_socket_addrs().ok().and_then(|addrs| {
-        let addrs: Vec<_> = addrs.collect();
-        addrs
-            .iter()
-            .find(|a| a.is_ipv4())
-            .or_else(|| addrs.first())
-            .copied()
-    });
+    let endpoint = if state.is_unresolvable_host(host) {
+        None
+    } else {
+        (host, port).to_socket_addrs().ok().and_then(|addrs| {
+            let addrs: Vec<_> = addrs.collect();
+            addrs
+                .iter()
+                .find(|a| a.is_ipv4())
+                .or_else(|| addrs.first())
+                .copied()
+        })
+    };
     let deadline = (connect_timeout_ms > 0)
         .then(|| std::time::Instant::now() + Duration::from_millis(connect_timeout_ms as u64));
 
@@ -784,16 +835,9 @@ fn connect_socks(
     let result = (|| {
         if use_v4 {
             // A SOCKS4 request carries an IPv4 address only, so a name that did not resolve
-            // cannot be sent.
-            // PORT: not applicable (root, 2026-12-13, class C; docs/not-ported.md row "JDK networking paths selected only by a JVM system property"): SOCKS4 is chosen only
-            // by the JVM system property `socksProxyVersion=4`, which Blaze's server does not
-            // take, and Bazel never sets it. A loud failure if a test sets the property. The
-            // ruling falls if -D forwarding into JvmNetState is added.
+            // cannot be sent. The same exception as the fallback below, whose text is recorded.
             let Some(endpoint) = endpoint else {
-                panic!(
-                    "blaze: not applicable: SOCKS4 (socksProxyVersion=4) to the unresolved \
-                     address {host}:{port}"
-                );
+                return Err(socks_unknown_host());
             };
             return socks_connect_v4(state, &mut sock, endpoint, deadline);
         }
@@ -808,11 +852,7 @@ fn connect_socks(
         if i != 2 || data[0] != SOCKS_PROTO_VERS {
             // Not a SOCKS5 answer: the JDK falls back to a SOCKS4 request on the same socket.
             let Some(endpoint) = endpoint else {
-                blaze_util::unported!(
-                    "SocksSocketImpl.connect",
-                    "SOCKS4 to the unresolved address {host}:{port} (UnknownHostException text \
-                     not recorded)"
-                );
+                return Err(socks_unknown_host());
             };
             return socks_connect_v4(state, &mut sock, endpoint, deadline);
         }
@@ -825,11 +865,15 @@ fn connect_socks(
         let mut out = vec![SOCKS_PROTO_VERS, SOCKS_CONNECT, 0];
         // ATYP by the endpoint (RFC 1928 section 4): IPv4, IPv6, or a name that did not resolve.
         match endpoint {
-            None => blaze_util::unported!(
-                "SocksSocketImpl.connect",
-                "SOCKS5 DOMAIN_NAME request for the unresolved address {host}:{port} (not \
-                 recorded: the oracle's lookup of such a name would leave the machine)"
-            ),
+            // The name as given: its length in UTF-16 units, low byte only, then its
+            // ISO-8859-1 bytes and the port (recorded in tests/data/proxy/http-socks5-domain).
+            // Java: java/net/SocksSocketImpl.java:367 SocksSocketImpl.connect (JDK 25.0.1)
+            None => {
+                out.push(SOCKS_DOMAIN_NAME);
+                out.push((host.encode_utf16().count() & 0xff) as u8);
+                out.extend_from_slice(&socks_latin1(host));
+                out.extend_from_slice(&port.to_be_bytes());
+            }
             Some(std::net::SocketAddr::V6(a)) => {
                 out.push(SOCKS_IPV6);
                 out.extend_from_slice(&a.ip().octets());
@@ -985,15 +1029,20 @@ fn connect_tunnel(
             let challenges = filter_ntlm_responses(head.header_values("proxy-authenticate"));
             ntlm.failed_negotiate_check(&challenges, &mut proxy_authentication);
             if !ntlm.second_stage {
-                proxy_authentication = state.reset_proxy_authentication(
-                    proxy_authentication.as_ref(),
-                    &challenges,
-                    proxy_host,
-                    proxy.port,
-                    true,
-                    &connect_request_uri,
-                    "CONNECT",
-                )?;
+                proxy_authentication = state
+                    .reset_proxy_authentication(
+                        proxy_authentication.as_ref(),
+                        &challenges,
+                        proxy_host,
+                        proxy.port,
+                        true,
+                        &connect_request_uri,
+                        "CONNECT",
+                    )
+                    .map_err(|e| match e {
+                        AuthError::Io(e) => e,
+                        AuthError::Unchecked(u) => unchecked_in_connect(u),
+                    })?;
                 if let Some(a) = &proxy_authentication {
                     ntlm.second_stage = a.is_ntlm();
                     retry_tunnel += 1;
@@ -1011,11 +1060,12 @@ fn connect_tunnel(
                 let a = proxy_authentication
                     .as_ref()
                     .expect("the NTLM second stage follows an NTLM answer");
-                proxy_authentication = Some(
-                    state
-                        .ntlm_second_stage(a, challenges.first().map(String::as_str))
-                        .ok_or_else(|| IoException::new("Authentication failure"))?,
-                );
+                proxy_authentication =
+                    match state.ntlm_second_stage(a, challenges.first().map(String::as_str)) {
+                        Ok(Some(a)) => Some(a),
+                        Ok(None) => return Err(IoException::new("Authentication failure")),
+                        Err(u) => return Err(unchecked_in_connect(u)),
+                    };
                 ntlm.second_stage = false;
                 if retry_tunnel < MAX_REDIRECTS {
                     continue;
@@ -1403,7 +1453,8 @@ fn open_connection(
                     // `getResponseCode` (which HttpConnector calls first) gives its status: the
                     // 407 is the response, as when no answer is found.
                     // Java: java/net/HttpURLConnection.java HttpURLConnection.getResponseCode (JDK 25.0.1)
-                    Err(_) => return Ok(url_connection(url, reader, head)),
+                    Err(AuthError::Io(_)) => return Ok(url_connection(url, reader, head)),
+                    Err(AuthError::Unchecked(u)) => unchecked_in_get_response_code(u),
                 };
                 if let Some(a) = &proxy_authentication {
                     ntlm.second_stage = a.is_ntlm();
@@ -1422,11 +1473,12 @@ fn open_connection(
                 let a = proxy_authentication
                     .as_ref()
                     .expect("the NTLM second stage follows an NTLM answer");
-                proxy_authentication = Some(
-                    state
-                        .ntlm_second_stage(a, challenges.first().map(String::as_str))
-                        .ok_or_else(|| IoException::new("Authentication failure"))?,
-                );
+                proxy_authentication =
+                    match state.ntlm_second_stage(a, challenges.first().map(String::as_str)) {
+                        Ok(Some(a)) => Some(a),
+                        Ok(None) => return Err(IoException::new("Authentication failure")),
+                        Err(u) => unchecked_in_get_response_code(u),
+                    };
                 ntlm.second_stage = false;
                 // `redirects` is below the limit: it grows only on the way into this stage.
                 continue;

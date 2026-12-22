@@ -6,6 +6,7 @@
 //! [`PackageFactory::new_package_builder`], [`PackageFactory::execute_build_file`] and
 //! [`PackageFactory::after_done_loading_package`].
 
+use crate::package::package_overhead_estimator::PackageOverheadEstimator;
 use std::sync::Arc;
 
 use blaze_cmdline::PackageIdentifier;
@@ -58,6 +59,7 @@ pub struct PackageFactory {
     max_directories_to_eagerly_visit_in_globbing: i32,
     package_settings: PackageSettings,
     package_validator: Arc<dyn PackageValidator>,
+    package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
     /// `syscallCache` (`setSyscallCache`; `NO_CACHE` until set).
     syscall_cache: std::sync::RwLock<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
 }
@@ -65,19 +67,21 @@ pub struct PackageFactory {
 impl PackageFactory {
     /// Constructs a `PackageFactory` instance with a specific glob path translator and rule
     /// factory.
-    // PORT: the globbing executor, package overhead estimator and loading listener are not
-    // ported (single build per process; memory accounting; metrics).
+    // PORT: the globbing executor and loading listener are not ported (single build per
+    // process; metrics).
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:145 PackageFactory.<init>
     pub fn new(
         rule_class_provider: Arc<RuleClassProvider>,
         package_settings: PackageSettings,
         package_validator: Arc<dyn PackageValidator>,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
     ) -> Self {
         PackageFactory {
             rule_class_provider,
             max_directories_to_eagerly_visit_in_globbing: 0,
             package_settings,
             package_validator,
+            package_overhead_estimator,
             syscall_cache: std::sync::RwLock::new(blaze_vfs::syscall_cache::no_cache()),
         }
     }
@@ -145,6 +149,7 @@ impl PackageFactory {
             starlark_semantics.incompatible_simplify_unconditional_selects_in_rule_attrs,
             repository_mapping,
             main_repository_mapping,
+            self.package_overhead_estimator.clone(),
             generator_map,
             config_setting_visibility_policy,
             globber,
@@ -181,6 +186,7 @@ impl PackageFactory {
             starlark_semantics.incompatible_no_implicit_file_export,
             starlark_semantics.incompatible_simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            self.package_overhead_estimator.clone(),
             generator_map,
             globber,
             /* enable_name_conflict_checking= */ true,
@@ -223,6 +229,7 @@ impl PackageFactory {
             starlark_semantics.incompatible_simplify_unconditional_selects_in_rule_attrs,
             repository_mapping,
             main_repository_mapping,
+            self.package_overhead_estimator.clone(),
             generator_map,
             config_setting_visibility_policy,
             globber,
@@ -255,6 +262,7 @@ impl PackageFactory {
             parent_identifier,
             starlark_semantics.incompatible_simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            self.package_overhead_estimator.clone(),
             /* enable_name_conflict_checking= */ true,
             /* track_full_macro_information= */ true,
             self.package_validator.get_package_limits(),

@@ -1304,6 +1304,28 @@ impl BlazeRuntime {
                 .filter_map(|module| module.get_package_loading_listener())
                 .collect(),
         );
+        // The package factory's PackageOverheadEstimator, once per server (see
+        // blaze_packages package_overhead_estimator.rs).
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1737 BlazeRuntime.Builder.build
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1899 BlazeRuntime.getPackageOverheadEstimator
+        {
+            let package_overhead_estimators: Vec<_> = blaze_modules
+                .iter()
+                .filter_map(|module| module.get_package_overhead_estimator())
+                .collect();
+            blaze_util::check_state!(
+                package_overhead_estimators.len() <= 1,
+                "more than one module defined a PackageOverheadEstimator"
+            );
+            blaze_packages::package::package_overhead_estimator::set_package_overhead_estimator(
+                package_overhead_estimators
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| {
+                        blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR.clone()
+                    }),
+            );
+        }
         // PORT: blazeStartup, rule classes, package factory, project files and query helpers
         // are not ported.
         let mut runtime = BlazeRuntime {

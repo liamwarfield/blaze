@@ -193,18 +193,15 @@ fn java_base64_decode(data: &str) -> Result<Vec<u8>, String> {
     let mut dst: Vec<u8> = Vec::with_capacity(3 * sl.div_ceil(4));
     let mut sp = 0;
     let mut bits: i32 = 0;
-    let mut shiftto: i32 = 18; // pos of first byte of 4-byte atom
+    let mut shiftto: i32 = 18; // bit shift for the next character of a group of four
     while sp < sl {
         let b = from_base64(src[sp]);
         sp += 1;
         if b < 0 {
             if b == -2 {
                 // padding byte '='
-                // =     shiftto==18 unnecessary padding
-                // x=    shiftto==12 a dangling single x
-                // x     to be handled together with non-padding case
-                // xx=   shiftto==6&&sp==sl missing last =
-                // xx=y  shiftto==6 last is not =
+                // Base64.java:834-845: '=' right after a whole group, or after two characters
+                // without a second '=' next, is the error below; otherwise decoding stops here.
                 if shiftto == 6
                     && (sp == sl || {
                         let next = src[sp];
@@ -235,17 +232,17 @@ fn java_base64_decode(data: &str) -> Result<Vec<u8>, String> {
             bits = 0;
         }
     }
-    // reached end of byte array or hit padding '=' characters.
+    // The input is used up or padding stopped the loop: flush what the bits still hold.
     if shiftto == 6 {
         dst.push((bits >> 16) as u8);
     } else if shiftto == 0 {
         dst.push((bits >> 16) as u8);
         dst.push((bits >> 8) as u8);
     } else if shiftto == 12 {
-        // dangling single "x", incorrectly encoded.
+        // One leftover character carries fewer than eight bits.
         return Err("Last unit does not have enough valid bits".to_string());
     }
-    // anything left is invalid, if is not MIME.
+    // Base64.java:875: bytes after the stop point are an error (the basic decoder).
     if sp < sl {
         return Err(format!(
             "Input byte array has incorrect ending byte at {}",

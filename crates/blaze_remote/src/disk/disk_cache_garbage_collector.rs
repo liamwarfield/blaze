@@ -226,8 +226,8 @@ impl CollectionStats {
     }
 }
 
-/// `Math.round(double)`: the closest `long`, ties rounding to positive infinity; NaN is 0 and
-/// out-of-range values saturate.
+/// `Math.round(double)`: the nearest `long`, a value exactly halfway going up (toward +inf);
+/// NaN is 0 and out-of-range values saturate.
 // Java: java/lang/Math.java Math.round
 fn math_round(a: f64) -> i64 {
     if a.is_nan() {

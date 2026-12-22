@@ -271,6 +271,36 @@ fn a_catastrophe_is_thrown_again_at_every_later_wait() {
 }
 
 // Java: AbstractQueueVisitorTest.exceptionFromWorkerThread
+/// `blockNewActions()` read through the trait (AbstractQueueVisitor.java:489-492): false before
+/// any error; after a task's throwable, true in fail-fast mode and false in keep-going mode.
+///
+/// PORT: no JUnit counterpart; the accessor is Blaze's (root's ruling of 2026-12-13, N3).
+#[test]
+fn block_new_actions_after_a_task_throws_follows_the_exception_handling_mode() {
+    for (mode, blocked) in [
+        (ExceptionHandlingMode::FailFast, true),
+        (ExceptionHandlingMode::KeepGoing, false),
+    ] {
+        let visitor = concrete_queue_visitor_with_mode(mode);
+        assert!(!QuiescingExecutor::block_new_actions(&visitor), "{mode:?}");
+        visitor.execute(Box::new(|| std::panic::panic_any(TestThrowable)));
+        assert!(
+            visitor
+                .get_exception_latch_for_testing_only()
+                .await_timeout(WAIT_TIMEOUT)
+                .expect("not interrupted"),
+            "{mode:?}: the task's throwable was not seen"
+        );
+        assert_eq!(
+            QuiescingExecutor::block_new_actions(&visitor),
+            blocked,
+            "{mode:?}"
+        );
+        let e = catching(|| visitor.await_quiescence(false)).expect_err("throws");
+        assert_eq!(e.downcast_ref::<TestThrowable>(), Some(&TestThrowable));
+    }
+}
+
 #[test]
 fn exception_from_worker_thread() {
     #[derive(Debug, PartialEq)]

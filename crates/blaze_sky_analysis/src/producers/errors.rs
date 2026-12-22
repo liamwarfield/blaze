@@ -82,7 +82,6 @@ pub fn configuration_id_of_key(key: Option<&BuildConfigurationKey>) -> Option<St
 // Java: com/google/devtools/build/lib/causes/AnalysisFailedCause.java:71 AnalysisFailedCause.equals
 // Java: com/google/devtools/build/lib/causes/AnalysisFailedCause.java:84 AnalysisFailedCause.hashCode
 // Java: com/google/devtools/build/lib/causes/LabelCause.java:65 LabelCause.equals
-// PORT: skipped, debugging text (the Debug derive stands for it): AnalysisFailedCause.toString, LabelCause.toString
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Cause {
     // Java: com/google/devtools/build/lib/causes/AnalysisFailedCause.java:28 AnalysisFailedCause

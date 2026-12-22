@@ -847,14 +847,48 @@ mod spawn_action_test {
     /// uses this owner; the other fields stay those of `NULL_ACTION_OWNER`.
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnActionTest.java:566 SpawnActionTest.nullOwnerWithTargetConfig
     fn null_owner_with_target_config_min_param_file_size_0() -> ActionOwner {
+        use blaze_actions::actions::command_line_limits::CommandLineLimits;
+        use blaze_actions::{
+            AutoBuildConfigurationInfo, BuildConfigurationEvent, BuildConfigurationInfo,
+        };
+
+        /// `NULL_ACTION_OWNER`'s configuration with the limit `minParamFileSize` = 0.
+        #[derive(Debug)]
+        struct TargetConfig(AutoBuildConfigurationInfo);
+
+        impl BuildConfigurationInfo for TargetConfig {
+            fn get_mnemonic(&self) -> &str {
+                self.0.get_mnemonic()
+            }
+            fn checksum(&self) -> &str {
+                self.0.checksum()
+            }
+            fn to_build_event(&self) -> Option<&BuildConfigurationEvent> {
+                self.0.to_build_event()
+            }
+            fn is_tool_configuration(&self) -> bool {
+                self.0.is_tool_configuration()
+            }
+            fn get_command_line_limits(&self) -> CommandLineLimits {
+                CommandLineLimits::new(0)
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
         let null_owner = null_action_owner();
-        let mut target_config = null_owner.get_build_configuration_info().clone();
-        target_config.command_line_limits_max_length = 0;
+        let null_config = null_owner
+            .get_build_configuration_info()
+            .as_any()
+            .downcast_ref::<AutoBuildConfigurationInfo>()
+            .expect("NULL_ACTION_OWNER's configuration is an AutoBuildConfigurationInfo")
+            .clone();
         ActionOwner::create(
             null_owner.get_label().cloned(),
             null_owner.get_location().clone(),
             null_owner.get_target_kind(),
-            target_config,
+            std::sync::Arc::new(TargetConfig(null_config)),
             null_owner.get_execution_platform().cloned(),
             null_owner.get_aspect_descriptors().to_vec(),
             null_owner.get_exec_properties().clone(),

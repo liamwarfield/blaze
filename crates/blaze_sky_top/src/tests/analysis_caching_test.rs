@@ -204,7 +204,6 @@ fn test_tick_tock() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:117 AnalysisCachingTest.testFullyCached
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_fully_cached() {
     let mut t = set_up();
     t.scratch.file(
@@ -226,7 +225,6 @@ fn test_fully_cached() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:135 AnalysisCachingTest.testSubsetCached
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_subset_cached() {
     let mut t = set_up();
     t.scratch.file(
@@ -253,7 +251,6 @@ fn test_subset_cached() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:158 AnalysisCachingTest.testDependencyChanged
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_dependency_changed() {
     let mut t = set_up();
     t.scratch.file(
@@ -296,7 +293,6 @@ fn test_dependency_changed() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:195 AnalysisCachingTest.testAspectHintsChanged
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_aspect_hints_changed() {
     let mut t = set_up();
     t.scratch.file(
@@ -363,7 +359,6 @@ fn test_aspect_hints_changed() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:255 AnalysisCachingTest.testTopLevelChanged
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_top_level_changed() {
     let mut t = set_up();
     t.scratch.file(
@@ -787,7 +782,6 @@ fn action_conflict_with_dependent_rule() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:669 AnalysisCachingTest.testBuildFileInCycleChanged
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_build_file_in_cycle_changed() {
     let mut t = set_up();
     // getInternalTestExecutionMode() is NORMAL (TestConstants.InternalTestExecutionMode).
@@ -973,7 +967,6 @@ fn test_configuration_caching_with_warning_replay() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:908 AnalysisCachingTest.testSkyframeCacheInvalidationBuildFileChange
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_skyframe_cache_invalidation_build_file_change() {
     let mut t = set_up();
     t.scratch.file(
@@ -1012,7 +1005,6 @@ fn test_skyframe_cache_invalidation_build_file_change() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:942 AnalysisCachingTest.testSkyframeDifferentPackagesInvalidation
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
 fn test_skyframe_different_packages_invalidation() {
     let mut t = set_up();
     t.scratch.file(

@@ -20,7 +20,6 @@
 
 use blaze_actions::actions::action::Action;
 use blaze_actions::actions::action::CommandAction;
-use blaze_actions::actions::command_line_limits::CommandLineLimits;
 use blaze_actions::analysis::actions::path_mappers;
 use blaze_actions::analysis::actions::spawn_action::SpawnActionConfiguration;
 use blaze_analysis::rule::config_util::ConfigurationSpawnActionConfiguration;
@@ -120,9 +119,7 @@ fn javac_flag_line(t: &mut BuildViewTestCase) -> Vec<String> {
             None,
             javac.get_primary_output().get_exec_path(),
             path_mapper.as_ref(),
-            &CommandLineLimits {
-                max_length: configuration.get_command_line_limits_max_length() as i64,
-            },
+            &configuration.get_command_line_limits(),
         )
         .expect("the command lines expand");
     expanded.get_param_files()[0].get_arguments().to_vec()

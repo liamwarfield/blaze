@@ -467,8 +467,10 @@ impl FragmentFactory {
                     .cloned()
                     .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()));
                 match message.as_deref().and_then(java_lang_exception) {
+                    // Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:117 FragmentFactory.makeFragment
+                    // (the class in full, as `Throwable.toString` prints it)
                     Some(cause) => panic!(
-                        "IllegalStateException: class {} lacks constructor(BuildOptions)\n\
+                        "java.lang.IllegalStateException: class {} lacks constructor(BuildOptions)\n\
                          Caused by: java.lang.reflect.InvocationTargetException\n\
                          Caused by: {cause}",
                         fragment_class.java_name

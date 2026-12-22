@@ -715,8 +715,6 @@ impl PackageMetricsPackageLoadingListener {
 }
 
 impl PackageLoadingListener for PackageMetricsPackageLoadingListener {
-    /// PORT: `pkg.getPackageOverhead()` is always empty: no Bazel module supplies a
-    /// `PackageOverheadEstimator`, so `BlazeRuntime` uses `NOOP_ESTIMATOR`.
     // Java: com/google/devtools/build/lib/packages/metrics/PackageMetricsPackageLoadingListener.java:46 PackageMetricsPackageLoadingListener.onLoadingCompleteAndSuccessful
     fn on_loading_complete_and_successful(&self, pkg: &Package, metrics: &Metrics) {
         self.on_loading_complete(
@@ -725,7 +723,7 @@ impl PackageLoadingListener for PackageMetricsPackageLoadingListener {
             pkg.get_targets().len(),
             pkg.get_declarations()
                 .count_transitively_loaded_starlark_files(),
-            None,
+            pkg.get_package_overhead(),
             metrics,
         );
     }

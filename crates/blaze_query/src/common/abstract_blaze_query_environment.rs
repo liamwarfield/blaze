@@ -324,8 +324,8 @@ fn create_error_event(
             .cloned()
             .expect("DetailedExitCode without FailureDetail");
         failure_detail.message = event_message;
-        event = event.with_property(Some(DetailedExitCode::of_exit_code(
-            detailed_exit_code.get_exit_code(),
+        event = event.with_property(Some(DetailedExitCode::of_code(
+            detailed_exit_code.get_exit_code_value(),
             failure_detail,
         )));
     }

@@ -7,13 +7,24 @@
 //!
 //! Differences from the Java test environment (each is also marked `PORT:` where it applies):
 //!
-//! - **One evaluator per state.** Blaze's evaluator has no invalidation (one command per
-//!   process), so where Java invalidates (`invalidatePackages`, `useConfiguration`,
-//!   `setBuildLanguageOptions`, `rewriteModuleDotBazel`, `scratchRule`, `AnalysisTestCase.update`
-//!   which invalidates every file) the harness drops its executor and builds a new one on the
-//!   next request. It also does so after any scratch file was written or deleted, so a test sees
-//!   its latest files even where Java would have needed an explicit invalidation; events of
-//!   packages loaded again are then reported again.
+//! - **One graph per test case, an executor per command.** Java keeps one `SkyframeExecutor`
+//!   per test case and builds a new one only in `initializeSkyframeExecutor` and
+//!   `AnalysisTestCase.useRuleClassProvider`. Blaze's executor is made per command over the
+//!   graph the server keeps ([`SkyframeIncrementalState`]); the harness keeps that graph for the
+//!   whole test case and ends a "command" where Java changes what its executor evaluates with.
+//!   The graph is reset only where Java builds a new executor (`use_rule_class_provider`,
+//!   `set_extra_sky_functions`, `use_loading_only_mode`, Java's separate query executor). Java's
+//!   tests never call `sync`: a file is checked only when the test invalidates it
+//!   (`invalidateFilesUnderPathForTesting`). Blaze's command-start sync asks the diff awareness of
+//!   the workspace, which here is the harness's ([`HarnessDiffAwareness`]): every file after
+//!   `AnalysisTestCase.update`, `invalidatePackages`, `rewriteModuleDotBazel`,
+//!   `setPackageOptions` and `setBuildLanguageOptions`; the one BUILD file after `scratchRule`;
+//!   the files given to [`BuildViewTestCase::invalidate_files_under_path_for_testing`]; and none
+//!   otherwise (`useConfiguration`, `injectExtraPrecomputedValues`). A scratch write alone checks
+//!   nothing, as in Java: a package loaded before stays as it was until the test invalidates it.
+//!   PORT: the invalidations go through the server's `handle_diffs` at the next command's start
+//!   (Java applies them to its executor at once), and that sync also evaluates the ignored
+//!   subdirectories and checks the external files, which Java's tests do not.
 //! - **Real file system.** The workspace, the output base and the install base live under a
 //!   fresh temporary directory (`/workspace` and an `InMemoryFileSystem` in Java). As in Java the
 //!   install base is the workspace directory (`ServerDirectories(rootDirectory, outputBase,
@@ -80,13 +91,20 @@ use blaze_optdefs::misc::repository_options::RepositoryOptions;
 use blaze_options::definition::OptionsClassRef;
 use blaze_options::{Options, OptionsClass, OptionsParser};
 use blaze_packages::target::Target;
+use blaze_sky_loading::diff_awareness::{
+    BrokenDiffAwarenessException, DiffAwareness, DiffAwarenessFactory, DiffError,
+    IncompatibleViewException, View,
+};
+use blaze_sky_loading::ignored_subdirectories::IgnoredSubdirectories;
 use blaze_sky_loading::package_manager::{NoSuchThingOrInterrupted, TargetProvider};
-use blaze_skyframe::{EvaluationResult, EvaluatorBuilder, Key, SkyKey};
-use blaze_vfs::{Path, PathFragment};
+use blaze_skyframe::{EvaluationResult, EvaluatorBuilder, Key, SkyKey, WalkableGraph};
+use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
+use blaze_vfs::{ModifiedFileSet, Path, PathFragment, Root};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::Mutex;
 
 use crate::build_view::{self, AnalysisResult, BuildViewError, BuildViewUpdateOptions};
+use crate::incremental::{IncrementalCommand, KeepGraphMode, SkyframeIncrementalState};
 use crate::skyframe_executor::{
     DEFAULT_THREAD_COUNT, RuleClassProviders, SkyframeExecutor, SkyframeExecutorInputs,
     get_configuration_from_graph,
@@ -392,6 +410,207 @@ pub enum TestCaseKind {
     Configuration,
 }
 
+/// What the harness's next command checks of the workspace (module documentation): `None`
+/// nothing, else the union of the sets given since the last command started.
+// PORT: no Java counterpart: Java's tests apply `invalidateFilesUnderPathForTesting` to their
+// executor at once; here it is the diff the next command's sync reads.
+#[derive(Default)]
+struct PendingFiles(Mutex<Option<ModifiedFileSet>>);
+
+impl PendingFiles {
+    /// Adds `modified` to what the next command checks.
+    fn add(&self, modified: ModifiedFileSet) {
+        let mut pending = self.0.lock();
+        let merged = match pending.take() {
+            None => modified,
+            Some(previous)
+                if previous.treat_everything_as_modified()
+                    || modified.treat_everything_as_modified() =>
+            {
+                ModifiedFileSet::EVERYTHING_MODIFIED
+            }
+            Some(previous) => ModifiedFileSet::builder()
+                .modify_all(previous.modified_source_files().iter().cloned())
+                .modify_all(modified.modified_source_files().iter().cloned())
+                .build(),
+        };
+        *pending = Some(merged);
+    }
+
+    fn take(&self) -> ModifiedFileSet {
+        self.0
+            .lock()
+            .take()
+            .unwrap_or_else(ModifiedFileSet::nothing_modified)
+    }
+}
+
+/// The harness's `DiffAwareness.Factory`: the diff awareness of the workspace root.
+// PORT: no Java counterpart (module documentation).
+struct HarnessDiffAwarenessFactory {
+    workspace: Root,
+    pending: Arc<PendingFiles>,
+}
+
+impl DiffAwarenessFactory for HarnessDiffAwarenessFactory {
+    fn maybe_create(
+        &self,
+        path_entry: &Root,
+        _ignored_paths: &IgnoredSubdirectories,
+        _options: &blaze_optdefs::command::local_diff_awareness::LocalDiffAwarenessOptions,
+    ) -> Option<Box<dyn DiffAwareness>> {
+        if *path_entry != self.workspace {
+            return None;
+        }
+        Some(Box::new(HarnessDiffAwareness {
+            pending: self.pending.clone(),
+            next_view: 0,
+        }))
+    }
+}
+
+/// A view of the harness's diff awareness: the files queued when it was taken.
+struct HarnessView {
+    number: u64,
+    modified: ModifiedFileSet,
+}
+
+impl std::fmt::Display for HarnessView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HarnessView({})", self.number)
+    }
+}
+
+impl View for HarnessView {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The harness's `DiffAwareness`: the diff between two views is what the test case queued
+/// ([`PendingFiles`]) before the newer one was taken.
+// PORT: no Java counterpart (module documentation).
+struct HarnessDiffAwareness {
+    pending: Arc<PendingFiles>,
+    next_view: u64,
+}
+
+impl DiffAwareness for HarnessDiffAwareness {
+    fn get_current_view(
+        &mut self,
+        _options: &blaze_optdefs::command::local_diff_awareness::LocalDiffAwarenessOptions,
+    ) -> Result<Arc<dyn View>, BrokenDiffAwarenessException> {
+        self.next_view += 1;
+        Ok(Arc::new(HarnessView {
+            number: self.next_view,
+            modified: self.pending.take(),
+        }))
+    }
+
+    fn get_diff(
+        &mut self,
+        _old_view: Option<&Arc<dyn View>>,
+        new_view: &Arc<dyn View>,
+    ) -> Result<ModifiedFileSet, DiffError> {
+        match new_view.as_any().downcast_ref::<HarnessView>() {
+            Some(view) => Ok(view.modified.clone()),
+            None => Err(DiffError::IncompatibleView(IncompatibleViewException(
+                format!("{new_view} is not a view of the harness"),
+            ))),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "harness"
+    }
+
+    fn close(&mut self) {}
+}
+
+/// The test case's `TimestampGranularityMonitor` clock: `BlazeClock.instance()`.
+// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:321 BuildViewTestCase.initializeSkyframeExecutor
+struct HarnessClock;
+
+impl blaze_util::profiler::Clock for HarnessClock {
+    fn current_time_millis(&self) -> i64 {
+        blaze_events::blaze_clock::instance().current_time_millis()
+    }
+
+    fn nano_time(&self) -> i64 {
+        blaze_events::blaze_clock::instance().nano_time()
+    }
+}
+
+/// The graph of `AnalysisTestCase.analysisResult` once its command has ended: each read goes to
+/// the server's graph now (the kept graph, as Java's result reads the executor's
+/// `memoizingEvaluator`, which outlives the commands).
+///
+/// PORT: Java's result keeps its graph at no cost: `BuildView.update` builds the result's
+/// `ActionGraph` over `skyframeAnalysisResult.getWalkableGraph()` (BuildView.java:713), a
+/// `DelegatingWalkableGraph` over the evaluator's one in-memory graph
+/// (AbstractInMemoryMemoizingEvaluator.java:186), and `AnalysisTestCase` keeps the result in its
+/// field until the next `update` (AnalysisTestCase.java:157, :419). Blaze's next command reuses
+/// the kept graph only when nothing else holds its evaluator (`check_kept_graph_unshared`), so
+/// the stored result holds the server state instead and finds the graph on each read.
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:713 BuildView.update
+// Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:186 AbstractInMemoryMemoizingEvaluator.evaluate
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:157 AnalysisTestCase.analysisResult
+struct HarnessWalkableGraph(Arc<SkyframeIncrementalState>);
+
+impl HarnessWalkableGraph {
+    fn graph(&self) -> Arc<blaze_skyframe::Evaluator> {
+        match self.0.current_evaluator() {
+            Some(evaluator) => evaluator,
+            // Java's executor always has its graph; here only a reset (a new executor in Java,
+            // which builds a new result too) leaves none.
+            None => {
+                blaze_util::unported!("AnalysisResult.getWalkableGraph after the graph was reset")
+            }
+        }
+    }
+}
+
+impl WalkableGraph for HarnessWalkableGraph {
+    fn get_value(&self, key: &SkyKey) -> Option<blaze_skyframe::SkyValue> {
+        self.graph().get_value(key)
+    }
+
+    fn get_successful_values(&self, keys: &[SkyKey]) -> Vec<(SkyKey, blaze_skyframe::SkyValue)> {
+        self.graph().get_successful_values(keys)
+    }
+
+    fn get_missing_and_exceptions(
+        &self,
+        keys: &[SkyKey],
+    ) -> Vec<(SkyKey, Option<blaze_skyframe::SkyError>)> {
+        self.graph().get_missing_and_exceptions(keys)
+    }
+
+    fn get_exception(&self, key: &SkyKey) -> Option<blaze_skyframe::SkyError> {
+        self.graph().get_exception(key)
+    }
+
+    fn is_cycle(&self, key: &SkyKey) -> bool {
+        self.graph().is_cycle(key)
+    }
+
+    fn get_direct_deps(&self, key: &SkyKey) -> Vec<SkyKey> {
+        self.graph().get_direct_deps(key)
+    }
+
+    fn get_reverse_deps(&self, keys: &[SkyKey]) -> Vec<(SkyKey, Vec<SkyKey>)> {
+        self.graph().get_reverse_deps(keys)
+    }
+
+    fn visit_value_and_direct_deps(
+        &self,
+        key: &SkyKey,
+        visit_dep: &mut dyn FnMut(&SkyKey),
+    ) -> Option<blaze_skyframe::SkyValue> {
+        self.graph().visit_value_and_direct_deps(key, visit_dep)
+    }
+}
+
 /// The evaluator and the configurations of the current state.
 struct ExecutorState {
     executor: SkyframeExecutor,
@@ -466,6 +685,15 @@ pub struct BuildViewTestCase {
     /// the executors of the test case as Java's field is.
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:163 AnalysisTestCase.delegatingSyscallCache
     delegating_syscall_cache: Arc<blaze_vfs::syscall_cache::DelegatingSyscallCache>,
+    /// The test case's graph, kept across its commands (module documentation; Java's one
+    /// `skyframeExecutor`).
+    incremental: Arc<SkyframeIncrementalState>,
+    /// What the next command's sync checks of the workspace.
+    pending_files: Arc<PendingFiles>,
+    /// The token of the harness's current command ([`IncrementalCommand::command_token`]).
+    command_token: u64,
+    /// `tsgm` (BuildViewTestCase.java:321).
+    tsgm: Arc<TimestampGranularityMonitor>,
 }
 
 /// A panic that escapes a pool worker's task aborts the test binary with its message instead of
@@ -546,6 +774,14 @@ impl BuildViewTestCase {
         // Java: initializeMockClient
         analysis_mock.setup_mock_client(&mock_tools_config);
 
+        let pending_files = Arc::new(PendingFiles::default());
+        let incremental = Arc::new(SkyframeIncrementalState::new(
+            KeepGraphMode::Keep,
+            vec![Arc::new(HarnessDiffAwarenessFactory {
+                workspace: Root::from_path(root_directory.clone()),
+                pending: pending_files.clone(),
+            }) as Arc<dyn DiffAwarenessFactory>],
+        ));
         let mut test_case = BuildViewTestCase {
             kind,
             directory,
@@ -585,6 +821,10 @@ impl BuildViewTestCase {
             delegating_syscall_cache: Arc::new(
                 blaze_vfs::syscall_cache::DelegatingSyscallCache::new(),
             ),
+            incremental,
+            pending_files,
+            command_token: 1,
+            tsgm: Arc::new(TimestampGranularityMonitor::new(Arc::new(HarnessClock))),
         };
         // useConfiguration()
         if kind != TestCaseKind::Configuration {
@@ -797,12 +1037,15 @@ impl BuildViewTestCase {
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:554 BuildViewTestCase.getDefaultVisibility
     pub fn set_default_visibility(&mut self, visibility: &str) {
         self.default_visibility = visibility.to_string();
-        self.invalidate_executor();
+        // Java reads it in initializeSkyframeExecutor (parsePackageOptions, setUp): a package
+        // option of the next command, no file checked.
+        self.end_command();
     }
 
     pub fn set_default_flags(&mut self, flags: FlagBuilder) {
         self.default_flags = flags;
-        self.invalidate_executor();
+        // Java reads defaultFlags() in useConfiguration and update: options of the next command.
+        self.end_command();
     }
 
     /// Sets exec and target configuration using the specified options, falling back to the
@@ -816,8 +1059,19 @@ impl BuildViewTestCase {
             self.scratch
                 .overwrite_file("platform/BUILD", &["platform(name = 'exec')"]);
         }
-        self.invalidate_executor();
-        if self.kind == TestCaseKind::BuildView {
+        // Java keeps its executor and checks no file: BuildViewTestCase.useConfiguration creates
+        // the configurations and createBuildView drops the configured targets
+        // (handleAnalysisInvalidatingChange); AnalysisTestCase.useConfiguration makes only a new
+        // options parser.
+        self.end_command();
+        // Loading-only mode (Java's SkyframeQueryHelper) has no configuration to create.
+        if self.kind == TestCaseKind::BuildView && !self.loading_only {
+            // PORT: the analysis nodes are deleted before the configurations are created (Java
+            // creates them first; its delete then also removes the new target configuration's
+            // node unless it is the active one, and the node is evaluated again, an equal value,
+            // on its next request).
+            // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:683 BuildViewTestCase.createBuildView
+            self.incremental.handle_analysis_invalidating_change();
             // Java creates the configurations here.
             self.ensure_executor();
         }
@@ -850,7 +1104,9 @@ impl BuildViewTestCase {
         f: impl Fn(EvaluatorBuilder) -> EvaluatorBuilder + Send + Sync + 'static,
     ) {
         self.extra_sky_functions = Some(Arc::new(f));
-        self.invalidate_executor();
+        // Java passes them to the builder of a new executor only (initializeSkyframeExecutor,
+        // AnalysisTestCase.createSkyframeExecutor): a new graph.
+        self.reset_graph();
     }
 
     /// `getRuleContext(target)`: a rule context equivalent to the one that was used to create the
@@ -1116,21 +1372,24 @@ impl BuildViewTestCase {
                 }
             }
         }
-        self.invalidate_executor();
+        // Java injects them into its executor; no file is checked.
+        self.end_command();
     }
 
     /// `setBuildLanguageOptions`.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:534 BuildViewTestCase.setBuildLanguageOptions
     pub fn set_build_language_options(&mut self, options: &[&str]) {
         self.build_language_options = options.iter().map(|s| s.to_string()).collect();
-        self.invalidate_executor();
+        // Java: setUpSkyframe, then invalidatePackages(/* alsoConfigs= */ false).
+        self.invalidate_everything();
     }
 
     /// `setPackageOptions`.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:527 BuildViewTestCase.setPackageOptions
     pub fn set_package_options(&mut self, options: &[&str]) {
         self.package_options = options.iter().map(|s| s.to_string()).collect();
-        self.invalidate_executor();
+        // Java: setUpSkyframe, then invalidatePackages(/* alsoConfigs= */ false).
+        self.invalidate_everything();
     }
 
     /// `useLoadingOptions`.
@@ -1142,7 +1401,12 @@ impl BuildViewTestCase {
     /// Invalidates all existing packages and configurations.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:593 BuildViewTestCase.invalidatePackages
     pub fn invalidate_packages(&mut self) {
-        self.invalidate_executor();
+        self.invalidate_everything();
+        // Java: also invalidate all configurations (useConfiguration(configurationArgs)).
+        // PORT: configurationArgs here are without the defaults, which use_configuration adds.
+        let args = self.configuration_args.clone();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.use_configuration(&args);
     }
 
     /// Rewrites the MODULE.bazel file and reinitializes everything.
@@ -1165,7 +1429,8 @@ impl BuildViewTestCase {
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:86 SkyframeQueryHelper.setUp
     pub fn use_loading_only_mode(&mut self) {
         self.loading_only = true;
-        self.invalidate_executor();
+        // Java's SkyframeQueryHelper builds its own executor: a new graph.
+        self.reset_graph();
     }
 
     /// The syscall cache the test case's executors are built with: `NO_CACHE`
@@ -1197,10 +1462,82 @@ impl BuildViewTestCase {
         self.delegating_syscall_cache.set_delegate(syscall_cache);
     }
 
-    fn invalidate_executor(&mut self) {
-        if let Some(state) = self.state.take() {
-            state.executor.after_command();
+    /// Ends the harness's command (module documentation): the executor gives the graph back to
+    /// the test case's [`SkyframeIncrementalState`], which keeps it for the next command, as the
+    /// server does after a command (`afterCommand`, `notifyCommandComplete`, the check that
+    /// nothing else holds the graph, the release of the command's functions).
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:750 BlazeRuntime.afterCommand
+    fn end_command(&mut self) {
+        // PORT: the stored result's graph is the server's graph from now on
+        // (`HarnessWalkableGraph`), so the result stays readable as in Java and does not hold
+        // the evaluator into the next command.
+        if let Some(result) = self.analysis_result.as_mut() {
+            result.set_walkable_graph(Arc::new(HarnessWalkableGraph(self.incremental.clone())));
         }
+        let Some(state) = self.state.take() else {
+            return;
+        };
+        state.executor.after_command();
+        drop(state);
+        self.incremental.notify_command_complete();
+        // PORT: Java builds the rule context outside Skyframe at each call
+        // (BuildViewForTesting.getRuleContextForTesting); the harness's RULE_CONTEXT_FOR_TESTING
+        // nodes hold the command's target (the key's, outside its identity) and the command's
+        // analysis services, so none outlives its command: a later command builds it again from
+        // the target and services it has then.
+        // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:354 BuildViewForTesting.getRuleContextForTesting
+        if let Some(evaluator) = self.incremental.current_evaluator() {
+            evaluator.delete(|k, _| {
+                k.function_name()
+                    == <crate::testing::rule_context_for_testing::RuleContextForTestingKey as Key>::FUNCTION
+            });
+        }
+        self.incremental
+            .check_kept_graph_unshared("BuildViewTestCase");
+        self.incremental.release_command_functions();
+        self.command_token += 1;
+    }
+
+    /// Ends the command and drops the graph: where Java builds a new `SkyframeExecutor`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1176 SkyframeExecutor.resetEvaluator
+    fn reset_graph(&mut self) {
+        self.end_command();
+        self.incremental.reset_evaluator();
+    }
+
+    /// `skyframeExecutor.handleDiffsForTesting(eventHandler)`: Java's tests have no diff
+    /// awareness (`diffAwarenessFactories` is empty), so every file of the workspace is checked.
+    ///
+    /// PORT: applied by the next command's sync (module documentation).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3721 SkyframeExecutor.handleDiffsForTesting
+    pub fn handle_diffs_for_testing(&mut self) {
+        self.invalidate_everything();
+    }
+
+    /// `invalidateFilesUnderPathForTesting(reporter, EVERYTHING_MODIFIED, root)`.
+    fn invalidate_everything(&mut self) {
+        let root = Root::from_path(self.root_directory.clone());
+        self.invalidate_files_under_path_for_testing(ModifiedFileSet::EVERYTHING_MODIFIED, &root);
+    }
+
+    /// `skyframeExecutor.invalidateFilesUnderPathForTesting(reporter, modifiedFileSet,
+    /// pathEntry)`: the next command checks these files of the workspace.
+    ///
+    /// PORT: applied by the next command's sync (module documentation).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4477 SkyframeExecutor.invalidateFilesUnderPathForTesting
+    pub fn invalidate_files_under_path_for_testing(
+        &mut self,
+        modified_file_set: ModifiedFileSet,
+        path_entry: &Root,
+    ) {
+        if *path_entry != Root::from_path(self.root_directory.clone()) {
+            blaze_util::unported!(
+                "SkyframeExecutor.invalidateFilesUnderPathForTesting",
+                "a path entry other than the workspace: {path_entry}"
+            );
+        }
+        self.pending_files.add(modified_file_set);
+        self.end_command();
     }
 
     /// Changes the rule class provider to be used for the loading and the analysis phase: the
@@ -1209,8 +1546,10 @@ impl BuildViewTestCase {
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
     pub fn use_rule_class_provider(&mut self, rule_class_provider: RuleClassProviders) {
         self.rule_class_providers = Some(Arc::new(rule_class_provider));
+        // Java: useConfiguration(), then a new executor (createSkyframeExecutor). The graph goes
+        // first, so that a BuildView kind's configurations are created in the new one.
+        self.reset_graph();
         self.use_configuration(&[]);
-        self.invalidate_executor();
     }
 
     /// [`Self::use_rule_class_provider`] with a provider shared between tests (Java passes the
@@ -1218,8 +1557,32 @@ impl BuildViewTestCase {
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
     pub fn use_shared_rule_class_provider(&mut self, rule_class_provider: Arc<RuleClassProviders>) {
         self.rule_class_providers = Some(rule_class_provider);
+        // Java: useConfiguration(), then a new executor (createSkyframeExecutor). The graph goes
+        // first, so that a BuildView kind's configurations are created in the new one.
+        self.reset_graph();
         self.use_configuration(&[]);
-        self.invalidate_executor();
+    }
+
+    /// Java `SkyframeQueryHelper.useRuleClassProvider`: the loading-only helper's form of
+    /// [`Self::use_shared_rule_class_provider`]. It only starts a new executor with the provider
+    /// (`initTargetPatternEvaluator`: a new executor and its sync, no evaluation): the
+    /// configuration arguments stay, and no file is written (no `useConfiguration`).
+    ///
+    /// PORT: the executor is built by the next request (module documentation).
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:374 SkyframeQueryHelper.useRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:355 SkyframeQueryHelper.initTargetPatternEvaluator
+    pub fn use_rule_class_provider_for_loading(
+        &mut self,
+        rule_class_provider: Arc<RuleClassProviders>,
+    ) {
+        assert!(
+            self.loading_only,
+            "use_rule_class_provider_for_loading: Java's SkyframeQueryHelper method; call \
+             use_loading_only_mode first"
+        );
+        self.rule_class_providers = Some(rule_class_provider);
+        // Java builds a new SkyframeExecutor: a new graph.
+        self.reset_graph();
     }
 
     /// The configuration part of the rule class provider (fragments and options).
@@ -1331,7 +1694,17 @@ impl BuildViewTestCase {
         build_options: &Arc<BuildOptions>,
     ) -> SkyframeExecutor {
         let inputs = SkyframeExecutorInputs {
-            incremental: None,
+            // The test case's graph, as the server's command gives its executor.
+            incremental: Some(IncrementalCommand {
+                state: self.incremental.clone(),
+                command_id: format!("BuildViewTestCase-{}", self.command_token),
+                command_token: self.command_token,
+                tsgm: self.tsgm.clone(),
+                batch: false,
+                track_incremental_state: true,
+                discard_analysis_cache: false,
+                keep_state_after_build: true,
+            }),
             workspace: self.root_directory.clone(),
             working_directory: self.root_directory.clone(),
             output_base: self.output_base.clone(),
@@ -1371,9 +1744,14 @@ impl BuildViewTestCase {
         )
         .unwrap_or_else(|e| panic!("cannot create the SkyframeExecutor: {e}"));
         *self.rule_context_services.lock() = executor.get_analysis_services().cloned();
-        // Java: createBuildOptionsForTesting evaluates the main repository mapping.
-        if let Err(e) =
-            executor.get_main_repo_mapping(false, LOADING_PHASE_THREADS, self.event_handler())
+        // Java: createBuildOptionsForTesting evaluates the main repository mapping. Java's
+        // SkyframeQueryHelper (loading-only mode) creates its executor and syncs it, and
+        // evaluates nothing before the test's first query: a value read here would outlive the
+        // files the test writes next in the kept graph.
+        // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:355 SkyframeQueryHelper.initTargetPatternEvaluator
+        if !self.loading_only
+            && let Err(e) =
+                executor.get_main_repo_mapping(false, LOADING_PHASE_THREADS, self.event_handler())
         {
             panic!("InvalidConfigurationException: Cannot find main repository mapping: {e:?}");
         }
@@ -1442,8 +1820,7 @@ impl BuildViewTestCase {
         ))
     }
 
-    /// Builds the executor and the configurations of the current state if there is none or a
-    /// scratch file changed since.
+    /// Builds the executor and the configurations of the current command if there is none.
     fn ensure_executor(&mut self) {
         if let Err(e) = self.try_ensure_executor() {
             panic!("InvalidConfigurationException: {}", e.get_message());
@@ -1455,9 +1832,7 @@ impl BuildViewTestCase {
     pub(crate) fn try_ensure_executor(
         &mut self,
     ) -> Result<(), blaze_build_config::fragment::InvalidConfigurationException> {
-        if self.scratch.take_modified() {
-            self.invalidate_executor();
-        }
+        // Java checks no file on a scratch write (module documentation).
         if self.state.is_some() {
             return Ok(());
         }
@@ -1636,7 +2011,13 @@ impl BuildViewTestCase {
             format!("{package_name}/BUILD")
         };
         self.scratch.file(&build_file_path_string, lines);
-        // PORT: invalidateFilesUnderPathForTesting: the scratch write rebuilds the evaluator.
+        let root = Root::from_path(self.root_directory.clone());
+        self.invalidate_files_under_path_for_testing(
+            ModifiedFileSet::builder()
+                .modify(PathFragment::create(&build_file_path_string))
+                .build(),
+            &root,
+        );
         self.get_target(&format!("//{package_name}:{rule_name}"))
             .unwrap_or_else(|e| panic!("{e:?}"))
     }
@@ -1965,14 +2346,8 @@ impl BuildViewTestCase {
         let key = action_lookup_sky_key(&owner);
         let graph = self.state().executor.get_walkable_graph();
         let value = graph.get_value(&key)?;
-        // The owner's ActionLookupValue: a ConfiguredTargetValue or, for an aspect's artifact,
-        // the AspectValue.
-        let actions: Vec<blaze_actions::ActionRef> =
-            match value.clone().downcast::<ConfiguredTargetValue>() {
-                Ok(value) => value.get_actions().to_vec(),
-                Err(_) => value.downcast::<AspectValue>().ok()?.get_actions().to_vec(),
-            };
-        actions
+        // The owner's ActionLookupValue (`actionLookupValue.getActions()`), of any kind.
+        crate::execution_seam::action_lookup_value_actions(&key, &value)
             .into_iter()
             .find(|a| a.get_outputs().iter().any(|o| o == artifact))
     }
@@ -2207,7 +2582,7 @@ impl BuildViewTestCase {
         // Java: update(String...) posts to a new EventBus.
         self.event_bus.clear();
         // Java: invalidateFilesUnderPathForTesting(EVERYTHING_MODIFIED).
-        self.invalidate_executor();
+        self.invalidate_everything();
         self.analysis_result = None;
         let result = self.update_internal(
             &labels.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
@@ -2633,20 +3008,45 @@ pub fn exec_options(
     .unwrap_or_else(|_| panic!("InterruptedException"))
 }
 
-/// The `SkyKey` of an artifact owner's `ActionLookupKey`: a configured target or an aspect (the
-/// owners of the artifacts tests ask about).
+/// The `SkyKey` of an artifact owner's `ActionLookupKey` (Java: the `ActionLookupKey` is the
+/// `SkyKey` that `getGeneratingAction` evaluates). The product's kinds map to their nodes as
+/// `ArtifactFunction.getActionLookupValue` reads them (execution_seam.rs
+/// `get_action_lookup_value`): a configured target, an aspect, top-level aspects, an action
+/// template expansion, the workspace status (`BuildInfoKey`) and the coverage report.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2711 SkyframeExecutor.getGeneratingAction
 fn action_lookup_sky_key(owner: &blaze_actions::ActionLookupKeyRef) -> SkyKey {
-    if let Some(key) = owner.0.as_any().downcast_ref::<ConfiguredTargetKey>() {
+    let any = owner.0.as_any();
+    if let Some(key) = any.downcast_ref::<ConfiguredTargetKey>() {
         return SkyKey::new(key.clone());
     }
-    if let Some(key) = owner.0.as_any().downcast_ref::<AspectKey>() {
+    if let Some(key) = any.downcast_ref::<AspectKey>() {
         return SkyKey::new(key.clone());
     }
-    blaze_util::unported!(
-        "BuildViewTestCase.getGeneratingAction",
-        "artifact owned by {owner:?}, neither a configured target nor an aspect"
-    )
+    if let Some(key) = any.downcast_ref::<blaze_analysis::aspect_key_creator::TopLevelAspectsKey>()
+    {
+        return SkyKey::new(key.clone());
+    }
+    if let Some(key) = any.downcast_ref::<
+        blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey,
+    >() {
+        return SkyKey::new(key.clone());
+    }
+    match owner.function_name() {
+        blaze_actions::analysis::workspace_status_action::BUILD_INFO_FUNCTION_NAME => {
+            SkyKey::new(blaze_analysis::analysis_services::WorkspaceStatusKey)
+        }
+        blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME => {
+            SkyKey::new(blaze_analysis::coverage_report_value::COVERAGE_REPORT_KEY)
+        }
+        // A key of no SkyFunction (a test's owner, such as ActionsTestUtil.NULL_ARTIFACT_OWNER):
+        // Java's evaluation fails its checkNotNull (AbstractParallelEvaluator.java:458) and
+        // getActionGraph wraps the crash ("Error getting generating action: " plus the
+        // artifact's prettyPrint, SkyframeExecutor.java:2743); that chain is not ported.
+        function_name => blaze_util::unported!(
+            "SkyframeExecutor.getActionGraph",
+            "the generating action of an artifact owned by {owner} (SkyFunction {function_name})"
+        ),
+    }
 }
 
 /// `Label.parseCanonical` as tests use it (a syntax error fails the test).
@@ -2771,6 +3171,45 @@ pub type AnalysisTestCase = BuildViewTestCase;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The analysis result kept after its command reads the graph the server has now, as Java's
+    /// result reads the evaluator's graph (`HarnessWalkableGraph`): after a second `update()` on
+    /// the same graph, a key read through the stored result, and through a handle taken at the
+    /// first update, gives the second analysis's value.
+    #[test]
+    fn analysis_result_graph_after_second_update_reads_the_second_graph() {
+        let mut t = BuildViewTestCase::analysis_test_case();
+        t.scratch
+            .file("pkg/BUILD", &["filegroup(name = 'fg', srcs = ['a.txt'])"]);
+        let key = {
+            let result = t.update(&["//pkg:fg"]).expect("first update");
+            action_lookup_sky_key(result.get_targets_to_build()[0].get_lookup_key())
+        };
+        let files = |graph: &dyn WalkableGraph| -> Vec<String> {
+            let value = graph.get_value(&key).expect("the target's value");
+            let target = value
+                .downcast::<ConfiguredTargetValue>()
+                .ok()
+                .expect("a configured target value")
+                .get_configured_target();
+            base_artifact_names(get_files_to_build(&target).to_list().iter())
+        };
+        // Each command builds a new evaluator over the kept nodes (`build_reusing`), so the
+        // evaluator's address is no identity of the graph; a reset in between would make the
+        // handle's read stop loudly (`HarnessWalkableGraph`).
+        let handle = HarnessWalkableGraph(t.incremental.clone());
+        assert_eq!(files(&handle), ["a.txt"]);
+
+        t.scratch
+            .overwrite_file("pkg/BUILD", &["filegroup(name = 'fg', srcs = ['b.txt'])"]);
+        t.update(&["//pkg:fg"]).expect("second update");
+        t.end_command();
+        assert_eq!(
+            files(t.get_analysis_result().get_walkable_graph().as_ref()),
+            ["b.txt"]
+        );
+        assert_eq!(files(&handle), ["b.txt"]);
+    }
 
     /// The `ConfiguredTarget` forms of `getPrerequisites` and `getRuleContextForStarlark`: a
     /// prerequisite in the exec configuration gets its rule context in that configuration, the

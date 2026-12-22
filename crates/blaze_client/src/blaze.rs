@@ -49,6 +49,7 @@ use crate::signal_handler::CancelThreadAction;
 use crate::startup_options::StartupOptions;
 use crate::util::errors::get_last_error_string;
 use crate::util::exit_code;
+use crate::util::file::{IPipeError, PosixPipe, create_pipe};
 use crate::util::file::{
     WriteResult, can_access_directory_path, change_directory, get_cwd, is_directory_path,
     make_canonical, make_directories_path, path_exists_path, read_directory_symlink,
@@ -133,9 +134,10 @@ pub struct BlazeServer {
     response_cookie_: String,
     /// `command_id_`, protected by `cancel_thread_mutex_` (this mutex).
     command_id_: Arc<Mutex<String>>,
-    /// `pipe_`: (read end, write end) of the pipe the main thread and the signal handler send
-    /// actions to and the cancel thread receives actions from (server-process modes).
-    pipe_: Option<(libc::c_int, libc::c_int)>,
+    /// `pipe_`: the pipe the main thread and the signal handler send actions to and the cancel
+    /// thread receives actions from (server-process modes). The C++ `BlazeServer` is never
+    /// deleted (blaze.cc:1526), so neither is its pipe.
+    pipe_: Option<&'static PosixPipe>,
     process_info_: ServerProcessInfo,
     connect_timeout_secs_: i32,
     batch_: bool,
@@ -164,8 +166,11 @@ impl BlazeServer {
         let mut pipe_ = None;
         let mut runtime_ = None;
         if mode.is_server_process() {
-            pipe_ = Some(create_pipe());
-            crate::signal_handler::set_cancel_pipe(pipe_.expect("pipe").1);
+            // Java: src/main/cpp/blaze.cc:1728 BlazeServer::BlazeServer (CreatePipe dies itself on
+            // failure, so "Couldn't create pipe" at :1730 is not reached on POSIX)
+            let pipe: &'static PosixPipe = Box::leak(Box::new(create_pipe()));
+            crate::signal_handler::set_cancel_pipe(pipe.send_socket());
+            pipe_ = Some(pipe);
             match StubRuntime::new() {
                 Ok(rt) => runtime_ = Some(Arc::new(rt)),
                 Err(e) => bazel_die(
@@ -849,7 +854,7 @@ impl BlazeServer {
     /// this)`).
     fn start_cancel_thread(&self) -> std::thread::JoinHandle<()> {
         let state = CancelThreadState {
-            read_fd: self.pipe_.expect("cancel pipe").0,
+            pipe: self.pipe_.expect("cancel pipe"),
             runtime: self.runtime_.clone().expect("server-process mode"),
             client: self.client_.clone(),
             command_id: self.command_id_.clone(),
@@ -927,41 +932,10 @@ pub fn in_process_broken_pipe(to_stdout: bool) {
     }
 }
 
-/// `blaze_util::CreatePipe()` for `BlazeServer::pipe_`: (read end, write end).
-// Java: src/main/cpp/blaze.cc:1728 BlazeServer::BlazeServer
-fn create_pipe() -> (libc::c_int, libc::c_int) {
-    let mut fd: [libc::c_int; 2] = [-1, -1];
-    // Java: src/main/cpp/util/file_posix.cc:229 CreatePipe
-    // SAFETY: fd is a valid array of two ints.
-    if unsafe { libc::pipe(fd.as_mut_ptr()) } < 0 {
-        bazel_die(
-            exit_code::LOCAL_ENVIRONMENTAL_ERROR,
-            "src/main/cpp/util/file_posix.cc",
-            232,
-            format!("pipe() failed: {}", get_last_error_string()),
-        );
-    }
-    for (f, line) in [(fd[0], 237), (fd[1], 242)] {
-        // SAFETY: plain fcntl on a descriptor just created.
-        if unsafe { libc::fcntl(f, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-            bazel_die(
-                exit_code::LOCAL_ENVIRONMENTAL_ERROR,
-                "src/main/cpp/util/file_posix.cc",
-                line,
-                format!(
-                    "fcntl(F_SETFD, FD_CLOEXEC) failed: {}",
-                    get_last_error_string()
-                ),
-            );
-        }
-    }
-    (fd[0], fd[1])
-}
-
-/// What `BlazeServer::CancelThread` shares with the main thread: the pipe's read end, the stub
+/// What `BlazeServer::CancelThread` shares with the main thread: the pipe, the stub
 /// (`client_`), the request cookie and `command_id_` (protected by `cancel_thread_mutex_`).
 struct CancelThreadState {
-    read_fd: libc::c_int,
+    pipe: &'static PosixPipe,
     runtime: Arc<StubRuntime>,
     client: Arc<Mutex<Option<CommandServerStub>>>,
     command_id: Arc<Mutex<String>>,
@@ -984,10 +958,10 @@ impl CancelThreadState {
             }
         };
         while running {
-            let mut buf: u8 = 0;
-            // SAFETY: reads one byte into a valid buffer.
-            let bytes_read = unsafe { libc::read(self.read_fd, (&raw mut buf).cast(), 1) };
-            if bytes_read < 0 && crate::util::errors::errno() == libc::EINTR {
+            let mut buf = [0u8; 1];
+            let mut error = IPipeError::OtherError;
+            let bytes_read = self.pipe.receive(&mut buf, Some(&mut error));
+            if bytes_read < 0 && error == IPipeError::Interrupted {
                 continue;
             } else if bytes_read != 1 {
                 bazel_die(
@@ -1001,7 +975,7 @@ impl CancelThreadState {
                 );
             }
 
-            match CancelThreadAction::from_byte(buf) {
+            match CancelThreadAction::from_byte(buf[0]) {
                 Some(CancelThreadAction::Nothing) => {}
                 Some(CancelThreadAction::Join) => running = false,
                 Some(CancelThreadAction::CommandIdReceived) => {

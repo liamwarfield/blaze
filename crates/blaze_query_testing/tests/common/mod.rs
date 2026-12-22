@@ -260,13 +260,13 @@ impl AbstractQueryTest {
     /// `useReducedSetOfRules()`: an empty workspace with only the empty repositories the mock
     /// rule class provider needs.
     ///
-    /// PORT: `helper.useRuleClassProvider(analysisMock.createRuleClassProvider())` is the
-    /// harness's rule class provider already (Blaze has no test-only rules in it), so only the
-    /// files change.
+    /// `analysisMock.createRuleClassProvider()` is `TestRuleClassProvider.getRuleClassProvider()`
+    /// (LoadingMock.java:39).
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryTest.java:1810 AbstractQueryTest.useReducedSetOfRules
     pub fn use_reduced_set_of_rules(&mut self) {
         let helper = &mut self.helper;
         helper.clear_all_files();
+        helper.use_rule_class_provider(TestRuleClassProvider::get_rule_class_provider());
         helper.write_file("embedded_tools/BUILD", &[]);
         helper.write_file(
             "embedded_tools/MODULE.bazel",

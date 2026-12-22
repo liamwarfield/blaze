@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod analysis_actions_common;
 
 use analysis_actions_common::NullArtifactOwner;
-use blaze_actions::analysis::runfiles::{Runfiles, RunfilesBuilder};
+use blaze_actions::analysis::runfiles::{EmptyFilesSupplierRef, Runfiles, RunfilesBuilder};
 use blaze_actions::analysis::runfiles_support::RunfilesTreeImpl;
 use blaze_actions::{
     ActionLookupData, ActionLookupKeyRef, Artifact as BlazeArtifact, ArtifactOwner, ArtifactRoot,
@@ -203,7 +203,7 @@ impl Fixture {
     /// `getDigest(content)`.
     pub fn get_digest(&self, content: &str) -> Digest {
         Digest {
-            hash: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(content.as_bytes())),
+            hash: hex::encode(self.digest_hash_function.hash_bytes(content.as_bytes())),
             size_bytes: content.len() as i64,
             hash_function_name: self.digest_hash_function.to_string(),
         }
@@ -288,10 +288,9 @@ impl Fixture {
                     (*artifact).clone(),
                     FileArtifactValue::UnresolvedSymlink {
                         target: target.get_path_string().to_string(),
-                        digest: <sha2::Sha256 as sha2::Digest>::digest(
-                            target.get_path_string().as_bytes(),
-                        )
-                        .to_vec(),
+                        digest: self
+                            .digest_hash_function
+                            .hash_bytes(target.get_path_string().as_bytes()),
                     },
                 );
             } else if a.is_runfiles_tree() {
@@ -1168,10 +1167,12 @@ pub fn create_runfiles_tree_with(
 /// `createRunfilesTree(root, symlinks, rootSymlinks, NestedSet<Artifact> artifacts)`.
 ///
 /// PORT: Java also sets `BazelPyBuiltins.GET_INIT_PY_FILES` as the empty-files supplier; it
-/// lives in `blaze_rules` (`python_utils.rs`), which `blaze_exec`'s tests cannot reach, so the
-/// runfiles keep the default supplier, which adds no file. The only test whose runfiles hold a
-/// `.py`, `.so` or `.pyc` file (`testRunfilesEmptyInput`) stays ignored for it; for every other
-/// test the supplier adds nothing in Java either.
+/// lives in `blaze_rules` (`python/py_builtins.rs`), which `blaze_exec`'s tests cannot reach, so
+/// these runfiles keep the default supplier, which adds no file. The supplier adds nothing in
+/// Java either unless the runfiles hold a `.py`, `.so` or `.pyc` file; the only test whose
+/// runfiles do (`testRunfilesEmptyInput`) builds its tree with
+/// [`create_runfiles_tree_with_empty_files_supplier`] and runs from `blaze_rules`' tests, which
+/// pass the supplier in.
 // Java: com/google/devtools/build/lib/exec/SpawnLogContextTestBase.java:2176 SpawnLogContextTestBase.createRunfilesTree
 pub fn create_runfiles_tree_with_set(
     root: &PathFragment,
@@ -1286,6 +1287,131 @@ pub fn test_runfiles_file_input(t: &dyn SpawnLogContextTest) {
                 Some(f.get_digest("abc")),
                 inputs_mode.is_tool(),
             ));
+            t.close_and_assert_log(&f, context, vec![expected]);
+        }
+    }
+}
+
+/// `createRunfilesTree(root, artifacts...)` with the empty-files supplier given by the caller:
+/// `BazelPyBuiltins.GET_INIT_PY_FILES`, which only `blaze_rules`' tests can reach.
+// Java: com/google/devtools/build/lib/exec/SpawnLogContextTestBase.java:2172 SpawnLogContextTestBase.createRunfilesTree
+// Java: com/google/devtools/build/lib/exec/SpawnLogContextTestBase.java:2176 SpawnLogContextTestBase.createRunfilesTree
+pub fn create_runfiles_tree_with_empty_files_supplier(
+    root: &PathFragment,
+    artifacts: &[&BlazeArtifact],
+    empty_files_supplier: EmptyFilesSupplierRef,
+) -> Arc<dyn RunfilesTree> {
+    let mut runfiles = RunfilesBuilder::new(WORKSPACE_NAME);
+    runfiles.add_transitive_artifacts(&NestedSetBuilder::wrap(
+        Order::COMPILE_ORDER,
+        artifacts.iter().map(|a| (*a).clone()),
+    ));
+    runfiles.set_empty_files_supplier(empty_files_supplier);
+    runfiles_tree_impl(root, runfiles.build())
+}
+
+/// Runs from `blaze_rules`' tests (`spawn_log_runfiles_empty_input_test.rs`), which pass
+/// `BazelPyBuiltins.GET_INIT_PY_FILES` as `get_init_py_files`.
+// Java: com/google/devtools/build/lib/exec/SpawnLogContextTestBase.java:563 SpawnLogContextTestBase.testRunfilesEmptyInput
+pub fn test_runfiles_empty_input(
+    t: &dyn SpawnLogContextTest,
+    get_init_py_files: &EmptyFilesSupplierRef,
+) {
+    for sibling in SIBLING_REPOSITORY_LAYOUT {
+        for inputs_mode in InputsMode::ALL {
+            let f = Fixture::new(sibling);
+            let runfiles_artifact =
+                atu::create_runfiles_artifact(&f.actions_output_dir, "runfiles");
+
+            let runfiles_input = atu::create_artifact(&f.actions_root_dir, "sub/dir/script.py");
+            write_artifact(&runfiles_input, "abc");
+            let external_source_artifact = atu::create_artifact(
+                &f.external_source_root,
+                &f.external_exec_path("pkg", "lib.py"),
+            );
+            write_artifact(&external_source_artifact, "external_source");
+            let external_gen_artifact = atu::create_artifact(
+                &f.external_output_dir,
+                &f.external_package_path("other/pkg", "gen.py"),
+            );
+            write_artifact(&external_gen_artifact, "external_gen");
+
+            let runfiles_root = f.output_exec_path("foo.runfiles");
+            let runfiles_tree = create_runfiles_tree_with_empty_files_supplier(
+                &runfiles_root,
+                &[
+                    &runfiles_input,
+                    &external_gen_artifact,
+                    &external_source_artifact,
+                ],
+                get_init_py_files.clone(),
+            );
+
+            let mut spawn_builder = default_spawn_builder().with_input(&input(&runfiles_artifact));
+            if inputs_mode.is_tool() {
+                spawn_builder = spawn_builder.with_tools(&[&input(&runfiles_artifact)]);
+            }
+
+            let context = f.create_spawn_log_context(t);
+
+            f.log_spawn(
+                &*context,
+                &spawn_builder.build(),
+                &f.runfiles_metadata(
+                    &runfiles_tree,
+                    &[
+                        &runfiles_artifact,
+                        &runfiles_input,
+                        &external_gen_artifact,
+                        &external_source_artifact,
+                    ],
+                ),
+                f.runfiles_input_map(&runfiles_tree, &[]),
+                &f.fs,
+                default_timeout(),
+                &default_spawn_result(),
+            );
+
+            let tool = inputs_mode.is_tool();
+            let mut expected = default_spawn_exec();
+            expected.inputs.extend([
+                file(&bin("foo.runfiles/__init__.py"), None, tool),
+                file(
+                    &bin(&format!("foo.runfiles/{WORKSPACE_NAME}/sub/__init__.py")),
+                    None,
+                    tool,
+                ),
+                file(
+                    &bin(&format!(
+                        "foo.runfiles/{WORKSPACE_NAME}/sub/dir/__init__.py"
+                    )),
+                    None,
+                    tool,
+                ),
+                file(
+                    &bin(&format!("foo.runfiles/{WORKSPACE_NAME}/sub/dir/script.py")),
+                    Some(f.get_digest("abc")),
+                    tool,
+                ),
+                file(&bin("foo.runfiles/some_repo/__init__.py"), None, tool),
+                file(&bin("foo.runfiles/some_repo/other/__init__.py"), None, tool),
+                file(
+                    &bin("foo.runfiles/some_repo/other/pkg/__init__.py"),
+                    None,
+                    tool,
+                ),
+                file(
+                    &bin("foo.runfiles/some_repo/other/pkg/gen.py"),
+                    Some(f.get_digest("external_gen")),
+                    tool,
+                ),
+                file(&bin("foo.runfiles/some_repo/pkg/__init__.py"), None, tool),
+                file(
+                    &bin("foo.runfiles/some_repo/pkg/lib.py"),
+                    Some(f.get_digest("external_source")),
+                    tool,
+                ),
+            ]);
             t.close_and_assert_log(&f, context, vec![expected]);
         }
     }

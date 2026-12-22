@@ -126,20 +126,18 @@ fn parse_x509_or_pkcs7_cert(content: &[u8]) -> Result<Vec<Certificate>, ParseErr
         bytes: content,
         pos: 0,
     };
-    // Test the InputStream for end-of-stream. If the stream's initial state is already at
-    // end-of-stream then return an empty collection.
+    // An input with no bytes at all gives no certificates and no error (X509Factory.java:446).
     if content.is_empty() {
         return Ok(Vec::new());
     }
     let Some(mut data) = read_one_block(&mut is)? else {
-        // If we end up with a null value after reading the first block then we know the
-        // end-of-stream has been reached and no certificate data has been found.
+        // Bytes were there, yet not one block could be read from them (X509Factory.java:458).
         return Err(ParseError::Certificate(CertificateException::new(
             "No certificate data found",
         )));
     };
     if let Some(certs) = pkcs7_certificates(&data) {
-        // certs are optional in PKCS #7
+        // A PKCS #7 block may hold no certificates; that is an empty result, not an error.
         return Ok(certs);
     }
     // catch (ParsingException e): every block is a certificate.
@@ -339,7 +337,7 @@ fn check_certificate(cert: &Certificate, encoded: &[u8]) -> Result<(), Certifica
     if rest.is_empty() {
         return check_outer(cert);
     }
-    // If more data available, make sure version is not v1.
+    // Anything after the public key is refused in a version 1 certificate.
     if v1 {
         return Err(CertificateException::parsing(
             "no more data allowed for version 1 certificate",
@@ -349,21 +347,21 @@ fn check_certificate(cert: &Certificate, encoded: &[u8]) -> Result<(), Certifica
         any.tag().class() == der::Class::ContextSpecific
             && any.tag().number() == der::TagNumber::new(number)
     };
-    // Get the issuerUniqueId if present
+    // [1] issuerUniqueID, optional.
     if is_context(&rest[0], 1) {
         rest = &rest[1..];
         if rest.is_empty() {
             return check_outer(cert);
         }
     }
-    // Get the subjectUniqueId if present.
+    // [2] subjectUniqueID, optional.
     if is_context(&rest[0], 2) {
         rest = &rest[1..];
         if rest.is_empty() {
             return check_outer(cert);
         }
     }
-    // Get the extensions.
+    // [3] extensions, which need a v3 certificate.
     if tbs.version != x509_cert::Version::V3 {
         return Err(CertificateException::parsing(
             "Extensions not allowed in v2 certificate",
@@ -387,7 +385,7 @@ fn check_certificate(cert: &Certificate, encoded: &[u8]) -> Result<(), Certifica
             }
         }
     }
-    // verify X.509 V3 Certificate
+    // The subject and extension checks of X509CertInfo.java (verifyCert).
     verify_cert(tbs)?;
     check_outer(cert)
 }
@@ -717,7 +715,7 @@ fn check_uri_name(name: &str) -> Result<(), String> {
         return Ok(());
     };
     if host.starts_with('[') {
-        // Verify host is a valid IPv6 address name
+        // A bracketed host must be an IPv6 literal.
         let ipv6_host = &host[1..host.len().saturating_sub(1).max(1)];
         if ip_address_name(ipv6_host).is_err() {
             return Err(format!(
@@ -802,8 +800,8 @@ fn ip_address_name(name: &str) -> Result<(), ()> {
     }
 }
 
-/// The match of the "inner" and "outer"
-/// signature algorithms: the same OID and the same parameters, NULL parameters being none.
+/// The signature algorithm in the TBSCertificate equals the one beside it in the outer
+/// SEQUENCE: same OID and same parameters, where NULL parameters count as absent.
 // Java: sun/security/x509/X509CertImpl.java:1422 X509CertImpl.parse
 // Java: sun/security/x509/AlgorithmId.java:308 AlgorithmId.equals
 fn check_outer(cert: &Certificate) -> Result<(), CertificateException> {
@@ -826,7 +824,7 @@ fn check_outer(cert: &Certificate) -> Result<(), CertificateException> {
 /// decoded content of one PEM record; `None` at the end of the stream.
 // Java: sun/security/provider/X509Factory.java:548 X509Factory.readOneBlock
 fn read_one_block(is: &mut Input<'_>) -> Result<Option<Vec<u8>>, IoException> {
-    // The first character of a BLOCK.
+    // One byte decides the format: 0x30 starts BER, anything else is tried as PEM.
     let c = is.read();
     if c == -1 {
         return Ok(None);
@@ -858,7 +856,7 @@ fn read_one_block(is: &mut Input<'_>) -> Result<Option<Vec<u8>>, IoException> {
 fn read_ber_internal(is: &mut Input<'_>, bout: &mut Vec<u8>, tag: i32) -> Result<i32, IoException> {
     let mut tag = tag;
     if tag == -1 {
-        // Not read before the call, read now
+        // `-1`: the caller has not consumed the tag byte yet.
         tag = is.read();
         if tag == -1 {
             return Err(IoException::io("BER/DER tag info absent"));
@@ -874,7 +872,7 @@ fn read_ber_internal(is: &mut Input<'_>, bout: &mut Vec<u8>, tag: i32) -> Result
     }
     bout.push(n as u8);
     if n == 0x80 {
-        // Indefinite-length encoding
+        // Length byte 0x80: the element runs until an end-of-contents element.
         if (tag & 0x20) != 0x20 {
             return Err(IoException::io(
                 "Non constructed encoding must have definite length",
@@ -883,7 +881,7 @@ fn read_ber_internal(is: &mut Input<'_>, bout: &mut Vec<u8>, tag: i32) -> Result
         loop {
             let sub_tag = read_ber_internal(is, bout, -1)?;
             if sub_tag == 0 {
-                // EOC, end of indefinite-length section
+                // Tag 0 is end-of-contents: the element is complete.
                 break;
             }
         }
@@ -919,7 +917,7 @@ fn read_ber_internal(is: &mut Input<'_>, bout: &mut Vec<u8>, tag: i32) -> Result
         }
         i64::from(length)
     } else {
-        // ignore longer length forms
+        // Five or more length bytes are refused.
         return Err(IoException::io("Invalid BER/DER data (too huge?)"));
     };
     // readFully(is, bout, length) != length
@@ -945,7 +943,7 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
     let mut hyphen = i32::from(short_header);
     let mut eol: i32 = 0;
     let mut os_size = 0usize;
-    // Find starting hyphens
+    // Leading text up to the first five dashes.
     loop {
         let d = is.read();
         match d {
@@ -965,7 +963,7 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
     }
     let mut header = String::from("-----");
     hyphen = 0;
-    // Get header definition until first hyphen
+    // The label of the BEGIN line, up to its next dash.
     loop {
         let c = is.read();
         match c {
@@ -978,7 +976,7 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
             break;
         }
     }
-    // Verify header ending with 5 hyphens.
+    // Four more dashes close the BEGIN line.
     loop {
         match is.read() {
             0x2d => hyphen += 1,
@@ -994,9 +992,9 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
     }
     hyphen = 0;
     let mut data = String::new();
-    // Determine the line break using the char after the last hyphen
+    // The byte after the BEGIN line fixes which line ending the record uses.
     match is.read() {
-        WS => {} // skip whitespace
+        WS => {} // a space: no line ending recorded
         0x0d => {
             let c = is.read();
             if c == 0x0a {
@@ -1010,20 +1008,20 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
         0x0a => eol = 0x0a,
         _ => return Err(IoException::io("No EOL character found")),
     }
-    // Read data until we find the first footer hyphen.
+    // The Base64 body, until a dash starts the END line.
     loop {
         let c = is.read();
         match c {
             -1 => return Err(IoException::eof("Incomplete header")),
             0x2d => hyphen += 1,
-            WS | 0x09 | 0x0d | 0x0a => {} // skip whitespace and tab
+            WS | 0x09 | 0x0d | 0x0a => {} // blanks and line breaks are dropped
             _ => data.push(c as u8 as char),
         }
         if hyphen != 0 {
             break;
         }
     }
-    // Verify footer starts with 5 hyphens.
+    // Five dashes open the END line.
     loop {
         match is.read() {
             0x2d => hyphen += 1,
@@ -1036,7 +1034,7 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
     }
     hyphen = 0;
     let mut footer = String::from("-----");
-    // Look for Complete header by looking for the end of the hyphens
+    // The label of the END line, up to its next dash.
     loop {
         let c = is.read();
         match c {
@@ -1048,7 +1046,7 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
             break;
         }
     }
-    // Verify ending with 5 hyphens.
+    // Four more dashes close the END line.
     loop {
         match is.read() {
             0x2d => hyphen += 1,
@@ -1064,7 +1062,7 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
         if c == eol || c == -1 || c == WS {
             break;
         }
-        // skip when eol is '\n', the line separator is likely "\r\n".
+        // A CR here is passed over (a CRLF file whose recorded ending is LF).
         if c == 0x0d {
             continue;
         }
@@ -1075,10 +1073,10 @@ fn read_pem(is: &mut Input<'_>, short_header: bool) -> Result<String, IoExceptio
     }
     footer.push_str("-----");
     if footer.chars().count() < 14 || !footer.starts_with("-----END ") {
-        // Not an IOE because the read pointer is correctly at the end.
+        // Pem.java:295 notes the stream is already past the record here.
         return Err(IoException::io(format!("Illegal footer: {footer}")));
     }
-    // Verify the object type in the header and the footer are the same.
+    // BEGIN and END must name the same label.
     let header_type: String = header
         .chars()
         .skip(11)
@@ -1180,17 +1178,17 @@ fn base64_decode(src: &[u8]) -> Result<Vec<u8>, String> {
             bits = 0;
         }
     }
-    // reached end of byte array or hit padding '=' characters.
+    // The input is used up or padding stopped the loop: flush what the bits still hold.
     if shiftto == 6 {
         dst.push((bits >> 16) as u8);
     } else if shiftto == 0 {
         dst.push((bits >> 16) as u8);
         dst.push((bits >> 8) as u8);
     } else if shiftto == 12 {
-        // dangling single "x", incorrectly encoded.
+        // One leftover character carries fewer than eight bits.
         return Err("Last unit does not have enough valid bits".to_string());
     }
-    // anything left is invalid
+    // Base64.java:875: bytes after the stop point are an error.
     if sp < sl {
         return Err(format!(
             "Input byte array has incorrect ending byte at {sp}"

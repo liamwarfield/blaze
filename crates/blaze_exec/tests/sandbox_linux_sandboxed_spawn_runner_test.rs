@@ -152,15 +152,19 @@ struct Fixture {
     env: ExecCommandEnvironment,
 }
 
-/// `runtimeWrapper.newCommand()` + `setAvailableResources(LocalHostCapacity...)`; `None` when the
-/// oracle's linux-sandbox is not available.
-fn create_command_environment(sandbox_flags: &[&str]) -> Option<Fixture> {
-    let home = std::env::var("HOME").ok()?;
+/// `runtimeWrapper.newCommand()` + `setAvailableResources(LocalHostCapacity...)`.
+fn create_command_environment(sandbox_flags: &[&str]) -> Fixture {
+    let home = std::env::var("HOME").expect("HOME is set");
     let install_base = std::path::Path::new(&home).join(ORACLE_INSTALL_BASE);
-    if !install_base.join("linux-sandbox").exists() {
-        eprintln!("skipped: {} has no linux-sandbox", install_base.display());
-        return None;
-    }
+    // SpawnRunnerTestUtil.copyToolIntoPath: `checkState(sourceToolFile.exists(), "tool not
+    // found")`: a missing tool fails the test.
+    // Java: src/test/java/com/google/devtools/build/lib/sandbox/SpawnRunnerTestUtil.java:196 SpawnRunnerTestUtil.copyToolIntoPath
+    let tool = install_base.join("linux-sandbox");
+    assert!(
+        tool.exists(),
+        "IllegalStateException: tool not found: {}",
+        tool.display()
+    );
     let tmp = tempfile::tempdir().unwrap();
     let fs: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
     let test_root = fs.get_path(tmp.path().to_str().unwrap());
@@ -201,11 +205,11 @@ fn create_command_environment(sandbox_flags: &[&str]) -> Option<Fixture> {
         jobs: None,
         command_id: String::new(),
     };
-    Some(Fixture {
+    Fixture {
         _tmp: tmp,
         test_root,
         env,
-    })
+    }
 }
 
 // Java: LinuxSandboxedSpawnRunnerTest.setupSandboxAndCreateRunner
@@ -262,32 +266,23 @@ fn read_lines(p: &Path) -> Vec<String> {
     s.lines().map(str::to_string).collect()
 }
 
-fn exec_or_skip(
+fn exec_spawn(
     runner: &LinuxSandboxedSpawnRunner,
-    f: &Fixture,
     spawn: &dyn Spawn,
     context: &SpawnExecutionContextForTesting,
-) -> Option<SpawnResult> {
-    if !LinuxSandboxedSpawnRunner::is_supported(&f.env).unwrap() {
-        eprintln!("skipped: linux-sandbox is not supported on this machine");
-        return None;
-    }
-    Some(runner.exec(spawn, context).unwrap())
+) -> SpawnResult {
+    runner.exec(spawn, context).unwrap()
 }
 
 #[test]
 fn exec_echo_command_executes_successfully() {
-    let Some(f) = create_command_environment(&[]) else {
-        return;
-    };
+    let f = create_command_environment(&[]);
     let runner = setup_sandbox_and_create_runner(&f.env);
     let spawn = spawn(&["echo", "echolalia"], Vec::new(), Vec::new());
     let stdout = f.test_root.get_child("stdout");
     let policy = create_spawn_execution_context(&f, &spawn, Some(stdout.clone()));
 
-    let Some(spawn_result) = exec_or_skip(&runner, &f, &spawn, &policy) else {
-        return;
-    };
+    let spawn_result = exec_spawn(&runner, &spawn, &policy);
 
     assert_eq!(spawn_result.status(), Status::Success);
     assert_eq!(spawn_result.exit_code(), 0);
@@ -306,9 +301,7 @@ fn exec_echo_command_executes_successfully() {
 
 #[test]
 fn exec_command_with_param_files_executes_successfully() {
-    let Some(f) = create_command_environment(&[]) else {
-        return;
-    };
+    let f = create_command_environment(&[]);
     let runner = setup_sandbox_and_create_runner(&f.env);
     // PORT: ParamFileActionInput (UNQUOTED: one argument per line) lives in blaze_actions; a
     // BasicVirtualActionInput with the same content stands in.
@@ -323,9 +316,7 @@ fn exec_command_with_param_files_executes_successfully() {
     );
     let policy = create_spawn_execution_context(&f, &spawn, None);
 
-    let Some(spawn_result) = exec_or_skip(&runner, &f, &spawn, &policy) else {
-        return;
-    };
+    let spawn_result = exec_spawn(&runner, &spawn, &policy);
 
     assert_eq!(spawn_result.status(), Status::Success);
     let param_file = f.env.exec_root.get_relative_str("out");
@@ -335,9 +326,7 @@ fn exec_command_with_param_files_executes_successfully() {
 
 #[test]
 fn exec_spawn_running_bin_tool_executes_successfully() {
-    let Some(f) = create_command_environment(&[]) else {
-        return;
-    };
+    let f = create_command_environment(&[]);
     let runner = setup_sandbox_and_create_runner(&f.env);
     let tool_path = f.test_root.get_relative_str("execRoot/tool");
     tool_path
@@ -361,9 +350,7 @@ fn exec_spawn_running_bin_tool_executes_successfully() {
     );
     let policy = create_spawn_execution_context(&f, &spawn, None);
 
-    let Some(spawn_result) = exec_or_skip(&runner, &f, &spawn, &policy) else {
-        return;
-    };
+    let spawn_result = exec_spawn(&runner, &spawn, &policy);
 
     assert_eq!(spawn_result.status(), Status::Success);
     assert_eq!(
@@ -378,9 +365,7 @@ fn exec_collects_execution_statistics() {}
 
 #[test]
 fn hermetic_tmp_tmp_created_and_mounted() {
-    let Some(f) = create_command_environment(&[]) else {
-        return;
-    };
+    let f = create_command_environment(&[]);
     let runner = setup_sandbox_and_create_runner(&f.env);
     let spawn = spawn(&[], Vec::new(), Vec::new());
     let sandboxed_spawn =
@@ -415,9 +400,7 @@ fn hermetic_tmp_tmp_created_and_mounted() {
 
 #[test]
 fn hermetic_tmp_sandbox_tmpfs_on_tmp_tmp_not_created_or_mounted() {
-    let Some(f) = create_command_environment(&["--sandbox_tmpfs_path=/tmp"]) else {
-        return;
-    };
+    let f = create_command_environment(&["--sandbox_tmpfs_path=/tmp"]);
     let runner = setup_sandbox_and_create_runner(&f.env);
     let spawn = spawn(&[], Vec::new(), Vec::new());
     let sandboxed_spawn =

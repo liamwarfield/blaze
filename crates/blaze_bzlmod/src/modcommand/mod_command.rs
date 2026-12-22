@@ -327,7 +327,7 @@ pub fn exec_after_evaluation(
     module_inspector: &BazelModuleInspectorValue,
     reporter: &dyn ExtendedEventHandler,
     out: &mut dyn Write,
-    show_repo_backend: Option<&mut dyn ShowRepoBackend>,
+    show_repo_backend: &mut dyn ShowRepoBackend,
 ) -> ModCommandResult {
     // Commands that do not require BazelModuleInspectorValue (DUMP_REPO_MAPPING, TIDY) are
     // handled by the caller, after its evaluation (see [`exec_dump_repo_mapping`] and
@@ -337,7 +337,6 @@ pub fn exec_after_evaluation(
         "Unexpected subcommand: {}",
         subcommand.java_to_string()
     );
-    let mut show_repo_backend = show_repo_backend;
     let mut mod_options = mod_options.clone();
 
     // Extract and check the --base_module argument first to use it when parsing the other args.
@@ -573,12 +572,7 @@ pub fn exec_after_evaluation(
     let mut target_repo_definitions: Option<IndexMap<String, RepositoryName>> = None;
     if subcommand == ModSubcommand::SHOW_REPO {
         let args_as_repos = args_as_repos.take().expect("argsAsRepos");
-        let Some(backend) = show_repo_backend.as_deref_mut() else {
-            blaze_util::unported!(
-                "ModCommand.execInternal",
-                "show_repo without a RepoDefinitionValue evaluator"
-            );
-        };
+        let backend = &mut *show_repo_backend;
         // ImmutableSet of the keys: each repo once, in first-seen order.
         let sky_keys: Vec<RepositoryName> = args_as_repos
             .values()
@@ -657,7 +651,7 @@ pub fn exec_after_evaluation(
         ModSubcommand::SHOW_REPO => {
             mod_executor.show_repo(
                 target_repo_definitions.as_ref().unwrap(),
-                &**show_repo_backend.as_mut().unwrap(),
+                &*show_repo_backend,
             );
             Ok(())
         }

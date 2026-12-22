@@ -26,7 +26,6 @@ use blaze_actions::actions::action::{
 use blaze_actions::actions::action_environment::ActionEnvironment;
 use blaze_actions::actions::action_key_context::ActionKeyContext;
 use blaze_actions::actions::action_owner::ActionOwner;
-use blaze_actions::actions::command_line_limits::CommandLineLimits;
 use blaze_actions::actions::command_lines::CommandLines;
 use blaze_actions::actions::param_file_info::ParamFileInfo;
 use blaze_actions::actions::parameter_file::ParameterFileType;
@@ -334,11 +333,10 @@ impl JavaHeaderCompileAction {
             false,
             Some(&metadata),
         );
-        let limits = CommandLineLimits::new(
-            self.get_owner()
-                .get_build_configuration_info()
-                .command_line_limits_max_length as i64,
-        );
+        let limits = self
+            .get_owner()
+            .get_build_configuration_info()
+            .get_command_line_limits();
         let expanded = self
             .spawn
             .get_command_lines()

@@ -398,7 +398,7 @@ impl fmt::Display for FileType {
 // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalValue.java:466 DanglingSymlink
 // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalValue.java:512 SymlinkToFile
 // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalValue.java:567 SymlinkToDirectory
-// PORT: skipped, derived (PartialEq, Eq, Hash over the same fields; Debug for toString, which no message formats): RecursiveFilesystemTraversalValue.equals, RecursiveFilesystemTraversalValue.hashCode, RecursiveFilesystemTraversalValue.toString
+// PORT: skipped, derived (PartialEq, Eq, Hash over the same fields; Debug for toString, which no message formats): RecursiveFilesystemTraversalValue.hashCode, RecursiveFilesystemTraversalValue.toString
 // PORT: skipped, the enum variants are built directly (the link name and target are variant fields, Java's Symlink): RecursiveFilesystemTraversalValue.regularFile, RecursiveFilesystemTraversalValue.directory
 // PORT: skipped, the enum variants are built directly (the link name and target are variant fields, Java's Symlink): RecursiveFilesystemTraversalValue.symlinkToFile, RecursiveFilesystemTraversalValue.symlinkToDirectory
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

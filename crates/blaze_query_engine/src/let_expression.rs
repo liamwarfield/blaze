@@ -22,7 +22,7 @@ pub struct LetExpression {
     body_expr: QueryExpression,
 }
 
-/// Java `VAR_NAME_PATTERN` = `[a-zA-Z_][a-zA-Z0-9_]*$`, matched against a whole string.
+/// Java `VAR_NAME_PATTERN` (LetExpression.java:30), matched against a whole string.
 ///
 /// Variables names may be any legal identifier in the C programming language.
 // Java: com/google/devtools/build/lib/query2/engine/LetExpression.java:30 LetExpression.VAR_NAME_PATTERN

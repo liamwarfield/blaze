@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use crate::package::package_overhead_estimator::PackageOverheadEstimator;
+
 use blaze_cmdline::Label;
 use blaze_cmdline::PackageIdentifier;
 use blaze_cmdline::RepositoryMapping;
@@ -950,6 +952,11 @@ pub struct Package {
     // Java: Package fields.
     build_file: Arc<InputFile>,
     extras: Option<Box<PackageExtras>>,
+    /// Java `packageOverhead` (Packageoid.java:74): `PACKAGE_OVERHEAD_UNSET` (-1) until the
+    /// builder's `finishBuild` (`TargetDefinitionContext::finish_build`) writes the estimate.
+    /// PORT: atomic, not a plain field: the estimator takes the finished packageoid, which the
+    /// port shares as an `Arc` before `finishBuild` writes the value.
+    package_overhead: std::sync::atomic::AtomicI64,
 }
 
 impl Package {
@@ -994,6 +1001,25 @@ impl Package {
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:176 Packageoid.getComputationSteps
     pub fn get_computation_steps(&self) -> i64 {
         self.computation_steps
+    }
+
+    /// Returns package overhead as configured by the configured `PackageOverheadEstimator`.
+    // Java: com/google/devtools/build/lib/packages/Packageoid.java:181 Packageoid.getPackageOverhead
+    pub fn get_package_overhead(&self) -> Option<i64> {
+        let overhead = self
+            .package_overhead
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if overhead == crate::package::packageoid::PACKAGE_OVERHEAD_UNSET {
+            None
+        } else {
+            Some(overhead)
+        }
+    }
+
+    /// Sets `packageOverhead` (TargetDefinitionContext.java:894).
+    pub(crate) fn set_package_overhead(&self, overhead: i64) {
+        self.package_overhead
+            .store(overhead, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The events reported while building this package, in order.
@@ -1382,7 +1408,7 @@ impl Package {
 
     /// Creates a builder for a package (Java `Package.newPackageBuilder`). The returned
     /// [`TargetDefinitionContext`] is the BUILD thread's payload.
-    // PORT: cpuBoundSemaphore, packageOverheadEstimator and the symbol generator are dropped
+    // PORT: cpuBoundSemaphore and the symbol generator are dropped
     // (single build per process; memory accounting).
     // Java: com/google/devtools/build/lib/packages/Package.java:570 Package.newPackageBuilder
     pub fn new_package_builder(
@@ -1396,6 +1422,7 @@ impl Package {
         simplify_unconditional_selects_in_rule_attrs: bool,
         repository_mapping: RepositoryMapping,
         main_repository_mapping: RepositoryMapping,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
         generator_map: Option<IndexMap<Location, String>>,
         config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
         globber: Option<Arc<dyn Globber>>,
@@ -1420,6 +1447,7 @@ impl Package {
             no_implicit_file_export,
             simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            package_overhead_estimator,
             generator_map,
             globber,
             enable_name_conflict_checking,
@@ -1476,6 +1504,9 @@ impl Package {
             targets,
             build_file,
             extras,
+            package_overhead: std::sync::atomic::AtomicI64::new(
+                crate::package::packageoid::PACKAGE_OVERHEAD_UNSET,
+            ),
         }
     }
 

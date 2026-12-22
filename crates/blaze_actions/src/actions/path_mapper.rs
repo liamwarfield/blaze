@@ -47,7 +47,7 @@ impl FileRoot {
 // (equals/hashCode derived over the mapped root's exec path)
 // Java: com/google/devtools/build/lib/actions/PathMapper.java:247 PathMapper.MappedArtifactRoot.equals
 // Java: com/google/devtools/build/lib/actions/PathMapper.java:259 PathMapper.MappedArtifactRoot.hashCode
-// PORT: skipped, serialization only (immutability of a codec value): PathMapper.MappedArtifactRoot.isImmutable
+// PORT: ported elsewhere, in blaze_actions/src/analysis/starlark/starlark_file.rs: PathMapper.MappedArtifactRoot.isImmutable
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MappedArtifactRoot {
     mapped_root_exec_path: PathFragment,

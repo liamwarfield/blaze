@@ -14,8 +14,6 @@
 //!   context (`with_rule_context_eval`).
 //! - `assertThrows(AssertionError.class, () -> createRuleContext(...))` is the panic of the
 //!   harness's fail-fast handler (its message is the first error event, as Java's).
-//! - `skyframeExecutor.handleDiffsForTesting(...)`: the harness starts a new executor after any
-//!   scratch change (its module documentation), so changed files are seen without a call.
 
 use std::sync::Arc;
 
@@ -435,7 +433,8 @@ fn rule_definition_environment_digest_unaffected_by_target_attr_value_change() {
             ")",
         ],
     );
-    // Signal SkyFrame to discover changed files (see the module documentation).
+    // Signal SkyFrame to discover changed files.
+    t.handle_diffs_for_testing();
     let new_digest = rule_definition_environment_digest(&mut t, "//r:r");
 
     assert_eq!(new_digest, old_digest);
@@ -478,7 +477,8 @@ fn rule_definition_environment_digest_accounts_for_function_when_creating_rule_w
             "r = create(f)",
         ],
     );
-    // Signal SkyFrame to discover changed files (see the module documentation).
+    // Signal SkyFrame to discover changed files.
+    t.handle_diffs_for_testing();
     let new_digest = rule_definition_environment_digest(&mut t, "//r:r");
 
     assert_ne!(new_digest, old_digest);
@@ -518,7 +518,8 @@ fn rule_definition_environment_digest_accounts_for_attrs_when_creating_rule_with
             "r = create({\"value\": attr.string(default = \"\")})",
         ],
     );
-    // Signal SkyFrame to discover changed files (see the module documentation).
+    // Signal SkyFrame to discover changed files.
+    t.handle_diffs_for_testing();
     let new_digest = rule_definition_environment_digest(&mut t, "//r:r");
 
     assert_ne!(new_digest, old_digest);
@@ -698,7 +699,7 @@ impl ChildBzlEv {
         statements
     }
 
-    fn write(t: &BuildViewTestCase, statements: &[(Option<String>, Vec<String>)]) {
+    fn write(t: &mut BuildViewTestCase, statements: &[(Option<String>, Vec<String>)]) {
         let mut file: Vec<String> = statements
             .iter()
             .flat_map(|(_, lines)| lines.iter().cloned())
@@ -713,6 +714,18 @@ impl ChildBzlEv {
                 "load(':child.bzl', 'ev_loaded')",
                 "filegroup(name = 'ev_loaded_target')",
             ],
+        );
+        // The stand-in rewrites its files in place (Java's evaluation test case has no graph):
+        // the next load must see them.
+        let root = blaze_vfs::Root::from_path(t.root_directory.clone());
+        t.invalidate_files_under_path_for_testing(
+            blaze_vfs::ModifiedFileSet::builder()
+                .modify(blaze_vfs::PathFragment::create(
+                    "extend_rule_testing/child.bzl",
+                ))
+                .modify(blaze_vfs::PathFragment::create("extend_rule_testing/BUILD"))
+                .build(),
+            &root,
         );
     }
 

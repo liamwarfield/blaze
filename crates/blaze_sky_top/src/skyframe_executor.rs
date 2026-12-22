@@ -31,6 +31,7 @@ use blaze_build_config::output_directories::ConfigDirectories;
 use blaze_build_config::platform::SharedPlatformValueProvider;
 use blaze_build_config::skyframe::{
     ConfigurationEnvironment, ConfigurationError, register_configuration_functions,
+    register_configuration_functions_with,
 };
 use blaze_bzlmod::skyframe::register_bzlmod_functions;
 use blaze_cmdline::{
@@ -182,7 +183,7 @@ struct ConfigurationState {
 // PORT: skipped, remote analysis caching, out of scope (decisions.md 2026-11-19): SkyframeExecutor.getAndIncrementAnalysisCount SkyframeExecutor.getRemoteAnalysisCachingDependenciesProvider SkyframeExecutor.setRemoteAnalysisCachingDependenciesProvider SkyframeExecutor.getRemoteAnalysisCachingState SkyframeExecutor.syncRemoteAnalysisCachingState SkyframeExecutor.invalidateWithExternalService SkyframeExecutor.isRemoteAnalysisCachingEnabled SkyframeExecutor.noteCommandStart
 // PORT: skipped, needs an OutputService with supportsPathResolverForArtifactValues (the remote output service, rejected loudly): SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues
 // PORT: skipped, Version.minimal() - Blaze evaluators version every node from the graph version; no BaselineOptions-specific version: SkyframeExecutor.getMinimalVersionForBaselineOptionsFunction
-// PORT: skipped, registered in Java, but with SINGLE_GLOBS_HYBRID nothing requests GLOB (globs.rs PORT - skipped lines): SkyframeExecutor.newGlobFunction
+// PORT: ported elsewhere, in blaze_sky_loading/src/skyframe_executor.rs: SkyframeExecutor.newGlobFunction
 // PORT: skipped, returns null in Bazel (no .bzl inlining): SkyframeExecutor.getBzlLoadFunctionForInliningPackageAndWorkspaceNodes
 // PORT: skipped, checks that the server reuses one executor; Blaze builds one per command: SkyframeExecutor.setActive SkyframeExecutor.checkActive
 // PORT: skipped, the only output service besides the default is the remote one, rejected loudly (crate::unported_options): SkyframeExecutor.setOutputService
@@ -200,7 +201,8 @@ struct ConfigurationState {
 // PORT: skipped, only feeds the SkyKeyStateReceiver profiling hook (NULL_INSTANCE in Bazel): SkyframeExecutor.SkyframeProgressReceiver.stateStarting SkyframeExecutor.SkyframeProgressReceiver.stateEnding
 // PORT: skipped, the identity in Bazel (an override point): SkyframeExecutor.getPathForModifiedFileSet
 // PORT: skipped, JVM only - HighWaterMarkLimiter on MemoryPressureEvent (bazel_modules.rs PORT - skipped line): SkyframeExecutor.dropUnnecessaryTemporarySkyframeState
-// PORT: skipped, SkyKeyStateReceiver is a profiling hook; Bazel sets SkyKeyStateReceiver.NULL_INSTANCE: SkyframeExecutor.SkyKeyStateReceiver.computationStarted SkyframeExecutor.SkyKeyStateReceiver.computationEnded SkyframeExecutor.SkyKeyStateReceiver.evaluated SkyframeExecutor.SkyKeyStateReceiver.makeThreadStateReceiver
+// PORT: skipped, SkyKeyStateReceiver is a profiling hook; Bazel sets SkyKeyStateReceiver.NULL_INSTANCE: SkyframeExecutor.SkyKeyStateReceiver.computationStarted SkyframeExecutor.SkyKeyStateReceiver.computationEnded SkyframeExecutor.SkyKeyStateReceiver.evaluated
+// PORT: ported elsewhere, in blaze_packages/src/build/package_factory.rs: SkyframeExecutor.SkyKeyStateReceiver.makeThreadStateReceiver
 // PORT: skipped, JVM heap after System.gc() (--experimental_skyfocus_dump_post_gc_stats fails loudly in skyfocus.rs): SkyframeExecutor.getHeapSize
 
 /// The `SkyframeExecutor` of one command.
@@ -802,7 +804,17 @@ impl SkyframeExecutor {
                 main_repository_mapping: Arc::new(MainRepositoryMappingFromSkyframe),
                 file_lookup: Arc::new(FileValueFromSkyframe),
             });
-            builder = register_configuration_functions(builder).client(client.clone());
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:882 SkyframeExecutor.skyFunctions
+            // A server command's executor uses the state's factory (one per evaluator, as Java's
+            // BuildConfigurationFunction instance); an executor outside the server has its own.
+            builder = match &incremental {
+                Some(incremental) => register_configuration_functions_with(
+                    builder,
+                    incremental.state.fragment_factory(),
+                ),
+                None => register_configuration_functions(builder),
+            }
+            .client(client.clone());
             // `dump --skyframe=value` printers of the analysis values.
             blaze_analysis::toolchains::dump_values::register_debug_prints();
             blaze_sky_analysis::toolchains::dump_values::register_debug_prints();
@@ -1183,9 +1195,9 @@ impl SkyframeExecutor {
     /// saves memory by clearing the analysis values of this build's graph after its analysis
     /// (`--discard_analysis_cache`, or a build that does not track incremental state). The top-level
     /// targets and aspects keep what their completion needs; the next command deletes every
-    /// cleared value (`should_delete_on_analysis_invalidating_change`). The flags that make the
-    /// next build discard the analysis cache are set when the graph is given back
-    /// (`SkyframeIncrementalState::put_back`).
+    /// cleared value (`should_delete_on_analysis_invalidating_change`): the server's state notes
+    /// the discard now, as `discardPreExecutionCache` sets `lastAnalysisDiscarded`; the build
+    /// view's flag is set when the graph is given back (`SkyframeIncrementalState::put_back`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:385 SkyframeBuildView.clearAnalysisCache
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1476 SkyframeExecutor.clearAnalysisCache
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:466 SequencedSkyframeExecutor.clearAnalysisCacheImpl
@@ -1201,6 +1213,10 @@ impl SkyframeExecutor {
             top_level_aspects,
             tracks_state_for_incrementality,
         );
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1360 SkyframeExecutor.discardPreExecutionCache
+        if let Some(state) = self.incremental_state() {
+            state.note_pre_execution_cache_discarded();
+        }
     }
 
     /// Records whether the runtime has a `BazelLockFileModule` (see [`Self::after_command`]).

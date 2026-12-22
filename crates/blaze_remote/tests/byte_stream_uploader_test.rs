@@ -75,7 +75,7 @@ impl Random {
     const MULTIPLIER: u64 = 0x5DEECE66D;
     const MASK: u64 = (1 << 48) - 1;
 
-    /// `new Random()`: a seed very likely to be distinct from any other invocation.
+    /// `new Random()`: a fresh seed per instance (here from std's per-process random state).
     fn new() -> Random {
         let seed = std::collections::hash_map::RandomState::new()
             .build_hasher()
@@ -96,7 +96,7 @@ impl Random {
         let mut r = self.next(31);
         let m = bound - 1;
         if (bound & m) == 0 {
-            // i.e., bound is a power of 2
+            // `bound` has a single bit set
             r = ((bound as i64 * r as i64) >> 31) as i32;
         } else {
             let mut u = r;

@@ -961,6 +961,30 @@ impl Drop for BuildIntegrationTestCase {
         // test case's init then fails its checkState. Drop also runs while a failing test
         // unwinds, so one failing test does not poison the ones after it.
         blaze_repo_rules::repository::remote_helpers::reset_repository_remote_helpers_factory();
+        // doCleanup: `testRoot.deleteTreesBelow()`, with the ported deleteTreesBelow, which grants
+        // the owner access to a directory it cannot open or empty. A build leaves read-only
+        // directories under the root (tree artifacts, `OutputPermissions.READONLY`), where
+        // `TempDir`'s own removal stops without a word and leaves the tree behind. `TempDir`
+        // then removes the emptied root; Java's root is `TestUtils.tmpDir()` (:536-537), the
+        // test runner's own directory. A failure fails the test as Java's `IOException` from
+        // `cleanUp` does, except while the test already fails (a second panic would abort the
+        // run).
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:440 BuildIntegrationTestCase.doCleanup
+        let test_root = blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+            .get_path(
+                self._dir
+                    .path()
+                    .to_str()
+                    .expect("a UTF-8 temporary directory"),
+            );
+        if let Err(e) = test_root.delete_trees_below()
+            && !std::thread::panicking()
+        {
+            panic!(
+                "deleting the test root {} failed: {e}",
+                test_root.get_path_string()
+            );
+        }
         // cleanUp's last step: "If there was a crash in test case, main thread was interrupted."
         // It also clears a status a command leaves set (RemoteExecutionService.shutdown
         // re-asserts the interrupt of an interrupted build on the command thread).

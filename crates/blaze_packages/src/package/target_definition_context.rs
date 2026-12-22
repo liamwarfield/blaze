@@ -7,6 +7,7 @@
 //! [`TargetDefinitionContext::from_or_fail`] (Java `TargetDefinitionContext.fromOrFail`).
 //! A native must drop the returned `RefMut` before calling back into Starlark.
 
+use crate::package::package_overhead_estimator::PackageOverheadEstimator;
 use std::cell::RefMut;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -112,6 +113,8 @@ pub struct TargetDefinitionContext {
     pub(crate) computation_steps: i64,
     /// Java `StarlarkThreadContext`'s main repository mapping supplier.
     pub(crate) main_repository_mapping: RepositoryMapping,
+    /// Java `packageOverheadEstimator` (TargetDefinitionContext.java:118).
+    pub(crate) package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
     // ---- Java Package.AbstractBuilder fields
     pub(crate) precompute_transitive_loads: bool,
     pub(crate) package_function_used: bool,
@@ -151,6 +154,7 @@ impl TargetDefinitionContext {
         no_implicit_file_export: bool,
         simplify_unconditional_selects_in_rule_attrs: bool,
         main_repository_mapping: RepositoryMapping,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
         generator_map: Option<IndexMap<Location, String>>,
         globber: Option<Arc<dyn Globber>>,
         enable_name_conflict_checking: bool,
@@ -164,6 +168,7 @@ impl TargetDefinitionContext {
             no_implicit_file_export,
             simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            package_overhead_estimator,
             generator_map,
             globber,
             enable_name_conflict_checking,
@@ -186,6 +191,7 @@ impl TargetDefinitionContext {
         no_implicit_file_export: bool,
         simplify_unconditional_selects_in_rule_attrs: bool,
         main_repository_mapping: RepositoryMapping,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
         generator_map: Option<IndexMap<Location, String>>,
         globber: Option<Arc<dyn Globber>>,
         enable_name_conflict_checking: bool,
@@ -225,6 +231,7 @@ impl TargetDefinitionContext {
             packageoid_initialized: false,
             computation_steps: 0,
             main_repository_mapping,
+            package_overhead_estimator,
             precompute_transitive_loads: package_settings.precompute_transitive_loads,
             package_function_used: false,
             transitive_bzl_digest: Vec::new(),
@@ -1254,6 +1261,15 @@ impl TargetDefinitionContext {
             target.set_packageoid(&packageoid);
         }
 
+        // Overhead should be estimated after all packageoid fields have been set.
+        // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:893 TargetDefinitionContext.finishBuild
+        let overhead_estimate = self.package_overhead_estimator.estimate_package_overhead(
+            &crate::package::packageoid::Packageoid::Package(pkg.clone()),
+        );
+        pkg.set_package_overhead(
+            overhead_estimate.unwrap_or(crate::package::packageoid::PACKAGE_OVERHEAD_UNSET),
+        );
+
         // Verify that we haven't introduced new errors on the builder since the call to
         // finalBuilderValidationHook().
         if self.contains_errors() {
@@ -1346,5 +1362,4 @@ fn join_english_list(items: &[String]) -> String {
 
 // PORT: skipped, the BUILD thread's blaze_starlark ThreadContext generates the identity tokens: TargetDefinitionContext.getSymbolGenerator
 // PORT: skipped, memory interning of list attribute values (no output depends on it): TargetDefinitionContext.getListInterner, TargetDefinitionContext.intern
-// PORT: skipped, packages load on the evaluator's workers without Java's CPU-bound semaphore (throughput only): TargetDefinitionContext.getCpuBoundSemaphore
 // PORT: skipped, a no-op in the base class; its overrides (the PackagePiece builders) copy the computation steps, which are not counted (see above): TargetDefinitionContext.packageoidInitializationHook

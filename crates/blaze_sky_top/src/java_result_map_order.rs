@@ -146,8 +146,8 @@ fn hash_objects2(h1: i32, h2: i32) -> i32 {
     h2.wrapping_add(31i32.wrapping_mul(h1.wrapping_add(31)))
 }
 
-/// `List.hashCode()` (`ImmutableList`, `Lists.hashCodeImpl`) over the hash codes of the
-/// elements.
+/// `List.hashCode()` (`ImmutableList`, `Lists.hashCodeImpl`): 31-fold combination of each
+/// element's hash, in list order.
 // Java (JDK): java/util/List.java List.hashCode
 fn java_list_hash_code(element_hash_codes: impl IntoIterator<Item = i32>) -> i32 {
     let mut hash_code: i32 = 1;

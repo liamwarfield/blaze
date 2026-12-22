@@ -16,6 +16,10 @@ use crate::package::Package;
 use crate::package::PackagePiece;
 use crate::package::SortedTargetMap;
 
+/// Java `Packageoid.PACKAGE_OVERHEAD_UNSET`.
+// Java: com/google/devtools/build/lib/packages/Packageoid.java:43 Packageoid.PACKAGE_OVERHEAD_UNSET
+pub const PACKAGE_OVERHEAD_UNSET: i64 = -1;
+
 /// The package or package piece of a target (Java `Packageoid`, whose subclasses are `Package`
 /// and `PackagePiece`).
 // Java: com/google/devtools/build/lib/packages/Packageoid.java:41 Packageoid
@@ -48,6 +52,14 @@ impl Packageoid {
         match self {
             Packageoid::Package(pkg) => pkg.get_declarations(),
             Packageoid::PackagePiece(piece) => piece.get_declarations(),
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/packages/Packageoid.java:181 Packageoid.getPackageOverhead
+    pub fn get_package_overhead(&self) -> Option<i64> {
+        match self {
+            Packageoid::Package(pkg) => pkg.get_package_overhead(),
+            Packageoid::PackagePiece(piece) => piece.get_package_overhead(),
         }
     }
 

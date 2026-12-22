@@ -62,6 +62,15 @@ fn serve() -> (u16, Arc<Mutex<Vec<String>>>) {
 
 /// `rctx.download(url, headers = headers)` without a checksum, cache off, no retries.
 fn download(port: u16, headers: &[(&str, &str)]) -> Result<Vec<u8>, IoException> {
+    download_with_env(port, headers, &HashMap::new())
+}
+
+/// [`download`] with the given client environment.
+fn download_with_env(
+    port: u16,
+    headers: &[(&str, &str)],
+    client_env: &HashMap<String, String>,
+) -> Result<Vec<u8>, IoException> {
     let tmp = tempfile::tempdir().unwrap();
     let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
     let http_downloader = Arc::new(HttpDownloader::new(0, Duration::ZERO, 8, 0.1));
@@ -95,7 +104,7 @@ fn download(port: u16, headers: &[(&str, &str)]) -> Result<Vec<u8>, IoException>
         "",
         None,
         &output,
-        &HashMap::new(),
+        client_env,
         "test",
         false,
     )?;
@@ -385,4 +394,30 @@ fn request_properties_set_and_add() {
             ("X-B".to_string(), "2".to_string()),
         ]
     );
+}
+
+/// A proxy whose user info has a malformed `%` escape: `URLDecoder.decode` in
+/// `ProxyHelper.createProxyIfNeeded` throws `IllegalArgumentException`, which
+/// `HttpConnector.java:245-246` makes an `UnrecoverableHttpException` (no retry, nothing sent).
+/// Expected text: the oracle (Bazel 9.3.2, `HTTP_PROXY=http://%<U+1F600>0:pw@127.0.0.1:9`, a
+/// registry fetch; `~/.cache/blaze/work/server-5/surr/oracle.err`, rc 32) ends its error with
+/// `URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "?" =
+/// 55357` (the escape's first character is the high surrogate U+D83D, printed as `?`).
+#[test]
+fn proxy_user_info_with_a_malformed_escape_is_unrecoverable() {
+    let (port, requests) = serve();
+    // The client environment holds Bazel's internal strings (UTF-8 bytes as Latin-1 chars).
+    let proxy =
+        blaze_util::string_encoding::unicode_to_internal("http://%\u{1F600}0:pw@127.0.0.1:9")
+            .into_owned();
+    let env = HashMap::from([("http_proxy".to_string(), proxy)]);
+    let e = download_with_env(port, &[], &env).unwrap_err();
+    assert!(
+        e.get_message().ends_with(
+            ": URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal \
+             digit: \"?\" = 55357"
+        ),
+        "{e:?}"
+    );
+    assert!(requests.lock().unwrap().is_empty());
 }

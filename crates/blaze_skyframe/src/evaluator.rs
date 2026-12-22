@@ -58,6 +58,11 @@ use std::time::Duration;
 thread_local! {
     /// Number of keys this thread is computing inline (its compute stack depth).
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// The inline depth of the stack this thread continues (the threads below it, joined, of a
+    /// fresh thread past the inline depth): with `DEPTH`, the depth of the task's whole stack.
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    static DEPTH_BELOW: Cell<usize> = const { Cell::new(0) };
     /// The pool of a multi-pool executor whose worker runs this thread's task, with the address
     /// of the task's run ([`PoolScope`]); `None` on any other thread.
     static POOL: Cell<Option<(usize, ThreadPoolType)>> = const { Cell::new(None) };
@@ -139,6 +144,14 @@ fn worse_undone_kind(a: Option<DoneKind>, b: DoneKind) -> DoneKind {
 struct EvaluatorThreads {
     live: AtomicUsize,
     peak: AtomicUsize,
+    /// The deepest inline computation seen so far, across fresh threads (`DEPTH_BELOW`).
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    inline_depth_peak: AtomicUsize,
+    /// The fresh threads started so far past the inline depth (`Run::compute_on_fresh_thread`).
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    fresh_threads_started: AtomicUsize,
 }
 
 impl EvaluatorThreads {
@@ -268,6 +281,10 @@ enum Parked {
     /// A thread joining work it handed on: the count of what is not finished (the fresh thread
     /// of a deep key; the keys of a batch that a task of the batch took).
     Join(Arc<std::sync::atomic::AtomicUsize>),
+    /// A batch's requester joining the slots it handed to tasks: met once every slot is
+    /// finished, or once a slot's task was dropped and the requester takes the slot over
+    /// ([`BatchGuard::join`]).
+    Batch(Arc<Batch>),
 }
 
 /// The exact quiescence of an evaluation with a stall gate (Java: the evaluation's
@@ -584,6 +601,13 @@ pub struct Evaluator {
     /// functions each runs (a thread computes dependencies inline), for
     /// [`Evaluator::interrupt_in_flight_tasks`].
     jobs: Mutex<HashMap<ThreadId, (ThreadInterrupt, usize)>>,
+    /// The thread that runs the invalidation of an evaluation, while it does.
+    ///
+    /// PORT: no Java counterpart. Java interrupts the thread that calls `evaluate`, and its
+    /// invalidators leave their wait (`awaitQuiescence`) on that thread's interrupt
+    /// (AbstractInMemoryMemoizingEvaluator.java:150, :481-489). [`Evaluator::interrupt`] stands for
+    /// that interrupt and may come from another thread, so it interrupts this thread too.
+    invalidating_thread: Mutex<Option<ThreadInterrupt>>,
     threads: Arc<EvaluatorThreads>,
     pub(crate) emitted_event_state: EmittedEventState,
     /// Test hook: `Some(n)` lets `n` more fresh threads (deep keys, error bubbling) start, then
@@ -744,6 +768,7 @@ impl EvaluatorBuilder {
             evaluating: AtomicBool::new(false),
             interrupted: Arc::new(AtomicBool::new(false)),
             jobs: Mutex::new(HashMap::new()),
+            invalidating_thread: Mutex::new(None),
             threads: Arc::new(EvaluatorThreads::default()),
             emitted_event_state: EmittedEventState::default(),
             #[cfg(test)]
@@ -830,6 +855,7 @@ impl EvaluatorBuilder {
             evaluating: AtomicBool::new(false),
             interrupted: Arc::new(AtomicBool::new(false)),
             jobs: Mutex::new(HashMap::new()),
+            invalidating_thread: Mutex::new(None),
             threads: Arc::new(EvaluatorThreads::default()),
             emitted_event_state,
             #[cfg(test)]
@@ -957,6 +983,10 @@ impl Evaluator {
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::SeqCst);
         self.interrupt_in_flight_tasks();
+        let invalidating = self.invalidating_thread.lock().clone();
+        if let Some(thread) = invalidating {
+            thread.interrupt();
+        }
     }
 
     /// Java: `Thread.interrupted()` (clears the interrupt status).
@@ -979,6 +1009,41 @@ impl Evaluator {
     /// The highest number of live evaluator threads seen so far.
     pub fn peak_threads(&self) -> usize {
         self.threads.peak.load(Ordering::SeqCst)
+    }
+
+    /// The deepest inline computation seen so far: the most keys computed one inside another
+    /// on one task's stack, counted across the fresh threads that continue it.
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    pub fn peak_inline_depth(&self) -> usize {
+        self.threads.inline_depth_peak.load(Ordering::SeqCst)
+    }
+
+    /// The fresh threads started so far past the inline depth (`max_inline_depth`).
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+    pub fn fresh_threads_started(&self) -> usize {
+        self.threads.fresh_threads_started.load(Ordering::SeqCst)
+    }
+
+    /// One server-log record of the measurements, at the end of each evaluation. Each value
+    /// is the highest since this evaluator was made, so a gate reads the last record of a
+    /// clean build.
+    ///
+    /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1). The record is not
+    /// an output the oracle judges; Java's server log has no such line.
+    fn log_measurements(&self) {
+        blaze_util::server_logger::info(
+            "blaze_skyframe::evaluator::Evaluator",
+            "evaluate",
+            &format!(
+                "PORT measurement: peak_threads={} peak_inline_depth={} \
+                 fresh_threads_started={}",
+                self.peak_threads(),
+                self.peak_inline_depth(),
+                self.fresh_threads_started()
+            ),
+        );
     }
 
     pub(crate) fn client(&self) -> &Arc<dyn Any + Send + Sync> {
@@ -1025,6 +1090,7 @@ impl Evaluator {
         #[cfg(test)]
         install_test_crash_handler();
         let result = self.evaluate_until_termination(roots, ctx);
+        self.log_measurements();
         if result.is_err() {
             blaze_shell::thread_interrupt::interrupted();
             self.interrupted.store(false, Ordering::SeqCst);
@@ -1107,14 +1173,29 @@ impl Evaluator {
                 let inject_keys: Vec<SkyKey> = inc.values_to_inject.keys().cloned().collect();
                 inc.values_to_dirty.extend(inject_keys);
 
-                self.perform_invalidation(inc);
                 // Java's invalidators wait for their visitor (`awaitQuiescence`), which throws
                 // `InterruptedException` for a pending interrupt; `injectValues` is then not
-                // reached and the values to inject are kept for the next evaluation.
-                // PORT: invalidation here is sequential and runs to completion first (decision
-                // 9.5); the interrupt is seen when it returns.
+                // reached and the values to inject are kept for the next evaluation. The
+                // evaluator's flag is the mirror of the calling thread's interrupt
+                // ([`Evaluator::interrupt`]), so a flag set before the invalidation is the
+                // thread's pending interrupt, and one set during it reaches the thread through
+                // `invalidating_thread`.
                 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:481 AbstractInMemoryMemoizingEvaluator.performInvalidation
-                if self.interrupted.load(Ordering::SeqCst) {
+                let invalidated = {
+                    *self.invalidating_thread.lock() = Some(ThreadInterrupt::current());
+                    struct Clear<'a>(&'a Mutex<Option<ThreadInterrupt>>);
+                    impl Drop for Clear<'_> {
+                        fn drop(&mut self) {
+                            *self.0.lock() = None;
+                        }
+                    }
+                    let _clear = Clear(&self.invalidating_thread);
+                    if self.interrupted.load(Ordering::SeqCst) {
+                        blaze_shell::thread_interrupt::interrupt_current();
+                    }
+                    self.perform_invalidation(inc)
+                };
+                if invalidated.is_err() || self.interrupted.load(Ordering::SeqCst) {
                     return Err(Interrupted);
                 }
                 self.inject_values(inc, graph_version);
@@ -1251,7 +1332,10 @@ impl Evaluator {
     }
 
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:480 AbstractInMemoryMemoizingEvaluator.performInvalidation
-    fn perform_invalidation(&self, inc: &mut IncrementalState) {
+    fn perform_invalidation(
+        &self,
+        inc: &mut IncrementalState,
+    ) -> Result<(), blaze_shell::InterruptedException> {
         let values_to_delete = std::mem::take(&mut inc.values_to_delete);
         EagerInvalidator::delete(
             &self.graph,
@@ -1259,7 +1343,7 @@ impl Evaluator {
             &self.progress_receiver,
             &mut inc.deleter_state,
             self.keep_edges,
-        );
+        )?;
         // Note that clearing the valuesToDelete would not do an internal resizing. Therefore, if
         // any build has a large set of dirty values, subsequent operations (even clearing) will
         // be slower. Instead, just start afresh with a new LinkedHashSet.
@@ -1269,7 +1353,7 @@ impl Evaluator {
             values_to_dirty,
             &self.progress_receiver,
             &mut inc.invalidator_state,
-        );
+        )
     }
 
     /// Marks for deletion, at the start of the next evaluation, every node for which `predicate`
@@ -1443,6 +1527,28 @@ impl Evaluator {
             .into_iter()
             .map(|(k, _)| k)
             .collect()
+    }
+
+    /// Every node of the graph for tests (Java `getInMemoryGraph().getAllNodeEntries()`), with
+    /// whether it is done, its value when done (`None` for an error) and its version (the
+    /// version at which its value last changed). The graph's locks are not held while `f` runs.
+    // Java: com/google/devtools/build/skyframe/InMemoryGraph.java:84 InMemoryGraph.getAllNodeEntries
+    // Java: com/google/devtools/build/skyframe/NodeEntry.java:140 NodeEntry.isDone
+    // Java: com/google/devtools/build/skyframe/NodeEntry.java:230 NodeEntry.getValue
+    // Java: com/google/devtools/build/skyframe/NodeEntry.java:462 NodeEntry.getVersion
+    pub fn for_each_node_entry_for_testing(
+        &self,
+        mut f: impl FnMut(&SkyKey, bool, Option<SkyValue>, Version),
+    ) {
+        for (key, node) in self.graph.get_all_node_entries() {
+            let (done, value, version) = {
+                let node = node.lock();
+                let done = node.entry.is_done();
+                let value = if done { node.entry.get_value() } else { None };
+                (done, value, node.entry.get_version())
+            };
+            f(&key, done, value, version);
+        }
     }
 
     /// Done values of all committed nodes whose function name equals `function`, avoiding
@@ -1675,6 +1781,10 @@ struct Batch {
     cv: Condvar,
     /// The first panic of a slot's evaluation, rethrown by the requester.
     panic: Mutex<Option<Box<dyn Any + Send>>>,
+    /// The slots whose task was dropped before it finished them (the executor refused the
+    /// task, the visitor let it die unrun, or it failed between taking its slot and running
+    /// it), each with whether the task had taken it: the requester takes them over.
+    dropped: Mutex<Vec<(usize, bool)>>,
     #[cfg(test)]
     completion_delay: Option<Duration>,
 }
@@ -1700,6 +1810,36 @@ impl Batch {
                 self.panic.lock().get_or_insert(p);
             }
         }
+        self.finish_slot();
+    }
+
+    /// The task of `slot` was dropped without finishing it (`taken`: it had taken the slot):
+    /// the requester finishes the slot ([`BatchGuard::join`]) without evaluating its key.
+    fn slot_task_dropped(&self, slot: usize, taken: bool) {
+        self.dropped.lock().push((slot, taken));
+        let _g = self.mu.lock();
+        self.cv.notify_all();
+    }
+
+    /// Whether a slot's task was dropped and the requester has not taken the slot over yet.
+    fn has_dropped(&self) -> bool {
+        !self.dropped.lock().is_empty()
+    }
+
+    /// Finishes `slot`, which the calling thread took, without evaluating its key: the key reads
+    /// as aborted, the entry an evaluation gets when no new evaluation may start.
+    ///
+    /// Java: nobody evaluates the key of a task the visitor refused or let die. A refused task
+    /// is the visitor's error (AbstractQueueVisitor.java:332-339, :382-396), a task started once
+    /// the visitor blocks new actions returns without running (:429-433), and the parent, never
+    /// signalled, is not run again; the evaluating thread's wait throws the error (:586).
+    /// PORT: Blaze's requester is a blocked frame that must return, so the slot gets the
+    /// aborted entry (as `Run::compute_claimed_now` gives once evaluations are prevented).
+    fn abort_slot(&self, slot: usize) {
+        *self.results[slot].lock() = Some(Requested {
+            entry: Arc::new(DoneEntry::undone(DoneKind::Aborted)),
+            was_done: false,
+        });
         self.finish_slot();
     }
 
@@ -1736,20 +1876,85 @@ impl BatchGuard<'_, '_> {
         self.join();
     }
 
-    /// Waits until every slot is finished, taking none: the slots left to tasks of another pool
-    /// are evaluated there.
+    /// Waits until every slot is finished. The slots left to tasks of another pool are
+    /// evaluated there; a slot whose task was dropped before it finished the slot
+    /// ([`SlotTask`]) is finished here, its key not evaluated ([`Batch::abort_slot`]).
     fn join(&self) {
-        if self.batch.remaining.load(Ordering::SeqCst) == 0 {
-            return;
-        }
-        let token = self.run.park(Parked::Join(self.batch.remaining.clone()));
-        managed_block(false, || {
-            let mut g = self.batch.mu.lock();
-            while self.batch.remaining.load(Ordering::SeqCst) > 0 {
-                self.batch.cv.wait(&mut g);
+        loop {
+            let dropped = std::mem::take(&mut *self.batch.dropped.lock());
+            for (slot, taken) in dropped {
+                if taken || self.batch.take(slot) {
+                    self.batch.abort_slot(slot);
+                }
             }
-        });
-        self.run.unpark(token);
+            if self.batch.remaining.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            let token = self.run.park(Parked::Batch(self.batch.clone()));
+            managed_block(false, || {
+                let mut g = self.batch.mu.lock();
+                while self.batch.remaining.load(Ordering::SeqCst) > 0 && !self.batch.has_dropped() {
+                    self.batch.cv.wait(&mut g);
+                }
+            });
+            self.run.unpark(token);
+        }
+    }
+}
+
+/// A task's hold on one slot of a [`Batch`]: dropped before it finished the slot (the task was
+/// dropped unrun, or failed between taking the slot and running it), it hands the slot back to
+/// the requester, whose join would otherwise wait for it forever (engine re-check 2 of
+/// 2026-12-13, N3).
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's parent waits on no
+/// task: a child's task the executor refuses or lets die leaves the parent unsignalled and the
+/// evaluation ends with the visitor's error (AbstractQueueVisitor.java:332-339).
+struct SlotTask {
+    batch: Arc<Batch>,
+    slot: usize,
+    /// The task holds the slot (taken by it, or handed to it taken).
+    taken: bool,
+    /// Nothing is left to hand back: the slot is finished, or another thread took it.
+    done: bool,
+}
+
+impl SlotTask {
+    fn new(batch: Arc<Batch>, slot: usize, taken: bool) -> SlotTask {
+        SlotTask {
+            batch,
+            slot,
+            taken,
+            done: false,
+        }
+    }
+
+    /// Takes the slot unless the task holds it already; false if another thread took it.
+    fn take(&mut self) -> bool {
+        if !self.taken {
+            if !self.batch.take(self.slot) {
+                self.done = true;
+                return false;
+            }
+            self.taken = true;
+        }
+        true
+    }
+
+    /// Evaluates the slot, which this task holds; `run_slot` finishes it whatever its
+    /// evaluation does.
+    fn run(mut self) {
+        debug_assert!(self.taken);
+        self.done = true;
+        self.batch.run_slot(self.slot);
+    }
+}
+
+impl Drop for SlotTask {
+    fn drop(&mut self) {
+        if !self.done {
+            self.batch.slot_task_dropped(self.slot, self.taken);
+        }
     }
 }
 
@@ -2343,13 +2548,26 @@ impl<'e> Run<'e> {
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7). A panic of `body` is the
     /// evaluation's crash (rethrown by `evaluate`), as a function's is.
-    fn submit_counted(&self, route: Route, body: impl FnOnce(&Run<'_>) + Send + 'static) {
-        let task = CountedTask {
-            run: RunPtr::new(self),
-            started: false,
+    fn submit_counted<B: FnOnce(&Run<'_>) + Send + 'static>(&self, route: Route, body: B) {
+        /// Fields drop in order: a body dropped unrun (its [`SlotTask`] hands its slot back)
+        /// is dropped before the task's count ends, so the requester's park condition is met
+        /// before the task stops counting as queued.
+        struct Pending<B> {
+            body: B,
+            task: CountedTask,
+        }
+        let pending = Pending {
+            body,
+            task: CountedTask {
+                run: RunPtr::new(self),
+                started: false,
+            },
         };
         let runnable: Runnable = Box::new(move || {
-            let mut task = task;
+            // Whole: the closure captures `pending` as one value, so its fields drop in order
+            // when the runnable is dropped unrun.
+            let pending = pending;
+            let Pending { body, mut task } = pending;
             // SAFETY: a counted task; see `RunPtr`.
             let run = unsafe { task.run.get() };
             run.task_started();
@@ -2588,6 +2806,9 @@ impl<'e> Run<'e> {
                 seen.load(Ordering::SeqCst) || state.has_outcome() || state.owner().is_none()
             }
             Parked::Join(running) => running.load(Ordering::SeqCst) == 0,
+            Parked::Batch(batch) => {
+                batch.remaining.load(Ordering::SeqCst) == 0 || batch.has_dropped()
+            }
         })
     }
 
@@ -2619,6 +2840,11 @@ impl<'e> Run<'e> {
                     Parked::Join(running) => {
                         format!("join ({} running)", running.load(Ordering::SeqCst))
                     }
+                    Parked::Batch(batch) => format!(
+                        "batch join ({} unfinished, {} dropped)",
+                        batch.remaining.load(Ordering::SeqCst),
+                        batch.dropped.lock().len()
+                    ),
                 };
                 (*token, format!("#{token} {thread:?}: {what}"))
             })
@@ -2940,11 +3166,14 @@ impl<'e> Run<'e> {
         let slot = WorkerSlot::current();
         // It holds this thread's slot, so it runs in this thread's pool.
         let pool = POOL.with(Cell::get);
+        // PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+        let below = DEPTH_BELOW.with(Cell::get) + DEPTH.with(Cell::get);
         let r = std::thread::scope(|scope| {
             let join = child_running.clone();
             let slot = slot.as_ref();
             let spawned = self.spawn(scope, move || {
                 POOL.with(|p| p.set(pool));
+                DEPTH_BELOW.with(|b| b.set(below));
                 let _exit = ThreadExit {
                     run: self,
                     join: Some(join),
@@ -2958,6 +3187,11 @@ impl<'e> Run<'e> {
             });
             match spawned {
                 Ok(h) => {
+                    // PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+                    self.ev
+                        .threads
+                        .fresh_threads_started
+                        .fetch_add(1, Ordering::SeqCst);
                     // The slot passed to the new thread; this one waits for it (not a block: it
                     // has no slot to give back).
                     let token = self.park(Parked::Join(child_running.clone()));
@@ -2990,10 +3224,8 @@ impl<'e> Run<'e> {
     /// a fresh thread past the inline depth ([`Run::compute_on_fresh_thread`]).
     // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
     fn compute_claimed_dep(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
-        if let Some(route) = self.foreign_pool(key)
-            && let Some(entry) = self.compute_in_pool(key, node, route)
-        {
-            return entry;
+        if let Some(route) = self.foreign_pool(key) {
+            return self.compute_in_pool(key, node, route);
         }
         if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
             self.compute_on_fresh_thread(key, node)
@@ -3041,8 +3273,11 @@ impl<'e> Run<'e> {
     }
 
     /// Computes a key this thread claimed on a counted task of the key's own pool, and waits for
-    /// it. `None` if the executor dropped the task without running it (the caller computes the
-    /// key itself then).
+    /// it. If the executor dropped the task without running it, nobody computes the key: its
+    /// claim ends aborted (engine re-check 2 of 2026-12-13, N3). Java: a task the visitor refused
+    /// is the visitor's error (AbstractQueueVisitor.java:332-339, :382-396), a task started once
+    /// the visitor blocks new actions returns unrun (:429-433), and the evaluating thread's wait
+    /// throws the error (:586).
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java enqueues every key
     /// to its pool (`NodeEntryVisitor.innerEnqueueEvaluation`), so a pool's parallelism bounds
@@ -3055,12 +3290,7 @@ impl<'e> Run<'e> {
     /// the task holds a slot of its own pool). Liveness: the task's pool starts a worker for it
     /// whatever the thread cap (as a fresh thread is reserved regardless of the cap), unless a
     /// worker is idle or the pool's slots are taken by threads that run.
-    fn compute_in_pool(
-        &self,
-        key: &SkyKey,
-        node: &Arc<Node>,
-        route: Route,
-    ) -> Option<Arc<DoneEntry>> {
+    fn compute_in_pool(&self, key: &SkyKey, node: &Arc<Node>, route: Route) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         {
             let mut w = self.ev.waits.lock();
@@ -3098,9 +3328,15 @@ impl<'e> Run<'e> {
             v.pop();
         }
         match outcome {
-            HandedOff::Computed(Ok(entry)) => Some(entry),
+            HandedOff::Computed(Ok(entry)) => entry,
             HandedOff::Computed(Err(payload)) => resume_unwind(payload),
-            HandedOff::Dropped => None,
+            HandedOff::Dropped => {
+                // The key is claimed: finish it, or its waiters never wake (as for a fresh
+                // thread that cannot start, `Run::compute_on_fresh_thread`).
+                let outcome = Arc::new(DoneEntry::undone(DoneKind::Aborted));
+                node.publish_outcome(outcome.clone());
+                outcome
+            }
         }
     }
 
@@ -3158,6 +3394,17 @@ impl<'e> Run<'e> {
         outcome
     }
 
+    /// Java: `AbstractQueueVisitor.blockNewActions()` of the evaluation's visitor, which a task
+    /// reads before it runs its evaluation (AbstractQueueVisitor.java:429-433).
+    ///
+    /// PORT: the engine's inline computations (blocking engine, deleted in stage 7) do not pass
+    /// through the visitor, so the computation of a claimed key reads it here.
+    fn visitor_blocks_new_actions(&self) -> bool {
+        self.visitor
+            .get()
+            .is_some_and(|visitor| visitor.executor().block_new_actions())
+    }
+
     /// The computation of a key this thread claimed: `may_compute` false is a stallable key
     /// that the stall gate let go without the go-ahead (Java: its queued runnable never runs; the
     /// node stays in flight, as with an aborted evaluation).
@@ -3170,11 +3417,23 @@ impl<'e> Run<'e> {
         if self.ev.interrupted.load(Ordering::SeqCst) {
             self.saw_interrupt.store(true, Ordering::SeqCst);
             Arc::new(DoneEntry::undone(DoneKind::Interrupted))
-        } else if self.aborting.load(Ordering::SeqCst) || !may_compute {
-            // Java: no new evaluations start once the visitor prevents them.
+        } else if self.aborting.load(Ordering::SeqCst)
+            || !may_compute
+            || self.visitor_blocks_new_actions()
+        {
+            // Java: no new evaluations start once the visitor prevents them, nor once it blocks
+            // new actions (a task started then returns unrun, AbstractQueueVisitor.java:429-433).
             Arc::new(DoneEntry::undone(DoneKind::Aborted))
         } else {
-            DEPTH.with(|d| d.set(d.get() + 1));
+            let depth = DEPTH.with(|d| {
+                d.set(d.get() + 1);
+                d.get()
+            });
+            // PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
+            self.ev
+                .threads
+                .inline_depth_peak
+                .fetch_max(DEPTH_BELOW.with(Cell::get) + depth, Ordering::SeqCst);
             let r = catch_unwind(AssertUnwindSafe(|| self.evaluate_node(key, node)));
             DEPTH.with(|d| d.set(d.get() - 1));
             match r {
@@ -5571,6 +5830,7 @@ impl<'e> Run<'e> {
             mu: Mutex::new(()),
             cv: Condvar::new(),
             panic: Mutex::new(None),
+            dropped: Mutex::new(Vec::new()),
             #[cfg(test)]
             completion_delay: *self.ev.batch_completion_delay_for_testing.lock(),
         });
@@ -5582,7 +5842,7 @@ impl<'e> Run<'e> {
         };
         for (slot, &i) in rest.iter().enumerate() {
             let route = visitor.route(&keys[i]);
-            let task_batch = batch.clone();
+            let mut task = SlotTask::new(batch.clone(), slot, false);
             match route {
                 // Java's stall queue holds the task until the go-ahead (NodeEntryVisitor.java:256-259);
                 // it is not counted, as Java's executor does not count it.
@@ -5592,13 +5852,13 @@ impl<'e> Run<'e> {
                 } => {
                     let run = RunPtr::new(self);
                     let runnable: Runnable = Box::new(move || {
-                        if task_batch.take(slot) {
+                        if task.take() {
                             // SAFETY: the requester waits for this slot; see `Batch::eval_one`.
                             let run = unsafe { run.get() };
                             run.thread_started();
                             let _exit = ThreadExit { run, join: None };
                             let _pool = PoolScope::enter(run, route);
-                            task_batch.run_slot(slot);
+                            task.run();
                             run.ev.unregister_thread();
                         }
                     });
@@ -5607,8 +5867,8 @@ impl<'e> Run<'e> {
                 _ => {
                     self.count_task();
                     self.submit_counted(route, move |run| {
-                        if task_batch.take(slot) {
-                            task_batch.run_slot(slot);
+                        if task.take() {
+                            task.run();
                             run.ev.unregister_thread();
                         }
                     });
@@ -5629,10 +5889,10 @@ impl<'e> Run<'e> {
             };
             left_to_another_pool = true;
             if keys[i].is_stallable() && batch.take(slot) {
-                let task_batch = batch.clone();
+                let task = SlotTask::new(batch.clone(), slot, true);
                 self.count_task();
                 self.submit_counted(route, move |run| {
-                    task_batch.run_slot(slot);
+                    task.run();
                     run.ev.unregister_thread();
                 });
             }

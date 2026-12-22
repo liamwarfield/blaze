@@ -56,7 +56,6 @@ impl AbruptExitException {
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getEventBusAndAsyncExceptionHandler
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getPackageSettings
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getPackageValidator
-// PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getPackageOverheadEstimator
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getSlowThreadInterruptMessageSuffix
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.createProjectFileProvider
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getFileFromWorkspace
@@ -71,8 +70,7 @@ impl AbruptExitException {
 // PORT: skipped, dispatched statically: BlazeModule.createWithVirtualization
 // PORT: skipped, dispatched statically: BlazeModule.getFileSystemForBuildArtifacts
 // PORT: skipped, dispatched statically: BlazeModule.initializeRuleClasses, BlazeModule.getPrecomputedValues
-// PORT: skipped, dispatched statically: BlazeModule.executorInit, BlazeModule.registerActionContexts
-// PORT: skipped, dispatched statically: BlazeModule.registerSpawnStrategies
+// PORT: skipped, dispatched statically: BlazeModule.executorInit
 // PORT: skipped, dispatched statically: BlazeModule.afterAnalysis, BlazeModule.afterTopLevelTargetAnalysis
 // PORT: skipped, dispatched statically: BlazeModule.coverageArtifactsKnown, BlazeModule.getCoverageReportFactory
 // PORT: skipped, dispatched statically: BlazeModule.postsBuildMetricsEvent, BlazeModule.getQueryRuntimeHelperFactory
@@ -133,6 +131,20 @@ pub trait BlazeModule: std::any::Any + Send + Sync {
     }
 
     /// Returns a `PackageLoadingListener` for observing successful package loading, or `None`.
+    /// Returns a `PackageOverheadEstimator` for estimating the memory overhead of packages, or
+    /// `None` if the module does not provide any estimator. Only one instance per runtime is
+    /// allowed.
+    // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:428 BlazeModule.getPackageOverheadEstimator
+    fn get_package_overhead_estimator(
+        &self,
+    ) -> Option<
+        std::sync::Arc<
+            dyn blaze_packages::package::package_overhead_estimator::PackageOverheadEstimator,
+        >,
+    > {
+        None
+    }
+
     /// Called once during server startup some time after `server_init`.
     ///
     /// PORT: the `PackageSettings`, rule class provider and file system parameters are not

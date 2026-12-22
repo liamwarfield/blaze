@@ -23,7 +23,7 @@ pub struct FileOutErr {
 // the pin and is not ported.
 // PORT: skipped, OutErr's stream accessors (Rust callers use write_out, write_err): FileOutErr.getFileOutputStream, FileOutErr.getFileErrorStream
 // PORT: skipped, the abstract stream class is FileRecordingOutputStream with an optional file: FileOutErr.hadError, FileOutErr.getFile, FileOutErr.getFileUnsafe
-// PORT: skipped, the abstract stream class is FileRecordingOutputStream with an optional file: FileOutErr.hasRecordedOutput, FileOutErr.getRecordedOutput, FileOutErr.clear
+// PORT: skipped, the abstract stream class is FileRecordingOutputStream with an optional file: FileOutErr.getRecordedOutput, FileOutErr.clear
 // PORT: skipped, the abstract stream class is FileRecordingOutputStream with an optional file: FileOutErr.getRecordedOutputSize, FileOutErr.dumpOut
 // PORT: skipped, Java's single-byte write is the slice write of one byte: FileOutErr.write
 

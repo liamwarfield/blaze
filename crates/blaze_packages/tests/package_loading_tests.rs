@@ -72,6 +72,7 @@ mod rule_factory_test {
             provider.clone(),
             PackageSettings::default(),
             Arc::new(NoopValidator),
+            blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR.clone(),
         );
         let file_system: blaze_vfs::FileSystemRef =
             Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
@@ -405,6 +406,7 @@ mod package_test {
             true,
             /* repository_mapping= */ EMPTY.clone(),
             /* main_repository_mapping= */ EMPTY.clone(),
+            blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR.clone(),
             /* cpu_bound_semaphore= */ None,
             /* generator_map= */ None,
             /* config_setting_visibility_policy= */ None,

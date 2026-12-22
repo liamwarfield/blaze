@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use blaze_analysis::rule::config_util;
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_build_config::build_options::BuildOptions;
@@ -136,7 +135,7 @@ fn create_configuration_proto(
         config_builder.fragment_options.push(fragment_options);
     }
 
-    let build_event = config_util::to_build_event(configuration_value);
+    let build_event = configuration_value.to_build_event();
     let checksum = build_event.event_id.clone();
     let config_proto = &build_event.configuration;
 

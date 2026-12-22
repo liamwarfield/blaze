@@ -103,7 +103,8 @@ pub fn matches(pattern: &str, s: &str) -> bool {
 enum Token {
     /// A literal character.
     Literal(char),
-    /// `.`: any character except a line terminator.
+    /// `.`: one character other than a line break (a Java regex `.` without DOTALL;
+    /// java/util/regex/Pattern.java).
     Any,
     /// `.*`.
     AnyMany,

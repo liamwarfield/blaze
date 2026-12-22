@@ -6,8 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use blaze_actions::actions::command_line_limits::CommandLineLimits;
+use blaze_actions::{BuildConfigurationEvent, BuildConfigurationInfo};
 use blaze_cmdline::RepositoryName;
 use blaze_events::{Event, EventHandler};
 use blaze_optdefs::fragment::compilation_mode::CompilationMode;
@@ -209,8 +211,8 @@ pub struct BuildConfigurationValue {
     starlark_visible_fragments: IndexMap<&'static str, FragmentClass>,
     workspace_name: String,
     reserved_action_mnemonics: Vec<String>,
-    /// `CommandLineLimits(options.minParamFileSize)`.
-    command_line_limits_max_length: i32,
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:114 BuildConfigurationValue.commandLineLimits
+    command_line_limits: CommandLineLimits,
     /// The global "make variables" such as "$(TARGET_CPU)"; these get applied to all rules
     /// analyzed in this configuration.
     global_make_env: IndexMap<String, String>,
@@ -225,6 +227,9 @@ pub struct BuildConfigurationValue {
     command_line_build_variables: IndexMap<String, String>,
     sibling_repository_layout: bool,
     default_features: FeatureSet,
+    /// `buildEvent`: the configuration's BEP event, made on first use ([`Self::to_build_event`]).
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:149 BuildConfigurationValue.buildEvent
+    build_event: OnceLock<BuildConfigurationEvent>,
 }
 
 impl BuildConfigurationValue {
@@ -452,7 +457,8 @@ impl BuildConfigurationValue {
                 .get_exec_path_string(),
         );
 
-        let command_line_limits_max_length = options.min_param_file_size;
+        // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:336 BuildConfigurationValue.<init>
+        let command_line_limits = CommandLineLimits::new(i64::from(options.min_param_file_size));
         let default_features = FeatureSet::parse(&options.default_features);
 
         BuildConfigurationValue {
@@ -461,7 +467,7 @@ impl BuildConfigurationValue {
             starlark_visible_fragments,
             workspace_name,
             reserved_action_mnemonics,
-            command_line_limits_max_length,
+            command_line_limits,
             global_make_env,
             action_env: action_environment,
             test_env,
@@ -471,6 +477,7 @@ impl BuildConfigurationValue {
             command_line_build_variables,
             sibling_repository_layout,
             default_features,
+            build_event: OnceLock::new(),
         }
     }
 
@@ -620,9 +627,40 @@ impl BuildConfigurationValue {
         &self.test_env
     }
 
-    /// `getCommandLineLimits().maxLength`.
-    pub fn get_command_line_limits_max_length(&self) -> i32 {
-        self.command_line_limits_max_length
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:726 BuildConfigurationValue.getCommandLineLimits
+    pub fn get_command_line_limits(&self) -> CommandLineLimits {
+        self.command_line_limits
+    }
+
+    /// The configuration's BEP event, made once (Java's double-checked `buildEvent` field).
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:993 BuildConfigurationValue.toBuildEvent
+    pub fn to_build_event(&self) -> &BuildConfigurationEvent {
+        self.build_event.get_or_init(|| self.create_build_event())
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:1004 BuildConfigurationValue.createBuildEvent
+    fn create_build_event(&self) -> BuildConfigurationEvent {
+        use blaze_protos::build_event_stream;
+        let mut cpu = self.get_cpu().to_owned();
+        if self.options().incompatible_bep_cpu_from_platform {
+            cpu = self.platform_cpu.clone();
+        }
+        let make_variable = self
+            .get_make_environment()
+            .into_iter()
+            .map(|(key, value)| build_event_stream::configuration::MakeVariableEntry { key, value })
+            .collect();
+        BuildConfigurationEvent {
+            // Java: getEventId(), BuildEventIdUtil.configurationId(checksum()).
+            event_id: self.checksum().to_owned(),
+            configuration: build_event_stream::Configuration {
+                mnemonic: self.get_mnemonic().to_owned(),
+                platform_name: cpu.clone(),
+                cpu,
+                make_variable,
+                is_tool: self.is_tool_configuration(),
+            },
+        }
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:751 BuildConfigurationValue.isExecConfiguration
@@ -716,6 +754,35 @@ impl PartialEq for BuildConfigurationValue {
     }
 }
 impl Eq for BuildConfigurationValue {}
+
+// Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:89 BuildConfigurationValue
+// (`implements BuildConfigurationInfo`)
+impl BuildConfigurationInfo for BuildConfigurationValue {
+    fn get_mnemonic(&self) -> &str {
+        BuildConfigurationValue::get_mnemonic(self)
+    }
+
+    fn checksum(&self) -> &str {
+        BuildConfigurationValue::checksum(self)
+    }
+
+    // Java's override never returns null (BuildConfigurationValue.java:993-1001).
+    fn to_build_event(&self) -> Option<&BuildConfigurationEvent> {
+        Some(BuildConfigurationValue::to_build_event(self))
+    }
+
+    fn is_tool_configuration(&self) -> bool {
+        BuildConfigurationValue::is_tool_configuration(self)
+    }
+
+    fn get_command_line_limits(&self) -> CommandLineLimits {
+        BuildConfigurationValue::get_command_line_limits(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
 
 impl fmt::Debug for BuildConfigurationValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -154,6 +154,16 @@ impl AnalysisResult {
         &self.walkable_graph
     }
 
+    /// Replaces the graph the result reads (the test harness, at the end of its command: see
+    /// `HarnessWalkableGraph` in `testing::build_view_test_case`).
+    ///
+    /// PORT: no Java counterpart (Blaze's unshared-graph check; Java's result keeps its graph,
+    /// BuildView.java:713).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn set_walkable_graph(&mut self, walkable_graph: Arc<dyn WalkableGraph>) {
+        self.walkable_graph = walkable_graph;
+    }
+
     // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:204 AnalysisResult.getTopLevelTargetsWithConfigs
     pub fn get_top_level_targets_with_configs(&self) -> &[TargetAndConfiguration] {
         &self.top_level_targets_with_configs

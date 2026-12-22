@@ -758,7 +758,7 @@ mod action_execution_value_test {
     /// of `equality` is ported. (`serialization`'s fileset value is inside that ignored test.)
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:103 ActionExecutionValueTest.equality
     #[test]
-    #[ignore = "skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact; a fileset symlink tree reaching the rich data panics (skyframe_action_executor.rs, SymlinkTreeAction.reconstructRichDataOnActionCacheHit)"]
+    #[ignore = "not applicable (root, 2026-12-04, dead at the pin): fileset expansion (RuleClass.Builder.setOutputFileKind has no caller)"]
     fn equality_fileset_output_groups() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:135 ActionExecutionValueTest.serialization

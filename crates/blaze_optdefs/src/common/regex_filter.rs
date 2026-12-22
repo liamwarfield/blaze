@@ -62,8 +62,8 @@ pub(crate) fn split_unescaped(input: &str, sep: char) -> Vec<String> {
     }
     parts.push(cur);
     if !matched {
-        // "If the expression does not match any part of the input then the resulting array has
-        // just one element, namely this string."
+        // With no match at all, split gives back the whole input as its only element
+        // (java/lang/String.java:3202, the Javadoc of split(String, int)).
         return parts;
     }
     while parts.last().is_some_and(String::is_empty) {

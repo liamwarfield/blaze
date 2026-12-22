@@ -187,6 +187,8 @@ fn test_skyframe_executor_cleared_packages_results_in_reload() {
                 name: "pkg",
                 validation_count: validation_count.clone(),
             }),
+            // Java: com/google/devtools/build/lib/packages/PackageFactory.java:104 PackageFactory.BuilderForTesting.packageOverheadEstimator (NOOP_ESTIMATOR)
+            blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR.clone(),
         ));
     let evaluator = s.evaluator();
     let eval = || {
@@ -254,6 +256,8 @@ fn test_invalid_package() {
                 name: "pkg",
                 message: "no good",
             }),
+            // Java: com/google/devtools/build/lib/packages/PackageFactory.java:104 PackageFactory.BuilderForTesting.packageOverheadEstimator (NOOP_ESTIMATOR)
+            blaze_packages::package::package_overhead_estimator::NOOP_ESTIMATOR.clone(),
         ));
 
     let (result, events) = eval(&s, "pkg");

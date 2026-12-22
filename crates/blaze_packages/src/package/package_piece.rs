@@ -8,6 +8,7 @@
 //! type [`TargetDefinitionContext`] carries a [`PieceBuilderKind`] (none for `Package.Builder`),
 //! and the methods those subclasses override check it.
 
+use crate::package::package_overhead_estimator::PackageOverheadEstimator;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -278,6 +279,11 @@ pub struct PackagePiece {
     macros_by_name: BTreeMap<String, Arc<MacroInstance>>,
     events: Vec<Event>,
     posts: Vec<Arc<dyn Postable>>,
+    /// Java `packageOverhead` (Packageoid.java:74): `PACKAGE_OVERHEAD_UNSET` (-1) until the
+    /// builder's `finishBuild` (`TargetDefinitionContext::finish_build`) writes the estimate.
+    /// PORT: atomic, not a plain field: the estimator takes the finished packageoid, which the
+    /// port shares as an `Arc` before `finishBuild` writes the value.
+    package_overhead: std::sync::atomic::AtomicI64,
 }
 
 impl PackagePiece {
@@ -325,6 +331,25 @@ impl PackagePiece {
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:177 Packageoid.getComputationSteps
     pub fn get_computation_steps(&self) -> i64 {
         self.computation_steps
+    }
+
+    /// Returns package overhead as configured by the configured `PackageOverheadEstimator`.
+    // Java: com/google/devtools/build/lib/packages/Packageoid.java:181 Packageoid.getPackageOverhead
+    pub fn get_package_overhead(&self) -> Option<i64> {
+        let overhead = self
+            .package_overhead
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if overhead == crate::package::packageoid::PACKAGE_OVERHEAD_UNSET {
+            None
+        } else {
+            Some(overhead)
+        }
+    }
+
+    /// Sets `packageOverhead` (TargetDefinitionContext.java:894).
+    pub(crate) fn set_package_overhead(&self, overhead: i64) {
+        self.package_overhead
+            .store(overhead, std::sync::atomic::Ordering::SeqCst);
     }
 
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:143 Packageoid.getTargets
@@ -523,7 +548,7 @@ pub enum PieceBuilderKind {
 
 impl TargetDefinitionContext {
     /// Java `PackagePiece.ForBuildFile.newBuilder`.
-    // PORT: cpuBoundSemaphore, packageOverheadEstimator and the symbol generator are dropped
+    // PORT: cpuBoundSemaphore and the symbol generator are dropped
     // (single build per process; memory accounting).
     // Java: com/google/devtools/build/lib/packages/PackagePiece.java:211 PackagePiece.ForBuildFile.newBuilder
     pub fn new_package_piece_for_build_file_builder(
@@ -537,6 +562,7 @@ impl TargetDefinitionContext {
         simplify_unconditional_selects_in_rule_attrs: bool,
         repository_mapping: RepositoryMapping,
         main_repository_mapping: RepositoryMapping,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
         generator_map: Option<IndexMap<Location, String>>,
         config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
         globber: Option<Arc<dyn Globber>>,
@@ -561,6 +587,7 @@ impl TargetDefinitionContext {
             no_implicit_file_export,
             simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            package_overhead_estimator,
             generator_map,
             globber,
             enable_name_conflict_checking,
@@ -582,6 +609,7 @@ impl TargetDefinitionContext {
         parent_identifier: PackagePieceIdentifier,
         simplify_unconditional_selects_in_rule_attrs: bool,
         main_repository_mapping: RepositoryMapping,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
         enable_name_conflict_checking: bool,
         track_full_macro_information: bool,
         package_limits: PackageLimits,
@@ -627,6 +655,7 @@ impl TargetDefinitionContext {
             /* no_implicit_file_export= */ false,
             simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            package_overhead_estimator,
             /* generator_map= */ None,
             /* globber= */ None,
             enable_name_conflict_checking,
@@ -685,11 +714,7 @@ impl TargetDefinitionContext {
         let contains_errors = self.contains_errors();
         let failure_detail = self.get_failure_detail();
         let targets = SortedTargetMap::from_targets(
-            self.recorder
-                .get_target_map()
-                .values()
-                .cloned()
-                .collect(),
+            self.recorder.get_target_map().values().cloned().collect(),
         );
 
         if is_for_build_file {
@@ -759,6 +784,9 @@ impl TargetDefinitionContext {
             macros_by_name,
             events: self.local_event_handler.get_events(),
             posts: self.local_event_handler.get_posts(),
+            package_overhead: std::sync::atomic::AtomicI64::new(
+                crate::package::packageoid::PACKAGE_OVERHEAD_UNSET,
+            ),
         });
         // Java's targets hold their packageoid from construction (`pkg`).
         let packageoid =
@@ -766,6 +794,15 @@ impl TargetDefinitionContext {
         for target in piece.get_targets().values() {
             target.set_packageoid(&packageoid);
         }
+
+        // Overhead should be estimated after all packageoid fields have been set.
+        // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:893 TargetDefinitionContext.finishBuild
+        let overhead_estimate = self.package_overhead_estimator.estimate_package_overhead(
+            &crate::package::packageoid::Packageoid::PackagePiece(piece.clone()),
+        );
+        piece.set_package_overhead(
+            overhead_estimate.unwrap_or(crate::package::packageoid::PACKAGE_OVERHEAD_UNSET),
+        );
         if self.contains_errors() {
             blaze_util::check_state!(
                 piece.contains_errors(),
@@ -786,6 +823,7 @@ impl TargetDefinitionContext {
         no_implicit_file_export: bool,
         simplify_unconditional_selects_in_rule_attrs: bool,
         main_repository_mapping: RepositoryMapping,
+        package_overhead_estimator: Arc<dyn PackageOverheadEstimator>,
         generator_map: Option<IndexMap<Location, String>>,
         globber: Option<Arc<dyn Globber>>,
         enable_name_conflict_checking: bool,
@@ -801,6 +839,7 @@ impl TargetDefinitionContext {
             no_implicit_file_export,
             simplify_unconditional_selects_in_rule_attrs,
             main_repository_mapping,
+            package_overhead_estimator,
             generator_map,
             globber,
             enable_name_conflict_checking,

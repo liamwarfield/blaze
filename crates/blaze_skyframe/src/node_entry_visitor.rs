@@ -219,6 +219,9 @@ mod tests {
         ) -> Arc<blaze_util::concurrent::count_down_latch::CountDownLatch> {
             unreachable!()
         }
+        fn block_new_actions(&self) -> bool {
+            unreachable!()
+        }
         fn as_multi_thread_pools(
             &self,
         ) -> Option<&dyn blaze_util::concurrent::multi_thread_pools_quiescing_executor::MultiThreadPoolsQuiescingExecutor>

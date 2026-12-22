@@ -158,15 +158,18 @@ struct Fixture {
     env: ExecCommandEnvironment,
 }
 
-/// `runtimeWrapper.newCommand()` + `setAvailableResources(LocalHostCapacity...)`; `None` when the
-/// oracle's process-wrapper is not available.
-fn create_command_environment(sandbox_flags: &[&str]) -> Option<Fixture> {
-    let home = std::env::var("HOME").ok()?;
+/// `runtimeWrapper.newCommand()` + `setAvailableResources(LocalHostCapacity...)`.
+fn create_command_environment(sandbox_flags: &[&str]) -> Fixture {
+    let home = std::env::var("HOME").expect("HOME is set");
     let install_base = std::path::Path::new(&home).join(ORACLE_INSTALL_BASE);
-    if !install_base.join("process-wrapper").exists() {
-        eprintln!("skipped: {} has no process-wrapper", install_base.display());
-        return None;
-    }
+    // No Java test to follow (see the module comment). As in the other runner tests, whose
+    // Java fails on a missing tool (SpawnRunnerTestUtil.java:196), a missing tool fails here.
+    let tool = install_base.join("process-wrapper");
+    assert!(
+        tool.exists(),
+        "IllegalStateException: tool not found: {}",
+        tool.display()
+    );
     let tmp = tempfile::tempdir().unwrap();
     let fs: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
     let test_root = fs.get_path(tmp.path().to_str().unwrap());
@@ -207,11 +210,11 @@ fn create_command_environment(sandbox_flags: &[&str]) -> Option<Fixture> {
         jobs: None,
         command_id: String::new(),
     };
-    Some(Fixture {
+    Fixture {
         _tmp: tmp,
         test_root,
         env,
-    })
+    }
 }
 
 /// `new SpawnBuilder(args...).withExecutionInfo(...).build()`.
@@ -346,8 +349,8 @@ struct DockerFixture {
     sandbox_base: Path,
 }
 
-fn docker_fixture() -> Option<DockerFixture> {
-    let mut f = create_command_environment(&[])?;
+fn docker_fixture() -> DockerFixture {
+    let mut f = create_command_environment(&[]);
     f.env.command_id = "1b4e28ba-2fa1-11d2-883f-0016d3cca427".to_string();
     let fake_dir = std::path::PathBuf::from(f.test_root.get_path_string()).join("fakedocker");
     std::fs::create_dir(&fake_dir).unwrap();
@@ -358,12 +361,12 @@ fn docker_fixture() -> Option<DockerFixture> {
     f.env.exec_root.create_directory().unwrap();
     let sandbox_base = f.env.exec_root.get_relative_str("sandbox");
     sandbox_base.create_directory().unwrap();
-    Some(DockerFixture {
+    DockerFixture {
         f,
         docker,
         log,
         sandbox_base,
-    })
+    }
 }
 
 fn run_spawn(
@@ -383,9 +386,7 @@ fn run_spawn(
 
 #[test]
 fn docker_sandboxed_spawn_runner_runs_spawn_through_fake_docker() {
-    let Some(d) = docker_fixture() else {
-        return;
-    };
+    let d = docker_fixture();
 
     assert!(DockerSandboxedSpawnRunner::is_supported(&d.f.env, &d.docker).unwrap());
 
@@ -479,9 +480,7 @@ fn docker_sandboxed_spawn_runner_runs_spawn_through_fake_docker() {
 
 #[test]
 fn docker_sandboxed_spawn_runner_uses_default_image_without_customized_images() {
-    let Some(d) = docker_fixture() else {
-        return;
-    };
+    let d = docker_fixture();
     let runner = DockerSandboxedSpawnRunner::new(
         &d.f.env,
         d.docker.clone(),

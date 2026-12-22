@@ -5,7 +5,7 @@
 //! and `AbstractSkyKeyParallelVisitor`.
 //!
 //! PORT: the visitations run on the calling thread (see `blaze_sky_loading::parallel_visitor`):
-//! the result sets are Java's; the order in which results are streamed is the order of the
+//! the result sets are Java's; results are streamed in the order of the
 //! sequential visitation (Java's depends on thread scheduling). Java's `extraGlobalDeps` is
 //! always empty in Bazel and is not ported.
 

@@ -264,7 +264,7 @@ impl GetCredentialsResponse {
 
 /// `LocalDate.toEpochDay` of a proleptic Gregorian date (`month` 1..=12, `day` valid).
 fn epoch_day(year: i64, month: i64, day: i64) -> i64 {
-    // Java: java/time/LocalDate.java LocalDate.toEpochDay
+    // Java (JDK): java/time/LocalDate.java:1936 LocalDate.toEpochDay (JDK 25.0.1 source)
     let y = year;
     let m = month;
     let mut total = 365 * y;
@@ -285,6 +285,7 @@ fn epoch_day(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// `LocalDate.DAYS_0000_TO_1970`.
+// Java (JDK): java/time/LocalDate.java:176 LocalDate.DAYS_0000_TO_1970 (JDK 25.0.1 source)
 const DAYS_0000_TO_1970: i64 = (146097 * 5) - (30 * 365 + 7);
 
 fn is_leap(year: i64) -> bool {
@@ -292,14 +293,16 @@ fn is_leap(year: i64) -> bool {
 }
 
 /// `LocalDate.ofEpochDay(epochDay)` as (year, month, day).
-// Java: java/time/LocalDate.java LocalDate.ofEpochDay
+// Java (JDK): java/time/LocalDate.java:346 LocalDate.ofEpochDay (JDK 25.0.1 source)
 fn civil_from_epoch_day(epoch_day: i64) -> (i64, i64, i64) {
     let mut zero_day = epoch_day + DAYS_0000_TO_1970;
-    // find the march-based year
-    zero_day -= 60; // adjust to 0000-03-01 so leap day is at end of four year cycle
+    // Count from 0000-03-01: each year then runs from March to February, and a leap day is
+    // the last day of its year.
+    zero_day -= 60;
     let mut adjust = 0;
     if zero_day < 0 {
-        // adjust negative years to positive for calculation
+        // Before year 0: shift forward by whole 400-year cycles; the year is shifted back
+        // below.
         let adjust_cycles = (zero_day + 1) / 146097 - 1;
         adjust = adjust_cycles * 400;
         zero_day += -adjust_cycles * 146097;
@@ -307,14 +310,14 @@ fn civil_from_epoch_day(epoch_day: i64) -> (i64, i64, i64) {
     let mut year_est = (400 * zero_day + 591) / 146097;
     let mut doy_est = zero_day - (365 * year_est + year_est / 4 - year_est / 100 + year_est / 400);
     if doy_est < 0 {
-        // fix estimate
+        // The year estimate was one too high.
         year_est -= 1;
         doy_est = zero_day - (365 * year_est + year_est / 4 - year_est / 100 + year_est / 400);
     }
-    year_est += adjust; // reset any negative year
+    year_est += adjust; // Undo the shift by 400-year cycles.
     let march_doy0 = doy_est;
 
-    // convert march-based values back to january-based
+    // Month and day of the March-based year, then the year counted from January again.
     let march_month0 = (march_doy0 * 5 + 2) / 153;
     let month = (march_month0 + 2) % 12 + 1;
     let dom = march_doy0 - (march_month0 * 306 + 5) / 10 + 1;
@@ -497,7 +500,7 @@ pub(crate) fn rfc_3339_format(instant: JavaInstant) -> String {
     let second_of_day = instant.seconds.rem_euclid(86400);
     // LocalDate.ofEpochDay: the instant's date must be a LocalDate (years -999999999 to
     // 999999999); Instant.MAX's is not.
-    // Java: java/time/LocalDate.java LocalDate.ofEpochDay
+    // Java (JDK): java/time/LocalDate.java:347 LocalDate.ofEpochDay (JDK 25.0.1 source)
     const MIN_EPOCH_DAY: i64 = -365243219162;
     const MAX_EPOCH_DAY: i64 = 365241780471;
     if !(MIN_EPOCH_DAY..=MAX_EPOCH_DAY).contains(&epoch_day) {

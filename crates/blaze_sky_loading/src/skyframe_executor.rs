@@ -197,6 +197,7 @@ impl LoadingFunctionsConfig {
                 rule_class_provider.clone(),
                 PackageSettings::default(),
                 Arc::new(NoopValidator),
+                blaze_packages::package::package_overhead_estimator::package_overhead_estimator(),
             )),
             rule_class_provider,
             show_loading_progress: false,

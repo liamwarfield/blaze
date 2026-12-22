@@ -1137,8 +1137,142 @@ fn test_non_executable_coverage_report_generator() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1044 TestActionBuilderTest.testRunUnderConfiguredForTestExecPlatform
 #[test]
-#[ignore = "needs the BuildConfigurationValue behind an action owner: the test reads ((BuildConfigurationValue) getGeneratingAction(runUnderTool).getOwner().getBuildConfigurationInfo()).getOptions().get(PlatformOptions.class).platforms, and Blaze's ActionOwner holds a plain BuildConfigurationInfo (blaze_actions actions/action_owner.rs:33: mnemonic, checksum, event, tool flag; no options)"]
-fn test_run_under_configured_for_test_exec_platform() {}
+fn test_run_under_configured_for_test_exec_platform() {
+    let mut t = set_up();
+    let mut bzl: Vec<String> = [
+        "def _some_test_impl(ctx):",
+        "    script = ctx.actions.declare_file(ctx.attr.name + \".sh\")",
+        "    ctx.actions.run_shell(",
+        "        outputs = [script],",
+        "        inputs = [],",
+        "        command = \"echo 'shell script goes here' > $@\",",
+        "    )",
+        "    return [",
+        "        DefaultInfo(executable = script),",
+        "        testing.ExecutionInfo(exec_group = \"alternative_test\"),",
+        "    ]",
+        "",
+        "some_test = rule(",
+        "    implementation = _some_test_impl,",
+        "    test = True,",
+        "    exec_groups = {",
+        "        \"test\": exec_group(",
+        "            exec_compatible_with = [",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    bzl.push(format!(
+        "                \"{CONSTRAINTS_PACKAGE_ROOT}os:linux\","
+    ));
+    bzl.extend(
+        [
+            "            ],",
+            "        ),",
+            "        \"alternative_test\": exec_group(",
+            "            exec_compatible_with = [",
+        ]
+        .map(str::to_owned),
+    );
+    bzl.push(format!(
+        "                \"{CONSTRAINTS_PACKAGE_ROOT}os:android\","
+    ));
+    bzl.extend(["            ],", "        ),", "    },", ")"].map(str::to_owned));
+    let bzl: Vec<&str> = bzl.iter().map(String::as_str).collect();
+    t.scratch.file("some_test.bzl", &bzl);
+
+    let mut build: Vec<String> = vec!["load(':some_test.bzl', 'some_test')".to_owned()];
+    for os in ["linux", "windows", "macos", "android"] {
+        build.extend([
+            "platform(".to_owned(),
+            format!("    name = \"{os}\","),
+            "    constraint_values = [".to_owned(),
+            format!("        \"{CONSTRAINTS_PACKAGE_ROOT}os:{os}\","),
+            "    ],".to_owned(),
+            ")".to_owned(),
+        ]);
+    }
+    build.extend(
+        [
+            "genrule(",
+            "    name = \"run_under_tool\",",
+            "    outs = [\"run_under_tool.sh\"],",
+            "    cmd = \"echo 'runUnderTool' > $@\",",
+            "    executable = True,",
+            ")",
+            "some_test(",
+            "    name = \"some_test\",",
+        ]
+        .map(str::to_owned),
+    );
+    build.push(format!(
+        "    exec_compatible_with = [\"{CONSTRAINTS_PACKAGE_ROOT}os:macos\"],"
+    ));
+    build.push(")".to_owned());
+    let build: Vec<&str> = build.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &build);
+    t.use_configuration(&[
+        "--run_under=//:run_under_tool",
+        "--incompatible_bazel_test_exec_run_under",
+        "--platforms=//:windows",
+        "--host_platform=//:windows",
+        "--extra_execution_platforms=//:windows,//:android,//:linux,//:macos",
+    ]);
+
+    let executable = t
+        .get_executable_of("//:some_test")
+        .expect("executable of //:some_test");
+    let generate_action = t
+        .get_generating_action(&executable)
+        .unwrap_or_else(|| panic!("no generating action of {executable}"));
+    assert_eq!(
+        generate_action
+            .get_execution_platform()
+            .expect("execution platform")
+            .label(),
+        &blaze_cmdline::Label::parse_canonical_unchecked("//:macos")
+    );
+
+    let test_status = get_test_status_artifacts(&mut t, "//:some_test");
+    let test_action = test_runner_action(&mut t, &test_status[0]);
+    assert_eq!(
+        test_action
+            .get_execution_platform()
+            .expect("execution platform")
+            .label(),
+        &blaze_cmdline::Label::parse_canonical_unchecked("//:android")
+    );
+
+    let run_under_tool = test_action
+        .get_inputs()
+        .to_list()
+        .iter()
+        .find(|artifact| artifact.get_exec_path().get_base_name() == "run_under_tool.sh")
+        .cloned()
+        .expect("NoSuchElementException: run_under_tool.sh among the test action's inputs");
+    // TODO (Java's, TestActionBuilderTest.java:1138-1141): the tool is built for the "test" exec
+    // group's platform, not the test action's own.
+    let tool_action = t
+        .get_generating_action(&run_under_tool)
+        .unwrap_or_else(|| panic!("no generating action of {run_under_tool}"));
+    let configuration = tool_action
+        .get_owner()
+        .get_build_configuration_info()
+        .as_any()
+        .downcast_ref::<blaze_build_config::build_configuration_value::BuildConfigurationValue>()
+        .expect("ClassCastException: not a BuildConfigurationValue");
+    let platforms: Vec<blaze_cmdline::Label> = configuration
+        .get_options()
+        .get::<blaze_optdefs::fragment::platform_options::PlatformOptions>()
+        .expect("PlatformOptions")
+        .platforms
+        .iter()
+        .map(|l| l.0.clone())
+        .collect();
+    assert_eq!(
+        platforms,
+        vec![blaze_cmdline::Label::parse_canonical_unchecked("//:linux")]
+    );
+}
 
 /// The `some_test.bzl` of the execution OS cases: a `run_shell` executable and a `test` exec
 /// group on macOS; `with_execution_info` adds `testing.ExecutionInfo(exec_group =

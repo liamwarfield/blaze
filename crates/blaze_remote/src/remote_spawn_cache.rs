@@ -34,6 +34,20 @@ use crate::util::utils::{
 /// entry (Java: a lambda capturing `this`).
 type InFlightExecutions = Arc<Mutex<HashMap<ActionKey, Arc<LocalExecution>>>>;
 
+/// `finally { if (previousExecution != null) previousExecution.unregister(); }`: runs on every way
+/// out of the lookup, an unwinding panic (Java's unchecked exception) included, so the execution
+/// whose outputs were to be reused is not left waiting in `awaitAllOutputReuse`.
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCache.java:245 RemoteSpawnCache.lookup
+struct UnregisterPreviousExecution(Option<Arc<LocalExecution>>);
+
+impl Drop for UnregisterPreviousExecution {
+    fn drop(&mut self) {
+        if let Some(previous_execution) = &self.0 {
+            previous_execution.unregister();
+        }
+    }
+}
+
 /// A remote `SpawnCache` implementation.
 // Java: com/google/devtools/build/lib/remote/RemoteSpawnCache.java:53 RemoteSpawnCache
 pub struct RemoteSpawnCache {
@@ -345,7 +359,7 @@ impl SpawnCache for RemoteSpawnCache {
             // uploads its result, which results in unnecessary work. To avoid this, we keep track
             // of in-flight executions as long as their results haven't been uploaded to the cache
             // yet and deduplicate all of them against the first one.
-            let mut previous_execution: Option<Arc<LocalExecution>> = None;
+            let mut previous_execution = UnregisterPreviousExecution(None);
             let outcome = self.lookup_accepting_cached_result(
                 spawn,
                 &action,
@@ -353,12 +367,10 @@ impl SpawnCache for RemoteSpawnCache {
                 &mut spawn_metrics,
                 total_time,
                 &mut this_execution,
-                &mut previous_execution,
+                &mut previous_execution.0,
             );
             // finally
-            if let Some(previous_execution) = &previous_execution {
-                previous_execution.unregister();
-            }
+            drop(previous_execution);
             if let Some(cache_handle) = outcome? {
                 return Ok(cache_handle);
             }

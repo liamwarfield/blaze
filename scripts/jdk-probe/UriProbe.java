@@ -138,6 +138,9 @@ public class UriProbe {
           case "dec":
             out = "ok " + show(URLDecoder.decode(arg, "UTF-8"));
             break;
+          case "nfc":
+            out = "ok " + show(java.text.Normalizer.normalize(arg, java.text.Normalizer.Form.NFC));
+            break;
           case "file": {
             File f = new File(arg);
             out = "ok path=" + show(f.getPath()) + " absolute=" + f.isAbsolute()

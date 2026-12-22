@@ -501,13 +501,44 @@ fn test_remove_recursively() {
 
 // Java: src/test/cpp/util/file_test.cc:36 FileTest.TestSingleThreadedPipe
 #[test]
-#[ignore = "IPipe is not ported: there is no cancel thread in-process"]
-fn test_single_threaded_pipe() {}
+fn test_single_threaded_pipe() {
+    let pipe = create_pipe();
+    let mut buffer = [0u8; 50];
+    assert!(pipe.send(b"hello"));
+    // C++ starts `error` at -1, which is none of the errors.
+    let mut error = IPipeError::OtherError;
+    assert_eq!(3, pipe.receive(&mut buffer[..3], Some(&mut error)));
+    assert!(pipe.send(b" world"));
+    assert_eq!(5, pipe.receive(&mut buffer[3..8], Some(&mut error)));
+    assert_eq!(IPipeError::Success, error);
+    assert_eq!(3, pipe.receive(&mut buffer[8..48], Some(&mut error)));
+    assert_eq!(IPipeError::Success, error);
+    assert_eq!(&buffer[..11], b"hello world");
+}
 
 // Java: src/test/cpp/util/file_test.cc:50 FileTest.TestMultiThreadedPipe
 #[test]
-#[ignore = "IPipe is not ported: there is no cancel thread in-process"]
-fn test_multi_threaded_pipe() {}
+fn test_multi_threaded_pipe() {
+    let pipe = create_pipe();
+    let mut buffer = [0u8; 50];
+    std::thread::scope(|scope| {
+        let writer_thread = scope.spawn(|| {
+            assert!(pipe.send(b"hello"));
+            assert!(pipe.send(b" world"));
+        });
+        // Wait for all data to be fully written to the pipe.
+        writer_thread.join().expect("writer thread");
+    });
+    // C++ starts `error` at -1, which is none of the errors.
+    let mut error = IPipeError::OtherError;
+    assert_eq!(3, pipe.receive(&mut buffer[..3], Some(&mut error)));
+    assert_eq!(IPipeError::Success, error);
+    assert_eq!(5, pipe.receive(&mut buffer[3..8], Some(&mut error)));
+    assert_eq!(IPipeError::Success, error);
+    assert_eq!(3, pipe.receive(&mut buffer[8..48], Some(&mut error)));
+    assert_eq!(IPipeError::Success, error);
+    assert_eq!(&buffer[..11], b"hello world");
+}
 
 // Java: src/test/cpp/util/file_test.cc:242 FileTest.ForEachDirectoryEntryTest
 #[test]

@@ -199,6 +199,114 @@ pub fn remove_recursively(path: &Path) -> bool {
     }
 }
 
+/// `IPipe::Errors`: the pipe's errors, independent of the platform's `errno`.
+// Java: src/main/cpp/util/file.h:31 IPipe::Errors
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum IPipeError {
+    Success = 0,
+    OtherError = 1,
+    /// `EINTR`.
+    Interrupted = 2,
+}
+
+/// `PosixPipe`, the POSIX `IPipe`: the read end and the write end of a pipe(2), both closed
+/// when it is dropped. Buffers are slices, so the C++ checks for a negative `size` have no
+/// counterpart.
+// Java: src/main/cpp/util/file_posix.cc:192 PosixPipe
+#[derive(Debug)]
+pub struct PosixPipe {
+    recv_socket: libc::c_int,
+    send_socket: libc::c_int,
+}
+
+impl PosixPipe {
+    /// Sends all of `buffer`; true if every byte was written.
+    // Java: src/main/cpp/util/file_posix.cc:204 PosixPipe::Send
+    pub fn send(&self, buffer: &[u8]) -> bool {
+        posix_pipe_send(self.send_socket, buffer)
+    }
+
+    /// Receives at most `buffer.len()` bytes: the number received, or -1 on an error, which
+    /// `error` (if given) names; on success `error` is [`IPipeError::Success`].
+    // Java: src/main/cpp/util/file_posix.cc:208 PosixPipe::Receive
+    pub fn receive(&self, buffer: &mut [u8], error: Option<&mut IPipeError>) -> i32 {
+        // SAFETY: read(2) into a valid buffer of buffer.len() bytes.
+        let result =
+            unsafe { libc::read(self.recv_socket, buffer.as_mut_ptr().cast(), buffer.len()) }
+                as i32;
+        if let Some(error) = error {
+            *error = if result >= 0 {
+                IPipeError::Success
+            } else if errno() == libc::EINTR {
+                IPipeError::Interrupted
+            } else {
+                IPipeError::OtherError
+            };
+        }
+        result
+    }
+
+    /// The write end, for a signal handler that keeps only the descriptor and sends with
+    /// [`posix_pipe_send`].
+    pub fn send_socket(&self) -> libc::c_int {
+        self.send_socket
+    }
+}
+
+impl Drop for PosixPipe {
+    // Java: src/main/cpp/util/file_posix.cc:199 PosixPipe::~PosixPipe
+    fn drop(&mut self) {
+        // SAFETY: the two descriptors this pipe owns.
+        unsafe {
+            libc::close(self.recv_socket);
+            libc::close(self.send_socket);
+        }
+    }
+}
+
+/// `PosixPipe::Send` on the write end `send_socket`: one write(2) of the whole buffer
+/// (async-signal-safe).
+// Java: src/main/cpp/util/file_posix.cc:204 PosixPipe::Send
+pub fn posix_pipe_send(send_socket: libc::c_int, buffer: &[u8]) -> bool {
+    // SAFETY: write(2) of a valid buffer.
+    let written = unsafe { libc::write(send_socket, buffer.as_ptr().cast(), buffer.len()) };
+    written >= 0 && written as usize == buffer.len()
+}
+
+/// `CreatePipe`: a pipe whose two ends are close-on-exec; dies if it cannot make one.
+// Java: src/main/cpp/util/file_posix.cc:229 CreatePipe
+pub fn create_pipe() -> PosixPipe {
+    let mut fd: [libc::c_int; 2] = [-1, -1];
+    // SAFETY: fd is a valid array of two ints.
+    if unsafe { libc::pipe(fd.as_mut_ptr()) } < 0 {
+        bazel_die(
+            exit_code::LOCAL_ENVIRONMENTAL_ERROR,
+            "src/main/cpp/util/file_posix.cc",
+            232,
+            format!("pipe() failed: {}", get_last_error_string()),
+        );
+    }
+    for (f, line) in [(fd[0], 237), (fd[1], 242)] {
+        // SAFETY: plain fcntl on a descriptor just created.
+        if unsafe { libc::fcntl(f, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            bazel_die(
+                exit_code::LOCAL_ENVIRONMENTAL_ERROR,
+                "src/main/cpp/util/file_posix.cc",
+                line,
+                format!(
+                    "fcntl(F_SETFD, FD_CLOEXEC) failed: {}",
+                    get_last_error_string()
+                ),
+            );
+        }
+    }
+    PosixPipe {
+        recv_socket: fd[0],
+        send_socket: fd[1],
+    }
+}
+
 // Java: src/main/cpp/util/file_posix.cc:276 ReadFile
 /// Reads the file (at most `max_size` bytes if positive). `None` if it cannot be opened or read.
 pub fn read_file(filename: &str, max_size: i32) -> Option<Vec<u8>> {

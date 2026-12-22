@@ -287,7 +287,7 @@ impl BackgroundTaskExecutor {
         Ok(())
     }
 
-    /// `shutdown()`: previously submitted tasks are executed, but no new tasks will be accepted.
+    /// `shutdown()`: tasks already handed in still run; `execute` refuses later ones.
     fn shutdown(&self) {
         self.state.lock().shutdown = true;
     }
@@ -302,10 +302,9 @@ impl BackgroundTaskExecutor {
         }
     }
 
-    /// `close()` (`ExecutorService.close`): initiates an orderly shutdown and waits for all
-    /// tasks to finish; if the waiting thread is interrupted (before or during the wait), the
-    /// running tasks are interrupted (`shutdownNow()`) and the interrupt status is restored at
-    /// the end.
+    /// `close()` (`ExecutorService.close`): `shutdown()`, then a wait for every task. An
+    /// interrupt of the caller, already set or arriving while it waits, turns into
+    /// `shutdownNow()`; the wait goes on, and the caller's interrupt flag is set again on return.
     // Java: java/util/concurrent/ExecutorService.java ExecutorService.close
     fn close(&self) {
         self.shutdown();

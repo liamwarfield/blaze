@@ -132,6 +132,18 @@ impl CoarseLock {
     }
 }
 
+/// Runs its closure if it is dropped while the thread unwinds from a panic: the unchecked half of
+/// Java's `catch (Throwable t) { ...; throw t; }`.
+struct OnPanic<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnPanic<F> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.0)();
+        }
+    }
+}
+
 /// `LoadingCache<ActionLookupData, ReaderPreferringReadWriteLock>` with weak values: a lock
 /// lives as long as someone holds it or waits for it.
 ///
@@ -266,6 +278,9 @@ impl RemoteRewoundActionSynchronizer {
             write_lock.lock_write_interruptibly()?;
         }
         let prepared = {
+            // `catch (Throwable t)`: an unwinding panic unlocks too (the `Err` arm below is the
+            // checked case).
+            let _unlock_on_panic = OnPanic(|| write_lock.unlock_write());
             let _c = Profiler::instance()
                 .profile(ProfilerTask::INFO, "action.prepareOutputsForRewinding");
             self.prepare_outputs_for_rewinding(action)
@@ -1307,5 +1322,39 @@ mod tests {
         join_within(tree_consumer_execution);
         join_within(downstream_execution);
         join_within(upstream_preparation);
+    }
+
+    /// A task whose `awaitCompletion` panics (an unchecked exception in Java).
+    struct PanickingCancellable;
+
+    impl Cancellable for PanickingCancellable {
+        fn request_cancellation(&self) {}
+        fn await_completion(&self) -> Result<(), InterruptedException> {
+            panic!("java.lang.IllegalStateException: test");
+        }
+    }
+
+    /// Blaze only (Java's `catch (Throwable t)` covers it): a panic while the outputs are prepared
+    /// gives the action's write lock back, so a later rewind of the same action gets it.
+    #[test]
+    fn rewind_that_panics_gives_the_write_lock_back() {
+        let f = set_up();
+        let action = new_action();
+        let _unused = register(&f, &action, Arc::new(PanickingCancellable));
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rewind(&f.synchronizer, &*action)
+        }));
+        assert!(first.is_err());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let synchronizer = f.synchronizer.clone();
+        let again = action.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(rewind(&synchronizer, &*again).is_ok());
+        });
+        let second = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the second rewind waited for the write lock");
+        assert!(second);
     }
 }

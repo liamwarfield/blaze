@@ -76,8 +76,8 @@ impl KeyState {
         let mut is_modify = kind == WatchEventKind::Modify;
         let size = self.events.len();
         if size > 0 {
-            // If the previous event is an OVERFLOW event or this is a repeated event then we
-            // simply increment the counter.
+            // After an OVERFLOW, or for the same kind and name as the newest entry, only that
+            // entry's count grows (AbstractWatchKey.java:131).
             let prev = &mut self.events[size - 1];
             if prev.kind == WatchEventKind::Overflow
                 || (kind == prev.kind && context == prev.context)
@@ -85,8 +85,8 @@ impl KeyState {
                 prev.count += 1;
                 return false;
             }
-            // If this is a modify event and the last entry for the context is a modify event
-            // then we simply increment the count.
+            // A modification of a name whose newest entry is a modification is counted on that
+            // entry (AbstractWatchKey.java:142).
             if !self.last_modify_events.is_empty() {
                 let ctx = context.clone().unwrap_or_default();
                 if is_modify {
@@ -95,25 +95,25 @@ impl KeyState {
                         return false;
                     }
                 } else {
-                    // Not a modify event so remove from the map as the last event will no
-                    // longer be a modify event.
+                    // Any other kind ends the name's run of modifications
+                    // (AbstractWatchKey.java:153).
                     self.last_modify_events.remove(&ctx);
                 }
             }
-            // If the list has reached the limit then drop pending events and queue an OVERFLOW
-            // event.
+            // At the cap, everything pending gives way to a single OVERFLOW
+            // (AbstractWatchKey.java:159).
             if size >= MAX_EVENTS_PER_POLL {
                 kind = WatchEventKind::Overflow;
                 is_modify = false;
                 context = None;
             }
         }
-        // Non-repeated event.
+        // A new entry (AbstractWatchKey.java:168).
         if is_modify {
             self.last_modify_events
                 .insert(context.clone().unwrap_or_default(), self.events.len());
         } else if kind == WatchEventKind::Overflow {
-            // Drop all pending events.
+            // An OVERFLOW replaces what was pending (AbstractWatchKey.java:174).
             self.events.clear();
             self.last_modify_events.clear();
         }
