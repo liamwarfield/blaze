@@ -58,6 +58,25 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 14:35 (root).** Checkpoint 57m is `d46b4b24` (code `5cb2e046`), binary
+`~/.cache/blaze/work/root-runs/blaze-d46b4b2`. Counts at it: `unported!(` 2, `unimplemented!(`
+14, `#[ignore]` 482. In the tree at 14:32: 1, 10, 470. No guard or suite has run on 57m.
+
+- The last site is `blaze_skyframe` `environment.rs` getState (engine step 5, staged); the 10
+  `unimplemented!(` are stubs in `tests/not_ported.rs` (compute state 4, partial reevaluation 5,
+  per-key keepGoing 1; engine steps 5 to 7).
+- The parallelism regression (30 top-level targets, `--jobs=8`) waits for restart stage 0b
+  (decisions, 14:35); its tests are ignored with that reason.
+- Every owner now works its ignored tests, smallest first; tables are
+  `~/.cache/blaze/work/<thread>/ignored-1222.tsv` (query's second one:
+  `ignored-others-1222.tsv`). Config owes its landing times, whole-crate runs and table, and
+  then takes the remote thread's finding 1 (no aborted `pattern` event in the BEP of a failed
+  query; `~/.cache/blaze/work/remote-9/w22/findings-for-owners.md`).
+- Awake: engine, Analysis 2, server-5, config, exec-6, query-6. Resting: remote-9. Asleep:
+  patch owner (52 ignores in its crates, not yet tabled), sweep, repo-tests-1.
+- When the counts are zero: guard and server-mode suite on that checkpoint, then one Fable
+  review of the day's landings (new delegate task), then the engine's stage 0b.
+
 **State on 2026-12-22, 13:20 (root).** The work is ordered by the user's decision of this day:
 `unported!(` and `unimplemented!(` to zero first; exact output is not the bar. Counts at
 checkpoint 57l (`21b28879`): 32 and 103. In the working tree at 13:18: 25 and 97.
