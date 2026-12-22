@@ -842,18 +842,114 @@ fn test_build_file_in_cycle_changed() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:731 AnalysisCachingTest.testSecondRunAllCacheHits
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
-fn test_second_run_all_cache_hits() {}
+fn test_second_run_all_cache_hits() {
+    let mut t = set_up();
+    t.scratch.file(
+        "java/a/BUILD",
+        &[
+            "load(\"@rules_java//java:defs.bzl\", \"java_test\")",
+            "java_test(",
+            "    name = \"A\",",
+            "    srcs = [\"A.java\"],",
+            ")",
+        ],
+    );
+    update(&mut t, &["//java/a:A"]);
+    update(&mut t, &["//java/a:A"]);
+    assert_no_targets_visited(&mut t);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:747 AnalysisCachingTest.testDependencyAllCacheHits
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
-fn test_dependency_all_cache_hits() {}
+fn test_dependency_all_cache_hits() {
+    let mut t = set_up();
+    t.scratch.file(
+        "java/a/BUILD",
+        &[
+            "load(\"@rules_java//java:defs.bzl\", \"java_library\")",
+            "java_library(",
+            "    name = \"x\",",
+            "    srcs = [\"A.java\"],",
+            "    deps = [\"y\"],",
+            ")",
+            "",
+            "java_library(",
+            "    name = \"y\",",
+            "    srcs = [\"B.java\"],",
+            ")",
+        ],
+    );
+    update(&mut t, &["//java/a:x"]);
+    let old_analyzed_targets = t.get_skyframe_evaluated_target_keys();
+    // could be greater due to implicit deps
+    assert!(old_analyzed_targets.len() >= 2, "{old_analyzed_targets:?}");
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:x"),
+        1
+    );
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:y"),
+        1
+    );
+
+    update(&mut t, &["//java/a:y"]);
+    let analyzed_targets = t.get_skyframe_evaluated_target_keys();
+    assert!(analyzed_targets.is_empty(), "{analyzed_targets:?}");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:774 AnalysisCachingTest.testSupersetNotAllCacheHits
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
-fn test_superset_not_all_cache_hits() {}
+fn test_superset_not_all_cache_hits() {
+    let mut t = set_up();
+    t.scratch.file(
+        "java/a/BUILD",
+        &[
+            "load(\"@rules_java//java:defs.bzl\", \"java_library\")",
+            "# It's important that all targets are of the same rule class, otherwise the second update",
+            "# call might analyze more than one extra target because of potential implicit dependencies.",
+            "java_library(",
+            "    name = \"x\",",
+            "    srcs = [\"A.java\"],",
+            "    deps = [\"y\"],",
+            ")",
+            "",
+            "java_library(",
+            "    name = \"y\",",
+            "    srcs = [\"B.java\"],",
+            "    deps = [\"z\"],",
+            ")",
+            "",
+            "java_library(",
+            "    name = \"z\",",
+            "    srcs = [\"C.java\"],",
+            ")",
+        ],
+    );
+    update(&mut t, &["//java/a:y"]);
+    let old_analyzed_targets = t.get_skyframe_evaluated_target_keys();
+    // could be greater due to implicit deps
+    assert!(old_analyzed_targets.len() >= 3, "{old_analyzed_targets:?}");
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:x"),
+        0
+    );
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:y"),
+        1
+    );
+    update(&mut t, &["//java/a:x"]);
+    let new_analyzed_targets = t.get_skyframe_evaluated_target_keys();
+    // Source target and x.
+    assert_eq!(new_analyzed_targets.len(), 2, "{new_analyzed_targets:?}");
+    assert_eq!(
+        count_objects_partially_matching_regex(&new_analyzed_targets, "//java/a:x"),
+        1
+    );
+    assert_eq!(
+        count_objects_partially_matching_regex(&new_analyzed_targets, "//java/a:y"),
+        0
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:812 AnalysisCachingTest.testExtraActions
 #[test]
@@ -1058,8 +1154,95 @@ fn test_skyframe_different_packages_invalidation() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:1002 AnalysisCachingTest.testGetSkyframeEvaluatedTargetKeysOmitsCachedTargets
 #[test]
-#[ignore = "waits on invalidateFilesUnderPathForTesting and a kept executor in BuildViewTestCase (analysis thread)"]
-fn test_get_skyframe_evaluated_target_keys_omits_cached_targets() {}
+fn test_get_skyframe_evaluated_target_keys_omits_cached_targets() {
+    let mut t = set_up();
+    t.scratch.file(
+        "java/a/BUILD",
+        &[
+            "load(\"@rules_java//java:defs.bzl\", \"java_library\")",
+            "java_library(",
+            "    name = \"x\",",
+            "    srcs = [\"A.java\"],",
+            "    deps = [",
+            "        \"w\",",
+            "        \"z\",",
+            "    ],",
+            ")",
+            "",
+            "java_library(",
+            "    name = \"y\",",
+            "    srcs = [\"B.java\"],",
+            "    deps = [",
+            "        \"w\",",
+            "        \"z\",",
+            "    ],",
+            ")",
+            "",
+            "java_library(",
+            "    name = \"z\",",
+            "    srcs = [\"C.java\"],",
+            ")",
+            "",
+            "java_library(",
+            "    name = \"w\",",
+            "    srcs = [\"D.java\"],",
+            ")",
+        ],
+    );
+
+    update(&mut t, &["//java/a:x"]);
+    let old_analyzed_targets = t.get_skyframe_evaluated_target_keys();
+    // could be greater due to implicit deps
+    assert!(old_analyzed_targets.len() >= 2, "{old_analyzed_targets:?}");
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:x"),
+        1
+    );
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:y"),
+        0
+    );
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:z"),
+        1
+    );
+    assert_eq!(
+        count_objects_partially_matching_regex(&old_analyzed_targets, "//java/a:w"),
+        1
+    );
+
+    // Unless the build is not fully cached, we get notified about newly evaluated targets, as well
+    // as cached top-level targets. For the two tests above to work correctly, we need to ensure
+    // that getSkyframeEvaluatedTargetKeys() doesn't return these.
+    update(&mut t, &["//java/a:x", "//java/a:y", "//java/a:z"]);
+    t.assert_number_of_analyzed_configurations_of_targets(&[
+        ("//java/a:y", 1), // Newly requested.
+        ("//java/a:B.java", 1),
+        ("//java/a:z", 0), // Fully cached.
+    ]);
+}
+
+/// `assertNoTargetsVisited()`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:725 AnalysisCachingTest.assertNoTargetsVisited
+fn assert_no_targets_visited(t: &mut AnalysisTestCase) {
+    let analyzed_targets = t.get_skyframe_evaluated_target_keys();
+    assert_eq!(analyzed_targets.len(), 0, "{analyzed_targets:?}");
+}
+
+/// `countObjectsPartiallyMatchingRegex`: how many of the keys' `toString()` match
+/// `.*<to_string_matching>.*` (`String.matches`).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:989 AnalysisCachingTest.countObjectsPartiallyMatchingRegex
+fn count_objects_partially_matching_regex(
+    elements: &[blaze_skyframe::SkyKey],
+    to_string_matching: &str,
+) -> usize {
+    let pattern = blaze_util::java_regex::Pattern::compile(&format!(".*{to_string_matching}.*"), 0)
+        .expect("a valid pattern");
+    elements
+        .iter()
+        .filter(|o| pattern.matches(&format!("{o:?}")))
+        .count()
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:1183 AnalysisCachingTest.cacheNotClearedWhenOptionsStaySame
 #[test]

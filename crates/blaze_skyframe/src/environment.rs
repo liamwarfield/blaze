@@ -1,7 +1,8 @@
 //! Port of `SkyFunction.Environment` (`SkyFunctionEnvironment`) and `SkyframeLookupResult`.
 
 use crate::evaluator::{
-    DoneEntry, DoneKind, ERROR_TRANSIENCE_KEY, ExistingEntry, Node, Requester, Run,
+    DoneEntry, DoneKind, ERROR_TRANSIENCE_KEY, ExistingEntry, IN_FLIGHT_INTERRUPT_POLL, KeepGoing,
+    Node, Requester, Run,
 };
 use crate::graph_inconsistency_receiver::Inconsistency;
 use crate::node_entry::NodeEntry;
@@ -9,11 +10,13 @@ use crate::value_with_metadata::{StoredReportable, no_events};
 use crate::{ErrorInfo, GroupedDeps, Interrupted, Key, SkyError, SkyFunction, SkyKey, SkyValue};
 use blaze_collect::{NestedSet, NestedSetBuilder};
 use blaze_events::{Event, EventHandler, EventKind, ExtendedEventHandler, Postable, Reportable};
+use blaze_util::concurrent::fork_join_pool::managed_block;
+use blaze_util::concurrent::listenable_future::ListenableFuture;
 use blaze_util::concurrent::quiescing_executor::QuiescingExecutor;
 use blaze_util::{check_argument, check_state};
 use indexmap::IndexSet;
 use parking_lot::Mutex;
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,13 +104,12 @@ pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 // PORT: skipped, max transitive source versions are not ported (lib.rs); no Bazel function reads them: SkyFunction.getMaxTransitiveSourceVersionToInjectForNonHermeticFunction, SkyFunction.Environment.injectVersionForNonHermeticFunction, SkyFunction.Environment.getMaxTransitiveSourceVersionSoFar, SkyFunctionEnvironment.injectVersionForNonHermeticFunction, SkyFunctionEnvironment.maybeUpdateMaxTransitiveSourceVersion, SkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
 // PORT: skipped, dead at the pin (no call in src/ at the pin: only the forwarding bodies of ProgressEventSuppressingEnvironment, StateInformingSkyFunctionEnvironment, RecordingSkyFunctionEnvironment, WorkerSkyFunctionEnvironment and the test base AbstractSkyFunctionEnvironmentForTesting; docs/not-ported.md, root 2026-12-22): SkyFunction.Environment.registerDependencies, SkyFunctionEnvironment.registerDependencies
 // PORT: skipped, the parallel evaluator's per-run bookkeeping of a function that is restarted (null markers, done-building checks, the end of a dep group, the newly requested values); here a run's requests register and read their deps directly (`lookup`, `lookup_deferring`), and a function runs again only after a rewound dep (`restart_requested`, with `batch_prefetch` of its earlier deps); Java's restarts are planned in docs/skyframe-restart.md: SkyFunctionEnvironment.checkActive, SkyFunctionEnvironment.setValue, SkyFunctionEnvironment.maybeGetValueFromErrorOrDeps, SkyFunctionEnvironment.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.endDepGroup, SkyFunctionEnvironment.getValueOrNullMarker
-// PORT: skipped, (as above): SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep, SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
+// PORT: skipped, (as above): SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
 // PORT: skipped, (as above; transience and child errors are folded in evaluator.rs when the node completes): SkyFunctionEnvironment.isAnyDirectDepErrorTransitivelyTransient, SkyFunctionEnvironment.isAnyNewlyRequestedDepErrorTransitivelyTransient, SkyFunctionEnvironment.getChildErrorInfos, SkyFunctionEnvironment.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.toString
 // PORT: skipped, (as above): SkyFunctionEnvironment.UndonePreviouslyRequestedDeps.getDepKeys, SkyFunctionEnvironment.SkipsBatchPrefetch.<init>, SkyFunctionEnvironment.SkipsBatchPrefetch.batchPrefetch, SkyFunctionEnvironment.SkipsBatchPrefetch.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.SkipsBatchPrefetch.lookupRequestedDep, SkyFunctionEnvironment.SkipsBatchPrefetch.processDepEntry, SkyFunctionEnvironment.SkipsBatchPrefetch.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.SkipsBatchPrefetch.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, used only by BzlLoadFunction's inlining, never enabled at the pin (bzl_load.rs): RecordingSkyFunctionEnvironment.<init>, RecordingSkyFunctionEnvironment.recordDep, RecordingSkyFunctionEnvironment.recordDeps, RecordingSkyFunctionEnvironment.noteException, RecordingSkyFunctionEnvironment.getDelegate, RecordingSkyFunctionEnvironment.getValue, RecordingSkyFunctionEnvironment.getValueOrThrow
 // PORT: skipped, (as above): RecordingSkyFunctionEnvironment.valuesMissing, RecordingSkyFunctionEnvironment.getValuesAndExceptions, RecordingSkyFunctionEnvironment.getListener, RecordingSkyFunctionEnvironment.inErrorBubbling, RecordingSkyFunctionEnvironment.getTemporaryDirectDeps, RecordingSkyFunctionEnvironment.injectVersionForNonHermeticFunction, RecordingSkyFunctionEnvironment.registerDependencies
 // PORT: skipped, (as above): RecordingSkyFunctionEnvironment.dependOnFuture, RecordingSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, RecordingSkyFunctionEnvironment.getState, RecordingSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
-// PORT: skipped, partial reevaluation is not ported (lib.rs; it exists for restarts as well): PartialReevaluationMailbox.<init>, PartialReevaluationMailbox.from, PartialReevaluationMailbox.signal, PartialReevaluationMailbox.enqueuedNotByDeps, PartialReevaluationMailbox.getMail, PartialReevaluationMailbox.Mail.kind, PartialReevaluationMailbox.Mail.freshlyInitialized, PartialReevaluationMailbox.Mail.empty, PartialReevaluationMailbox.Mail.causes, PartialReevaluationMailbox.Mail.ofFreshlyInitialized, PartialReevaluationMailbox.Mail.ofEmpty, PartialReevaluationMailbox.Mail.ofCauses, PartialReevaluationMailbox.Causes.<init>, PartialReevaluationMailbox.Causes.create
 // PORT: skipped, GlobsFunction wraps its environment so that concurrent state machines can share it; here the drivers of the GLOBS state machines run one after the other on the function's thread and use the environment directly (blaze_sky_loading globs.rs): ConcurrentSkyFunctionEnvironment.<init>, ConcurrentSkyFunctionEnvironment.getValue, ConcurrentSkyFunctionEnvironment.getValueOrThrow, ConcurrentSkyFunctionEnvironment.getValuesAndExceptions, ConcurrentSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, ConcurrentSkyFunctionEnvironment.getOrThrow, ConcurrentSkyFunctionEnvironment.queryDep
 // PORT: skipped, repository rules and module extensions run on the function's thread and block in get_value instead of on a worker thread with a restartable environment (blaze_repo_rules env_handle.rs): WorkerSkyFunctionEnvironment.<init>, WorkerSkyFunctionEnvironment.valuesMissing, WorkerSkyFunctionEnvironment.getValuesAndExceptions, WorkerSkyFunctionEnvironment.getOrThrow, WorkerSkyFunctionEnvironment.queryDep, WorkerSkyFunctionEnvironment.getValue, WorkerSkyFunctionEnvironment.getValueOrThrow
 // PORT: skipped, (as above): WorkerSkyFunctionEnvironment.getListener, WorkerSkyFunctionEnvironment.post, WorkerSkyFunctionEnvironment.registerDependencies, WorkerSkyFunctionEnvironment.inErrorBubbling, WorkerSkyFunctionEnvironment.dependOnFuture, WorkerSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, WorkerSkyFunctionEnvironment.getState, WorkerSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
@@ -351,13 +353,14 @@ impl<'a> Environment<'a> {
         self.values_missing.load(Ordering::SeqCst) || !self.st.deferred.is_empty()
     }
 
-    /// Whether the evaluation is keep_going (`--keep_going`). A function that requested deps
-    /// with [`Environment::lookup_deferring`] and throws must, with keep_going, complete them
-    /// first: Java does not let a function complete with a thrown error while values are
-    /// missing, but waits for them and restarts it (AbstractParallelEvaluator.java:482-487).
-    // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:144 ParallelEvaluatorContext.keepGoing
+    /// Whether the evaluation keeps going past an error of this function's key (`--keep_going`,
+    /// or the context's predicate). A function that requested deps with
+    /// [`Environment::lookup_deferring`] and throws must, with keep_going, complete them first:
+    /// Java does not let a function complete with a thrown error while values are missing, but
+    /// waits for them and restarts it (AbstractParallelEvaluator.java:482-487, which reads
+    /// `keepGoing(skyKey)`).
     pub fn keep_going(&self) -> bool {
-        self.run.ctx.keep_going
+        self.run.keep_going(self.key)
     }
 
     /// Whether deps requested with [`Environment::lookup_deferring`] wait for
@@ -459,21 +462,75 @@ impl<'a> Environment<'a> {
         self.run.get_executor()
     }
 
-    /// PORT: not ported. `SkyKeyComputeState` keeps work between restarts of one function; the
-    /// blocking engine never restarts a function during normal evaluation.
+    /// The state object of this node's key: the one stored by an earlier call for the key, or
+    /// else a new one from `state_supplier`, which is stored. The evaluator drops a key's state
+    /// when its function throws, returns a value or a `Reset`, or has to start over because a
+    /// dep it had requested is no longer done; it drops every state when error bubbling starts
+    /// and when the evaluation's [`UnnecessaryTemporaryStateDropper`] is used. A dropped state is
+    /// closed ([`SkyKeyComputeState::close`]).
+    ///
+    /// PORT: Java hands out the object itself, which the function changes in place; here an
+    /// `Arc`, and the state type makes its own fields changeable (a `Mutex`, atomics). The
+    /// blocking engine runs a function once in normal evaluation unless it must start over
+    /// (stage 0b brings restarts), so a state mostly serves one run, the run that starts over
+    /// and error bubbling. A call whose type differs from the stored state's panics, where
+    /// Java's unchecked cast fails with a ClassCastException in the caller.
+    ///
+    /// [`UnnecessaryTemporaryStateDropper`]: crate::UnnecessaryTemporaryStateDropper
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:1110 SkyFunctionEnvironment.getState
     // Java: com/google/devtools/build/skyframe/SkyFunction.java:613 SkyFunction.Environment.getState
-    // PORT: skipped, compute states exist only with getState (above): SkyFunction.Environment.SkyKeyComputeState.close, SkyFunction.Environment.ClassToInstanceMapSkyKeyComputeState.getInstance
-    pub fn get_state<T>(&mut self, _state_supplier: impl FnOnce() -> T) -> &mut T {
-        blaze_util::unported!("SkyFunctionEnvironment.getState")
+    pub fn get_state<T: SkyKeyComputeState>(&self, state_supplier: impl FnOnce() -> T) -> Arc<T> {
+        self.run.state_cache.get(self.key, state_supplier)
     }
 
-    /// PORT: not ported. Java lets a function depend on an external `ListenableFuture` and be
-    /// restarted when it completes; a blocking function waits for the future itself.
+    /// Makes the function depend on `future`, which completes outside the graph. A future that
+    /// is done already is no dependency.
+    ///
+    /// PORT: the blocking form; restart plan stage 0b brings Java's. In Java a pending future
+    /// becomes an external dep of the node: `values_missing()` turns true, the function returns
+    /// null and runs again once the future is done (AbstractParallelEvaluator.java:698-787,
+    /// NodeEntry.addExternalDep). Here the calling thread waits for the future, its pool slot
+    /// given back (`managed_block`), and the function goes on in the same run with the future
+    /// done; `values_missing()` is not changed. If the evaluation is interrupted or aborts
+    /// meanwhile, the future is cancelled, as Java cancels the external deps of a function whose
+    /// run did not complete (AbstractParallelEvaluator.java:802-806 `cancelExternalDeps`), and
+    /// the wait ends with `Interrupted`.
     // Java: com/google/devtools/build/skyframe/SkyFunction.java:433 SkyFunction.Environment.dependOnFuture
     // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:105 AbstractSkyFunctionEnvironment.dependOnFuture
-    pub fn depend_on_future(&mut self) {
-        blaze_util::unported!("SkyFunctionEnvironment.dependOnFuture")
+    pub fn depend_on_future(
+        &mut self,
+        future: Arc<dyn ListenableFuture>,
+    ) -> Result<(), Interrupted> {
+        if future.is_done() {
+            return Ok(());
+        }
+        let done = Arc::new((Mutex::new(false), parking_lot::Condvar::new()));
+        {
+            let done = done.clone();
+            future.add_listener(Box::new(move || {
+                *done.0.lock() = true;
+                done.1.notify_all();
+            }));
+        }
+        let this = &*self;
+        let interrupted = managed_block(false, || {
+            let mut is_done = done.0.lock();
+            loop {
+                if *is_done {
+                    return false;
+                }
+                if this.check_interrupted().is_err() {
+                    return true;
+                }
+                // The interrupt flag is a plain flag (see IN_FLIGHT_INTERRUPT_POLL): polled.
+                done.1.wait_for(&mut is_done, IN_FLIGHT_INTERRUPT_POLL);
+            }
+        });
+        if interrupted {
+            future.cancel(/* may_interrupt_if_running= */ true);
+            return Err(Interrupted);
+        }
+        Ok(())
     }
 
     /// Java: Environment.getValue. `Ok(None)` means the dependency is unavailable (error, cycle,
@@ -490,8 +547,9 @@ impl<'a> Environment<'a> {
     pub fn get_value_dyn(&mut self, key: &SkyKey) -> Result<Option<SkyValue>, Interrupted> {
         let entry = self.request(key)?;
         Ok(unwrap_or_throw::<()>(
+            key,
             &entry,
-            self.run.ctx.keep_going,
+            &self.run.keep_going_predicate,
             self.in_error_bubbling(),
             &self.values_missing,
             |_| None,
@@ -542,8 +600,9 @@ impl<'a> Environment<'a> {
     {
         let entry = self.request(key)?;
         Ok(unwrap_or_throw(
+            key,
             &entry,
-            self.run.ctx.keep_going,
+            &self.run.keep_going_predicate,
             self.in_error_bubbling(),
             &self.values_missing,
             |e| e.downcast_ref::<E>().cloned(),
@@ -558,10 +617,12 @@ impl<'a> Environment<'a> {
         key: K,
         catch: impl FnOnce(&SkyError) -> Option<T>,
     ) -> Result<ValueOrThrow<Arc<K::Value>, T>, Interrupted> {
-        let entry = self.request(&SkyKey::new(key))?;
+        let key = SkyKey::new(key);
+        let entry = self.request(&key)?;
         Ok(unwrap_or_throw(
+            &key,
             &entry,
-            self.run.ctx.keep_going,
+            &self.run.keep_going_predicate,
             self.in_error_bubbling(),
             &self.values_missing,
             catch,
@@ -610,7 +671,7 @@ impl<'a> Environment<'a> {
         // Java returns `this`: the result reads every dep the environment has requested.
         Ok(SkyframeLookupResult {
             requested: self.st.requested.clone(),
-            keep_going: self.run.ctx.keep_going,
+            keep_going: self.run.keep_going_predicate.clone(),
             in_error_bubbling: self.in_error_bubbling(),
             values_missing: self.values_missing.clone(),
         })
@@ -678,7 +739,7 @@ impl<'a> Environment<'a> {
         }
         Ok(SkyframeLookupResult {
             requested: self.st.requested.clone(),
-            keep_going: self.run.ctx.keep_going,
+            keep_going: self.run.keep_going_predicate.clone(),
             in_error_bubbling: self.in_error_bubbling(),
             values_missing: self.values_missing.clone(),
         })
@@ -778,7 +839,7 @@ impl<'a> Environment<'a> {
     pub fn get_lookup_handle_for_previously_requested_deps(&self) -> SkyframeLookupResult {
         SkyframeLookupResult {
             requested: self.st.requested.clone(),
-            keep_going: self.run.ctx.keep_going,
+            keep_going: self.run.keep_going_predicate.clone(),
             in_error_bubbling: self.in_error_bubbling(),
             values_missing: self.values_missing.clone(),
         }
@@ -792,8 +853,9 @@ impl<'a> Environment<'a> {
     ) -> Result<ValueOrThrow<SkyValue, T>, Interrupted> {
         let entry = self.request(key)?;
         Ok(unwrap_or_throw(
+            key,
             &entry,
-            self.run.ctx.keep_going,
+            &self.run.keep_going_predicate,
             self.in_error_bubbling(),
             &self.values_missing,
             catch,
@@ -1034,7 +1096,8 @@ impl<'a> Environment<'a> {
         {
             self.st.child_error_infos.push(error_info.clone());
         }
-        let keep_going = self.run.ctx.keep_going;
+        // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:661 SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep
+        let keep_going = self.run.keep_going(dep_key);
         if self.bubble_error_info.is_some() {
             self.encountered_error_during_bubbling = true;
             // Set interrupted status, to try to prevent the calling SkyFunction from doing
@@ -1129,8 +1192,9 @@ pub(crate) fn dep_value_of(entry: &Arc<DoneEntry>) -> DepValue {
 /// Java: `SkyFunctionEnvironment.unwrapOrThrow` + `handleError`. `catch` returns the typed
 /// exception when the dep's exception is one the caller asked for.
 fn unwrap_or_throw<T>(
+    dep_key: &SkyKey,
     entry: &DoneEntry,
-    keep_going: bool,
+    keep_going: &KeepGoing,
     in_error_bubbling: bool,
     values_missing: &AtomicBool,
     catch: impl FnOnce(&SkyError) -> Option<T>,
@@ -1147,6 +1211,8 @@ fn unwrap_or_throw<T>(
         return Ok(entry.value.clone());
     };
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:767 SkyFunctionEnvironment.handleError
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:661 SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep
+    let keep_going = keep_going.test(dep_key);
     if keep_going {
         // In keepGoing mode, returns any computed value to the caller.
         if let Some(v) = &entry.value {
@@ -1187,7 +1253,7 @@ pub struct SkyframeLookupResult {
     /// Every dep the environment has requested (Java: the result is the environment itself, and
     /// `getOrThrow` reads `maybeGetValueFromErrorOrDeps`).
     requested: RequestedDeps,
-    keep_going: bool,
+    keep_going: KeepGoing,
     in_error_bubbling: bool,
     values_missing: Arc<AtomicBool>,
 }
@@ -1264,8 +1330,9 @@ impl SkyframeLookupResult {
             return Ok(None);
         };
         unwrap_or_throw(
+            key,
             &entry,
-            self.keep_going,
+            &self.keep_going,
             self.in_error_bubbling,
             &self.values_missing,
             catch,
@@ -1513,3 +1580,120 @@ pub(crate) struct UndonePreviouslyRequestedDeps(
     #[allow(dead_code)] // Java's getDepKeys, read by nothing the blocking engine ports
     pub(crate)  Vec<SkyKey>,
 );
+
+/// Data a function keeps for its key between calls of its `compute` ([`Environment::get_state`]).
+/// `close` runs when the evaluator drops the state; it must be idempotent, and it may run on any
+/// thread.
+///
+/// PORT: Java's interface extends `AutoCloseable`; `close` takes `&self` here, as the evaluator
+/// may drop a state while the function still holds it.
+// Java: com/google/devtools/build/skyframe/SkyFunction.java:506 SkyFunction.Environment.SkyKeyComputeState
+pub trait SkyKeyComputeState: Any + Send + Sync {
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java:523 SkyFunction.Environment.SkyKeyComputeState.close
+    fn close(&self) {}
+}
+
+/// A state that holds one state of each type, for functions that put several independent parts
+/// together. Thread-safe.
+// Java: com/google/devtools/build/skyframe/SkyFunction.java:533 SkyFunction.Environment.ClassToInstanceMapSkyKeyComputeState
+#[derive(Default)]
+pub struct ClassToInstanceMapSkyKeyComputeState {
+    map: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+}
+
+impl ClassToInstanceMapSkyKeyComputeState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The stored state of type `T`, or else a new one from `state_supplier`, which is stored.
+    ///
+    /// PORT: Java names the type by a `Class` argument; here it is the type parameter. The
+    /// supplier runs while the map is locked, so one state is made per type, as Java's
+    /// `computeIfAbsent` makes one.
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java:538 SkyFunction.Environment.ClassToInstanceMapSkyKeyComputeState.getInstance
+    pub fn get_instance<T: SkyKeyComputeState>(
+        &self,
+        state_supplier: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        let instance = self
+            .map
+            .lock()
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(state_supplier()) as Arc<dyn Any + Send + Sync>)
+            .clone();
+        instance
+            .downcast::<T>()
+            .unwrap_or_else(|_| unreachable!("the map is keyed by the type of its values"))
+    }
+}
+
+impl SkyKeyComputeState for ClassToInstanceMapSkyKeyComputeState {}
+
+/// The compute states of one evaluation, by key. A state that is removed is closed on the
+/// removing thread.
+// Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:104 AbstractParallelEvaluator.stateCache
+#[derive(Default)]
+pub(crate) struct StateCache {
+    states: Mutex<HashMap<SkyKey, CachedState>>,
+}
+
+/// A stored state, as the `Any` that [`StateCache::get`] downcasts and as the state it closes.
+struct CachedState {
+    any: Arc<dyn Any + Send + Sync>,
+    state: Arc<dyn SkyKeyComputeState>,
+}
+
+impl StateCache {
+    /// Java: `stateCache.get(skyKey, k -> stateSupplier.get())`.
+    ///
+    /// PORT: the supplier runs while the cache is locked, so two calls for one key make one
+    /// state, as Java's cache makes one; a supplier must not call `get_state`.
+    pub(crate) fn get<T: SkyKeyComputeState>(
+        &self,
+        key: &SkyKey,
+        supplier: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        let any = {
+            let mut states = self.states.lock();
+            match states.get(key) {
+                Some(cached) => cached.any.clone(),
+                None => {
+                    let state = Arc::new(supplier());
+                    let any: Arc<dyn Any + Send + Sync> = state.clone();
+                    states.insert(
+                        key.clone(),
+                        CachedState {
+                            any: any.clone(),
+                            state,
+                        },
+                    );
+                    any
+                }
+            }
+        };
+        match any.downcast::<T>() {
+            Ok(state) => state,
+            Err(_) => panic!(
+                "getState for {key:?}: the key's stored state is not a {}",
+                std::any::type_name::<T>()
+            ),
+        }
+    }
+
+    /// Java: `stateCache.invalidate(skyKey)`, whose removal listener closes the state.
+    pub(crate) fn invalidate(&self, key: &SkyKey) {
+        let removed = self.states.lock().remove(key);
+        if let Some(removed) = removed {
+            removed.state.close();
+        }
+    }
+
+    /// Java: `stateCache.invalidateAll()`.
+    pub(crate) fn invalidate_all(&self) {
+        let removed: Vec<CachedState> = self.states.lock().drain().map(|(_, s)| s).collect();
+        for removed in removed {
+            removed.state.close();
+        }
+    }
+}

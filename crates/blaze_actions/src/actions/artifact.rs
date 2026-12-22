@@ -521,6 +521,20 @@ impl Artifact {
         self.0.exec_path.get_file_extension()
     }
 
+    /// Whether the exec path has the given file type.
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:416 Artifact.isFileType
+    // Java: com/google/devtools/build/lib/util/FileType.java:158 FileType.matches
+    pub fn is_file_type(&self, file_type: &blaze_packages::types::FileType) -> bool {
+        file_type.apply(self.file_path_for_file_type_matcher())
+    }
+
+    /// Whether the exec path has one of the set's file types (Java's `isFileType(FileTypeSet)`
+    /// overload).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:421 Artifact.isFileType
+    pub fn is_file_type_set(&self, file_type_set: &blaze_packages::types::FileTypeSet) -> bool {
+        file_type_set.apply(self.file_path_for_file_type_matcher())
+    }
+
     // Java: com/google/devtools/build/lib/actions/Artifact.java:426 Artifact.filePathForFileTypeMatcher
     pub fn file_path_for_file_type_matcher(&self) -> &str {
         self.0.exec_path.get_path_string()

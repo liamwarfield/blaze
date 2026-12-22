@@ -801,6 +801,20 @@ impl SkyframeIncrementalState {
         self.inner.lock().last_analysis_discarded = true;
     }
 
+    /// `if (lastAnalysisDiscarded) { dropConfiguredTargetsNow(eventHandler); lastAnalysisDiscarded
+    /// = false; }` of `invalidateFilesUnderPathForTesting`: the values the last build cleared are
+    /// deleted from the server's graph (the graph the current executor holds, or else the kept
+    /// graph) now, not at the next command's sync.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4480 SkyframeExecutor.invalidateFilesUnderPathForTesting
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:737 SequencedSkyframeExecutor.dropConfiguredTargetsNow
+    pub fn drop_configured_targets_now(&self) {
+        if !self.inner.lock().last_analysis_discarded {
+            return;
+        }
+        self.handle_analysis_invalidating_change();
+        self.inner.lock().last_analysis_discarded = false;
+    }
+
     /// Records the evaluator built for `handle` (an `Arc` now) as the one a `delete` during the
     /// command applies to (see [`SkyframeIncrementalState::delete`]).
     pub fn attach(&self, handle: &ExecutorHandle, evaluator: &Arc<Evaluator>) {
@@ -2165,6 +2179,7 @@ impl SkyframeIncrementalState {
         new_options: &BuildOptions,
         max_differences_to_show: i32,
         allow_analysis_cache_discards: bool,
+        rule_class_provider: &blaze_analysis::configured_rule_class_provider::ConfiguredRuleClassProvider,
     ) -> Result<(), String> {
         let mut inner = self.inner.lock();
         let should_discard = if !inner.has_configuration {
@@ -2182,6 +2197,7 @@ impl SkyframeIncrementalState {
                     .expect("configuration set"),
                 new_options,
                 max_differences_to_show,
+                rule_class_provider,
             );
             match diff {
                 Some(diff) => {
@@ -2469,6 +2485,7 @@ fn describe_configuration_difference(
     old_options: &BuildOptions,
     new_options: &BuildOptions,
     max_differences_to_show: i32,
+    rule_class_provider: &blaze_analysis::configured_rule_class_provider::ConfiguredRuleClassProvider,
 ) -> Option<String> {
     let diff = blaze_build_config::options_diff::OptionsDiff::diff(old_options, new_options);
 
@@ -2482,7 +2499,8 @@ fn describe_configuration_difference(
             .get(definition)
             .and_then(|values| values.first().cloned())
             .flatten();
-        if blaze_build_config::fragments::test_configuration::should_invalidate_for_option_diff(
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:285 SkyframeBuildView.getNativeCacheInvalidatingDifferences
+        if rule_class_provider.should_invalidate_cache_for_option_diff(
             new_options,
             class,
             *definition,

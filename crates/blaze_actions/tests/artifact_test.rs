@@ -22,6 +22,7 @@ use blaze_cmdline::Label;
 use blaze_cmdline::label_constants::{
     EXPERIMENTAL_EXTERNAL_PATH_PREFIX, EXTERNAL_PATH_PREFIX, EXTERNAL_REPOSITORY_LOCATION,
 };
+use blaze_packages::types::{FileType, FileTypeSet};
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, Root, UnixFileSystem};
 
 /// `ActionsTestUtil.NULL_ARTIFACT_OWNER`-like keys: identity is the `id`.
@@ -195,15 +196,32 @@ fn test_get_extension() {
     assert_eq!(java_file.get_extension(), "java");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactTest.java:160 ArtifactTest.testIsFileType
 #[test]
-#[ignore = "needs util/FileType, which no crate below blaze_actions has (blaze_packages and \
-            blaze_rules each carry one; neither is a dependency of this crate)"]
-fn test_is_file_type() {}
+fn test_is_file_type() {
+    let f = fixture();
+    let root = ArtifactRoot::as_source_root(Root::from_path(path(&f.fs, "/foo")));
+    let java_file = create_artifact_at(&root, &path(&f.fs, "/foo/Bar.java"));
+    assert!(java_file.is_file_type(&FileType::of(&["java"])));
+    assert!(!java_file.is_file_type(&FileType::of(&["cc"])));
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactTest.java:168 ArtifactTest.testIsFileTypeSet
 #[test]
-#[ignore = "needs util/FileTypeSet, which no crate below blaze_actions has (blaze_packages and \
-            blaze_rules each carry a FileType; neither is a dependency of this crate)"]
-fn test_is_file_type_set() {}
+fn test_is_file_type_set() {
+    let f = fixture();
+    let root = ArtifactRoot::as_source_root(Root::from_path(path(&f.fs, "/foo")));
+    let java_file = create_artifact_at(&root, &path(&f.fs, "/foo/Bar.java"));
+    assert!(java_file.is_file_type_set(&FileTypeSet::of(vec![
+        FileType::of(&["cc"]),
+        FileType::of(&["java"]),
+    ])));
+    assert!(!java_file.is_file_type_set(&FileTypeSet::of(vec![
+        FileType::of(&["py"]),
+        FileType::of(&["js"]),
+    ])));
+    assert!(!java_file.is_file_type_set(&FileTypeSet::of(vec![])));
+}
 
 #[test]
 fn test_mangled_path() {

@@ -610,7 +610,7 @@ impl BlazeModule for RemoteModule {
 }
 
 /// Adds support for fetching external code.
-/// PORT: workspaceInit, initializeRuleClasses, beforeCommand (but for the repo contents cache's
+/// PORT: workspaceInit, beforeCommand (but for the repo contents cache's
 /// shared lock and garbage collection idle task and the symlinks under the external directory,
 /// below) and getPrecomputedValues are ported with the command's executor
 /// (`blaze_repo_rules::setup::prepare_repository_functions_with`, called by
@@ -645,6 +645,17 @@ impl BazelRepositoryModule {
 impl BlazeModule for BazelRepositoryModule {
     fn name(&self) -> &'static str {
         "BazelRepositoryModule"
+    }
+
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:271 BazelRepositoryModule.initializeRuleClasses
+    fn initialize_rule_classes(
+        &self,
+        builder: &mut blaze_sky_top::rule_class_providers::ConfiguredRuleClassProviderBuilder,
+    ) {
+        // new RepositoryBootstrap(new StarlarkRepositoryModule())
+        builder.add_starlark_bootstrap(Arc::new(
+            blaze_repo_rules::registration::add_repository_module_toplevels,
+        ));
     }
 
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:206 BazelRepositoryModule.serverInit
@@ -1899,10 +1910,9 @@ impl BlazeModule for DynamicExecutionModule {
 }
 
 /// Module implementing the rule set of Bazel.
-/// PORT: initializeRuleClasses (`BazelRuleClassProvider.setup`; its fragment options are in
-/// `crate::fragment_options`) and registerActionContexts are ported with the rule class
-/// provider and the command's execution setup (`blaze_build_config`,
-/// `blaze_sky_top::execution_phase`).
+/// PORT: registerActionContexts is ported with the command's execution setup
+/// (`blaze_sky_top::execution_phase`); the fragment options of `BazelRuleClassProvider.setup`
+/// are in `crate::fragment_options`.
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:34 BazelRulesModule
 pub struct BazelRulesModule;
 
@@ -1921,6 +1931,19 @@ impl BlazeModule for BazelRulesModule {
         } else {
             vec![BazelRulesModuleAllCommandGraveyardOptions::class()]
         }
+    }
+
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:963 BazelRulesModule.initializeRuleClasses
+    fn initialize_rule_classes(
+        &self,
+        builder: &mut blaze_sky_top::rule_class_providers::ConfiguredRuleClassProviderBuilder,
+    ) {
+        // BazelRuleClassProvider.setup(builder): the rule sets on the loading part, their
+        // configured target factories on the analysis part.
+        blaze_packages::native_rules::rule_class_provider::bazel_rule_class_provider_setup(
+            builder.loading_builder(),
+        );
+        blaze_rules::register::register_factories(builder.analysis_builder());
     }
 }
 

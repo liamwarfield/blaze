@@ -4,6 +4,8 @@
 //! temporary directory, so Java's absolute paths (`/execroot`, `/out/stdout`) are prefixed with
 //! that directory.
 
+mod cpu_time_spender;
+
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1077,9 +1079,144 @@ fn check_local_env_provider_called() {
     );
 }
 
+/// The oracle's install base, which holds Bazel 9.3.2's `process-wrapper`
+/// (`TestConstants.PROCESS_WRAPPER_PATH` in the Java test's runfiles).
+const ORACLE_INSTALL_BASE: &str =
+    ".cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9";
+
+/// Copies the process-wrapper to `wrapper_path`, made executable.
+// Java: src/test/java/com/google/devtools/build/lib/exec/local/LocalSpawnRunnerTest.java:778 LocalSpawnRunnerTest.copyProcessWrapperIntoExecRoot
+fn copy_process_wrapper_into_exec_root(wrapper_path: &Path) {
+    let home = std::env::var("HOME").expect("HOME is set");
+    let real_process_wrapper_file = std::path::Path::new(&home)
+        .join(ORACLE_INSTALL_BASE)
+        .join("process-wrapper");
+    assert!(
+        real_process_wrapper_file.exists(),
+        "{}",
+        real_process_wrapper_file.display()
+    );
+
+    wrapper_path.create_directory_and_parents().unwrap();
+    wrapper_path.delete().unwrap();
+    std::fs::copy(&real_process_wrapper_file, wrapper_path.get_path_string()).unwrap();
+    assert!(wrapper_path.exists());
+
+    wrapper_path.set_executable(true).unwrap();
+}
+
+/// Copies the `spend_cpu_time` tool into the exec root as `spend-cpu-time`, made executable.
+// Java: src/test/java/com/google/devtools/build/lib/exec/local/LocalSpawnRunnerTest.java:800 LocalSpawnRunnerTest.copyCpuTimeSpenderIntoExecRoot
+fn copy_cpu_time_spender_into_exec_root(exec_root: &Path) -> Path {
+    let real_cpu_time_spender_file = cpu_time_spender::cpu_time_spender_file();
+    assert!(real_cpu_time_spender_file.exists());
+
+    let exec_root_cpu_time_spender_path = exec_root.get_relative_str("spend-cpu-time");
+    assert!(!exec_root_cpu_time_spender_path.exists());
+    std::fs::copy(
+        &real_cpu_time_spender_file,
+        exec_root_cpu_time_spender_path.get_path_string(),
+    )
+    .unwrap();
+    assert!(exec_root_cpu_time_spender_path.exists());
+
+    exec_root_cpu_time_spender_path
+        .set_executable(true)
+        .unwrap();
+    exec_root_cpu_time_spender_path
+}
+
+/// A directory `name` in a new temporary directory.
+// Java: src/test/java/com/google/devtools/build/lib/exec/local/LocalSpawnRunnerTest.java:820 LocalSpawnRunnerTest.getTemporaryRoot
+fn get_temporary_root(t: &TestFs, name: &str) -> Path {
+    let root = t.get_path(&format!("/{name}"));
+    assert!(root.create_directory().unwrap());
+    assert!(root.exists());
+    root
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/exec/local/LocalSpawnRunnerTest.java:845 LocalSpawnRunnerTest.hasExecutionStatistics
 #[test]
-#[ignore = "needs the process-wrapper and spend_cpu_time test binaries in runfiles"]
-fn has_execution_statistics() {}
+fn has_execution_statistics() {
+    let _lock = FACTORY_LOCK.lock();
+    // setupEnvironmentForRealExecution()
+    SubprocessBuilder::set_default_subprocess_factory(Some(JavaSubprocessFactory::instance()));
+    let resource_manager = ResourceManager::new();
+    resource_manager.set_available_resources(get_local_host_capacity());
+
+    let options = defaults();
+
+    let minimum_wall_time_to_spend_in_ms = 10 * 1000;
+
+    let minimum_user_time_to_spend_in_ms = minimum_wall_time_to_spend_in_ms;
+    // A generous upper bound, for slow or loaded machines.
+    let maximum_user_time_to_spend_in_ms = minimum_user_time_to_spend_in_ms + 20 * 1000;
+
+    let minimum_system_time_to_spend_in_ms = 0;
+    // As generous for the system time.
+    let maximum_system_time_to_spend_in_ms = minimum_system_time_to_spend_in_ms + 20 * 1000;
+
+    // getTemporaryExecRoot(fs), getTemporaryEmbeddedBin(fs): each in its own new directory.
+    let exec_root_dir = TestFs::new();
+    let exec_root = get_temporary_root(&exec_root_dir, "execRoot");
+    let embedded_bin_dir = TestFs::new();
+    let embedded_binaries = get_temporary_root(&embedded_bin_dir, "embedded_bin");
+    let bin_tools =
+        BinTools::for_embedded_bin(embedded_binaries, vec!["process-wrapper".to_string()]);
+    let process_wrapper_path = bin_tools.get_embedded_path("process-wrapper").unwrap();
+    copy_process_wrapper_into_exec_root(&process_wrapper_path);
+    let cpu_time_spender_path = copy_cpu_time_spender_into_exec_root(&exec_root);
+
+    let runner = LocalSpawnRunner::new(
+        exec_root.clone(),
+        Arc::new(options),
+        resource_manager,
+        Arc::new(KeepLocalEnvUnchanged),
+        Arc::new(bin_tools),
+        Some(ProcessWrapper::new(
+            process_wrapper_path.as_fragment().clone(),
+            ActionInputRef::new(BasicActionInput::from_path_fragment(
+                process_wrapper_path.as_fragment().clone(),
+            )),
+            /* kill_delay= */ Some(blaze_util::java_duration::JavaDuration::ZERO),
+            /* graceful_sigterm= */ false,
+        )),
+        Arc::new(RunfilesTreeUpdater::new(exec_root.clone())),
+    );
+
+    let spawn = SpawnBuilder::new(&[
+        cpu_time_spender_path.get_path_string(),
+        &(minimum_user_time_to_spend_in_ms / 1000).to_string(),
+        &(minimum_system_time_to_spend_in_ms / 1000).to_string(),
+    ])
+    .build();
+
+    let file_out_err = FileOutErr::new(
+        Path::create_from_str("/dev/null", &exec_root_dir.fs),
+        Path::create_from_str("/dev/null", &exec_root_dir.fs),
+    );
+    let context = SpawnExecutionContextForTesting::new(spawn.clone(), file_out_err, Duration::ZERO);
+
+    let spawn_result = runner.exec(&*spawn, &context).unwrap();
+
+    assert_eq!(spawn_result.status(), Status::Success);
+    assert_eq!(spawn_result.exit_code(), 0);
+    assert!(spawn_result.setup_success());
+    assert_eq!(
+        spawn_result.get_executor_host_name(),
+        Some(get_cached_short_host_name().as_str())
+    );
+
+    assert!(spawn_result.get_wall_time_in_ms() >= minimum_wall_time_to_spend_in_ms);
+    // Wall time has no upper bound: a starved machine may take any time.
+    assert!(spawn_result.get_user_time_in_ms() >= minimum_user_time_to_spend_in_ms);
+    assert!(spawn_result.get_user_time_in_ms() <= maximum_user_time_to_spend_in_ms);
+    assert!(spawn_result.get_system_time_in_ms() >= minimum_system_time_to_spend_in_ms);
+    assert!(spawn_result.get_system_time_in_ms() <= maximum_system_time_to_spend_in_ms);
+    assert!(spawn_result.get_num_block_output_operations().unwrap() >= 0);
+    assert!(spawn_result.get_num_block_input_operations().unwrap() >= 0);
+    assert!(spawn_result.get_num_involuntary_context_switches().unwrap() >= 0);
+}
 
 /// Check that relative paths in the Spawn are absolutized relative to the execroot passed to the
 /// LocalSpawnRunner.

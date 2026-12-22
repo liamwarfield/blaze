@@ -181,15 +181,11 @@ fn build_info_owner() -> ArtifactOwner {
     ArtifactOwner::ActionLookupKey(ActionLookupKeyRef::new(BUILD_INFO_KEY))
 }
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::execute_writes_to_output_file"]
-fn execute_writes_to_output_file() {}
+// Moved: `execute_writes_to_output_file` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `build_info_file_write_action_test::execute_writes_to_output_file`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::key_missing_template_partially_expanded"]
-fn key_missing_template_partially_expanded() {}
+// Moved: `key_missing_template_partially_expanded` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `build_info_file_write_action_test::key_missing_template_partially_expanded`.
 
 #[test]
 fn action_inputs_vary_check_compute_key_results() {
@@ -230,25 +226,17 @@ fn action_inputs_vary_check_compute_key_results() {
     );
 }
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::wrong_key_read_exception_thrown"]
-fn wrong_key_read_exception_thrown() {}
+// Moved: `wrong_key_read_exception_thrown` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `build_info_file_write_action_test::wrong_key_read_exception_thrown`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::callback_return_value_invalid_type_exception_thrown"]
-fn callback_return_value_invalid_type_exception_thrown() {}
+// Moved: `callback_return_value_invalid_type_exception_thrown` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `build_info_file_write_action_test::callback_return_value_invalid_type_exception_thrown`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::callback_return_dict_contains_invalid_type_exception_thrown"]
-fn callback_return_dict_contains_invalid_type_exception_thrown() {}
+// Moved: `callback_return_dict_contains_invalid_type_exception_thrown` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `build_info_file_write_action_test::callback_return_dict_contains_invalid_type_exception_thrown`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs build_info_file_write_action_test::callback_fails_exception_thrown"]
-fn callback_fails_exception_thrown() {}
+// Moved: `callback_fails_exception_thrown` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `build_info_file_write_action_test::callback_fails_exception_thrown`.
 
 #[test]
 #[should_panic(

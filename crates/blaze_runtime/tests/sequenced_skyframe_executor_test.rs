@@ -11,7 +11,10 @@
 //! - `skyframeExecutor.getEvaluator()` is the kept graph (`get_kept_evaluator`);
 //! - the fixture's main module cannot load `@rules_python`, so the tests' `py_binary` targets are
 //!   `filegroup`s with the same sources and globs (the assertions are about file and directory
-//!   nodes, not the rule).
+//!   nodes, not the rule); likewise `cc_library` (only the packages' existence is checked);
+//! - `skyframeExecutor.getPackageManager()` and `setDeletedPackages` are the server's
+//!   (`SkyframeIncrementalState`), between commands; its package manager exists once a command
+//!   has run, so those tests first run one on a package they do not otherwise use.
 //!
 //! The other Java tests are placeholders at the end of the file, each ignored with what it
 //! needs (the executor's own methods or a mock action graph that the fixture does not offer).
@@ -20,14 +23,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use blaze_buildtool_testing::BuildIntegrationTestCase;
+use blaze_cmdline::PackageIdentifier;
+use blaze_events::{EventCollector, EventKind, ExtendedEventHandler, Reporter, StoredEventHandler};
 use blaze_sky_loading::directory_listing::DirectoryListingStateKey;
 use blaze_sky_loading::file_state::FileStateKey;
 use blaze_sky_loading::filesystem_value_checker::{
     FilesystemValueChecker, create_basic_filesystem_dirtiness_checker,
 };
+use blaze_sky_loading::package_manager::{
+    CachingPackageLocator, NoSuchPackageOrInterrupted, SkyframePackageManager,
+};
 use blaze_skyframe::{SkyKey, SkyValue};
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
-use blaze_vfs::{FileSystemExt, PathFragment, Root, RootedPath};
+use blaze_vfs::{FileSystemExt, ModifiedFileSet, PathFragment, Root, RootedPath};
 
 /// `BlazeClock.instance()`.
 struct SystemClock;
@@ -267,25 +275,219 @@ fn sync_only_external_listing_changed_reports_affected_listing() {}
 #[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
 fn sync_nothing_changed_with_external_listing_reports_no_external_keys_in_diff() {}
 
+/// `skyframeExecutor.getPackageManager()`: the package manager over the server's graph, which
+/// exists once a command has run (see the module comment).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1590 SkyframeExecutor.getPackageManager
+fn package_manager(t: &BuildIntegrationTestCase) -> Arc<SkyframePackageManager> {
+    t.get_runtime()
+        .get_workspace()
+        .get_incremental_state()
+        .get_package_manager()
+        .expect("a command has run")
+}
+
+/// A first command, so that the server has a graph and a package manager.
+fn first_command(t: &mut BuildIntegrationTestCase) {
+    t.write("first/BUILD", &["filegroup(name = 'first')"]);
+    sync(t, &["//first:first"]);
+}
+
+fn pkg(name: &str) -> PackageIdentifier {
+    PackageIdentifier::create_in_main_repo_str(name)
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:492 SequencedSkyframeExecutorTest.testSetDeletedPackages
 #[test]
-#[ignore = "needs SkyframeExecutor.setDeletedPackages and the PackageManager's isPackage/getBuildFileForPackage on the test's executor (blaze_sky_top has no setDeletedPackages)"]
-fn test_set_deleted_packages() {}
+fn test_set_deleted_packages() {
+    let mut t = BuildIntegrationTestCase::new();
+    first_command(&mut t);
+    // NullEventHandler.INSTANCE: the events are not read.
+    let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
+    t.write(
+        "foo/bar/BUILD",
+        &["filegroup(name = 'bar', srcs = ['bar.h'])"],
+    );
+    t.write(
+        "foo/baz/BUILD",
+        &["filegroup(name = 'baz', srcs = ['baz.h'])"],
+    );
+
+    assert!(package_manager(&t).is_package(&event_handler, &pkg("foo/bar")));
+    assert!(
+        package_manager(&t)
+            .get_build_file_for_package(&pkg("foo/bar"))
+            .is_some()
+    );
+    assert!(package_manager(&t).is_package(&event_handler, &pkg("foo/baz")));
+    assert!(
+        package_manager(&t)
+            .get_build_file_for_package(&pkg("foo/baz"))
+            .is_some()
+    );
+    assert!(!package_manager(&t).is_package(&event_handler, &pkg("not/a/package")));
+    assert!(
+        package_manager(&t)
+            .get_build_file_for_package(&pkg("not/a/package"))
+            .is_none()
+    );
+
+    package_manager(&t)
+        .get_package(event_handler.clone(), &pkg("foo/bar"))
+        .expect("foo/bar");
+    package_manager(&t)
+        .get_package(event_handler.clone(), &pkg("foo/baz"))
+        .expect("foo/baz");
+
+    // non-existent package was incorrectly thought to exist
+    assert!(matches!(
+        package_manager(&t).get_package(event_handler.clone(), &pkg("not/a/package")),
+        Err(NoSuchPackageOrInterrupted::NoSuchPackage(_))
+    ));
+
+    t.get_runtime()
+        .get_workspace()
+        .get_incremental_state()
+        .set_deleted_packages([pkg("foo/bar")]);
+
+    assert!(!package_manager(&t).is_package(&event_handler, &pkg("foo/bar")));
+    assert!(
+        package_manager(&t)
+            .get_build_file_for_package(&pkg("foo/bar"))
+            .is_none()
+    );
+    // deleted package was incorrectly thought to exist
+    assert!(matches!(
+        package_manager(&t).get_package(event_handler.clone(), &pkg("foo/bar")),
+        Err(NoSuchPackageOrInterrupted::NoSuchPackage(_))
+    ));
+    assert!(package_manager(&t).is_package(&event_handler, &pkg("foo/baz")));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:577 SequencedSkyframeExecutorTest.testDependencyOnPotentialSubpackages
 #[test]
-#[ignore = "needs writing on the fixture: PackageManager.getPackage as a `query //x:all` command, invalidateFilesUnderPathForTesting as the next command's sync"]
-fn test_dependency_on_potential_subpackages() {}
+fn test_dependency_on_potential_subpackages() {
+    let mut t = BuildIntegrationTestCase::new();
+    first_command(&mut t);
+    // NullEventHandler.INSTANCE: the events are not read.
+    let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
+    t.write(
+        "x/BUILD",
+        &[
+            "filegroup(",
+            "    name = \"x\",",
+            "    srcs = [\"//x:y/z\"],",
+            ")",
+            "",
+            "filegroup(name = \"y/z\")",
+        ],
+    );
+
+    let pkg_before = package_manager(&t)
+        .get_package(event_handler.clone(), &pkg("x"))
+        .expect("x");
+    assert!(!pkg_before.contains_errors());
+
+    t.write("x/y/BUILD", &["filegroup(name = 'z')"]);
+    let modified_files = ModifiedFileSet::builder()
+        .modify(PathFragment::create("x"))
+        .modify(PathFragment::create("x/y"))
+        .modify(PathFragment::create("x/y/BUILD"))
+        .build();
+    let tsgm = Arc::new(TimestampGranularityMonitor::new(Arc::new(SystemClock)));
+    let incremental_state = t
+        .get_runtime()
+        .get_workspace()
+        .get_incremental_state()
+        .clone();
+    incremental_state
+        .invalidate_files_under_path_for_testing(&tsgm, &modified_files, &root_directory(&t))
+        .expect("invalidateFilesUnderPathForTesting");
+
+    // The package lookup for "x" should now fail because it's invalid.
+    assert!(
+        package_manager(&t)
+            .get_package(event_handler.clone(), &pkg("x"))
+            .expect("x")
+            .contains_errors()
+    );
+
+    std::fs::remove_file(t.get_workspace().join("x/y/BUILD")).unwrap();
+    incremental_state
+        .invalidate_files_under_path_for_testing(&tsgm, &modified_files, &root_directory(&t))
+        .expect("invalidateFilesUnderPathForTesting");
+
+    // The package lookup for "x" should now succeed again.
+    let pkg_after = package_manager(&t)
+        .get_package(event_handler.clone(), &pkg("x"))
+        .expect("x");
+    assert!(!pkg_after.contains_errors());
+    assert!(!Arc::ptr_eq(&pkg_after, &pkg_before));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:629 SequencedSkyframeExecutorTest.testSkyframePackageManagerGetBuildFileForPackage
 #[test]
-#[ignore = "needs SkyframeExecutor.setDeletedPackages and the PackageManager's isPackage/getBuildFileForPackage on the test's executor (blaze_sky_top has no setDeletedPackages)"]
-fn test_skyframe_package_manager_get_build_file_for_package() {}
+fn test_skyframe_package_manager_get_build_file_for_package() {
+    let mut t = BuildIntegrationTestCase::new();
+    first_command(&mut t);
+    let skyframe_package_manager = package_manager(&t);
+
+    t.write("nobuildfile/foo.txt", &[]);
+    t.write("deletedpackage/BUILD", &[]);
+    t.get_runtime()
+        .get_workspace()
+        .get_incremental_state()
+        .set_deleted_packages([pkg("deletedpackage")]);
+    t.write("invalidpackagename.42/BUILD", &[]);
+    let everything_good_build_file_path = t.write("everythinggood/BUILD", &[]);
+
+    assert!(
+        skyframe_package_manager
+            .get_build_file_for_package(&pkg("nobuildfile"))
+            .is_none()
+    );
+    assert!(
+        skyframe_package_manager
+            .get_build_file_for_package(&pkg("deletedpackage"))
+            .is_none()
+    );
+    let fs = t.get_runtime().get_file_system();
+    assert_eq!(
+        skyframe_package_manager.get_build_file_for_package(&pkg("everythinggood")),
+        Some(fs.get_path(everything_good_build_file_path.to_str().unwrap()))
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:657 SequencedSkyframeExecutorTest.testPackageFunctionHandlesExceptionFromDependencies
 #[test]
-#[ignore = "needs writing on the fixture: PackageManager.getPackage of //bad (an unreadable bad/dir under a glob) as a `query //bad:all` command"]
-fn test_package_function_handles_exception_from_dependencies() {}
+fn test_package_function_handles_exception_from_dependencies() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = BuildIntegrationTestCase::new();
+    first_command(&mut t);
+    // `reporter` with the fail-fast handler removed: errors are expected.
+    let reporter: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
+    let bad_dir_path = t.get_workspace().join("bad/dir");
+    std::fs::create_dir_all(&bad_dir_path).unwrap();
+    // This will cause an IOException when trying to compute the glob, which is required to load
+    // the package.
+    let mode = std::fs::metadata(&bad_dir_path)
+        .unwrap()
+        .permissions()
+        .mode();
+    std::fs::set_permissions(
+        &bad_dir_path,
+        std::fs::Permissions::from_mode(mode & !0o444),
+    )
+    .unwrap();
+    t.write("bad/BUILD", &["filegroup(name='fg', srcs=glob(['**']))"]);
+    let result = package_manager(&t).get_package(reporter, &pkg("bad"));
+    // Readable again, so that the fixture can delete its workspace.
+    std::fs::set_permissions(&bad_dir_path, std::fs::Permissions::from_mode(mode)).unwrap();
+    assert!(
+        matches!(result, Err(NoSuchPackageOrInterrupted::NoSuchPackage(_))),
+        "{:?}",
+        result.map(|p| p.contains_errors())
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:702 SequencedSkyframeExecutorTest.testInterruptLoadedTarget
 #[test]
@@ -299,8 +501,30 @@ fn test_no_action_conflict_with_invalidated_target() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:775 SequencedSkyframeExecutorTest.testGetPackageUsesListener
 #[test]
-#[ignore = "needs writing on the fixture: PackageManager.getPackage with a custom Reporter as a `query //pkg:all` command whose events are collected"]
-fn test_get_package_uses_listener() {}
+fn test_get_package_uses_listener() {
+    let mut t = BuildIntegrationTestCase::new();
+    first_command(&mut t);
+    t.write("pkg/BUILD", &["thisisanerror"]);
+    let custom_event_collector = Arc::new(EventCollector::with_mask(EventKind::ERRORS));
+    // new Reporter(new EventBus(), customEventCollector): a bus nothing subscribes to.
+    let reporter: Arc<dyn ExtendedEventHandler> =
+        Reporter::with_handlers(None, [custom_event_collector.clone() as _]);
+    let pkg = package_manager(&t)
+        .get_package(reporter, &pkg("pkg"))
+        .expect("pkg");
+    assert!(pkg.contains_errors());
+    // MoreAsserts.assertContainsEvent
+    assert!(
+        custom_event_collector.iter().any(|e| e
+            .get_message()
+            .contains("name 'thisisanerror' is not defined")),
+        "{:?}",
+        custom_event_collector
+            .iter()
+            .map(|e| e.get_message().into_owned())
+            .collect::<Vec<_>>()
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:848 SequencedSkyframeExecutorTest.testSharedActionsNoOutputs
 #[test]

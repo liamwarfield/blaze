@@ -162,6 +162,27 @@ impl Fixture {
         runs: i32,
         cancel_concurrent_tests: CancelConcurrentTests,
     ) -> Vec<Arc<TestRunnerAction>> {
+        self.get_test_actions_with_exec_properties(
+            name,
+            tags,
+            &IndexMap::new(),
+            flaky,
+            runs,
+            cancel_concurrent_tests,
+        )
+    }
+
+    /// `getTestActions(target)` for a target with `exec_properties`, which reach the action owner
+    /// (`ActionOwner.getExecProperties`).
+    fn get_test_actions_with_exec_properties(
+        &self,
+        name: &str,
+        tags: &[&str],
+        exec_properties: &IndexMap<String, String>,
+        flaky: bool,
+        runs: i32,
+        cancel_concurrent_tests: CancelConcurrentTests,
+    ) -> Vec<Arc<TestRunnerAction>> {
         let label = Label::parse_canonical(&format!("//standalone:{name}")).unwrap();
         let key = ActionLookupKeyRef::new(Key(label.clone()));
         let owner = ActionOwner::create_dummy(
@@ -174,7 +195,7 @@ impl Fixture {
             false,
             Some(host_platform()),
             Vec::new(),
-            IndexMap::new(),
+            exec_properties.clone(),
         );
         let bin = |p: &str| self.derived("bin", &format!("bazel-out/k8-fastbuild/bin/{p}"), &key);
         let tools_root = ArtifactRoot::as_external_source_root(Root::from_path(
@@ -353,6 +374,8 @@ impl Fixture {
 #[derive(Clone, Debug)]
 struct SeenSpawn {
     output_count: usize,
+    /// `getOutputFiles()`, as exec paths.
+    output_files: Vec<String>,
     environment: IndexMap<String, String>,
     execution_info: IndexMap<String, String>,
     local_resources: ResourceSet,
@@ -395,6 +418,11 @@ impl SpawnStrategy for MockSpawnStrategy {
     ) -> Result<Vec<SpawnResult>, ExecException> {
         self.seen.lock().unwrap().push(SeenSpawn {
             output_count: spawn.get_output_files().len(),
+            output_files: spawn
+                .get_output_files()
+                .iter()
+                .map(|o| o.get_exec_path().get_path_string().to_string())
+                .collect(),
             environment: spawn.get_environment().clone(),
             execution_info: spawn.get_execution_info().clone(),
             local_resources: spawn.get_local_resources().unwrap(),
@@ -987,9 +1015,81 @@ fn test_that_test_log_and_output_are_returned_with_split_xml_generation() {
     assert_ne!(called[0], called[1]);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:716 StandaloneTestStrategyTest.xmlGeneratingSpawnDoesNotInheritTestResourceDeclarations
 #[test]
-#[ignore = "needs ResourceSetOrBuilder.buildLocalResources `resources:` overrides (unported) and exec_properties on the test owner"]
-fn xml_generating_spawn_does_not_inherit_test_resource_declarations() {}
+fn xml_generating_spawn_does_not_inherit_test_resource_declarations() {
+    let f = Fixture::new();
+    let (execution_options, test_summary_options) = defaults();
+    let tmp_dir_root = f.tmp_dir_root(&execution_options);
+    let strategy = StandaloneTestStrategy::new(
+        execution_options,
+        test_summary_options,
+        tmp_dir_root.clone(),
+    );
+
+    // The test declares a large footprint by a tag and by exec_properties; neither may be booked
+    // for the test.xml generator.
+    let test_runner_action = f
+        .get_test_actions_with_exec_properties(
+            "simple_test",
+            &["resources:cpu:4"],
+            &[("resources:memory".to_string(), "8000".to_string())]
+                .into_iter()
+                .collect(),
+            false,
+            1,
+            CancelConcurrentTests::NEVER,
+        )
+        .remove(0);
+
+    let mock = MockSpawnStrategy::new(vec![
+        returns(passed_test_spawn()),
+        returns(passed_test_spawn()),
+    ]);
+    let events = Arc::new(StoredEventHandler::new());
+    let ctx = FakeActionExecutionContext::new(
+        &f,
+        f.create_temp_out_err(&tmp_dir_root),
+        mock.clone(),
+        events,
+    );
+
+    execute(&test_runner_action, &ctx, &strategy);
+
+    let spawns = mock.seen.lock().unwrap().clone();
+    assert_eq!(spawns.len(), 2);
+    let test_spawn = &spawns[0];
+    let xml_generating_spawn = &spawns[1];
+    assert_eq!(
+        xml_generating_spawn.output_files,
+        vec![
+            test_runner_action
+                .get_test_xml()
+                .get_exec_path()
+                .get_path_string()
+                .to_string()
+        ]
+    );
+
+    // The test spawn gets the declared resources...
+    assert_eq!(test_spawn.local_resources.get_cpu_usage(), 4.0);
+    assert_eq!(test_spawn.local_resources.get_memory_mb(), 8000.0);
+
+    // The XML spawn is booked at the default set, yet the tag is still in its execution info,
+    // where strategy selection reads it.
+    assert_eq!(
+        xml_generating_spawn.local_resources,
+        ResourceSet::create_with_ram_cpu(
+            blaze_actions::actions::action::DEFAULT_RESOURCE_SET_MEMORY_MB,
+            blaze_actions::actions::action::DEFAULT_RESOURCE_SET_CPU
+        )
+    );
+    assert!(
+        xml_generating_spawn
+            .execution_info
+            .contains_key("resources:cpu:4")
+    );
+}
 
 #[test]
 fn test_empty_output_creates_empty_log_file() {

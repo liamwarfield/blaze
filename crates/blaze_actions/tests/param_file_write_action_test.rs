@@ -188,16 +188,11 @@ fn test_inputs() {
     );
 }
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs \
-            param_file_write_action_test::test_non_executable_output"]
-fn test_non_executable_output() {}
+// Moved: `test_non_executable_output` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `param_file_write_action_test::test_non_executable_output`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs param_file_write_action_test::test_executable_output"]
-fn test_executable_output() {}
+// Moved: `test_executable_output` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `param_file_write_action_test::test_executable_output`.
 
 #[test]
 fn test_write_command_line_without_tree_artifact_expansion() {

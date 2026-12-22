@@ -5,7 +5,9 @@
 use crate::differencer::{
     Delta, Diff, Differencer, Injectable, RecordingDifferencer, SequencedRecordingDifferencer,
 };
-use crate::environment::{BubbleErrorInfo, DeferredDep, EnvState, Environment, PendingDep};
+use crate::environment::{
+    BubbleErrorInfo, DeferredDep, EnvState, Environment, PendingDep, StateCache,
+};
 use crate::evaluation_result::EvaluationResult;
 use crate::event_filter::EventFilter;
 use crate::graph_inconsistency_receiver::{GraphInconsistencyReceiver, Inconsistency};
@@ -465,7 +467,8 @@ impl ExtendedEventHandler for NoopEventHandler {
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:227 EvaluationContext.Builder.build
 // PORT: skipped, the context is built as a struct literal (`EvaluationContext::executor` is the field): EvaluationContext.Builder.setExecutor
 // PORT: skipped, flags only the parallel evaluator's state dropping and Skymeld scheduling read (not observable in output): EvaluationContext.isExecutionPhase, EvaluationContext.mergingSkyframeAnalysisExecutionPhases, EvaluationContext.Builder.setExecutionPhase, EvaluationContext.Builder.setMergingSkyframeAnalysisExecutionPhases
-// PORT: skipped, SkyKeyComputeState (getState) is not ported, so there is no temporary state to drop: EvaluationContext.UnnecessaryTemporaryStateDropper.drop, EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationStarted, EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationFinished, EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver, EvaluationContext.Builder.setUnnecessaryTemporaryStateDropperReceiver
+// Java: com/google/devtools/build/skyframe/EvaluationContext.java:123 EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver
+// Java: com/google/devtools/build/skyframe/EvaluationContext.java:209 EvaluationContext.Builder.setUnnecessaryTemporaryStateDropperReceiver
 // PORT: skipped, partial reevaluation is not ported (stage 0b of docs/skyframe-restart.md): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox
 // PORT: skipped, external deps (Environment.dependOnFuture) are not ported (stage 0b): NodeEntryVisitor.registerExternalDeps
 // PORT: skipped, the blocking engine has no Evaluate runnable to make (stage 0b): ParallelEvaluatorContext.RunnableMaker.make
@@ -475,12 +478,19 @@ impl ExtendedEventHandler for NoopEventHandler {
 // PORT: skipped, accessors of the evaluation's context, whose fields the code reads directly (`Run` and `EvaluationContext` in this file): ParallelEvaluatorContext.getGraph, ParallelEvaluatorContext.getMinimalVersion, ParallelEvaluatorContext.getVisitor, ParallelEvaluatorContext.getProgressReceiver, ParallelEvaluatorContext.getEmittedEventState
 // PORT: skipped, (as above): ParallelEvaluatorContext.getReplayingNestedSetEventVisitor, ParallelEvaluatorContext.getReporter, ParallelEvaluatorContext.getSkyFunctions, ParallelEvaluatorContext.getStoredEventFilter, ParallelEvaluatorContext.getErrorInfoManager, ParallelEvaluatorContext.getExecutor
 // PORT: skipped, the receiver holds only the reporter, so `report_stored` (this file) takes the reporter as an argument: ParallelEvaluatorContext.NestedSetEventReceiver.<init>
-// PORT: skipped, SkyKeyComputeState (Environment.getState) is not ported (stage 0b): ParallelEvaluatorContext.stateCache
+// PORT: ported elsewhere, in evaluator.rs (`Run::state_cache`, which the evaluation's environments read): ParallelEvaluatorContext.stateCache
 // PORT: skipped, an error or an interrupt ends the evaluation through Result values (`SchedulerError`), not a thrown scheduler exception: SchedulerException.ofInterruption, SchedulerException.getFailedValue, SchedulerException.getErrorInfo, SchedulerException.getRdepsToBubbleUpTo
 // PORT: skipped, a private constructor of a static-only class (graph_traversing_helper.rs holds the functions): GraphTraversingHelper.<init>
 // PORT: skipped, constructors without behaviour (a unit struct, and a function in place of the runnable; short_circuiting_cycle_detector.rs): ShortCircuitingCycleDetector.<init>, ShortCircuitingCycleDetector.MarkCycle.<init>
 pub struct EvaluationContext {
     pub keep_going: bool,
+    /// Whether the evaluation keeps going past an error of a given key: Java's
+    /// `Predicate<SkyKey> keepGoing` argument of the `ParallelEvaluator` constructor, which tests
+    /// pass and which `AbstractInMemoryMemoizingEvaluator.getKeepGoingPredicate` (an override
+    /// hook) makes from `keep_going` otherwise. `None`: `keep_going` for every key.
+    ///
+    /// PORT: Blaze makes no `ParallelEvaluator` of its own; the context carries the argument.
+    pub keep_going_predicate: Option<KeepGoingPredicate>,
     pub parallelism: usize,
     /// Where events reported through `Environment::listener` go.
     pub event_handler: Arc<dyn ExtendedEventHandler>,
@@ -508,6 +518,91 @@ pub struct EvaluationContext {
     /// `thread_stack_size`.
     // Java: com/google/devtools/build/skyframe/EvaluationContext.java:67 EvaluationContext.getExecutor
     pub executor: Option<Arc<dyn QuiescingExecutor>>,
+    /// Java: `EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver()`; default
+    /// `UnnecessaryTemporaryStateDropperReceiver.NULL`.
+    pub unnecessary_temporary_state_dropper_receiver:
+        Arc<dyn UnnecessaryTemporaryStateDropperReceiver>,
+}
+
+/// A per-key keep_going predicate ([`EvaluationContext::keep_going_predicate`]).
+pub type KeepGoingPredicate = Arc<dyn Fn(&SkyKey) -> bool + Send + Sync>;
+
+/// The evaluation's keep_going predicate: the context's, or else the one of its flag.
+#[derive(Clone)]
+pub(crate) struct KeepGoing {
+    predicate: Option<KeepGoingPredicate>,
+    flag: bool,
+}
+
+impl KeepGoing {
+    /// Java: `AbstractInMemoryMemoizingEvaluator.getKeepGoingPredicate(evaluationContext)`,
+    /// `alwaysTrue()` or `alwaysFalse()` from the flag, unless the context carries a predicate.
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:201 AbstractInMemoryMemoizingEvaluator.getKeepGoingPredicate
+    pub(crate) fn of(ctx: &EvaluationContext) -> Self {
+        KeepGoing {
+            predicate: ctx.keep_going_predicate.clone(),
+            flag: ctx.keep_going,
+        }
+    }
+
+    /// Java: `keepGoing.test(key)`.
+    pub(crate) fn test(&self, key: &SkyKey) -> bool {
+        match &self.predicate {
+            Some(predicate) => predicate(key),
+            None => self.flag,
+        }
+    }
+}
+
+/// Drops the evaluation's temporary state that is not needed for its correctness (the
+/// `SkyKeyComputeState` objects). It may shorten an evaluation that is short of memory because
+/// of that state; otherwise it will likely lengthen it.
+// Java: com/google/devtools/build/skyframe/EvaluationContext.java:99 EvaluationContext.UnnecessaryTemporaryStateDropper
+pub trait UnnecessaryTemporaryStateDropper: Send + Sync {
+    /// PORT: Java's `drop`; renamed because a method call `.drop()` on an `Arc` is refused as an
+    /// explicit destructor call (E0040).
+    // Java: com/google/devtools/build/skyframe/EvaluationContext.java:101 EvaluationContext.UnnecessaryTemporaryStateDropper.drop
+    fn drop_state(&self);
+}
+
+/// Receives the [`UnnecessaryTemporaryStateDropper`] of each evaluation.
+// Java: com/google/devtools/build/skyframe/EvaluationContext.java:108 EvaluationContext.UnnecessaryTemporaryStateDropperReceiver
+pub trait UnnecessaryTemporaryStateDropperReceiver: Send + Sync {
+    // Java: com/google/devtools/build/skyframe/EvaluationContext.java:118 EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationStarted
+    fn on_evaluation_started(&self, dropper: Arc<dyn UnnecessaryTemporaryStateDropper>);
+    // Java: com/google/devtools/build/skyframe/EvaluationContext.java:120 EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.onEvaluationFinished
+    fn on_evaluation_finished(&self);
+}
+
+/// Java: `UnnecessaryTemporaryStateDropperReceiver.NULL`, which ignores both calls.
+// Java: com/google/devtools/build/skyframe/EvaluationContext.java:109 EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.NULL
+pub struct NullUnnecessaryTemporaryStateDropperReceiver;
+
+impl UnnecessaryTemporaryStateDropperReceiver for NullUnnecessaryTemporaryStateDropperReceiver {
+    // Java: com/google/devtools/build/skyframe/EvaluationContext.java:112 EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.NULL.onEvaluationStarted
+    fn on_evaluation_started(&self, _dropper: Arc<dyn UnnecessaryTemporaryStateDropper>) {}
+    // Java: com/google/devtools/build/skyframe/EvaluationContext.java:115 EvaluationContext.UnnecessaryTemporaryStateDropperReceiver.NULL.onEvaluationFinished
+    fn on_evaluation_finished(&self) {}
+}
+
+/// The dropper of one evaluation: Java's `() -> evaluatorContext.stateCache().invalidateAll()`.
+// Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:691 ParallelEvaluator.eval
+struct StateCacheDropper(Arc<StateCache>);
+
+impl UnnecessaryTemporaryStateDropper for StateCacheDropper {
+    fn drop_state(&self) {
+        self.0.invalidate_all();
+    }
+}
+
+/// Tells the receiver that the evaluation is finished when it is dropped: Java's `finally`, which
+/// runs also when the evaluation panics.
+struct EvaluationFinished<'a>(&'a dyn UnnecessaryTemporaryStateDropperReceiver);
+
+impl Drop for EvaluationFinished<'_> {
+    fn drop(&mut self) {
+        self.0.on_evaluation_finished();
+    }
 }
 
 impl Default for EvaluationContext {
@@ -520,6 +615,7 @@ impl Default for EvaluationContext {
         });
         EvaluationContext {
             keep_going: false,
+            keep_going_predicate: None,
             parallelism,
             event_handler: Arc::new(NoopEventHandler),
             store_exact_cycles: true,
@@ -529,6 +625,9 @@ impl Default for EvaluationContext {
             max_inline_depth: 32,
             stall_gate: None,
             executor: None,
+            unnecessary_temporary_state_dropper_receiver: Arc::new(
+                NullUnnecessaryTemporaryStateDropperReceiver,
+            ),
         }
     }
 }
@@ -537,6 +636,7 @@ impl fmt::Debug for EvaluationContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EvaluationContext")
             .field("keep_going", &self.keep_going)
+            .field("keep_going_predicate", &self.keep_going_predicate.is_some())
             .field("parallelism", &self.parallelism)
             .field("store_exact_cycles", &self.store_exact_cycles)
             .field("detect_cycles", &self.detect_cycles)
@@ -2149,6 +2249,12 @@ pub(crate) struct Run<'e> {
     /// nothing but its own sets (SkyFunctionEnvironment.java:854). Lock order: a node's lock,
     /// then this.
     unsignalled_rdeps: Mutex<HashMap<SkyKey, HashSet<SkyKey>>>,
+    /// Java: `AbstractParallelEvaluator.stateCache`, the evaluation's compute states
+    /// ([`Environment::get_state`]). In an `Arc` for the evaluation's
+    /// [`UnnecessaryTemporaryStateDropper`], which its receiver may keep.
+    pub(crate) state_cache: Arc<StateCache>,
+    /// Java: `ParallelEvaluatorContext.keepGoing`, the predicate ([`Run::keep_going`]).
+    pub(crate) keep_going_predicate: KeepGoing,
 }
 
 /// Java: `SchedulerException.ofError(errorInfo, failedValue, rdepsToBubbleUpTo)`.
@@ -2197,7 +2303,15 @@ impl<'e> Run<'e> {
             crash: Mutex::new(None),
             failure: Mutex::new(None),
             unsignalled_rdeps: Mutex::new(HashMap::new()),
+            state_cache: Arc::new(StateCache::default()),
+            keep_going_predicate: KeepGoing::of(ctx),
         }
+    }
+
+    /// Whether the evaluation keeps going past an error of `key`.
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:144 ParallelEvaluatorContext.keepGoing
+    pub(crate) fn keep_going(&self, key: &SkyKey) -> bool {
+        self.keep_going_predicate.test(key)
     }
 
     fn progress(&self) -> &DirtyAndInflightTrackingProgressReceiver {
@@ -2250,14 +2364,14 @@ impl<'e> Run<'e> {
         // PORT: Java collects the cached error keys in a HashSet; they are kept in the order of
         // the roots.
         let mut cached_error_keys: Vec<SkyKey> = vec![];
-        if !self.ctx.keep_going {
-            for (key, entry) in roots.iter().zip(&done_before_evaluation) {
-                if let Some(entry) = entry
-                    && entry.error.is_some()
-                {
-                    self.inform_progress_receiver_that_value_is_done(key, entry);
-                    cached_error_keys.push(key.clone());
-                }
+        for (key, entry) in roots.iter().zip(&done_before_evaluation) {
+            // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:670 ParallelEvaluator.eval
+            if !self.keep_going(key)
+                && let Some(entry) = entry
+                && entry.error.is_some()
+            {
+                self.inform_progress_receiver_that_value_is_done(key, entry);
+                cached_error_keys.push(key.clone());
             }
         }
         // Errors, even cached ones, should halt evaluations not in keepGoing mode.
@@ -2271,7 +2385,10 @@ impl<'e> Run<'e> {
             ));
         }
 
-        // PORT: SkyKeyComputeState is not ported (unnecessaryTemporaryStateDropperReceiver).
+        // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:690 ParallelEvaluator.eval
+        let receiver = &*self.ctx.unnecessary_temporary_state_dropper_receiver;
+        receiver.on_evaluation_started(Arc::new(StateCacheDropper(self.state_cache.clone())));
+        let _finished = EvaluationFinished(receiver);
         // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:692 ParallelEvaluator.eval
         let _c = Profiler::instance()
             .profile(ProfilerTask::SKYFRAME_EVAL, "Parallel Evaluator evaluation");
@@ -2321,7 +2438,8 @@ impl<'e> Run<'e> {
         if let Some(e) = failure {
             bubble_error_info = self.bubble_error_up_on_evaluator_thread(&e, roots);
             self.propagate_crash_if_any();
-            if self.ctx.keep_going {
+            // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:219 ParallelEvaluator.waitForCompletionAndConstructResult
+            if self.keep_going(&e.failed_value) {
                 check_state!(
                     e.error_info.is_catastrophic(),
                     "Scheduler exception only thrown for catastrophe in keep_going evaluation: \
@@ -3633,8 +3751,10 @@ impl<'e> Run<'e> {
                 return Some(Arc::new(DoneEntry::undone(DoneKind::Aborted)));
             }
             self.dirty_rewind_graph_and_reset_entry(key, node, reset);
-            // PORT: stateCache.invalidate (SkyKeyComputeState) and cancelExternalDeps
-            // (dependOnFuture) are not ported.
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:576 Evaluate.run
+            self.state_cache.invalidate(key);
+            // PORT: Java's `cancelExternalDeps(env)` has nothing to cancel here:
+            // `Environment::depend_on_future` waits for its future within the run.
             return None;
         }
 
@@ -3736,8 +3856,9 @@ impl<'e> Run<'e> {
                 ),
                 // Java does not let a function complete with a thrown error while values are
                 // missing in keep_going, but restarts it (AbstractParallelEvaluator.java:482-487).
+                // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:487 Evaluate.run
                 Err(ComputeError::Exception(_)) => check_state!(
-                    !self.ctx.keep_going,
+                    !self.keep_going(key),
                     "Evaluation of {:?} threw with keep_going while the deps it deferred were not \
                      completed: Java restarts it when they are done; complete them before \
                      throwing: {:?}",
@@ -3774,7 +3895,8 @@ impl<'e> Run<'e> {
     /// If a previously requested dep is no longer done, restart this node from scratch.
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:795 Evaluate.handleUndonePreviouslyRequestedDep
     fn handle_undone_previously_requested_dep(&self, key: &SkyKey, node: &Arc<Node>) {
-        // PORT: stateCache.invalidate (SkyKeyComputeState) is not ported.
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:797 Evaluate.handleUndonePreviouslyRequestedDep
+        self.state_cache.invalidate(key);
         self.reset_entry(key, node);
     }
 
@@ -4009,7 +4131,8 @@ impl<'e> Run<'e> {
                 );
                 return DirtyOutcome::NeedsEvaluation;
             }
-            if !self.ctx.keep_going {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:264 Evaluate.maybeHandleDirtyNode
+            if !self.keep_going(sky_key) {
                 // This check ensures that we maintain the invariant that if a node with an error
                 // is reached during a no-keep-going build, none of its currently building parents
                 // finishes building. If the child isn't done building yet, it will detect on its
@@ -4174,7 +4297,8 @@ impl<'e> Run<'e> {
                     let r = state.entry.mark_clean();
                     state.refresh_snapshot();
                     let error = state.entry.get_error_info().cloned();
-                    if self.ctx.keep_going || error.is_none() {
+                    // The test of AbstractParallelEvaluator.java:364 below.
+                    if self.keep_going(sky_key) || error.is_none() {
                         // The parents are signalled below (review OPEN-1 of 2026-12-12).
                         state.note_signalling_commit();
                     }
@@ -4196,7 +4320,8 @@ impl<'e> Run<'e> {
                     None,
                 );
                 let snapshot = node.snapshot().expect("marked clean");
-                if !self.ctx.keep_going && error.is_some() {
+                // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:364 Evaluate.maybeHandleDirtyNode
+                if !self.keep_going(sky_key) && error.is_some() {
                     // Both returns below signal no parent, as in Java. Recorded before the
                     // outcome is published, for the take-back of a parent that registered with
                     // this node at its request (review NEW-1 of 2026-12-12).
@@ -4777,7 +4902,8 @@ impl<'e> Run<'e> {
         env: Environment<'_>,
         r: ComputeResult,
     ) -> Arc<DoneEntry> {
-        let keep_going = self.ctx.keep_going;
+        // Java reads `keepGoing(skyKey)` at each use below.
+        let keep_going = self.keep_going(key);
         let (mut st, values_missing, listener) = env.into_parts();
         let ret = match r {
             Ok(Some(v)) => Ret::Value(v),
@@ -4793,6 +4919,10 @@ impl<'e> Run<'e> {
                 Ret::Abandoned
             }
         };
+        if matches!(ret, Ret::Threw(_)) {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:480 Evaluate.run
+            self.state_cache.invalidate(key);
+        }
         if st.interrupted_dep {
             self.saw_interrupt.store(true, Ordering::SeqCst);
             return Arc::new(DoneEntry::undone(DoneKind::Interrupted));
@@ -4803,9 +4933,11 @@ impl<'e> Run<'e> {
         // SkyFunction, so we can have a definitive error and definitive graph structure, thus
         // avoiding non-determinism. It's completely reasonable for SkyFunctions to throw eagerly
         // because they do not know if they are in keep-going mode.
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:487 Evaluate.run
         if let Ret::Threw(builder_exception) = &ret
             && (!keep_going || !values_missing)
         {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:512 Evaluate.run
             let should_fail_fast = !keep_going || builder_exception.is_catastrophic();
             if should_fail_fast && self.aborting.load(Ordering::SeqCst) {
                 // PORT: not the first error. Java registers the function's new deps
@@ -4832,6 +4964,8 @@ impl<'e> Run<'e> {
             // Unstarted claims stay: `maybe_handle_registering_newly_discovered_deps_for_done_entry`
             // may still find a rewound dep and make the node run again, and the run takes them;
             // otherwise `evaluate_node_once` releases them after this (review F-2 of 2026-12-04).
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:496 Evaluate.run
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:974 AbstractParallelEvaluator.maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry
             let taken_back = if !keep_going && values_missing {
                 self.remove_undone_newly_requested_deps(key, node, &mut st, false)
             } else {
@@ -4930,6 +5064,8 @@ impl<'e> Run<'e> {
                 st.deps,
                 node.lock().entry
             );
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:605 Evaluate.run
+            self.state_cache.invalidate(key);
             let _state = StateGuard::new(self.progress(), key, NodeState::Commit);
             // We don't expect any unfinished deps in a keep-going build. (Values are not missing
             // here, checked above.)
@@ -4963,6 +5099,7 @@ impl<'e> Run<'e> {
         // From here on the function returned null (in keep_going also: threw with deps missing).
 
         if let Some((child_error_key, child_error_info)) = st.dep_error.clone() {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:628 Evaluate.run
             check_state!(
                 !keep_going,
                 "{:?} {:?} {:?}",
@@ -6042,7 +6179,10 @@ impl<'e> Run<'e> {
     fn bubble_error_up(&self, e: &SchedulerError, roots: &[SkyKey]) -> Option<BubbleErrorInfo> {
         let leaf_failure = &e.error_info;
         let rdeps_to_bubble_up_to = &e.rdeps_to_bubble_up_to;
-        // PORT: stateCache.invalidateAll() skipped, SkyKeyComputeState is not ported.
+        // Remove all the compute states so as to give the SkyFunctions a chance to do fresh
+        // computations during error bubbling.
+        // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:295 ParallelEvaluator.bubbleErrorUp
+        self.state_cache.invalidate_all();
         let root_values: HashSet<&SkyKey> = roots.iter().collect();
         let never_evaluated = self.never_evaluated(&root_values);
         let mut error: Arc<ErrorInfo> = leaf_failure.clone();
@@ -6348,12 +6488,12 @@ impl<'e> Run<'e> {
         bubble_error_info: Option<&BubbleErrorInfo>,
         catastrophe: bool,
     ) -> EvaluationResult {
-        let keep_going = self.ctx.keep_going;
         let mut result = EvaluationResult::builder();
         let mut cycle_roots: Vec<SkyKey> = vec![];
         for sky_key in sky_keys {
+            // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:516 ParallelEvaluator.constructResult
             check_state!(
-                !catastrophe || keep_going,
+                !catastrophe || self.keep_going(sky_key),
                 "Catastrophe not consistent with keepGoing mode: {:?} {} {:?}",
                 sky_key,
                 catastrophe,
@@ -6375,8 +6515,9 @@ impl<'e> Run<'e> {
             let value = &value_with_metadata.value;
             let error_info = value_with_metadata.error.as_deref();
             check_state!(value.is_some() || error_info.is_some(), "{:?}", sky_key);
+            // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:539 ParallelEvaluator.constructResult
             if let Some(error_info) = error_info
-                && !keep_going
+                && !self.keep_going(sky_key)
             {
                 // value will be null here unless the value was already built on a prior
                 // keepGoing build.

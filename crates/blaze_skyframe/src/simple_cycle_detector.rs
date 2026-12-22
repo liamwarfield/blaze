@@ -44,13 +44,13 @@ impl SimpleCycleDetector {
         result: &mut EvaluationResultBuilder,
         evaluator_context: &Run<'_>,
     ) {
-        let keep_going = evaluator_context.ctx.keep_going;
         for root in bad_roots {
             let Some(error_info) = self.check_for_cycles_root(root, evaluator_context) else {
                 // This node just wasn't finished when evaluation aborted -- there were no cycles
                 // below it.
+                // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:66 SimpleCycleDetector.checkForCycles
                 check_state!(
-                    !keep_going,
+                    !evaluator_context.keep_going(root),
                     "Missing error info with keep going (root={:?}, badRoots={:?})",
                     root,
                     bad_roots
@@ -63,7 +63,8 @@ impl SimpleCycleDetector {
                 root
             );
             result.add_error(root.clone(), error_info);
-            if !keep_going {
+            // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:77 SimpleCycleDetector.checkForCycles
+            if !evaluator_context.keep_going(root) {
                 return;
             }
         }
@@ -78,7 +79,6 @@ impl SimpleCycleDetector {
     /// root's node is constructed, we return its ErrorInfo.
     // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:92 SimpleCycleDetector.checkForCycles
     fn check_for_cycles_root(&self, root: &SkyKey, ctx: &Run<'_>) -> Option<ErrorInfo> {
-        let keep_going = ctx.ctx.keep_going;
         // The number of cycles found. Do not keep on searching for more cycles after this many
         // were found.
         let mut cycles_found = 0usize;
@@ -111,7 +111,8 @@ impl SimpleCycleDetector {
                     if node.lock().entry.is_done() {
                         continue;
                     }
-                    if !keep_going {
+                    // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:129 SimpleCycleDetector.checkForCycles
+                    if !ctx.keep_going(&key) {
                         // in the --nokeep_going mode, we would have already returned if we'd
                         // found a cycle below this node. We haven't, so there are no cycles below
                         // this node; skip further evaluation
@@ -232,7 +233,8 @@ impl SimpleCycleDetector {
                         continue;
                     }
                 }
-                if keep_going {
+                // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:240 SimpleCycleDetector.checkForCycles
+                if ctx.keep_going(&key) {
                     // Any children of this node that we haven't already visited are not worth
                     // visiting, since this node is about to be done. Thus, the only child worth
                     // visiting is the one in this cycle, the cycleChild (which may == key if this
@@ -333,7 +335,8 @@ impl SimpleCycleDetector {
                 }
             }
         }
-        if keep_going {
+        // Java: com/google/devtools/build/skyframe/SimpleCycleDetector.java:318 SimpleCycleDetector.checkForCycles
+        if ctx.keep_going(root) {
             let node = check_done(ctx, root);
             let state = node.lock();
             Some(state.entry.get_error_info().expect("root in error").clone())

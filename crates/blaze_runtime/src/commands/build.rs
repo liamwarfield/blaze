@@ -867,6 +867,7 @@ fn run_build_with_bep(
     }
 
     let execution_phase = RuntimeExecutionPhase {
+        rule_class_provider: env.get_runtime().get_rule_class_provider().clone(),
         watchdog: watchdog.clone(),
         is_building_exclusive_artifacts: is_building_exclusive_artifacts.clone(),
         expand_filesets: options
@@ -1992,6 +1993,8 @@ impl BlazeDirectoriesView for BlazeDirectories {
 }
 
 struct RuntimeExecutionPhase {
+    /// `runtime.getRuleClassProvider()` (its symlink definitions).
+    rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
     /// `SkyframeExecutor.watchdog` (set when the execution progress receiver is set up).
     watchdog: Arc<parking_lot::Mutex<Option<Arc<ActionExecutionInactivityWatchdog>>>>,
     /// `SkyframeExecutor.isBuildingExclusiveArtifacts`.
@@ -2395,14 +2398,11 @@ impl RuntimeExecutionPhase {
             }
         };
 
-        // PORT: `runtime.getRuleClassProvider().getSymlinkDefinitions()` is empty for Bazel's
-        // rule class provider.
-        // PORT: skipped, no rule set of Bazel adds a symlink definition, so the list is empty: ConfiguredRuleClassProvider.Builder.addSymlinkDefinition, ConfiguredRuleClassProvider.getSymlinkDefinitions
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:785 ExecutionTool.createConvenienceSymlinks
         let _closeable = blaze_util::profiler::Profiler::instance()
             .profile_info("OutputDirectoryLinksUtils.createOutputDirectoryLinks");
         create_output_directory_links(
-            &[],
+            self.rule_class_provider.get_symlink_definitions(),
             &self.build_request_options,
             &self.workspace_name,
             &self.workspace,

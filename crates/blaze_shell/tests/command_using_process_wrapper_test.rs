@@ -20,18 +20,14 @@ fn test_command_echo() {
     );
 }
 
-#[test]
-#[ignore = "moved: runs as blaze_exec/tests/shell_command_using_process_wrapper_test.rs test_process_wrapped_command_echo (ProcessWrapper lives in blaze_exec, above this crate)"]
-fn test_process_wrapped_command_echo() {}
+// Moved: `test_process_wrapped_command_echo` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_process_wrapper_test.rs `test_process_wrapped_command_echo`.
 
-#[test]
-#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; ProcessWrapper is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_process_wrapper_test.rs when the binary is"]
-fn test_process_wrapped_command_with_statistics_spend_user_time() {}
+// Moved: `test_process_wrapped_command_with_statistics_spend_user_time` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_process_wrapper_test.rs `test_process_wrapped_command_with_statistics_spend_user_time`.
 
-#[test]
-#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; ProcessWrapper is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_process_wrapper_test.rs when the binary is"]
-fn test_process_wrapped_command_with_statistics_spend_system_time() {}
+// Moved: `test_process_wrapped_command_with_statistics_spend_system_time` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_process_wrapper_test.rs `test_process_wrapped_command_with_statistics_spend_system_time`.
 
-#[test]
-#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; ProcessWrapper is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_process_wrapper_test.rs when the binary is"]
-fn test_process_wrapped_command_with_statistics_spend_user_and_system_time() {}
+// Moved: `test_process_wrapped_command_with_statistics_spend_user_and_system_time` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_process_wrapper_test.rs `test_process_wrapped_command_with_statistics_spend_user_and_system_time`.

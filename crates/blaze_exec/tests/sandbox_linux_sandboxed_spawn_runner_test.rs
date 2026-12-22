@@ -4,6 +4,8 @@
 //! the oracle's embedded `linux-sandbox` (`~/.cache/blaze/oracle-out/ur/install/<key>`) and skip
 //! (pass with a message) when it is missing or cannot run here, as Java's `assume()` would.
 
+mod cpu_time_spender;
+
 use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -359,9 +361,49 @@ fn exec_spawn_running_bin_tool_executes_successfully() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/LinuxSandboxedSpawnRunnerTest.java:129 LinuxSandboxedSpawnRunnerTest.exec_collectsExecutionStatistics
 #[test]
-#[ignore = "needs the spend_cpu_time test tool (SpawnRunnerTestUtil.copyCpuTimeSpenderIntoPath)"]
-fn exec_collects_execution_statistics() {}
+fn exec_collects_execution_statistics() {
+    let f = create_command_environment(&[]);
+    let runner = setup_sandbox_and_create_runner(&f.env);
+    let cpu_time_spender_path = cpu_time_spender::copy_cpu_time_spender_into_path(&f.env.exec_root);
+    let minimum_wall_time_to_spend = Duration::from_secs(10);
+    // Interference can make the wall time much longer than the CPU time.
+    let maximum_wall_time_to_spend = Duration::from_secs(40);
+    let minimum_user_time_to_spend = minimum_wall_time_to_spend;
+    let maximum_user_time_to_spend = minimum_user_time_to_spend + Duration::from_secs(2);
+    let minimum_system_time_to_spend = Duration::ZERO;
+    let maximum_system_time_to_spend = minimum_system_time_to_spend + Duration::from_secs(2);
+    let spawn = spawn(
+        &[
+            cpu_time_spender_path.get_path_string(),
+            &minimum_user_time_to_spend.as_secs().to_string(),
+            &minimum_system_time_to_spend.as_secs().to_string(),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+    let policy = create_spawn_execution_context(&f, &spawn, None);
+
+    let spawn_result = exec_spawn(&runner, &spawn, &policy);
+
+    assert_eq!(spawn_result.status(), Status::Success);
+    assert_eq!(spawn_result.exit_code(), 0);
+    assert!(spawn_result.setup_success());
+    assert!(spawn_result.get_wall_time_in_ms() >= minimum_wall_time_to_spend.as_millis() as i32);
+    assert!(spawn_result.get_wall_time_in_ms() <= maximum_wall_time_to_spend.as_millis() as i32);
+    assert!(spawn_result.get_user_time_in_ms() >= minimum_user_time_to_spend.as_millis() as i32);
+    assert!(spawn_result.get_user_time_in_ms() <= maximum_user_time_to_spend.as_millis() as i32);
+    assert!(
+        spawn_result.get_system_time_in_ms() >= minimum_system_time_to_spend.as_millis() as i32
+    );
+    assert!(
+        spawn_result.get_system_time_in_ms() <= maximum_system_time_to_spend.as_millis() as i32
+    );
+    assert!(spawn_result.get_num_block_output_operations().unwrap() >= 0);
+    assert!(spawn_result.get_num_block_input_operations().unwrap() >= 0);
+    assert!(spawn_result.get_num_involuntary_context_switches().unwrap() >= 0);
+}
 
 #[test]
 fn hermetic_tmp_tmp_created_and_mounted() {

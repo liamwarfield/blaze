@@ -13,10 +13,10 @@ use blaze_skyframe::SkyKey;
 /// The `@Before` method `setUp`.
 ///
 /// PORT: Java's `setRulesAvailableInTests(NATIVE_LIB_RULE)` adds the native rule `native_lib`
-/// (TrimTestConfigurationTest.java:49) to the rule class provider; Blaze's runtime has no
-/// `BlazeModule.initializeRuleClasses` hook (Java BlazeRuntime.java:1725) and builds its provider
-/// with `BazelRuleClassProvider::create()`, so `native_lib` is missing and the tests that use it
-/// are ignored. The tests here do not use it.
+/// (TrimTestConfigurationTest.java:49) to the rule class provider. The fixture does not add it
+/// yet (a test module's `initialize_rule_classes` can, BlazeRuntime.java:1725), and the tests
+/// that use it also need `getSkyframeEvaluatedTargetKeys`, so they are ignored. The tests here
+/// do not use it.
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:61 TrimTestConfigurationTest.setUp
 fn set_up() -> Fixture {
     let t = Fixture::new();
@@ -95,42 +95,42 @@ fn get_configuration(t: &Fixture, label: &str) -> Arc<BuildConfigurationValue> {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:117 TrimTestConfigurationTest.flagOffDifferentTestOptions_ResultsInDifferentCTs
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_off_different_test_options_results_in_different_cts() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:210 TrimTestConfigurationTest.flagOffDifferentTestOptions_CacheCleared
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_off_different_test_options_cache_cleared() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:277 TrimTestConfigurationTest.flagOnDifferentTestOptions_SharesCTsForNonTestRules
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_on_different_test_options_shares_cts_for_non_test_rules() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:382 TrimTestConfigurationTest.flagOnDifferentTestOptions_CacheKeptBetweenRuns
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_on_different_test_options_cache_kept_between_runs() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:454 TrimTestConfigurationTest.flagOnDifferentNonTestOptions_CacheCleared
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_on_different_non_test_options_cache_cleared() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:521 TrimTestConfigurationTest.flagOffToOn_CacheCleared
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_off_to_on_cache_cleared() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:586 TrimTestConfigurationTest.flagOnToOff_CacheCleared
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_on_to_off_cache_cleared() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:651 TrimTestConfigurationTest.flagOnDynamicConfigsNotrimExecDeps_AreNotAnalyzedAnyExtraTimes
 #[test]
-#[ignore = "blocked: the test's BUILD uses native_lib, the native rule Java adds with setRulesAvailableInTests (TrimTestConfigurationTest.java:49); Blaze's runtime has no BlazeModule.initializeRuleClasses hook (Java BlazeRuntime.java:1725) and always uses BazelRuleClassProvider::create(); also needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146)"]
+#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
 fn flag_on_dynamic_configs_notrim_exec_deps_are_not_analyzed_any_extra_times() {}
 
 /// The `test/BUILD` of the two config_setting tests.

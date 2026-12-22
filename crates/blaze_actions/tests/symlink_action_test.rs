@@ -180,30 +180,20 @@ fn check_symlink_action(action: &SymlinkAction, inputs: &[Artifact], output: &Ar
     );
 }
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs test_symlink_to_source_file_use_exec_root_for_source_false and ..._true"]
-fn test_symlink_to_source_file() {}
+// Moved: `test_symlink_to_source_file` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::test_symlink_to_source_file_use_exec_root_for_source_false` and `symlink_action_test::test_symlink_to_source_file_use_exec_root_for_source_true`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs test_symlink_to_source_directory_use_exec_root_for_source_false and ..._true"]
-fn test_symlink_to_source_directory() {}
+// Moved: `test_symlink_to_source_directory` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::test_symlink_to_source_directory_use_exec_root_for_source_false` and `symlink_action_test::test_symlink_to_source_directory_use_exec_root_for_source_true`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs test_symlink_to_output_file"]
-fn test_symlink_to_output_file() {}
+// Moved: `test_symlink_to_output_file` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::test_symlink_to_output_file`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs test_symlink_to_output_tree"]
-fn test_symlink_to_output_tree() {}
+// Moved: `test_symlink_to_output_tree` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::test_symlink_to_output_tree`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs test_symlink_to_absolute_path"]
-fn test_symlink_to_absolute_path() {}
+// Moved: `test_symlink_to_absolute_path` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::test_symlink_to_absolute_path`.
 
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, serialization): SymlinkActionTest.testCodec (SymlinkActionTest.java:196) needs the Skyframe serialization framework (SerializationTester)"]

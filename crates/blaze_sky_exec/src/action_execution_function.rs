@@ -3460,9 +3460,227 @@ mod timestamp_builder_tests {
         assert_eq!(f.build(&actions, &cache, &hello), NOT_REBUILT);
     }
 
+    /// Java's `TestAction`: inputs whose base name ends in `.optional` are not mandatory; the
+    /// action discovers those that exist, and its effect presses a button.
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:48 TestAction
+    #[derive(Debug)]
+    struct TestAction {
+        base: blaze_actions::actions::action::AbstractAction,
+        mandatory_inputs: blaze_collect::NestedSet<Artifact>,
+        optional_inputs: Vec<Artifact>,
+        inputs_discovered: parking_lot::Mutex<bool>,
+        pressed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl TestAction {
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:52 TestAction.isOptional
+        fn is_optional(artifact: &Artifact) -> bool {
+            artifact
+                .get_exec_path()
+                .get_base_name()
+                .ends_with(".optional")
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:79 TestAction.<init>
+        fn new(
+            pressed: Arc<std::sync::atomic::AtomicBool>,
+            inputs: Vec<Artifact>,
+            outputs: Vec<Artifact>,
+        ) -> TestAction {
+            let mandatory = blaze_collect::NestedSetBuilder::wrap(
+                blaze_collect::Order::STABLE_ORDER,
+                inputs.iter().filter(|a| !Self::is_optional(a)).cloned(),
+            );
+            let base = blaze_actions::actions::action::AbstractAction::new(
+                owner(),
+                mandatory.clone(),
+                outputs,
+            );
+            TestAction {
+                base,
+                mandatory_inputs: mandatory,
+                optional_inputs: inputs.into_iter().filter(Self::is_optional).collect(),
+                inputs_discovered: parking_lot::Mutex::new(false),
+                pressed,
+            }
+        }
+    }
+
+    impl blaze_actions::Action for TestAction {
+        fn java_class_name(&self) -> &'static str {
+            "com.google.devtools.build.lib.actions.util.TestAction"
+        }
+        fn abstract_action(&self) -> &blaze_actions::actions::action::AbstractAction {
+            &self.base
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:176 TestAction.getMnemonic
+        fn get_mnemonic(&self) -> String {
+            "Test".to_string()
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:167 TestAction.computeKey
+        fn compute_key(
+            &self,
+            _action_key_context: &blaze_actions::actions::action_key_context::ActionKeyContext,
+            _input_metadata_provider: Option<
+                &dyn blaze_actions::actions::action::InputMetadataProvider,
+            >,
+            fp: &mut blaze_util::Fingerprint,
+        ) -> Result<(), blaze_actions::actions::action::ComputeKeyError> {
+            // Fingerprint.addPaths(Artifact.asSortedPathFragments(...)): the count, then each
+            // exec path in order.
+            let add_paths = |fp: &mut blaze_util::Fingerprint, artifacts: Vec<Artifact>| {
+                let mut paths: Vec<PathFragment> = artifacts
+                    .iter()
+                    .map(|a| a.get_exec_path().clone())
+                    .collect();
+                paths.sort();
+                fp.add_int(paths.len() as i32);
+                for path in paths {
+                    fp.add_string(path.get_path_string());
+                }
+            };
+            add_paths(fp, self.get_outputs());
+            add_paths(fp, self.mandatory_inputs.to_list().as_ref().clone());
+            Ok(())
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:88 TestAction.getMandatoryInputs
+        fn get_mandatory_inputs(&self) -> blaze_collect::NestedSet<Artifact> {
+            self.mandatory_inputs.clone()
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:93 TestAction.discoversInputs
+        fn discovers_inputs(&self) -> bool {
+            !self.optional_inputs.is_empty()
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:98 TestAction.inputsDiscovered
+        fn inputs_discovered(&self) -> bool {
+            *self.inputs_discovered.lock()
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:103 TestAction.setInputsDiscovered
+        fn set_inputs_discovered(&self, inputs_discovered: bool) {
+            *self.inputs_discovered.lock() = inputs_discovered;
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:108 TestAction.getOriginalInputs
+        fn get_original_inputs(&self) -> blaze_collect::NestedSet<Artifact> {
+            self.mandatory_inputs.clone()
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:113 TestAction.getAllowedDerivedInputs
+        fn get_allowed_derived_inputs(&self) -> blaze_collect::NestedSet<Artifact> {
+            blaze_collect::NestedSetBuilder::wrap(
+                blaze_collect::Order::STABLE_ORDER,
+                self.optional_inputs.iter().cloned(),
+            )
+        }
+    }
+
+    impl blaze_exec::actions::action_execution::ExecutableAction for TestAction {
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:118 TestAction.discoverInputs
+        fn discover_inputs(
+            &self,
+            _ctx: &dyn blaze_exec::exec::action_execution_context::ActionExecutionContext,
+        ) -> Result<
+            Option<blaze_collect::NestedSet<Artifact>>,
+            blaze_exec::actions::ActionExecutionException,
+        > {
+            assert!(
+                blaze_actions::Action::discovers_inputs(self),
+                "IllegalStateException: {self:?}"
+            );
+            let discovered_inputs = blaze_collect::NestedSetBuilder::wrap(
+                blaze_collect::Order::STABLE_ORDER,
+                self.optional_inputs
+                    .iter()
+                    .filter(|i| i.get_path().exists())
+                    .cloned(),
+            );
+            blaze_actions::Action::update_inputs(
+                self,
+                blaze_collect::NestedSetBuilder::stable_order()
+                    .add_transitive(&self.mandatory_inputs)
+                    .add_transitive(&discovered_inputs)
+                    .build(),
+            );
+            Ok(Some(discovered_inputs))
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:132 TestAction.execute
+        fn execute(
+            &self,
+            _ctx: &dyn blaze_exec::exec::action_execution_context::ActionExecutionContext,
+        ) -> Result<blaze_exec::actions::ActionResult, blaze_exec::actions::ActionExecutionException>
+        {
+            for artifact in blaze_actions::Action::get_inputs(self).to_list().iter() {
+                if !artifact.get_path().exists() {
+                    panic!(
+                        "IllegalStateException: action's input file does not exist: {}",
+                        artifact.get_path()
+                    );
+                }
+            }
+            // The effect: `button.pressed = true`.
+            self.pressed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            for artifact in blaze_actions::Action::get_outputs(self) {
+                // FileSystemUtils.touchFile
+                write_file(&artifact.get_path(), "");
+            }
+            Ok(blaze_exec::actions::ActionResult::empty())
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:111 TimestampBuilderTest.testUnneededInputs
     #[test]
-    #[ignore = "needs an action with non-mandatory source inputs (Java's TestAction button); waits on exec-6 (TestAction and this fixture's source-artifact resolver are not written yet)"]
-    fn test_unneeded_inputs() {}
+    fn test_unneeded_inputs() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let f = Fixture::new();
+        let hello = f.create_source_artifact("hello");
+        write_file(&hello.get_path(), "content1");
+        let optional = f.create_source_artifact("hello.optional");
+        let goodbye = f.create_derived_artifact("goodbye");
+        // createActionButton(asNestedSet(hello, optional), ImmutableSet.of(goodbye))
+        let button = Arc::new(AtomicBool::new(false));
+        blaze_exec::actions::action_execution::register_executable_action::<TestAction>();
+        let action: ActionRef = Arc::new(TestAction::new(
+            button.clone(),
+            vec![hello.clone(), optional.clone()],
+            vec![goodbye.clone()],
+        ));
+        let actions = f.register_actions(vec![action]);
+        let cache = f.create_cache("cache");
+
+        button.store(false, Ordering::SeqCst);
+        f.build(&actions, &cache, &goodbye);
+        assert!(button.load(Ordering::SeqCst)); // built
+
+        button.store(false, Ordering::SeqCst);
+        f.build(&actions, &cache, &goodbye);
+        assert!(!button.load(Ordering::SeqCst)); // not rebuilt
+
+        // BlazeTestUtils.makeEmptyFile(optional.getPath())
+        write_file(&optional.get_path(), "");
+        write_file(&hello.get_path(), "content2");
+
+        button.store(false, Ordering::SeqCst);
+        f.build(&actions, &cache, &goodbye);
+        assert!(button.load(Ordering::SeqCst)); // built
+
+        button.store(false, Ordering::SeqCst);
+        f.build(&actions, &cache, &goodbye);
+        assert!(!button.load(Ordering::SeqCst)); // not rebuilt
+
+        assert!(optional.get_path().delete().unwrap());
+        write_file(&hello.get_path(), "content3");
+
+        button.store(false, Ordering::SeqCst);
+        f.build(&actions, &cache, &goodbye);
+        assert!(button.load(Ordering::SeqCst)); // built
+
+        button.store(false, Ordering::SeqCst);
+        f.build(&actions, &cache, &goodbye);
+        assert!(!button.load(Ordering::SeqCst)); // not rebuilt
+    }
 
     /// From `TimestampBuilderWithCompactPersistentActionCacheTest.testUnneededInputs`: "Creating
     /// a new persistent cache does not cause a rebuild".

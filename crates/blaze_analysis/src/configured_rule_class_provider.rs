@@ -4,7 +4,12 @@
 
 use std::sync::Arc;
 
+use blaze_build_config::build_options::BuildOptions;
+use blaze_build_config::fragment_options_class::FragmentOptionsClass;
+use blaze_build_config::options_diff_predicate::{ALWAYS_INVALIDATE, OptionsDiffPredicate};
 use blaze_cmdline::RepositoryName;
+use blaze_options::Value;
+use blaze_options::definition::OptionDefinitionRef;
 use indexmap::IndexMap;
 
 use crate::config::transitions::TrimmingTransitionFactory;
@@ -82,6 +87,8 @@ pub struct ConfiguredRuleClassProvider {
     trimming_transition_factory: TrimmingTransitionFactory,
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:650 ConfiguredRuleClassProvider.prerequisiteValidator
     prerequisite_validator: Option<Arc<dyn PrerequisiteValidator>>,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:648 ConfiguredRuleClassProvider.shouldInvalidateCacheForOptionDiff
+    should_invalidate_cache_for_option_diff: OptionsDiffPredicate,
 }
 
 impl ConfiguredRuleClassProvider {
@@ -91,6 +98,7 @@ impl ConfiguredRuleClassProvider {
             native_aspect_classes: IndexMap::new(),
             trimming_transition_factory: TrimmingTransitionFactory::Bazel,
             prerequisite_validator: None,
+            should_invalidate_cache_for_option_diff: ALWAYS_INVALIDATE.clone(),
             tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
         }
     }
@@ -147,6 +155,25 @@ impl ConfiguredRuleClassProvider {
             .map(|e| e.factory.clone())
     }
 
+    /// Returns whether the analysis cache should be invalidated for the given option diff.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:804 ConfiguredRuleClassProvider.shouldInvalidateCacheForOptionDiff
+    pub fn should_invalidate_cache_for_option_diff(
+        &self,
+        new_options: &BuildOptions,
+        changed_option_class: FragmentOptionsClass,
+        changed_option: OptionDefinitionRef,
+        old_value: &Option<Value>,
+        new_value: &Option<Value>,
+    ) -> bool {
+        (self.should_invalidate_cache_for_option_diff)(
+            new_options,
+            changed_option_class,
+            changed_option,
+            old_value,
+            new_value,
+        )
+    }
+
     /// The trimming transition factory (never null in Bazel).
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:789 ConfiguredRuleClassProvider.getTrimmingTransitionFactory
     pub fn get_trimming_transition_factory(&self) -> &TrimmingTransitionFactory {
@@ -168,6 +195,8 @@ pub struct ConfiguredRuleClassProviderBuilder {
     native_aspect_classes: IndexMap<String, NativeAspectEntry>,
     trimming_transition_factory: TrimmingTransitionFactory,
     prerequisite_validator: Option<Arc<dyn PrerequisiteValidator>>,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:159 ConfiguredRuleClassProvider.Builder.shouldInvalidateCacheForOptionDiff
+    should_invalidate_cache_for_option_diff: OptionsDiffPredicate,
     /// `toolsRepository` (Bazel's setup leaves `@bazel_tools`).
     tools_repository: RepositoryName,
 }
@@ -190,6 +219,35 @@ impl ConfiguredRuleClassProviderBuilder {
         blaze_util::check_argument!(!factory.is_split());
         self.trimming_transition_factory = TrimmingTransitionFactory::OverriddenForTesting(factory);
         self
+    }
+
+    /// Sets the predicate which determines whether the analysis cache should be invalidated for
+    /// the given options diff (once: [`ALWAYS_INVALIDATE`] until then, compared by identity).
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:425 ConfiguredRuleClassProvider.Builder.setShouldInvalidateCacheForOptionDiff
+    pub fn set_should_invalidate_cache_for_option_diff(
+        &mut self,
+        should_invalidate_cache_for_option_diff: OptionsDiffPredicate,
+    ) -> &mut Self {
+        blaze_util::check_state!(
+            Arc::ptr_eq(
+                &self.should_invalidate_cache_for_option_diff,
+                &*ALWAYS_INVALIDATE
+            ),
+            "Cache invalidation function was already set"
+        );
+        self.should_invalidate_cache_for_option_diff = should_invalidate_cache_for_option_diff;
+        self
+    }
+
+    /// Overrides the predicate which determines whether the analysis cache should be invalidated
+    /// for the given options diff.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:439 ConfiguredRuleClassProvider.Builder.overrideShouldInvalidateCacheForOptionDiffForTesting
+    pub fn override_should_invalidate_cache_for_option_diff_for_testing(
+        &mut self,
+        should_invalidate_cache_for_option_diff: OptionsDiffPredicate,
+    ) -> &mut Self {
+        self.should_invalidate_cache_for_option_diff = ALWAYS_INVALIDATE.clone();
+        self.set_should_invalidate_cache_for_option_diff(should_invalidate_cache_for_option_diff)
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:204 ConfiguredRuleClassProvider.Builder.setToolsRepository
@@ -241,6 +299,55 @@ impl ConfiguredRuleClassProviderBuilder {
             tools_repository: self.tools_repository,
             trimming_transition_factory: self.trimming_transition_factory,
             prerequisite_validator: self.prerequisite_validator,
+            should_invalidate_cache_for_option_diff: self.should_invalidate_cache_for_option_diff,
         }
+    }
+}
+
+#[cfg(test)]
+mod option_diff_predicate_tests {
+    use super::*;
+
+    // Not a Java test: the builder's check of ConfiguredRuleClassProvider.java:428 and the
+    // override of :439.
+    #[test]
+    fn set_twice_fails_and_override_replaces() {
+        let mut builder = ConfiguredRuleClassProvider::builder();
+        let never: OptionsDiffPredicate = Arc::new(|_, _, _, _, _| false);
+        builder.set_should_invalidate_cache_for_option_diff(never.clone());
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut builder = ConfiguredRuleClassProvider::builder();
+            builder.set_should_invalidate_cache_for_option_diff(never.clone());
+            builder.set_should_invalidate_cache_for_option_diff(never.clone());
+        }));
+        let payload = again.expect_err("a second set fails");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(
+            message.contains("Cache invalidation function was already set"),
+            "{message}"
+        );
+        builder.override_should_invalidate_cache_for_option_diff_for_testing(
+            ALWAYS_INVALIDATE.clone(),
+        );
+        let provider = builder.build();
+        let options = BuildOptions::get_default_build_options_for_fragments(&[
+            &blaze_build_config::fragment_options_class::CORE_OPTIONS,
+        ]);
+        let cpu = blaze_build_config::fragment_options_class::CORE_OPTIONS
+            .options_class()
+            .definitions()
+            .find(|d| d.get_option_name() == "cpu")
+            .unwrap();
+        assert!(provider.should_invalidate_cache_for_option_diff(
+            &options,
+            &blaze_build_config::fragment_options_class::CORE_OPTIONS,
+            cpu,
+            &None,
+            &None
+        ));
     }
 }

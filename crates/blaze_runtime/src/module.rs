@@ -61,15 +61,15 @@ impl AbruptExitException {
 // PORT: skipped, default only (no Bazel module overrides it): BlazeModule.getFileFromWorkspace
 // The hooks that Bazel's modules override are dispatched statically: Blaze runs the overriding
 // module's code where Java calls the hook (file system: `BlazeRuntime::new_runtime`
-// (BazelFileSystemModule, RemoteModule); rule classes: `BazelRuleClassProvider`; precomputed
-// values: the repository setup of each executor; executor and strategy registration, analysis
+// (BazelFileSystemModule, RemoteModule); precomputed values: the repository setup of each
+// executor; executor and strategy registration, analysis
 // callbacks and coverage: `commands/build.rs`, `commands/build_remote.rs`, `bazel_modules.rs`;
 // query helpers: `commands/query.rs`; the module name is `BlazeModule::name`).
 // PORT: skipped, dispatched statically: BlazeModule.getFileSystem, BlazeModule.fileSystem
 // PORT: skipped, dispatched statically: BlazeModule.virtualSourceRoot, BlazeModule.create
 // PORT: skipped, dispatched statically: BlazeModule.createWithVirtualization
 // PORT: skipped, dispatched statically: BlazeModule.getFileSystemForBuildArtifacts
-// PORT: skipped, dispatched statically: BlazeModule.initializeRuleClasses, BlazeModule.getPrecomputedValues
+// PORT: skipped, dispatched statically: BlazeModule.getPrecomputedValues
 // PORT: skipped, dispatched statically: BlazeModule.executorInit
 // PORT: skipped, dispatched statically: BlazeModule.afterAnalysis, BlazeModule.afterTopLevelTargetAnalysis
 // PORT: skipped, dispatched statically: BlazeModule.coverageArtifactsKnown, BlazeModule.getCoverageReportFactory
@@ -158,6 +158,15 @@ pub trait BlazeModule: std::any::Any + Send + Sync {
         >,
     > {
         None
+    }
+
+    /// Lets the module add rule classes, Starlark bootstraps and symlink definitions to the
+    /// server's rule class provider, once at server start-up after `server_init`.
+    // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:196 BlazeModule.initializeRuleClasses
+    fn initialize_rule_classes(
+        &self,
+        _builder: &mut blaze_sky_top::rule_class_providers::ConfiguredRuleClassProviderBuilder,
+    ) {
     }
 
     /// Called when Bazel initializes a new workspace; this is only called after `server_init`,

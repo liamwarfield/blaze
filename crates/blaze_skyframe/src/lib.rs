@@ -137,13 +137,12 @@
 //! Engine API of `com.google.devtools.build.skyframe` that has no port here. Where a Java method
 //! has a Rust counterpart to hang it on, calling it fails with `unported!`.
 //!
-//! * `SkyFunction.Environment.getState` / `SkyKeyComputeState` ([`Environment::get_state`]).
 //! * `Environment.registerDependencies`: dead at the pin, not in the API (docs/not-ported.md).
-//! * `Environment.dependOnFuture` and external deps ([`Environment::depend_on_future`]).
+//! * The restart form of `Environment.dependOnFuture` (stage 0b): a function waits for its
+//!   future ([`Environment::depend_on_future`]) instead of returning and running again.
 //! * `ConcurrentSkyFunctionEnvironment` (stage 2).
-//! * Partial reevaluation.
-//! * The per-key keep_going predicate (`ParallelEvaluatorContext.keepGoing(SkyKey)`): keep_going
-//!   is one flag per evaluation.
+//! * Partial reevaluation in the evaluator (stage 0b; the node entry and
+//!   [`PartialReevaluationMailbox`] have it).
 //! * Max transitive source versions, Skyfocus, graph statistics (`postLoggingStats`), key
 //!   interning.
 //! * Interrupting invalidation (stage 0b): the invalidators run to completion; `evaluate` then
@@ -217,6 +216,7 @@ mod node_entry;
 mod node_entry_visitor;
 mod non_incremental_in_memory_node_entry;
 mod parallel_evaluator_error_classifier;
+pub mod partial_reevaluation_mailbox;
 pub mod precomputed;
 mod progress;
 mod reset;
@@ -232,12 +232,17 @@ mod version;
 mod walkable_graph;
 
 pub use cycle_info::CycleInfo;
-pub use environment::{Environment, QueryDepCallback, SkyframeLookupResult, ValueOrThrow};
+pub use environment::{
+    ClassToInstanceMapSkyKeyComputeState, Environment, QueryDepCallback, SkyKeyComputeState,
+    SkyframeLookupResult, ValueOrThrow,
+};
 pub use error_info::ErrorInfo;
 pub use evaluation_result::EvaluationResult;
 pub use evaluator::{
     ERROR_TRANSIENCE_KEY, EmittedEventState, ErrorTransienceKey, ErrorTransienceValue,
     EvaluationContext, Evaluator, EvaluatorBuilder, ExistingEntry, IN_FLIGHT_INTERRUPT_POLL,
+    KeepGoingPredicate, NullUnnecessaryTemporaryStateDropperReceiver,
+    UnnecessaryTemporaryStateDropper, UnnecessaryTemporaryStateDropperReceiver,
 };
 pub use event_filter::EventFilter;
 pub use function_hermeticity::FunctionHermeticity;
@@ -245,6 +250,7 @@ pub use grouped_deps::GroupedDeps;
 pub use in_memory_graph::InMemoryGraphHandle;
 pub use node_entry::{DirtyType, LifecycleState};
 pub use parallel_evaluator_error_classifier::ParallelEvaluatorErrorClassifier;
+pub use partial_reevaluation_mailbox::PartialReevaluationMailbox;
 pub use progress::{
     CompoundEvaluationProgressReceiver, CompoundEvaluationProgressReceiverBase,
     EvaluationProgressReceiver, EvaluationState, NodeState,

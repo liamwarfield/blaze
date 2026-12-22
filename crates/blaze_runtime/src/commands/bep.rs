@@ -810,6 +810,40 @@ fn timestamp_proto(time: std::time::SystemTime) -> blaze_protos::google::protobu
     blaze_protos::google::protobuf::Timestamp { seconds, nanos }
 }
 
+/// An event announcing a list of all active [`BuildEventTransport`]s.
+// Java: com/google/devtools/build/lib/buildeventstream/AnnounceBuildEventTransportsEvent.java:24 AnnounceBuildEventTransportsEvent
+pub struct AnnounceBuildEventTransportsEvent {
+    transports: Vec<Arc<dyn BuildEventTransport>>,
+}
+
+impl AnnounceBuildEventTransportsEvent {
+    /// PORT: Java's `ImmutableSet.copyOf` drops repeated transports; the module never announces
+    /// one transport twice, so the list is kept as given.
+    // Java: com/google/devtools/build/lib/buildeventstream/AnnounceBuildEventTransportsEvent.java:28 AnnounceBuildEventTransportsEvent.<init>
+    pub fn new(transports: Vec<Arc<dyn BuildEventTransport>>) -> Self {
+        AnnounceBuildEventTransportsEvent { transports }
+    }
+
+    /// Returns a list of all active build event transports.
+    // Java: com/google/devtools/build/lib/buildeventstream/AnnounceBuildEventTransportsEvent.java:35 AnnounceBuildEventTransportsEvent.transports
+    pub fn transports(&self) -> &[Arc<dyn BuildEventTransport>] {
+        &self.transports
+    }
+}
+
+impl std::fmt::Debug for AnnounceBuildEventTransportsEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnnounceBuildEventTransportsEvent")
+            .field(
+                "transports",
+                &self.transports.iter().map(|t| t.name()).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Postable for AnnounceBuildEventTransportsEvent {}
+
 /// The BEP of one `build` / `test` command.
 pub struct BepCommandSupport {
     shared: Arc<Shared>,
@@ -1716,12 +1750,21 @@ impl BepCommandSupport {
             ));
         }
         let ui_debug_all_events = ui_options.experimental_ui_debug_all_events;
-        // PORT: with no transports Java still posts AnnounceBuildEventTransportsEvent with the
-        // empty set ("so that interested parties always get this event"); its only effect on the
-        // UI is the --experimental_ui_debug_all_events line "Transports announced:", which is not
-        // written here (no BEP support exists for the command to replay it).
-        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:407 BuildEventServiceModule.beforeCommand
-        let streamer = streamer?;
+        // Exit early if there are no transports to stream to. However, report that the set of
+        // transports has been determined so that interested parties always get this event if
+        // there was no error during setting up the transports.
+        // PORT: the UI's --experimental_ui_debug_all_events line "Transports announced:" is not
+        // written for the empty set: the UI hears of the transports from the command's BEP
+        // support (`post_before_command_events`), and there is none.
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:409 BuildEventServiceModule.beforeCommand
+        let Some(streamer) = streamer else {
+            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:414 BuildEventServiceModule.beforeCommand
+            blaze_events::ExtendedEventHandler::post(
+                env.get_reporter().as_ref(),
+                Arc::new(AnnounceBuildEventTransportsEvent::new(Vec::new())),
+            );
+            return None;
+        };
 
         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:417 BuildEventServiceModule.beforeCommand
         let target_summary_publisher = bep_options.publish_target_summary.then(|| {
@@ -1805,9 +1848,18 @@ impl BepCommandSupport {
                 keep_backend_connections: bes_stream_options.keep_backend_connections,
             },
         });
-        // reporter.post(new AnnounceBuildEventTransportsEvent(bepTransports)) is posted at the
-        // end of beforeCommand; it reaches the UI when the dispatcher replays the events stored
-        // during the modules' beforeCommand: see `post_before_command_events`.
+        // The event reaches the command's event bus now and again when the dispatcher replays
+        // the posts stored during the modules' beforeCommand (BlazeCommandDispatcher.java:581),
+        // as in Java.
+        // PORT: the UI is told of the transports by `post_before_command_events`, the first
+        // point after that replay where the UI's subscriber is known.
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:442 BuildEventServiceModule.beforeCommand
+        blaze_events::ExtendedEventHandler::post(
+            env.get_reporter().as_ref(),
+            Arc::new(AnnounceBuildEventTransportsEvent::new(
+                support.shared.streamer.streamer().get_transports().to_vec(),
+            )),
+        );
         Some(support)
     }
 
@@ -3904,20 +3956,10 @@ pub(crate) mod bes_module_tests {
     // options, the results URL lines, retries against a server, OOM crashes, flagsets); Blaze
     // has no in-process build harness. The parts they check are covered as noted.
 
-    #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase); transport creation: blaze_bep's file transport tests and the oracle comparison of BES runs"]
-    fn test_creates_streamer_for_text_format_file_transport() {}
+    // Java: BazelBuildEventServiceModuleTest.testCreatesStreamerForTextFormatFileTransport, testCreatesStreamerForBinaryFormatFileTransport and testCreatesStreamerForJsonFormatFileTransport run in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 
     #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
-    fn test_creates_streamer_for_binary_format_file_transport() {}
-
-    #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
-    fn test_creates_streamer_for_json_format_file_transport() {}
-
-    #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
+    #[ignore = "environment (network): Java's test opens a real gRPC channel to --bes_backend=does.not.exist:1234 (only the backend `inprocess` goes to its fake server), a DNS lookup outside this machine; the rest runs on the fixture as the file transport tests in tests/bazel_build_event_service_module_test.rs"]
     fn test_creates_streamer_for_bes_transport() {}
 
     #[test]
@@ -3944,9 +3986,7 @@ pub(crate) mod bes_module_tests {
     #[ignore = "needs an in-process build; the line is compared with the oracle (BES runs)"]
     fn test_after_command_grpc_reports_bes_results_url() {}
 
-    #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
-    fn test_after_command_streamer_is_closed_no_warning() {}
+    // Java: BazelBuildEventServiceModuleTest.testAfterCommandStreamerIsClosedNoWarning runs in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 
     #[test]
     #[ignore = "needs an in-process build; retries and codes: blaze_bes transport tests"]
@@ -3961,16 +4001,14 @@ pub(crate) mod bes_module_tests {
     fn test_after_command_wait_for_upload_complete_invalid_argument_error_early_in_stream() {}
 
     #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
+    #[ignore = "environment (network): Java's test opens a real gRPC channel to --bes_backend=does.not.exist:1234 (only the backend `inprocess` goes to its fake server), a DNS lookup outside this machine; the rest runs on the fixture as the file transport tests in tests/bazel_build_event_service_module_test.rs"]
     fn test_creates_streamer_for_all_transports() {}
 
     #[test]
     #[ignore = "needs an in-process build; the supplier is blaze_bep::bep_module's ThrowingBuildEventArtifactUploaderSupplier"]
     fn test_uploader_sharing() {}
 
-    #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
-    fn test_does_not_creates_streamer_without_transports() {}
+    // Java: BazelBuildEventServiceModuleTest.testDoesNotCreatesStreamerWithoutTransports runs in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 
     #[test]
     fn test_keywords() {
@@ -4040,7 +4078,5 @@ pub(crate) mod bes_module_tests {
     #[ignore = "not applicable (root, 2026-12-04, jvm): OOM handling (OutOfMemoryError thrown from Skyframe) is JVM-only"]
     fn oom_bes_closes_after_special_case_timeout_thrown_from_skyframe() {}
 
-    #[test]
-    #[ignore = "needs an in-process build with flagsets (BuildIntegrationTestCase)"]
-    fn command_line_events_includes_flags_from_flagsets() {}
+    // Java: BazelBuildEventServiceModuleTest.commandLineEvents_includesFlagsFromFlagsets runs in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 }

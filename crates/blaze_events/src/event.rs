@@ -775,8 +775,6 @@ mod tests {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/events/EventTest.java EventTest.debugPrintHandler
-    #[test]
-    #[ignore = "the PrintHandler adapter (Event.makeDebugPrintHandler) is blaze_packages build/package_factory.rs DebugPrintHandler, above this crate (no StarlarkThread here); the test belongs with it (server thread's crate)"]
-    fn debug_print_handler() {}
+    // EventTest.debugPrintHandler (EventTest.java:274) is in blaze_packages
+    // build/package_factory.rs, beside DebugPrintHandler, the port of Event.makeDebugPrintHandler.
 }

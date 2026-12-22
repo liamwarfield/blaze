@@ -723,6 +723,14 @@ pub struct BuildViewTestCase {
     command_token: u64,
     /// `tsgm` (BuildViewTestCase.java:321).
     tsgm: Arc<TimestampGranularityMonitor>,
+    /// The action lookup nodes and their versions as the last
+    /// [`Self::get_skyframe_evaluated_target_keys`] saw them; empty for a new
+    /// `BuildViewForTesting` ([`Self::new_build_view_for_testing`]).
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
+    current_action_lookup_keys: std::collections::HashMap<SkyKey, blaze_skyframe::Version>,
+    /// The configured target keys that only delegated to another key at the last call.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:131 BuildViewForTesting.previousProxyNodeKeys
+    previous_proxy_node_keys: std::collections::HashSet<SkyKey>,
 }
 
 /// A panic that escapes a pool worker's task aborts the test binary with its message instead of
@@ -855,6 +863,8 @@ impl BuildViewTestCase {
             result_graph: None,
             command_token: 1,
             tsgm: Arc::new(TimestampGranularityMonitor::new(Arc::new(HarnessClock))),
+            current_action_lookup_keys: std::collections::HashMap::new(),
+            previous_proxy_node_keys: std::collections::HashSet::new(),
         };
         // useConfiguration()
         if kind != TestCaseKind::Configuration {
@@ -1102,6 +1112,7 @@ impl BuildViewTestCase {
             // on its next request).
             // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:683 BuildViewTestCase.createBuildView
             self.incremental.handle_analysis_invalidating_change();
+            self.new_build_view_for_testing();
             // Java creates the configurations here.
             self.ensure_executor();
         }
@@ -1553,6 +1564,121 @@ impl BuildViewTestCase {
                 .set((evaluator, blaze_util::build_arena::lease()));
         }
         self.incremental.reset_evaluator();
+        // Java builds a new BuildViewForTesting with the new executor.
+        // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
+        self.new_build_view_for_testing();
+    }
+
+    /// `new BuildViewForTesting(...)`: the state of
+    /// [`Self::get_skyframe_evaluated_target_keys`] starts empty.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
+    fn new_build_view_for_testing(&mut self) {
+        self.current_action_lookup_keys.clear();
+        self.previous_proxy_node_keys.clear();
+    }
+
+    /// The action lookup keys whose nodes are new or have another version since the last scan
+    /// (a configured target key that only delegates to the key of another configuration is left
+    /// out); the scan's keys and versions are kept for the next one. Without a graph (no update
+    /// since the last reset) the scan sees no key.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:158 BuildViewForTesting.populateActionLookupKeyMapAndGetDiff
+    fn populate_action_lookup_key_map_and_get_diff(&mut self) -> Vec<SkyKey> {
+        let Some(evaluator) = self.incremental.current_evaluator() else {
+            self.current_action_lookup_keys.clear();
+            self.previous_proxy_node_keys.clear();
+            return Vec::new();
+        };
+        let previous_proxy_node_keys = &self.previous_proxy_node_keys;
+        let mut proxy_node_keys = std::collections::HashSet::new();
+        let mut new_map = std::collections::HashMap::new();
+        evaluator.for_each_node_entry_for_testing(|key, done, value, version| {
+            if !crate::skyframe_build_view::is_action_lookup_key(key) {
+                return;
+            }
+            if let Some(ct_key) = key.downcast::<ConfiguredTargetKey>() {
+                if !done {
+                    if previous_proxy_node_keys.contains(key) {
+                        // The node is dirty and was a proxy before: left out while not done.
+                        proxy_node_keys.insert(key.clone());
+                        return;
+                    }
+                } else if let Some(value) = &value {
+                    let value = value
+                        .downcast_ref::<ConfiguredTargetValue>()
+                        .expect("a configured target key's value");
+                    if ct_key.get_configuration_key().cloned()
+                        != value.get_configured_target().get_configuration_key()
+                    {
+                        // The node only delegates and does not own the configured target.
+                        proxy_node_keys.insert(key.clone());
+                        return;
+                    }
+                }
+                // A done node without a value has an error: kept.
+            }
+            new_map.insert(key.clone(), version);
+        });
+        drop(evaluator);
+        self.previous_proxy_node_keys = proxy_node_keys;
+        // Maps.difference: the keys whose version differs and the keys only in the new map.
+        let action_lookup_keys: Vec<SkyKey> = new_map
+            .iter()
+            .filter(|(key, version)| self.current_action_lookup_keys.get(*key) != Some(*version))
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.current_action_lookup_keys = new_map;
+        action_lookup_keys
+    }
+
+    /// `AnalysisTestCase.getSkyframeEvaluatedTargetKeys()`: the keys of
+    /// [`Self::populate_action_lookup_key_map_and_get_diff`] since the scan the last update made
+    /// before analysing, checked against the number of configured objects that update evaluated.
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:613 AnalysisTestCase.getSkyframeEvaluatedTargetKeys
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:146 BuildViewForTesting.getSkyframeEvaluatedActionLookupKeyCountForTesting
+    pub fn get_skyframe_evaluated_target_keys(&mut self) -> Vec<SkyKey> {
+        let action_lookup_keys = self.populate_action_lookup_key_map_and_get_diff();
+        let total = self
+            .get_analysis_result()
+            .get_analysis_phase_complete_stats()
+            .targets_configured_total;
+        blaze_util::check_state!(
+            action_lookup_keys.len() as i64 == i64::from(total),
+            "Number of newly evaluated action lookup values {} does not agree with number that \
+             changed in graph: {}. Keys: {:?}",
+            action_lookup_keys.len(),
+            total,
+            action_lookup_keys
+        );
+        action_lookup_keys
+    }
+
+    /// `AnalysisTestCase.assertNumberOfAnalyzedConfigurationsOfTargets`: for each label, how many
+    /// of the configured target keys [`Self::get_skyframe_evaluated_target_keys`] gives have it.
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:617 AnalysisTestCase.assertNumberOfAnalyzedConfigurationsOfTargets
+    pub fn assert_number_of_analyzed_configurations_of_targets(
+        &mut self,
+        targets_with_counts: &[(&str, usize)],
+    ) {
+        let actual_set: Vec<Label> = self
+            .get_skyframe_evaluated_target_keys()
+            .iter()
+            .filter_map(|key| key.downcast::<ConfiguredTargetKey>())
+            .map(|key| key.get_label().clone())
+            .collect();
+        let expected: indexmap::IndexMap<Label, usize> = targets_with_counts
+            .iter()
+            .map(|(label, count)| (Label::parse_canonical_unchecked(label), *count))
+            .collect();
+        let actual: indexmap::IndexMap<Label, usize> = expected
+            .keys()
+            .map(|label| {
+                (
+                    label.clone(),
+                    actual_set.iter().filter(|l| *l == label).count(),
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     /// `skyframeExecutor.handleDiffsForTesting(eventHandler)`: Java's tests have no diff
@@ -1593,6 +1719,9 @@ impl BuildViewTestCase {
             }
             return;
         }
+        // Values the last build cleared are deleted now, before the files are noted.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4480 SkyframeExecutor.invalidateFilesUnderPathForTesting
+        self.incremental.drop_configured_targets_now();
         self.pending_files.add(modified_file_set);
         self.end_command();
     }
@@ -2742,6 +2871,12 @@ impl BuildViewTestCase {
                 return Err(UpdateError::Interrupted);
             }
         };
+        // BuildViewForTesting.update scans the graph after loading, before BuildView.update. The
+        // executor and the configurations of createBuildView exist from `state()` above, so the
+        // scan sees the nodes their creation evaluated (the platforms), as Java's does.
+        // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:233 BuildViewForTesting.update
+        self.populate_action_lookup_key_map_and_get_diff();
+        let state = self.state();
         let options = BuildViewUpdateOptions {
             keep_going,
             check_for_action_conflicts: true,

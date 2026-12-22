@@ -2150,8 +2150,8 @@ fn declares_different_deps_after_restart() {
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:4239 ParallelEvaluatorTest.customKeepGoingPredicate_sameForAllKeys
-// PORT: the predicate is the same for every key, which is the evaluation's keep_going flag (the
-// per-key predicate is not ported, lib.rs `Not ported`).
+// PORT: Java's evaluator is made with the predicate and no context; here the context carries the
+// predicate, and its flag is the opposite value, which the predicate overrides.
 #[test]
 fn custom_keep_going_predicate_same_for_all_keys() {
     for keep_going in [false, true] {
@@ -2162,7 +2162,16 @@ fn custom_keep_going_predicate_same_for_all_keys() {
         tester.add_dependency("mid", "error");
         let ev = full_storage_evaluator(tester, Some(receiver.clone()));
 
-        let r = eval(&ev, keep_going, 8, &[k("parent")]);
+        let keep_going_predicate: KeepGoingPredicate = Arc::new(move |_| keep_going);
+        let r = ev
+            .evaluate(
+                &[k("parent")],
+                &EvaluationContext {
+                    keep_going_predicate: Some(keep_going_predicate),
+                    ..ctx(!keep_going, 8)
+                },
+            )
+            .unwrap();
 
         assert!(r.has_error());
         if keep_going {
@@ -2172,6 +2181,36 @@ fn custom_keep_going_predicate_same_for_all_keys() {
             assert_eq!(receiver.evaluated_keys().len(), 1, "{keep_going}");
         }
     }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:4283 ParallelEvaluatorTest.customKeepGoingPredicate_differentPerKey
+// PORT: Java's evaluator is made with the predicate and no context; here the context carries the
+// predicate (its flag, false, is not read).
+#[test]
+fn custom_keep_going_predicate_different_per_key() {
+    let receiver = Arc::new(RecordingReceiver::default());
+    let tester = new_tester();
+    tester.set_has_error("error", true);
+    tester.add_dependency("parent", "mid");
+    tester.add_dependency("mid", "error");
+    let ev = full_storage_evaluator(tester, Some(receiver.clone()));
+
+    let error_key = k("error");
+    let force_keep_going_on_error_key_predicate: KeepGoingPredicate =
+        Arc::new(move |key| *key == error_key);
+    let r = ev
+        .evaluate(
+            &[k("parent")],
+            &EvaluationContext {
+                keep_going_predicate: Some(force_keep_going_on_error_key_predicate),
+                ..ctx(false, 8)
+            },
+        )
+        .unwrap();
+
+    assert!(r.has_error());
+    // errorKey and midKey
+    assert_eq!(receiver.evaluated_keys().len(), 2, "{r:?}");
 }
 
 /// The key of the `testParallelSkyFunctionComputation_*` tests (Java's `skyKey("parentKey")`); its
@@ -2356,4 +2395,1572 @@ fn test_parallel_sky_function_computation_runnables_on_external_threads_only() {
         &actual_runnable_count,
         expect_runnable_count,
     );
+}
+
+use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+use blaze_util::concurrent::listenable_future::{ListenableFuture as _, SettableFuture};
+
+/// Runs `f` on a thread and fails the test if it has not returned after a minute: a function that
+/// waits for a future nobody completes (the restart checks below, until stage 0b) then fails the
+/// test instead of hanging it.
+fn within_a_minute<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("the evaluation failed or hung")
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:238 ParallelEvaluatorTest.enqueueDoneFuture
+/// PORT: the Rust future carries no value (blaze_util's `SettableFuture` only completes); the
+/// value Java's future holds is the function's own.
+#[test]
+fn enqueue_done_future() {
+    let parent_key = k("parentKey");
+    let tester = new_tester();
+    tester.set_builder("parentKey", |_, env| {
+        let future = SettableFuture::create();
+        future.set();
+        env.depend_on_future(future)?;
+        assert!(!env.values_missing());
+        Ok(Some("good".into()))
+    });
+    let ev = tester_evaluator(tester);
+    let result = eval(&ev, false, 2, std::slice::from_ref(&parent_key));
+    assert!(!result.has_error());
+    assert_eq!(
+        result.get(&T("parentKey")).as_deref().map(String::as_str),
+        Some("good")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:262 ParallelEvaluatorTest.enqueueBadFuture
+/// PORT: the Rust future carries no exception; the failure the Java future completes with
+/// (`UnsupportedOperationException`) is kept beside it, set before the future completes.
+#[test]
+#[ignore = "stage 0b: dependOnFuture's restart (the function returns null with the future pending and runs again once it is done; the blocking form waits instead)"]
+fn enqueue_bad_future() {
+    within_a_minute(|| {
+        let parent_key = k("parentKey");
+        let done_latch = Latch::new(1);
+        let tester = new_tester();
+        // The function's field.
+        let state: Arc<Mutex<Option<(Arc<SettableFuture>, Arc<Mutex<Option<String>>>)>>> =
+            Arc::default();
+        {
+            let done_latch = done_latch.clone();
+            tester.set_builder("parentKey", move |_, env| {
+                let pending = state.lock().clone();
+                let Some((future, failure)) = pending else {
+                    let future = SettableFuture::create();
+                    let failure: Arc<Mutex<Option<String>>> = Arc::default();
+                    *state.lock() = Some((future.clone(), failure.clone()));
+                    {
+                        let (future, failure, done_latch) =
+                            (future.clone(), failure.clone(), done_latch.clone());
+                        std::thread::spawn(move || {
+                            done_latch.wait("the external dep was not added");
+                            *failure.lock() = Some("UnsupportedOperationException".to_owned());
+                            future.set();
+                        });
+                    }
+                    env.depend_on_future(future)?;
+                    assert!(env.values_missing());
+                    return Ok(None);
+                };
+                assert!(future.is_done());
+                assert_eq!(
+                    failure.lock().as_deref(),
+                    Some("UnsupportedOperationException")
+                );
+                Ok(Some("Caught!".into()))
+            });
+        }
+        let ev = tester_evaluator(tester);
+        {
+            let parent_key = parent_key.clone();
+            ev.graph.listeners_for_testing.inject(Arc::new(
+                move |key: &SkyKey, event_type: EventType, _: Order, _: &ListenerContext| {
+                    // NodeEntry.addExternalDep is called as part of bookkeeping at the end of
+                    // AbstractParallelEvaluator.Evaluate#run.
+                    if *key == parent_key && event_type == EventType::AddExternalDep {
+                        done_latch.count_down();
+                    }
+                },
+            ));
+        }
+        let result = eval(&ev, false, 2, std::slice::from_ref(&parent_key));
+        assert!(!result.has_error());
+        assert_eq!(
+            result.get(&T("parentKey")).as_deref().map(String::as_str),
+            Some("Caught!")
+        );
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:310 ParallelEvaluatorTest.dependsOnKeyAndFuture
+#[test]
+#[ignore = "stage 0b: dependOnFuture's restart (the function returns null with the future pending and runs again once it is done; the blocking form waits instead)"]
+fn depends_on_key_and_future() {
+    within_a_minute(|| {
+        let parent_key = k("parentKey");
+        let child_key = k("childKey");
+        let done_latch = Latch::new(1);
+        let tester = new_tester();
+        tester.set("childKey", "child");
+        // The function's field.
+        let state: Arc<Mutex<Option<Arc<SettableFuture>>>> = Arc::default();
+        {
+            let done_latch = done_latch.clone();
+            tester.set_builder("parentKey", move |_, env| {
+                let child = env.get_value(T("childKey"))?;
+                let pending = state.lock().clone();
+                let Some(future) = pending else {
+                    assert!(child.is_none());
+                    let future = SettableFuture::create();
+                    *state.lock() = Some(future.clone());
+                    env.depend_on_future(future.clone())?;
+                    assert!(env.values_missing());
+                    let done_latch = done_latch.clone();
+                    std::thread::spawn(move || {
+                        done_latch.wait("childKey was not set");
+                        future.set();
+                    });
+                    return Ok(None);
+                };
+                assert_eq!(child.as_deref().map(String::as_str), Some("child"));
+                assert!(future.is_done());
+                Ok(Some("All done!".into()))
+            });
+        }
+        let ev = tester_evaluator(tester);
+        {
+            let child_key = child_key.clone();
+            ev.graph.listeners_for_testing.inject(Arc::new(
+                move |key: &SkyKey, event_type: EventType, _: Order, _: &ListenerContext| {
+                    if *key == child_key && event_type == EventType::SetValue {
+                        done_latch.count_down();
+                    }
+                },
+            ));
+        }
+        let result = eval(&ev, false, 2, std::slice::from_ref(&parent_key));
+        assert!(!result.has_error());
+        assert_eq!(
+            result.get(&T("parentKey")).as_deref().map(String::as_str),
+            Some("All done!")
+        );
+    })
+}
+
+/// The blocking form of `dependOnFuture`: a function that depends on a pending future waits for
+/// it and goes on in the same run once another thread completes it, with no value missing.
+///
+/// PORT: Blaze only (Java returns null and restarts the function; stage 0b brings that form).
+#[test]
+fn depend_on_future_waits_for_a_pending_future() {
+    within_a_minute(|| {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let tester = new_tester();
+        {
+            let runs = runs.clone();
+            tester.set_builder("parentKey", move |_, env| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                let future = SettableFuture::create();
+                {
+                    let future = future.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(50));
+                        future.set();
+                    });
+                }
+                env.depend_on_future(future.clone())?;
+                assert!(future.is_done());
+                assert!(!env.values_missing());
+                Ok(Some("done".into()))
+            });
+        }
+        let ev = tester_evaluator(tester);
+        let result = eval(&ev, false, 2, &[k("parentKey")]);
+        assert!(!result.has_error());
+        assert_eq!(
+            result.get(&T("parentKey")).as_deref().map(String::as_str),
+            Some("done")
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    })
+}
+
+/// The blocking form of `dependOnFuture`, interrupted: the evaluation is interrupted while a
+/// function waits for a future, the wait ends with `Interrupted` and the future is cancelled, as
+/// Java cancels the external deps of a function whose evaluation did not complete
+/// (AbstractParallelEvaluator.java:802-806 `cancelExternalDeps`).
+///
+/// PORT: Blaze only (the wait is the blocking form's; stage 0b brings Java's).
+#[test]
+fn depend_on_future_is_cancelled_when_the_evaluation_is_interrupted() {
+    within_a_minute(|| {
+        let waiting = Latch::new(1);
+        let future = SettableFuture::create();
+        let tester = new_tester();
+        {
+            let (waiting, future) = (waiting.clone(), future.clone());
+            tester.set_builder("parentKey", move |_, env| {
+                waiting.count_down();
+                env.depend_on_future(future.clone())?;
+                panic!("the wait for a future nobody completes returned");
+            });
+        }
+        let ev = tester_evaluator(tester);
+        let interrupt = ev.interrupt_flag();
+        std::thread::spawn(move || {
+            waiting.wait("the function did not start");
+            std::thread::sleep(Duration::from_millis(50));
+            interrupt.store(true, Ordering::SeqCst);
+        });
+        assert!(ev.evaluate(&[k("parentKey")], &ctx(false, 2)).is_err());
+        assert!(future.is_cancelled());
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// SkyKeyComputeState (Environment::get_state).
+
+use crate::{
+    ClassToInstanceMapSkyKeyComputeState, SkyKeyComputeState, UnnecessaryTemporaryStateDropper,
+    UnnecessaryTemporaryStateDropperReceiver,
+};
+use std::sync::Weak;
+
+/// Java: `GcFinalization.awaitClear(ref)`: waits until nothing holds the referent. A Rust object
+/// is freed when its last `Arc` goes, so this waits for its holders to let it go.
+fn await_clear<S>(weak: &Weak<S>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while weak.strong_count() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the state is still held after a minute"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The number of this call of `key`'s function (Java: `AtomicLongMap.incrementAndGet`).
+fn count_call(num_calls: &Mutex<HashMap<&'static str, usize>>, key: &T) -> usize {
+    let mut num_calls = num_calls.lock();
+    let n = num_calls.entry(key.0).or_insert(0);
+    *n += 1;
+    *n
+}
+
+/// A state of the compute-state tests: its place in the order of creation and its usage count.
+struct CountedState {
+    instance_count: usize,
+    usage_count: AtomicUsize,
+}
+impl SkyKeyComputeState for CountedState {}
+
+fn counted_state(counter: &Arc<AtomicUsize>) -> impl FnOnce() -> CountedState + use<> {
+    let counter = counter.clone();
+    move || CountedState {
+        instance_count: counter.fetch_add(1, Ordering::SeqCst) + 1,
+        usage_count: AtomicUsize::new(0),
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3014 ParallelEvaluatorTest.skyKeyComputeState
+/// Test for the basic functionality of SkyKeyComputeState.
+#[test]
+#[ignore = "stage 0b: restarts (the test counts a second run of key1 and key2 after their dep was missing; here a function runs once)"]
+fn sky_key_compute_state() {
+    // When we have 3 nodes: key1, key2, key3.
+    // (with dependency graph key1 -> key2; key2 -> key3, to be declared later in this test)
+    // (and we'll be evaluating key1 later in this test)
+    // And an SkyKeyComputeState implementation that tracks global instance counts and
+    // per-instance usage counts,
+    let global_state_instance_counter = Arc::new(AtomicUsize::new(0));
+    // And a SkyFunction for these nodes,
+    let num_calls: Arc<Mutex<HashMap<&'static str, usize>>> = Arc::default();
+    let state_for_key2_ref: Arc<Mutex<Weak<CountedState>>> = Arc::default();
+    let state_for_key3_ref: Arc<Mutex<Weak<CountedState>>> = Arc::default();
+    let ev = {
+        let (state_for_key2_ref, state_for_key3_ref) =
+            (state_for_key2_ref.clone(), state_for_key3_ref.clone());
+        // Whose #compute is such that
+        evaluator_with(move |t, env| {
+            let state = env.get_state(counted_state(&global_state_instance_counter));
+            let usage_count = state.usage_count.fetch_add(1, Ordering::SeqCst) + 1;
+            let num_calls_for_key = count_call(&num_calls, t);
+            // The number of calls to #compute is expected to be equal to the number of usages of
+            // the state for that key,
+            assert_eq!(usage_count, num_calls_for_key);
+            match t.0 {
+                "key1" => {
+                    // And the semantics for key1 are:
+
+                    // The state for key1 is expected to be the first one created (since key1 is
+                    // expected to be the first node we attempt to compute).
+                    assert_eq!(state.instance_count, 1);
+                    // And key1 declares a dep on key2,
+                    if env.get_value(T("key2"))?.is_none() {
+                        // (And that dep is expected to be missing on the initial #compute call
+                        // for key1)
+                        assert_eq!(num_calls_for_key, 1);
+                        return Ok(None);
+                    }
+                    // And if that dep is not missing, then we expect:
+                    //   - We're on the second #compute call for key1
+                    assert_eq!(num_calls_for_key, 2);
+                    //   - The state for key2 should have been eligible for GC. This is because
+                    //     the node for key2 must have been fully computed, meaning its compute
+                    //     state is no longer needed, and so ParallelEvaluator ought to have made
+                    //     it eligible for GC.
+                    let weak = state_for_key2_ref.lock().clone();
+                    await_clear(&weak);
+                    Ok(Some("value1".into()))
+                }
+                "key2" => {
+                    // And the semantics for key2 are:
+
+                    // The state for key2 is expected to be the second one created.
+                    assert_eq!(state.instance_count, 2);
+                    *state_for_key2_ref.lock() = Arc::downgrade(&state);
+                    // And key2 declares a dep on key3,
+                    if env.get_value(T("key3"))?.is_none() {
+                        // (And that dep is expected to be missing on the initial #compute call
+                        // for key2)
+                        assert_eq!(num_calls_for_key, 1);
+                        return Ok(None);
+                    }
+                    // And if that dep is not missing, then we expect the same sort of things we
+                    // expected for key1 in this situation.
+                    assert_eq!(num_calls_for_key, 2);
+                    let weak = state_for_key3_ref.lock().clone();
+                    await_clear(&weak);
+                    Ok(Some("value2".into()))
+                }
+                "key3" => {
+                    // And the semantics for key3 are:
+
+                    // The state for key3 is expected to be the third one created.
+                    assert_eq!(state.instance_count, 3);
+                    *state_for_key3_ref.lock() = Arc::downgrade(&state);
+                    // And key3 declares no deps.
+                    Ok(Some("value3".into()))
+                }
+                _ => panic!("IllegalStateException"),
+            }
+        })
+    };
+    // Then, when we evaluate key1,
+    let r = ev.evaluate(&[k("key1")], &ctx(true, 200)).unwrap();
+    // It successfully produces the value we expect, confirming all our other expectations about
+    // the compute states were correct.
+    assert_eq!(*r.get(&T("key1")).unwrap(), "value1");
+}
+
+// PORT: Blaze only. `skyKeyComputeState` for the blocking engine: each function runs once and
+// gets its dep's value at its request, by which time the dep has committed and its state is
+// gone; the states are made in the order the keys are computed, one per key.
+#[test]
+fn sky_key_compute_state_in_one_run() {
+    let global_state_instance_counter = Arc::new(AtomicUsize::new(0));
+    let num_calls: Arc<Mutex<HashMap<&'static str, usize>>> = Arc::default();
+    let state_refs: Arc<Mutex<HashMap<&'static str, Weak<CountedState>>>> = Arc::default();
+    let ev = {
+        let state_refs = state_refs.clone();
+        evaluator_with(move |t, env| {
+            let state = env.get_state(counted_state(&global_state_instance_counter));
+            let usage_count = state.usage_count.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_eq!(count_call(&num_calls, t), 1);
+            assert_eq!(usage_count, 1);
+            state_refs.lock().insert(t.0, Arc::downgrade(&state));
+            let (instance_count, dep, value) = match t.0 {
+                "key1" => (1, Some("key2"), "value1"),
+                "key2" => (2, Some("key3"), "value2"),
+                "key3" => (3, None, "value3"),
+                _ => panic!("IllegalStateException"),
+            };
+            assert_eq!(state.instance_count, instance_count);
+            if let Some(dep) = dep {
+                assert!(env.get_value(T(dep))?.is_some());
+                // The dep has committed: its state was dropped, and its function has returned.
+                let weak = state_refs.lock()[dep].clone();
+                await_clear(&weak);
+                // This function's own state is still stored.
+                assert!(Arc::ptr_eq(
+                    &state,
+                    &env.get_state(counted_state(&global_state_instance_counter))
+                ));
+            }
+            Ok(Some(value.into()))
+        })
+    };
+    let r = ev.evaluate(&[k("key1")], &ctx(true, 200)).unwrap();
+    assert_eq!(*r.get(&T("key1")).unwrap(), "value1");
+    let weak = state_refs.lock()["key1"].clone();
+    await_clear(&weak);
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3110 ParallelEvaluatorTest.skyKeyComputeState_noKeepGoingWithAnError
+/// Test for SkyKeyComputeState in the situation of an error for one node causing normal
+/// evaluation to fail-fast, but when there are SkyKeyComputeState instances for other inflight
+/// nodes.
+#[test]
+fn sky_key_compute_state_no_keep_going_with_an_error() {
+    // When we have 3 nodes: key1, key2, key3.
+    // (with dependency graph key1 -> key2; key3, to be declared later in this test)
+    // (and we'll be evaluating key1 & key3 in parallel later in this test)
+    struct State;
+    impl SkyKeyComputeState for State {}
+
+    // And a SkyFunction for these nodes,
+    let state_for_key1_ref: Arc<Mutex<Weak<State>>> = Arc::default();
+    let state_for_key3_ref: Arc<Mutex<Weak<State>>> = Arc::default();
+    let key3_sleeping_latch = Latch::new(1);
+    let on_normal_evaluation = Arc::new(AtomicBool::new(true));
+    // Whose #compute is such that
+    let ev = evaluator_with(move |t, env| {
+        if on_normal_evaluation.load(Ordering::SeqCst) {
+            // When we're on the normal evaluation:
+
+            let state = env.get_state(|| State);
+            match t.0 {
+                "key1" => {
+                    // For key1:
+
+                    *state_for_key1_ref.lock() = Arc::downgrade(&state);
+                    // We declare a dep on key.
+                    return Ok(env.get_value(T("key2"))?.map(|v| (*v).clone()));
+                }
+                "key2" => {
+                    // For key2:
+
+                    // We wait for the thread computing key3 to be sleeping
+                    key3_sleeping_latch.wait("key3 did not start");
+                    // And then we throw an error, which will fail the normal evaluation and
+                    // trigger error bubbling.
+                    on_normal_evaluation.store(false, Ordering::SeqCst);
+                    return Err(SkyFunctionException::persistent(SomeErrorException(
+                        "normal evaluation".into(),
+                    ))
+                    .into());
+                }
+                "key3" => {
+                    // For key3:
+
+                    *state_for_key3_ref.lock() = Arc::downgrade(&state);
+                    key3_sleeping_latch.count_down();
+                    // We sleep forever. (To be interrupted by ParallelEvaluator when the normal
+                    // evaluation fails).
+                    java_sleep(Duration::from_secs(u64::from(u32::MAX)))?;
+                }
+                _ => {}
+            }
+            panic!("IllegalStateException");
+        } else {
+            // When we're in error bubbling:
+
+            // The states for the nodes from normal evaluation should have been eligible for GC.
+            // This is because ParallelEvaluator ought to have them eligible for GC before
+            // starting error bubbling.
+            let weak1 = state_for_key1_ref.lock().clone();
+            await_clear(&weak1);
+            let weak3 = state_for_key3_ref.lock().clone();
+            await_clear(&weak3);
+
+            // We bubble up a unique error message.
+            Err(SkyFunctionException::persistent(SomeErrorException(format!(
+                "error bubbling for {}",
+                t.0
+            )))
+            .into())
+        }
+    });
+    // Then, when we do a nokeep_going evaluation of key1 and key3 in parallel,
+    let r = ev
+        .evaluate(&[k("key1"), k("key3")], &ctx(false, 200))
+        .unwrap();
+    // The evaluation fails (as expected),
+    let error = r.get_error(&k("key1")).expect("an error entry for key1");
+    // And the error message for key1 is from error bubbling,
+    assert_eq!(exception_message(error), "error bubbling for key1");
+    // Confirming that all our other expectations about the compute states were correct.
+}
+
+/// The receiver of `skyKeyComputeState_unnecessaryTemporaryStateDropperReceiver`: it keeps the
+/// dropper (for use during the evaluation) and drops everything when the evaluation is done.
+#[derive(Default)]
+struct KeepingDropperReceiver {
+    dropper_ref: Mutex<Option<Arc<dyn UnnecessaryTemporaryStateDropper>>>,
+}
+impl KeepingDropperReceiver {
+    fn dropper(&self) -> Arc<dyn UnnecessaryTemporaryStateDropper> {
+        self.dropper_ref
+            .lock()
+            .clone()
+            .expect("the evaluation started")
+    }
+}
+impl UnnecessaryTemporaryStateDropperReceiver for KeepingDropperReceiver {
+    fn on_evaluation_started(&self, dropper: Arc<dyn UnnecessaryTemporaryStateDropper>) {
+        // Captures the UnnecessaryTemporaryStateDropper (for our use intra-evaluation)
+        *self.dropper_ref.lock() = Some(dropper);
+    }
+    fn on_evaluation_finished(&self) {
+        // And then drops everything when the evaluation is done.
+        self.dropper().drop_state();
+    }
+}
+
+/// A state of the dropper tests: its place in the order of creation; its `close` is counted.
+struct ClosedState {
+    instance_count: usize,
+    global_state_cleanup_counter: Arc<AtomicUsize>,
+}
+impl SkyKeyComputeState for ClosedState {
+    fn close(&self) {
+        self.global_state_cleanup_counter
+            .fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn closed_state(
+    instances: &Arc<AtomicUsize>,
+    cleanups: &Arc<AtomicUsize>,
+) -> impl FnOnce() -> ClosedState + use<> {
+    let (instances, cleanups) = (instances.clone(), cleanups.clone());
+    move || ClosedState {
+        instance_count: instances.fetch_add(1, Ordering::SeqCst) + 1,
+        global_state_cleanup_counter: cleanups,
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3186 ParallelEvaluatorTest.skyKeyComputeState_unnecessaryTemporaryStateDropperReceiver
+/// Demonstrates we're able to drop SkyKeyCompute state intra-evaluation and post-evaluation.
+#[test]
+#[ignore = "stage 0b: restarts (key1's first run returns null and its second run gets a new state; here key1 runs once and holds its state while key2 runs)"]
+fn sky_key_compute_state_unnecessary_temporary_state_dropper_receiver() {
+    // When we have 2 nodes: key1, key2
+    // (with dependency graph key1 -> key2, to be declared later in this test)
+    // (and we'll be evaluating key1 later in this test)
+
+    // And an SkyKeyComputeState implementation that tracks global instance counts and cleanup
+    // call counts,
+    let global_state_instance_counter = Arc::new(AtomicUsize::new(0));
+    let global_state_cleanup_counter = Arc::new(AtomicUsize::new(0));
+    // And an UnnecessaryTemporaryStateDropperReceiver that,
+    let dropper_receiver = Arc::new(KeepingDropperReceiver::default());
+    let state_for_key1_ref: Arc<Mutex<Weak<ClosedState>>> = Arc::default();
+
+    // And a SkyFunction for these nodes,
+    let ev = {
+        let dropper_receiver = dropper_receiver.clone();
+        let cleanups = global_state_cleanup_counter.clone();
+        // Whose #compute is such that
+        evaluator_with(move |t, env| {
+            let state = env.get_state(closed_state(&global_state_instance_counter, &cleanups));
+            match t.0 {
+                "key1" => {
+                    // The semantics for key1 are:
+
+                    // We declare a dep on key2.
+                    if env.get_value(T("key2"))?.is_none() {
+                        // If key2 is missing, that means we're on the initial #compute call for
+                        // key1, And so we expect the compute state to be the first instance
+                        // ever.
+                        assert_eq!(state.instance_count, 1);
+                        *state_for_key1_ref.lock() = Arc::downgrade(&state);
+
+                        Ok(None)
+                    } else {
+                        // But if key2 is not missing, that means we're on the subsequent
+                        // #compute call for key1. That means we expect the compute state to be
+                        // the third instance ever, because...
+                        assert_eq!(state.instance_count, 3);
+
+                        Ok(Some("value1".into()))
+                    }
+                }
+                "key2" => {
+                    // ... The semantics for key2 are:
+
+                    // Drop all compute states.
+                    dropper_receiver.dropper().drop_state();
+                    // Confirm the old compute state for key1 was GC'd.
+                    let weak = state_for_key1_ref.lock().clone();
+                    await_clear(&weak);
+                    // At this point, both state objects have been cleaned up.
+                    assert_eq!(cleanups.load(Ordering::SeqCst), 2);
+                    // Also confirm key2's compute state is the second instance ever.
+                    assert_eq!(state.instance_count, 2);
+
+                    Ok(Some("value2".into()))
+                }
+                _ => panic!("IllegalStateException"),
+            }
+        })
+    };
+    // We ought not need more than 1 thread for this test case.
+    let ctx = EvaluationContext {
+        unnecessary_temporary_state_dropper_receiver: dropper_receiver,
+        ..ctx(false, 1)
+    };
+    // Then, when we evaluate key1,
+    let r = ev.evaluate(&[k("key1")], &ctx).unwrap();
+    // It successfully produces the value we expect, confirming all our other expectations about
+    // the compute states were correct.
+    assert_eq!(*r.get(&T("key1")).unwrap(), "value1");
+    // And all state objects have been dropped, confirming the #onEvaluationFinished method was
+    // called.
+    assert_eq!(global_state_cleanup_counter.load(Ordering::SeqCst), 3);
+}
+
+// PORT: Blaze only. `skyKeyComputeState_unnecessaryTemporaryStateDropperReceiver` for the
+// blocking engine: key1 waits for key2 holding its state; key2's drop closes both states and
+// takes key1's out of the cache (key1's run is its only holder), so key1's next `get_state` makes
+// a third. Committing key1 closes that one; the drop at the end finds nothing left.
+#[test]
+fn sky_key_compute_state_unnecessary_temporary_state_dropper_receiver_in_one_run() {
+    let global_state_instance_counter = Arc::new(AtomicUsize::new(0));
+    let global_state_cleanup_counter = Arc::new(AtomicUsize::new(0));
+    let dropper_receiver = Arc::new(KeepingDropperReceiver::default());
+    let state_for_key1_ref: Arc<Mutex<Weak<ClosedState>>> = Arc::default();
+    let ev = {
+        let dropper_receiver = dropper_receiver.clone();
+        let cleanups = global_state_cleanup_counter.clone();
+        let state_for_key1_ref = state_for_key1_ref.clone();
+        evaluator_with(move |t, env| {
+            let new_state = || closed_state(&global_state_instance_counter, &cleanups);
+            let state = env.get_state(new_state());
+            match t.0 {
+                "key1" => {
+                    assert_eq!(state.instance_count, 1);
+                    *state_for_key1_ref.lock() = Arc::downgrade(&state);
+                    assert!(env.get_value(T("key2"))?.is_some());
+                    // The drop closed both states and let go of this one.
+                    assert_eq!(cleanups.load(Ordering::SeqCst), 2);
+                    assert_eq!(Arc::strong_count(&state), 1);
+                    assert_eq!(state.instance_count, 1);
+                    assert_eq!(env.get_state(new_state()).instance_count, 3);
+                    Ok(Some("value1".into()))
+                }
+                "key2" => {
+                    dropper_receiver.dropper().drop_state();
+                    assert_eq!(cleanups.load(Ordering::SeqCst), 2);
+                    assert_eq!(state_for_key1_ref.lock().strong_count(), 1);
+                    assert_eq!(state.instance_count, 2);
+                    Ok(Some("value2".into()))
+                }
+                _ => panic!("IllegalStateException"),
+            }
+        })
+    };
+    let ctx = EvaluationContext {
+        unnecessary_temporary_state_dropper_receiver: dropper_receiver,
+        ..ctx(false, 1)
+    };
+    let r = ev.evaluate(&[k("key1")], &ctx).unwrap();
+    assert_eq!(*r.get(&T("key1")).unwrap(), "value1");
+    assert_eq!(global_state_cleanup_counter.load(Ordering::SeqCst), 3);
+    let weak = state_for_key1_ref.lock().clone();
+    await_clear(&weak);
+}
+
+#[derive(Default)]
+struct StateA {
+    touched: AtomicBool,
+}
+impl SkyKeyComputeState for StateA {}
+
+#[derive(Default)]
+struct StateB {
+    touched: AtomicBool,
+}
+impl SkyKeyComputeState for StateB {}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3302 ParallelEvaluatorTest.classToInstanceMapSkyKeyComputeState
+/// Test for the basic functionality of ClassToInstanceMapSkyKeyComputeState, demonstrating that
+/// it can hold state associated with different classes and those states are independent.
+///
+/// PORT: Java's `@TestParameter boolean touchStateA, touchStateB`: the four cases in a loop.
+#[test]
+#[ignore = "stage 0b: restarts (key1's first run returns null and its second run reads the states; here key1 runs once)"]
+fn class_to_instance_map_sky_key_compute_state() {
+    for touch_state_a in [false, true] {
+        for touch_state_b in [false, true] {
+            let num_calls: Arc<Mutex<HashMap<&'static str, usize>>> = Arc::default();
+            let ev = evaluator_with(move |t, env| {
+                let num_calls_for_key = count_call(&num_calls, t);
+                match t.0 {
+                    "key1" => {
+                        if num_calls_for_key == 1 {
+                            if touch_state_a {
+                                env.get_state(ClassToInstanceMapSkyKeyComputeState::new)
+                                    .get_instance(StateA::default)
+                                    .touched
+                                    .store(true, Ordering::SeqCst);
+                            }
+                            if touch_state_b {
+                                env.get_state(ClassToInstanceMapSkyKeyComputeState::new)
+                                    .get_instance(StateB::default)
+                                    .touched
+                                    .store(true, Ordering::SeqCst);
+                            }
+                            assert!(env.get_value(T("key2"))?.is_none());
+                            return Ok(None);
+                        }
+                        assert_eq!(
+                            env.get_state(ClassToInstanceMapSkyKeyComputeState::new)
+                                .get_instance(StateA::default)
+                                .touched
+                                .load(Ordering::SeqCst),
+                            touch_state_a
+                        );
+                        assert_eq!(
+                            env.get_state(ClassToInstanceMapSkyKeyComputeState::new)
+                                .get_instance(StateB::default)
+                                .touched
+                                .load(Ordering::SeqCst),
+                            touch_state_b
+                        );
+                        let value = env.get_value(T("key2"))?;
+                        assert_eq!(value.as_deref().map(String::as_str), Some("value"));
+                        Ok(value.map(|v| (*v).clone()))
+                    }
+                    "key2" => Ok(Some("value".into())),
+                    _ => panic!("IllegalStateException"),
+                }
+            });
+            let r = ev.evaluate(&[k("key1")], &ctx(true, 200)).unwrap();
+            assert_eq!(*r.get(&T("key1")).unwrap(), "value");
+        }
+    }
+}
+
+// PORT: Blaze only. `classToInstanceMapSkyKeyComputeState` for the blocking engine: the states
+// are touched before key1 requests key2 and read after, in its one run, from the map
+// `get_state` keeps for key1; each type has its own state.
+#[test]
+fn class_to_instance_map_sky_key_compute_state_in_one_run() {
+    for touch_state_a in [false, true] {
+        for touch_state_b in [false, true] {
+            let ev = evaluator_with(move |t, env| match t.0 {
+                "key1" => {
+                    if touch_state_a {
+                        env.get_state(ClassToInstanceMapSkyKeyComputeState::new)
+                            .get_instance(StateA::default)
+                            .touched
+                            .store(true, Ordering::SeqCst);
+                    }
+                    if touch_state_b {
+                        env.get_state(ClassToInstanceMapSkyKeyComputeState::new)
+                            .get_instance(StateB::default)
+                            .touched
+                            .store(true, Ordering::SeqCst);
+                    }
+                    let value = env.get_value(T("key2"))?;
+                    assert_eq!(value.as_deref().map(String::as_str), Some("value"));
+                    let map = env.get_state(ClassToInstanceMapSkyKeyComputeState::new);
+                    assert_eq!(
+                        map.get_instance(StateA::default)
+                            .touched
+                            .load(Ordering::SeqCst),
+                        touch_state_a
+                    );
+                    assert_eq!(
+                        map.get_instance(StateB::default)
+                            .touched
+                            .load(Ordering::SeqCst),
+                        touch_state_b
+                    );
+                    assert!(Arc::ptr_eq(
+                        &map.get_instance(StateA::default),
+                        &map.get_instance(StateA::default)
+                    ));
+                    Ok(value.map(|v| (*v).clone()))
+                }
+                "key2" => Ok(Some("value".into())),
+                _ => panic!("IllegalStateException"),
+            });
+            let r = ev.evaluate(&[k("key1")], &ctx(true, 200)).unwrap();
+            assert_eq!(*r.get(&T("key1")).unwrap(), "value");
+        }
+    }
+}
+
+// PORT: Blaze only. A state is dropped when its function throws (AbstractParallelEvaluator.java:480):
+// with keep_going the error commits and the state is closed.
+#[test]
+fn sky_key_compute_state_is_closed_when_the_function_throws() {
+    let cleanups = Arc::new(AtomicUsize::new(0));
+    let ev = {
+        let cleanups = cleanups.clone();
+        let instances = Arc::new(AtomicUsize::new(0));
+        evaluator_with(move |_t, env| {
+            env.get_state(closed_state(&instances, &cleanups));
+            Err(SkyFunctionException::persistent(SomeErrorException("bad".into())).into())
+        })
+    };
+    let r = ev.evaluate(&[k("top")], &ctx(true, 2)).unwrap();
+    assert_eq!(exception_message(r.get_error(&k("top")).unwrap()), "bad");
+    assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Partial reevaluation.
+
+use crate::partial_reevaluation_mailbox::{Kind as MailKind, Mail, PartialReevaluationMailbox};
+
+/// Java: `SkyFunctionExceptionForTest(message)`, a persistent `SomeErrorException`.
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3101 ParallelEvaluatorTest.SkyFunctionExceptionForTest
+fn sky_function_exception_for_test(message: &str) -> ComputeError {
+    SkyFunctionException::persistent(SomeErrorException(message.into())).into()
+}
+
+/// A key of the hermetic function `PARTIAL_REEVALUATION`, which opts into partial reevaluation.
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3359 ParallelEvaluatorTest.PartialReevaluationKey
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PartialReevaluationKey(&'static str);
+
+impl Key for PartialReevaluationKey {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("PARTIAL_REEVALUATION");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const SUPPORTS_PARTIAL_REEVALUATION: bool = true;
+}
+
+/// An evaluator whose `PARTIAL_REEVALUATION` function runs `f` (Java:
+/// `tester.putSkyFunction(PartialReevaluationKey.FUNCTION_NAME, f)`).
+fn partial_reevaluation_evaluator(
+    f: impl Fn(&PartialReevaluationKey, &mut Environment<'_>) -> ComputeResultT + Send + Sync + 'static,
+) -> Evaluator {
+    EvaluatorBuilder::new()
+        .function(
+            PartialReevaluationKey::FUNCTION,
+            move |key: &SkyKey, env: &mut Environment<'_>| {
+                let key = key
+                    .downcast::<PartialReevaluationKey>()
+                    .expect("PartialReevaluationKey");
+                Ok(f(key, env)?.map(|v| Arc::new(v) as SkyValue))
+            },
+        )
+        .build()
+}
+
+/// Java: `PartialReevaluationMailbox.from(env.getState(ClassToInstanceMapSkyKeyComputeState::new))`.
+fn mailbox_of(env: &Environment<'_>) -> Arc<PartialReevaluationMailbox> {
+    PartialReevaluationMailbox::from(&env.get_state(ClassToInstanceMapSkyKeyComputeState::new))
+}
+
+/// A value as a plain string, for comparisons (Java: `StringValue.of(...)`).
+fn string_of(value: Option<Arc<String>>) -> Option<String> {
+    value.map(|v| (*v).clone())
+}
+
+/// Java: `TestUtils.WAIT_TIMEOUT_SECONDS` awaits that must succeed.
+fn await_latch(latch: &Latch, what: &str) {
+    latch.wait(what);
+}
+
+/// Asserts the key1 evaluation that holds it is the only one in flight when it ends (Java:
+/// `finally { assertThat(key1EvaluationsInflight.decrementAndGet()).isEqualTo(0); }`).
+struct InflightGuard(Arc<AtomicUsize>);
+
+impl InflightGuard {
+    fn enter(inflight: &Arc<AtomicUsize>) -> Self {
+        assert_eq!(inflight.fetch_add(1, Ordering::SeqCst) + 1, 1);
+        InflightGuard(inflight.clone())
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let left = self.0.fetch_sub(1, Ordering::SeqCst) - 1;
+        if !std::thread::panicking() {
+            assert_eq!(left, 0);
+        }
+    }
+}
+
+/// A bundle of lookup results that can be read as if it were one.
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3381 ParallelEvaluatorTest.DelegatingSkyframeLookupResult
+struct DelegatingSkyframeLookupResult {
+    results_by_key: HashMap<SkyKey, Arc<SkyframeLookupResult>>,
+}
+
+impl DelegatingSkyframeLookupResult {
+    /// Makes `get_values_and_exceptions` calls in batches as `request_batches` describes and
+    /// bundles their results. The string is split first by ';' into an order-sensitive sequence
+    /// of batches, then by ',' into an order-insensitive collection of keys.
+    // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3393 ParallelEvaluatorTest.DelegatingSkyframeLookupResult.fromRequestBatches
+    fn from_request_batches(
+        request_batches: &str,
+        env: &mut Environment<'_>,
+        keys: &[&PartialReevaluationKey],
+    ) -> Result<Self, Interrupted> {
+        let keys_by_arg: HashMap<&str, SkyKey> =
+            keys.iter().map(|k| (k.0, SkyKey::new(**k))).collect();
+        let mut results_by_key = HashMap::new();
+        for batch in request_batches.split(';') {
+            let batch_keys: Vec<&str> = batch.split(',').collect();
+            let request: Vec<SkyKey> = batch_keys.iter().map(|k| keys_by_arg[*k].clone()).collect();
+            let result = Arc::new(env.get_values_and_exceptions(&request)?);
+            for batch_key in batch_keys {
+                let earlier = results_by_key.insert(keys_by_arg[batch_key].clone(), result.clone());
+                assert!(earlier.is_none(), "{batch_key} requested twice");
+            }
+        }
+        assert_eq!(results_by_key.len(), keys.len());
+        Ok(DelegatingSkyframeLookupResult { results_by_key })
+    }
+
+    fn get(&self, key: &PartialReevaluationKey) -> Option<Arc<String>> {
+        self.results_by_key[&SkyKey::new(*key)].get_typed(key)
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3442 ParallelEvaluatorTest.partialReevaluationOneButNotAllDeps
+/// PORT: Java's `@TestParameter` values run in a loop.
+#[test]
+#[ignore = "stage 0b: partial reevaluation in the evaluator (key1 runs again as each dep completes; here a function runs once)"]
+fn partial_reevaluation_one_but_not_all_deps() {
+    for request_batches in ["key2,key3", "key2;key3", "key3;key2"] {
+        // The parameterization of this test ensures that the partial reevaluation implementation
+        // is insensitive to dep grouping.
+
+        // This test illustrates the basic functionality of partial reevaluation: that a
+        // function opting into partial reevaluation can be resumed when one, but not all, of its
+        // previously requested-and-not-already-evaluated dependencies finishes evaluation.
+
+        // Graph structure:
+        // * key1 depends on key2 and key3
+
+        // Evaluation behavior:
+        // * key3 will not finish evaluating until key1 has been restarted with the result of key2
+
+        let key1 = PartialReevaluationKey("key1");
+        let key2 = PartialReevaluationKey("key2");
+        let key3 = PartialReevaluationKey("key3");
+        let key1_evaluation_count = Arc::new(AtomicUsize::new(0));
+        let key1_observes_the_value_of_key2 = Latch::new(1);
+        let f = {
+            let key1_evaluation_count = key1_evaluation_count.clone();
+            move |sky_key: &PartialReevaluationKey, env: &mut Environment<'_>| -> ComputeResultT {
+                let mailbox = mailbox_of(env);
+                let mail = mailbox.get_mail();
+                assert_eq!(mailbox.get_mail().kind(), MailKind::Empty);
+
+                if *sky_key == key1 {
+                    let c = key1_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1;
+                    let result = DelegatingSkyframeLookupResult::from_request_batches(
+                        request_batches,
+                        env,
+                        &[&key2, &key3],
+                    )?;
+                    if c == 1 {
+                        assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                        assert_eq!(string_of(result.get(&key2)), None);
+                        assert_eq!(string_of(result.get(&key3)), None);
+                        return Ok(None);
+                    }
+                    if c == 2 {
+                        assert_eq!(mail.kind(), MailKind::Causes);
+                        assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key2)]);
+                        assert_eq!(string_of(result.get(&key2)), Some("val2".into()));
+                        assert_eq!(string_of(result.get(&key3)), None);
+                        key1_observes_the_value_of_key2.count_down();
+                        return Ok(None);
+                    }
+                    assert_eq!(c, 3);
+                    assert_eq!(mail.kind(), MailKind::Causes);
+                    assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key3)]);
+                    assert_eq!(string_of(result.get(&key2)), Some("val2".into()));
+                    assert_eq!(string_of(result.get(&key3)), Some("val3".into()));
+                    return Ok(Some("val1".into()));
+                }
+                if *sky_key == key2 {
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    return Ok(Some("val2".into()));
+                }
+                assert_eq!(*sky_key, key3);
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                await_latch(
+                    &key1_observes_the_value_of_key2,
+                    "key1 did not observe key2",
+                );
+                Ok(Some("val3".into()))
+            }
+        };
+        let ev = partial_reevaluation_evaluator(f);
+        let r = ev.evaluate(&[SkyKey::new(key1)], &ctx(true, 200)).unwrap();
+        assert_eq!(string_of(r.get(&key1)), Some("val1".into()));
+        assert_eq!(key1_evaluation_count.load(Ordering::SeqCst), 3);
+    }
+}
+
+/// The counters and latches of `partialReevaluationOneDuringAReevaluation` and
+/// `partialReevaluationErrorDuringReevaluation`, and the functions of key2 to key5, which the two
+/// tests share.
+struct FourDepsTest {
+    key1_evaluation_count: Arc<AtomicUsize>,
+    key5_evaluation_count: Arc<AtomicUsize>,
+    key1_evaluations_inflight: Arc<AtomicUsize>,
+    key1_observes_the_value_of_key2: Arc<Latch>,
+    key5_observes_the_absence_of_key3: Arc<Latch>,
+    key1_observes_the_value_of_key3: Arc<Latch>,
+    key3_signaled_its_parents: Arc<Latch>,
+}
+
+impl FourDepsTest {
+    fn new() -> Self {
+        FourDepsTest {
+            key1_evaluation_count: Arc::new(AtomicUsize::new(0)),
+            key5_evaluation_count: Arc::new(AtomicUsize::new(0)),
+            key1_evaluations_inflight: Arc::new(AtomicUsize::new(0)),
+            key1_observes_the_value_of_key2: Latch::new(1),
+            key5_observes_the_absence_of_key3: Latch::new(1),
+            key1_observes_the_value_of_key3: Latch::new(1),
+            key3_signaled_its_parents: Latch::new(1),
+        }
+    }
+
+    /// key2 to key5 of both tests.
+    fn other_keys(
+        &self,
+        sky_key: &PartialReevaluationKey,
+        mail: &Mail,
+        env: &mut Environment<'_>,
+    ) -> ComputeResultT {
+        match sky_key.0 {
+            "key2" => {
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                Ok(Some("val2".into()))
+            }
+            "key3" => {
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                await_latch(
+                    &self.key1_observes_the_value_of_key2,
+                    "key1 did not observe key2",
+                );
+                await_latch(&self.key5_observes_the_absence_of_key3, "key5 did not run");
+                Ok(Some("val3".into()))
+            }
+            "key4" => {
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                await_latch(
+                    &self.key1_observes_the_value_of_key3,
+                    "key1 did not observe key3",
+                );
+                Ok(Some("val4".into()))
+            }
+            _ => {
+                assert_eq!(sky_key.0, "key5");
+                let key3 = PartialReevaluationKey("key3");
+                let c = self.key5_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if c == 1 {
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    let value = env.get_value(key3)?;
+                    assert_eq!(string_of(value), None);
+                    self.key5_observes_the_absence_of_key3.count_down();
+                    return Ok(None);
+                }
+                assert_eq!(c, 2);
+                assert_eq!(mail.kind(), MailKind::Causes);
+                assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key3)]);
+                let value = env.get_value(key3)?;
+                assert_eq!(string_of(value), Some("val3".into()));
+                self.key3_signaled_its_parents.count_down();
+                Ok(Some("val5".into()))
+            }
+        }
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3517 ParallelEvaluatorTest.partialReevaluationOneDuringAReevaluation
+/// PORT: Java's `@TestParameter` values run in a loop.
+#[test]
+#[ignore = "stage 0b: partial reevaluation in the evaluator (key1 runs again as each dep completes; here a function runs once)"]
+fn partial_reevaluation_one_during_a_reevaluation() {
+    for request_batches in [
+        "key2,key3,key4",
+        "key2,key3;key4",
+        "key2;key3,key4",
+        "key2;key3;key4",
+        // permute (2,3):
+        "key3;key2,key4",
+        "key3;key2;key4",
+        // permute (2,4):
+        "key4,key3;key2",
+        "key4;key3,key2",
+        "key4;key3;key2",
+        // permute (3,4):
+        "key2,key4;key3",
+        "key2;key4;key3",
+        // permute (2,3,4):
+        "key4;key2;key3",
+    ] {
+        // The parameterization of this test ensures that the partial reevaluation implementation
+        // is insensitive to dep grouping.
+
+        // This test illustrates another bit of partial reevaluation functionality: when a partial
+        // reevaluation is currently underway, and when another one of its previously
+        // requested-and-not-already-evaluated dependencies finishes evaluation (but not all of
+        // them), another partial reevaluation will run when the current one finishes.
+
+        // Graph structure:
+        // * key1 depends on key2, key3, and key4
+        // * key5 depends on key3 (it's here only to detect when key3 signals its parents)
+
+        // Evaluation behavior:
+        // * key4 will not finish evaluating until key1 has been restarted with the result of key3
+        // * key1's partial reevaluation observing key2 does not finish until key3 has signaled
+        //   its parents (i.e. key1 and key5)
+        // * key3 will not finish evaluating until key1 has been restarted with the result of key2
+
+        let key1 = PartialReevaluationKey("key1");
+        let key2 = PartialReevaluationKey("key2");
+        let key3 = PartialReevaluationKey("key3");
+        let key4 = PartialReevaluationKey("key4");
+        let key5 = PartialReevaluationKey("key5");
+        let t = Arc::new(FourDepsTest::new());
+        let f = {
+            let t = t.clone();
+            move |sky_key: &PartialReevaluationKey, env: &mut Environment<'_>| -> ComputeResultT {
+                let mail = mailbox_of(env).get_mail();
+                if *sky_key != key1 {
+                    return t.other_keys(sky_key, &mail, env);
+                }
+                let _inflight = InflightGuard::enter(&t.key1_evaluations_inflight);
+                let c = t.key1_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1;
+                let result = DelegatingSkyframeLookupResult::from_request_batches(
+                    request_batches,
+                    env,
+                    &[&key2, &key3, &key4],
+                )?;
+                if c == 1 {
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    assert_eq!(string_of(result.get(&key2)), None);
+                    assert_eq!(string_of(result.get(&key3)), None);
+                    assert_eq!(string_of(result.get(&key4)), None);
+                    return Ok(None);
+                }
+                if c == 2 {
+                    assert_eq!(mail.kind(), MailKind::Causes);
+                    assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key2)]);
+                    assert_eq!(string_of(result.get(&key2)), Some("val2".into()));
+                    assert_eq!(string_of(result.get(&key3)), None);
+                    assert_eq!(string_of(result.get(&key4)), None);
+                    t.key1_observes_the_value_of_key2.count_down();
+                    await_latch(
+                        &t.key3_signaled_its_parents,
+                        "key3 did not signal its parents",
+                    );
+                    return Ok(None);
+                }
+                if c == 3 {
+                    assert_eq!(mail.kind(), MailKind::Causes);
+                    assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key3)]);
+                    assert_eq!(string_of(result.get(&key2)), Some("val2".into()));
+                    assert_eq!(string_of(result.get(&key3)), Some("val3".into()));
+                    assert_eq!(string_of(result.get(&key4)), None);
+                    t.key1_observes_the_value_of_key3.count_down();
+                    return Ok(None);
+                }
+                assert_eq!(c, 4);
+                assert_eq!(mail.kind(), MailKind::Causes);
+                assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key4)]);
+                assert_eq!(string_of(result.get(&key2)), Some("val2".into()));
+                assert_eq!(string_of(result.get(&key3)), Some("val3".into()));
+                assert_eq!(string_of(result.get(&key4)), Some("val4".into()));
+                Ok(Some("val1".into()))
+            }
+        };
+        let ev = partial_reevaluation_evaluator(f);
+        let result_values = ev
+            .evaluate(&[SkyKey::new(key1), SkyKey::new(key5)], &ctx(true, 200))
+            .unwrap();
+        assert_eq!(string_of(result_values.get(&key1)), Some("val1".into()));
+        assert_eq!(string_of(result_values.get(&key5)), Some("val5".into()));
+        assert_eq!(t.key1_evaluations_inflight.load(Ordering::SeqCst), 0);
+        assert_eq!(t.key1_evaluation_count.load(Ordering::SeqCst), 4);
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3676 ParallelEvaluatorTest.partialReevaluationErrorDuringReevaluation
+/// PORT: Java's `@TestParameter` values run in a loop.
+#[test]
+#[ignore = "stage 0b: partial reevaluation in the evaluator (key1 runs again as each dep completes; here a function runs once)"]
+fn partial_reevaluation_error_during_reevaluation() {
+    for keep_going in [false, true] {
+        // This test illustrates how the partial reevaluation implementation handles the case in
+        // which a SkyFunction throws an error during a partial reevaluation: the error is ignored
+        // if the partially-reevaluated node has not yet been fully signaled. This maintains the
+        // invariant that nodes are not committed with a value or error while they have deps
+        // which may signal them.
+
+        // Note that Skyframe policy encourages SkyFunction behavior such as this: SkyFunction
+        // implementations should eagerly throw errors even when not all their deps are done, to
+        // better support error contextualization during no-keep_going builds.
+
+        // Graph structure:
+        // * key1 depends on key2, key3, and key4
+        // * key5 depends on key3 (it's here only to detect when key3 signals its parents)
+
+        // Evaluation behavior:
+        // * key4 will not finish evaluating until key1 has been restarted with the result of key3
+        // * key1's partial reevaluation observing key2 does not finish until key3 has signaled
+        //   its parents (i.e. key1 and key5)
+        // * key3 will not finish evaluating until key1 has been restarted with the result of key2
+
+        let key1 = PartialReevaluationKey("key1");
+        let key2 = PartialReevaluationKey("key2");
+        let key3 = PartialReevaluationKey("key3");
+        let key4 = PartialReevaluationKey("key4");
+        let key5 = PartialReevaluationKey("key5");
+        let t = Arc::new(FourDepsTest::new());
+        let f = {
+            let t = t.clone();
+            move |sky_key: &PartialReevaluationKey, env: &mut Environment<'_>| -> ComputeResultT {
+                let mail = mailbox_of(env).get_mail();
+                if *sky_key != key1 {
+                    return t.other_keys(sky_key, &mail, env);
+                }
+                let _inflight = InflightGuard::enter(&t.key1_evaluations_inflight);
+                let c = t.key1_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1;
+                let deps = [SkyKey::new(key2), SkyKey::new(key3), SkyKey::new(key4)];
+                let result = env.get_values_and_exceptions(&deps)?;
+                if c == 1 {
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    assert_eq!(string_of(result.get_typed(&key2)), None);
+                    assert_eq!(string_of(result.get_typed(&key3)), None);
+                    assert_eq!(string_of(result.get_typed(&key4)), None);
+                    return Ok(None);
+                }
+                if c == 2 {
+                    assert_eq!(mail.kind(), MailKind::Causes);
+                    assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key2)]);
+                    assert_eq!(string_of(result.get_typed(&key2)), Some("val2".into()));
+                    assert_eq!(string_of(result.get_typed(&key3)), None);
+                    assert_eq!(string_of(result.get_typed(&key4)), None);
+                    t.key1_observes_the_value_of_key2.count_down();
+                    await_latch(
+                        &t.key3_signaled_its_parents,
+                        "key3 did not signal its parents",
+                    );
+                    return Err(sky_function_exception_for_test(
+                        "Error thrown during partial reevaluation (1)",
+                    ));
+                }
+                if c == 3 {
+                    // The Skyframe stateCache invalidates its entry for a node when it throws an
+                    // error:
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    assert_eq!(string_of(result.get_typed(&key2)), Some("val2".into()));
+                    assert_eq!(string_of(result.get_typed(&key3)), Some("val3".into()));
+                    assert_eq!(string_of(result.get_typed(&key4)), None);
+                    t.key1_observes_the_value_of_key3.count_down();
+                    return Err(sky_function_exception_for_test(
+                        "Error thrown during partial reevaluation (2)",
+                    ));
+                }
+                assert_eq!(c, 4);
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                assert_eq!(string_of(result.get_typed(&key2)), Some("val2".into()));
+                assert_eq!(string_of(result.get_typed(&key3)), Some("val3".into()));
+                assert_eq!(string_of(result.get_typed(&key4)), Some("val4".into()));
+                Err(sky_function_exception_for_test(
+                    "Error thrown during final full evaluation",
+                ))
+            }
+        };
+        let ev = partial_reevaluation_evaluator(f);
+        let result_values = ev
+            .evaluate(
+                &[SkyKey::new(key1), SkyKey::new(key5)],
+                &ctx(keep_going, 200),
+            )
+            .unwrap();
+        let error = result_values
+            .get_error(&SkyKey::new(key1))
+            .expect("an error for key1");
+        assert!(
+            error
+                .get_exception()
+                .is_some_and(|e| e.downcast_ref::<SomeErrorException>().is_some())
+        );
+
+        // key4's signal to key1 races with key1's readiness check after completing with an error
+        // during partial reevaluation 2. If the signal wins, then key1 should be allowed to
+        // complete, because it has no outstanding signals. If the signal loses, then key1 will
+        // reevaluate one last time.
+        assert!(
+            [
+                "Error thrown during partial reevaluation (2)",
+                "Error thrown during final full evaluation"
+            ]
+            .contains(&exception_message(error).as_str()),
+            "{}",
+            exception_message(error)
+        );
+        if keep_going {
+            assert_eq!(string_of(result_values.get(&key5)), Some("val5".into()));
+        }
+        assert_eq!(t.key1_evaluations_inflight.load(Ordering::SeqCst), 0);
+        assert!([3, 4].contains(&t.key1_evaluation_count.load(Ordering::SeqCst)));
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3829 ParallelEvaluatorTest.partialReevaluationOneErrorButNotAllDeps
+/// PORT: Java's `@TestParameter` values run in a loop.
+#[test]
+#[ignore = "stage 0b: partial reevaluation in the evaluator (key1 runs again as each dep completes; here a function runs once)"]
+fn partial_reevaluation_one_error_but_not_all_deps() {
+    for keep_going in [false, true] {
+        for enrich_error in [false, true] {
+            // The parameterization of this test ensures that the partial reevaluation
+            // implementation is insensitive to dep grouping.
+
+            // This test illustrates partial reevaluation's handling of errors in multiple
+            // contexts, with and without keepGoing, and with the error-observing function
+            // enriching or recovering from the error.
+
+            // Graph structure:
+            // * key1 depends on key2 and key3
+
+            // Evaluation behavior:
+            // * key3 will not finish evaluating until key1 has been restarted with the error
+            //   result of key2 (which notably will never happen in no-keepGoing because by then
+            //   key2 should have interrupted evaluations)
+
+            let key1 = PartialReevaluationKey("key1");
+            let key2 = PartialReevaluationKey("key2");
+            let key3 = PartialReevaluationKey("key3");
+            let key1_evaluation_count = Arc::new(AtomicUsize::new(0));
+            let key1_observes_the_error_of_key2 = Latch::new(1);
+            let f = {
+                let key1_evaluation_count = key1_evaluation_count.clone();
+                move |sky_key: &PartialReevaluationKey,
+                      env: &mut Environment<'_>|
+                      -> ComputeResultT {
+                    let mail = mailbox_of(env).get_mail();
+                    if *sky_key == key1 {
+                        let c = key1_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1;
+                        let deps = [SkyKey::new(key2), SkyKey::new(key3)];
+                        let result = env.get_values_and_exceptions(&deps)?;
+                        if c == 1 {
+                            assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                            assert_eq!(string_of(result.get_typed(&key2)), None);
+                            assert_eq!(string_of(result.get_typed(&key3)), None);
+                            return Ok(None);
+                        }
+                        if c == 2 {
+                            if keep_going {
+                                assert_eq!(mail.kind(), MailKind::Causes);
+                                assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key2)]);
+                            } else {
+                                // The Skyframe stateCache invalidates everything when starting
+                                // error bubbling:
+                                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                                assert!(env.in_error_bubbling());
+                            }
+                            assert!(
+                                result.get_or_throw::<SomeErrorException>(&deps[0]).is_err(),
+                                "key2"
+                            );
+                            assert_eq!(string_of(result.get_typed(&key3)), None);
+                            key1_observes_the_error_of_key2.count_down();
+                            if enrich_error {
+                                return Err(sky_function_exception_for_test(
+                                    "key1 observed key2 exception (w/o key3)",
+                                ));
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                        assert_eq!(c, 3);
+                        if enrich_error {
+                            // The Skyframe stateCache invalidates its entry for a node when it
+                            // throws an error:
+                            assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                        } else {
+                            assert_eq!(mail.kind(), MailKind::Causes);
+                            assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key3)]);
+                        }
+                        assert!(keep_going);
+                        assert!(
+                            result.get_or_throw::<SomeErrorException>(&deps[0]).is_err(),
+                            "key2"
+                        );
+                        assert_eq!(string_of(result.get_typed(&key3)), Some("val3".into()));
+                        if enrich_error {
+                            return Err(sky_function_exception_for_test(
+                                "key1 observed key2 exception (w/ key3)",
+                            ));
+                        } else {
+                            return Ok(Some("val1".into()));
+                        }
+                    }
+                    if *sky_key == key2 {
+                        assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                        return Err(sky_function_exception_for_test("key2"));
+                    }
+                    assert_eq!(*sky_key, key3);
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    await_latch(
+                        &key1_observes_the_error_of_key2,
+                        "key1 did not observe key2",
+                    );
+                    assert!(keep_going);
+                    Ok(Some("val3".into()))
+                }
+            };
+            let ev = partial_reevaluation_evaluator(f);
+            let result = ev
+                .evaluate(&[SkyKey::new(key1)], &ctx(keep_going, 200))
+                .unwrap();
+            let key1_error = || {
+                exception_message(
+                    result
+                        .get_error(&SkyKey::new(key1))
+                        .expect("an error for key1"),
+                )
+            };
+
+            if keep_going && enrich_error {
+                assert_eq!(key1_error(), "key1 observed key2 exception (w/ key3)");
+            } else if keep_going {
+                // !enrichError -- expect key1 to have recovered
+                assert_eq!(string_of(result.get(&key1)), Some("val1".into()));
+            } else if enrich_error {
+                // !keepGoing -- expect key3 to have not completed
+                assert_eq!(key1_error(), "key1 observed key2 exception (w/o key3)");
+            } else {
+                // !keepGoing && !enrichError -- expect key2's error
+                assert_eq!(key1_error(), "key2");
+            }
+
+            assert_eq!(
+                key1_evaluation_count.load(Ordering::SeqCst),
+                if keep_going { 3 } else { 2 }
+            );
+        }
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:3949 ParallelEvaluatorTest.partialReevaluationErrorObservedDuringReevaluation
+#[test]
+#[ignore = "stage 0b: partial reevaluation in the evaluator (key1 runs again as each dep completes; here a function runs once)"]
+fn partial_reevaluation_error_observed_during_reevaluation() {
+    // This test illustrates how the partial reevaluation implementation handles the case in
+    // which a SkyFunction doing a partial reevaluation has a dep which completes with an error
+    // during a no-keep_going build: that partial reevaluation ends, because
+    // ParallelEvaluatorContext.signalParentsOnAbort completely ignores the value returned by
+    // entry.signalDep. The node undergoing partial evaluation may or may not be chosen when
+    // bubbling up the dep's error; in this test it's chosen because it's the only parent.
+
+    // Note that the partial reevaluation implementation is *not* responsible for this behavior;
+    // rather, it is due to "core" Skyframe evaluation policy. However, this test documents the
+    // expected behavior of partial reevaluation implementations, in case of future changes to
+    // Skyframe.
+
+    // Graph structure:
+    // * key1 depends on key2, key3, and key4
+
+    // Evaluation behavior:
+    // * key4 will not finish evaluating -- it gets interrupted by key2's error and is never
+    //   resumed
+    // * key3 will not finish evaluating until key1 has been restarted with the result of key2
+    // * key1 only observes key2's error during error bubbling
+
+    let key1 = PartialReevaluationKey("key1");
+    let key2 = PartialReevaluationKey("key2");
+    let key3 = PartialReevaluationKey("key3");
+    let key4 = PartialReevaluationKey("key4");
+    let key1_evaluation_count = Arc::new(AtomicUsize::new(0));
+    let key4_evaluation_count = Arc::new(AtomicUsize::new(0));
+    let key1_evaluations_inflight = Arc::new(AtomicUsize::new(0));
+    let key1_observes_the_value_of_key2 = Latch::new(1);
+    let f = {
+        let key1_evaluation_count = key1_evaluation_count.clone();
+        let key1_evaluations_inflight = key1_evaluations_inflight.clone();
+        move |sky_key: &PartialReevaluationKey, env: &mut Environment<'_>| -> ComputeResultT {
+            let mail = mailbox_of(env).get_mail();
+            if *sky_key == key1 {
+                let _inflight = InflightGuard::enter(&key1_evaluations_inflight);
+                let c = key1_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1;
+                let deps = [SkyKey::new(key2), SkyKey::new(key3), SkyKey::new(key4)];
+                let result = env.get_values_and_exceptions(&deps)?;
+                if c == 1 {
+                    assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                    assert_eq!(string_of(result.get_typed(&key2)), None);
+                    assert_eq!(string_of(result.get_typed(&key3)), None);
+                    assert_eq!(string_of(result.get_typed(&key4)), None);
+                    return Ok(None);
+                }
+                if c == 2 {
+                    assert_eq!(mail.kind(), MailKind::Causes);
+                    assert_eq!(mail.causes().signaled_deps(), &[SkyKey::new(key2)]);
+                    assert_eq!(string_of(result.get_typed(&key2)), Some("val2".into()));
+                    assert_eq!(string_of(result.get_typed(&key3)), None);
+                    assert_eq!(string_of(result.get_typed(&key4)), None);
+                    key1_observes_the_value_of_key2.count_down();
+                    return Ok(None);
+                }
+                assert_eq!(c, 3);
+                // The Skyframe stateCache invalidates everything when starting error bubbling:
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                assert!(env.in_error_bubbling());
+                assert_eq!(string_of(result.get_typed(&key2)), Some("val2".into()));
+                assert!(
+                    result.get_or_throw::<SomeErrorException>(&deps[1]).is_err(),
+                    "key3"
+                );
+                assert_eq!(string_of(result.get_typed(&key4)), None);
+                return Err(sky_function_exception_for_test(
+                    "Error thrown after partial reevaluation",
+                ));
+            }
+
+            if *sky_key == key2 {
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                return Ok(Some("val2".into()));
+            }
+
+            if *sky_key == key3 {
+                assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+                await_latch(
+                    &key1_observes_the_value_of_key2,
+                    "key1 did not observe key2",
+                );
+                return Err(sky_function_exception_for_test("key3"));
+            }
+
+            assert_eq!(*sky_key, key4);
+            assert_eq!(mail.kind(), MailKind::FreshlyInitialized);
+            assert_eq!(key4_evaluation_count.fetch_add(1, Ordering::SeqCst) + 1, 1);
+            // Java: a latch nobody counts down, awaited until the evaluation's shutdown
+            // interrupts it.
+            let interrupted = java_sleep(WAIT_TIMEOUT);
+            assert!(interrupted.is_err(), "key4 was not interrupted");
+            Err(Interrupted.into())
+        }
+    };
+    let ev = partial_reevaluation_evaluator(f);
+    let result_values = ev.evaluate(&[SkyKey::new(key1)], &ctx(false, 200)).unwrap();
+    let error = result_values
+        .get_error(&SkyKey::new(key1))
+        .expect("an error for key1");
+    assert!(
+        error
+            .get_exception()
+            .is_some_and(|e| e.downcast_ref::<SomeErrorException>().is_some())
+    );
+    assert_eq!(
+        exception_message(error),
+        "Error thrown after partial reevaluation"
+    );
+    assert_eq!(key1_evaluations_inflight.load(Ordering::SeqCst), 0);
+    assert_eq!(key1_evaluation_count.load(Ordering::SeqCst), 3);
 }

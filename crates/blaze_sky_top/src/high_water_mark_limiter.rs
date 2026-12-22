@@ -42,6 +42,7 @@ impl HighWaterMarkGuard {
     // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here: RSS
     // against MemTotal / cgroup memory.max), performance, c44eaf05.
     pub fn start(
+        skyframe_executor: Arc<crate::skyframe_executor::SkyframeExecutorDropperReceiver>,
         syscall_cache: Arc<dyn SyscallCache>,
         options: &MemoryPressureOptions,
     ) -> HighWaterMarkGuard {
@@ -57,7 +58,13 @@ impl HighWaterMarkGuard {
         let handle = std::thread::Builder::new()
             .name("high-water-mark-limiter".to_owned())
             .spawn(move || {
-                monitor_loop(stop_bg, syscall_cache, budget_bytes, decider);
+                monitor_loop(
+                    stop_bg,
+                    skyframe_executor,
+                    syscall_cache,
+                    budget_bytes,
+                    decider,
+                );
             })
             .ok();
         HighWaterMarkGuard {
@@ -125,11 +132,11 @@ impl DropDecider {
     }
 }
 
-/// The drop of the sampling thread, in the middle of analysis: Java's
-/// `skyframeExecutor.dropUnnecessaryTemporarySkyframeState(); syscallCache.clear();` of
-/// `HighWaterMarkLimiter.handle` (HighWaterMarkLimiter.java:96-97). The first has nothing to drop
-/// in Blaze (SkyKeyComputeState is not ported: blaze_skyframe evaluator.rs, the PORT note on
-/// `UnnecessaryTemporaryStateDropper`).
+/// The second half of the sampling thread's drop, in the middle of analysis: Java's
+/// `syscallCache.clear();` of `HighWaterMarkLimiter.handle` (HighWaterMarkLimiter.java:98). The
+/// first half, `skyframeExecutor.dropUnnecessaryTemporarySkyframeState()` (:97), drops the
+/// SkyKeyComputeState of the evaluation in progress; the sampling thread calls it just before
+/// this (`SkyframeExecutorDropperReceiver::drop_unnecessary_temporary_skyframe_state`).
 ///
 /// It does not clear state that carries identity: the memo of native sets
 /// (`blaze_analysis::rule::depsets`, one `NestedSet` gives one depset node, Depset.java:180)
@@ -140,7 +147,8 @@ impl DropDecider {
 /// converted (`dep_a.files == dep_b.files` false where Java says true; NestedSet.java:233-246
 /// dedups by children-array identity), also after analysis: `cquery --output=starlark` converts
 /// providers' sets once analysis is over (review N-1).
-// PORT: no Java counterpart (performance, c44eaf05): Java's two lines plus the allocator trim.
+// PORT: no Java counterpart (performance, c44eaf05): Java's `syscallCache.clear()` plus the
+// allocator trim.
 pub fn drop_unnecessary_temporary_state(syscall_cache: &dyn SyscallCache) {
     static DROPPING: AtomicBool = AtomicBool::new(false);
     if DROPPING
@@ -168,6 +176,7 @@ pub fn drop_temporary_state_after_analysis(syscall_cache: &dyn SyscallCache) {
 
 fn monitor_loop(
     stop: Arc<(Mutex<bool>, Condvar)>,
+    skyframe_executor: Arc<crate::skyframe_executor::SkyframeExecutorDropperReceiver>,
     syscall_cache: Arc<dyn SyscallCache>,
     budget_bytes: u64,
     mut decider: DropDecider,
@@ -219,6 +228,8 @@ fn monitor_loop(
                  dropsRemaining={drops_remaining}"
             ),
         );
+        // Java: com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java:97 HighWaterMarkLimiter.handle
+        skyframe_executor.drop_unnecessary_temporary_skyframe_state();
         drop_unnecessary_temporary_state(syscall_cache.as_ref());
     }
 }
@@ -305,8 +316,39 @@ mod tests {
     fn high_water_mark_guard_starts_and_stops_cleanly() {
         let cache: Arc<dyn SyscallCache> =
             Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new());
-        let guard = HighWaterMarkGuard::start(cache, &MemoryPressureOptions::default());
+        let guard = HighWaterMarkGuard::start(
+            Arc::new(crate::skyframe_executor::SkyframeExecutorDropperReceiver::default()),
+            cache,
+            &MemoryPressureOptions::default(),
+        );
         drop(guard);
+    }
+
+    // Not a Java test: the executor's receiver (SkyframeExecutor.java:4389-4410) keeps the
+    // dropper of the evaluation in progress, drops through it on request and once more when the
+    // evaluation finishes, and drops nothing afterwards.
+    #[test]
+    fn executor_receiver_drops_the_state_of_the_evaluation_in_progress() {
+        use blaze_skyframe::{
+            UnnecessaryTemporaryStateDropper, UnnecessaryTemporaryStateDropperReceiver,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counting(AtomicUsize);
+        impl UnnecessaryTemporaryStateDropper for Counting {
+            fn drop_state(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let receiver = crate::skyframe_executor::SkyframeExecutorDropperReceiver::default();
+        receiver.drop_unnecessary_temporary_skyframe_state();
+        let dropper = Arc::new(Counting(AtomicUsize::new(0)));
+        receiver.on_evaluation_started(dropper.clone());
+        receiver.drop_unnecessary_temporary_skyframe_state();
+        assert_eq!(dropper.0.load(Ordering::SeqCst), 1);
+        receiver.on_evaluation_finished();
+        assert_eq!(dropper.0.load(Ordering::SeqCst), 2);
+        receiver.drop_unnecessary_temporary_skyframe_state();
+        assert_eq!(dropper.0.load(Ordering::SeqCst), 2);
     }
 
     const INTEGER_MAX_VALUE: &str = "2147483647";

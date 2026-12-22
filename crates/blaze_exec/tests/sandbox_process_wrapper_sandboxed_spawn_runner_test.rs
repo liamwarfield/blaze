@@ -4,6 +4,8 @@
 //! the oracle's embedded `process-wrapper` (`~/.cache/blaze/oracle-out/ur/install/<key>`) and skip
 //! (pass with a message) when it is missing.
 
+mod cpu_time_spender;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -266,6 +268,65 @@ fn process_wrapper_sandboxed_spawn_runner_can_run_echo() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/ProcessWrapperSandboxedSpawnRunnerTest.java:79 ProcessWrapperSandboxedSpawnRunnerTest.hasExecutionStatistics_whenOptionIsEnabled
 #[test]
-#[ignore = "needs the spend_cpu_time test tool (SpawnRunnerTestUtil.copyCpuTimeSpenderIntoPath)"]
-fn has_execution_statistics_when_option_is_enabled() {}
+fn has_execution_statistics_when_option_is_enabled() {
+    let f = create_command_environment(&[]);
+
+    let minimum_wall_time_to_spend = 10 * 1000;
+    // Interference can make the wall time much longer than the CPU time.
+    let maximum_wall_time_to_spend = 40 * 1000;
+
+    let minimum_user_time_to_spend = minimum_wall_time_to_spend;
+    let maximum_user_time_to_spend = minimum_user_time_to_spend + 2 * 1000;
+
+    let minimum_system_time_to_spend = 0;
+    let maximum_system_time_to_spend = minimum_system_time_to_spend + 2 * 1000;
+
+    let exec_root = &f.env.exec_root;
+    exec_root.create_directory().unwrap();
+
+    // PORT: SpawnRunnerTestUtil.copyProcessWrapperIntoPath is replaced by the BinTools of the
+    // fixture, which point at the oracle's install base.
+
+    let sandbox_base = exec_root.get_relative_str("sandbox");
+    sandbox_base.create_directory().unwrap();
+
+    let cpu_time_spender_path = cpu_time_spender::copy_cpu_time_spender_into_path(exec_root);
+
+    let policy_timeout = Duration::from_secs(60);
+
+    let runner = ProcessWrapperSandboxedSpawnRunner::new(
+        &f.env,
+        sandbox_base,
+        Arc::new(SynchronousTreeDeleter),
+    );
+
+    let spawn = spawn(&[
+        cpu_time_spender_path.get_path_string(),
+        &(minimum_user_time_to_spend / 1000).to_string(),
+        &(minimum_system_time_to_spend / 1000).to_string(),
+    ]);
+
+    let file_out_err = FileOutErr::new(
+        f.test_root.get_child("stdout"),
+        f.test_root.get_child("stderr"),
+    );
+    let policy = SpawnExecutionContextForTesting::new(&spawn, file_out_err, policy_timeout);
+
+    let spawn_result = runner.exec(&spawn, &policy).unwrap();
+
+    assert_eq!(spawn_result.status(), Status::Success);
+    assert_eq!(spawn_result.exit_code(), 0);
+    assert!(spawn_result.setup_success());
+
+    assert!(spawn_result.get_wall_time_in_ms() >= minimum_wall_time_to_spend);
+    assert!(spawn_result.get_wall_time_in_ms() <= maximum_wall_time_to_spend);
+    assert!(spawn_result.get_user_time_in_ms() >= minimum_user_time_to_spend);
+    assert!(spawn_result.get_user_time_in_ms() <= maximum_user_time_to_spend);
+    assert!(spawn_result.get_system_time_in_ms() >= minimum_system_time_to_spend);
+    assert!(spawn_result.get_system_time_in_ms() <= maximum_system_time_to_spend);
+    assert!(spawn_result.get_num_block_output_operations().unwrap() >= 0);
+    assert!(spawn_result.get_num_block_input_operations().unwrap() >= 0);
+    assert!(spawn_result.get_num_involuntary_context_switches().unwrap() >= 0);
+}

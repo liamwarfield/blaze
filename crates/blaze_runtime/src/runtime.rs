@@ -67,6 +67,9 @@ pub struct BlazeRuntime {
     info_items: IndexMap<String, Arc<dyn InfoItem>>,
     startup_options_provider: Arc<OptionsParsingResult>,
     product_name: String,
+    /// `ruleClassProvider`: built once at start-up from every module's `initializeRuleClasses`.
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1722 BlazeRuntime.Builder.build
+    rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
     workspace: OnceLock<Arc<BlazeWorkspace>>,
     /// The environment of the running command, between `beforeCommand` and `afterCommand`
     /// (PORT: the parts `fillInCrashContext` and `cleanUpForCrash` use).
@@ -155,6 +158,13 @@ impl BlazeRuntime {
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:574 BlazeRuntime.getBlazeModules
     pub fn get_blaze_modules(&self) -> &[Arc<dyn BlazeModule>] {
         &self.blaze_modules
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:566 BlazeRuntime.getRuleClassProvider
+    pub fn get_rule_class_provider(
+        &self,
+    ) -> &Arc<blaze_sky_top::rule_class_providers::RuleClassProviders> {
+        &self.rule_class_provider
     }
 
     /// Returns the first module that is a `T` (`None`: Java's null).
@@ -1290,6 +1300,13 @@ impl BlazeRuntime {
                 .server_init(&options, &mut server_builder)
                 .map_err(NewRuntimeError::Abrupt)?;
         }
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1722 BlazeRuntime.Builder.build
+        let mut rule_class_builder =
+            blaze_sky_top::rule_class_providers::ConfiguredRuleClassProviderBuilder::new();
+        for module in &blaze_modules {
+            module.initialize_rule_classes(&mut rule_class_builder);
+        }
+        let rule_class_provider = Arc::new(rule_class_builder.build());
         // ManagementFactory.getMemoryMXBean() of the memory profiler: the D15 process figures.
         blaze_util::profiler::memory_profiler::set_platform_memory_bean(Arc::new(
             crate::process_memory::ProcessMemoryBean,
@@ -1326,8 +1343,7 @@ impl BlazeRuntime {
                     }),
             );
         }
-        // PORT: blazeStartup, rule classes, package factory, project files and query helpers
-        // are not ported.
+        // PORT: blazeStartup, package factory, project files and query helpers are not ported.
         let mut runtime = BlazeRuntime {
             bug_reporter: parking_lot::RwLock::new(blaze_util::bug_report::default_instance()),
             file_system: fs,
@@ -1336,6 +1352,7 @@ impl BlazeRuntime {
             info_items: server_builder.get_info_items().clone(),
             startup_options_provider: Arc::new(options),
             product_name,
+            rule_class_provider,
             workspace: OnceLock::new(),
             env: parking_lot::Mutex::new(None),
             stored_exit_code: parking_lot::Mutex::new(None),

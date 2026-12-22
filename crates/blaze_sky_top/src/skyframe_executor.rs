@@ -240,6 +240,10 @@ pub struct SkyframeExecutor {
     /// `deletedPackages`: the set this executor's loading functions read.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:409 SkyframeExecutor.deletedPackages
     deleted_packages: Arc<parking_lot::RwLock<std::collections::HashSet<PackageIdentifier>>>,
+    /// `unnecessaryTemporaryStateDropperReceiver`, with the dropper of the evaluation in
+    /// progress.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4389 SkyframeExecutor.unnecessaryTemporaryStateDropperReceiver
+    unnecessary_temporary_state_dropper_receiver: Arc<SkyframeExecutorDropperReceiver>,
     /// The command's options (`AnalysisOptions` for the analysis-cache decision).
     options: Arc<OptionsParser>,
 }
@@ -563,8 +567,10 @@ impl SkyframeExecutor {
 
         // Java: ruleClassProvider (BazelRuleClassProvider) and its BazelStarlarkEnvironment
         // (with BazelRepositoryModule's repository_rule / module_extension / tag_class).
-        // PORT: with no provider set given, Bazel's is built for this executor (the server's
-        // runtime builds one at startup, BlazeRuntime.java:1728).
+        // PORT: for tests only. Every product caller (the info and query commands) passes the
+        // runtime's set, which is built once at server startup (BlazeRuntime.java:1728). The
+        // `None` path is for test harnesses that make an executor without a runtime; for them,
+        // Bazel's set is built for this executor.
         let bazel_rule_class_providers;
         let rule_class_providers = match rule_class_providers {
             Some(p) => p,
@@ -1116,6 +1122,9 @@ impl SkyframeExecutor {
             _arena_lease: arena_lease,
             incremental: incremental_handle,
             deleted_packages,
+            unnecessary_temporary_state_dropper_receiver: Arc::new(
+                SkyframeExecutorDropperReceiver::default(),
+            ),
             options: inputs.options.clone(),
         })
     }
@@ -1245,6 +1254,33 @@ impl SkyframeExecutor {
 
     pub fn get_evaluator(&self) -> &Arc<Evaluator> {
         &self.evaluator
+    }
+
+    /// An `EvaluationContext` whose evaluation hands its dropper to this executor (see
+    /// [`Self::drop_unnecessary_temporary_skyframe_state`]); the other fields are the defaults.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4403 SkyframeExecutor.newEvaluationContextBuilder
+    pub fn new_evaluation_context(&self) -> EvaluationContext {
+        EvaluationContext {
+            unnecessary_temporary_state_dropper_receiver: self
+                .unnecessary_temporary_state_dropper_receiver
+                .clone(),
+            ..EvaluationContext::default()
+        }
+    }
+
+    /// Drops the temporary state of the evaluation in progress (nothing when none is).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4408 SkyframeExecutor.dropUnnecessaryTemporarySkyframeState
+    pub fn drop_unnecessary_temporary_skyframe_state(&self) {
+        self.unnecessary_temporary_state_dropper_receiver
+            .drop_unnecessary_temporary_skyframe_state();
+    }
+
+    /// The receiver itself, for a thread that drops the state while the executor is borrowed
+    /// elsewhere (the high water mark limiter).
+    pub fn unnecessary_temporary_state_dropper_receiver(
+        &self,
+    ) -> Arc<SkyframeExecutorDropperReceiver> {
+        self.unnecessary_temporary_state_dropper_receiver.clone()
     }
 
     /// The executor's progress receiver, whose execution progress receiver
@@ -2217,6 +2253,11 @@ impl SkyframeExecutor {
                 target_options,
                 analysis_options.max_config_changes_to_show,
                 analysis_options.allow_analysis_cache_discards,
+                &self
+                    .analysis_services
+                    .as_ref()
+                    .expect("an executor that analyzes has its analysis services")
+                    .rule_class_provider,
             )
             .map_err(|message| {
                 InvalidConfigurationException::with_code(
@@ -2320,6 +2361,9 @@ impl SkyframeExecutor {
             parallelism: usize::try_from(executors.analysis_parallelism())
                 .expect("a positive analysis parallelism"),
             executor: Some(executors.get_analysis_executor()),
+            unnecessary_temporary_state_dropper_receiver: self
+                .unnecessary_temporary_state_dropper_receiver
+                .clone(),
             ..analysis_evaluation_context(keep_going, event_handler.clone())
         };
         let result = self.get_evaluator().evaluate(&keys, &evaluation_context)?;
@@ -2772,6 +2816,44 @@ impl EventHandler for ErrorSensing<'_> {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.delegate.handle(event);
+    }
+}
+
+/// The executor's `UnnecessaryTemporaryStateDropperReceiver`: keeps the dropper of the
+/// evaluation in progress, and drops that evaluation's temporary state when it finishes.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4389 SkyframeExecutor.unnecessaryTemporaryStateDropperReceiver
+#[derive(Default)]
+pub struct SkyframeExecutorDropperReceiver {
+    /// `dropper`; `None` is Java's `NULL_UNNECESSARY_TEMPORARY_STATE_DROPPER`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4386 SkyframeExecutor.dropper
+    dropper: parking_lot::Mutex<Option<Arc<dyn blaze_skyframe::UnnecessaryTemporaryStateDropper>>>,
+}
+
+impl SkyframeExecutorDropperReceiver {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4408 SkyframeExecutor.dropUnnecessaryTemporarySkyframeState
+    pub fn drop_unnecessary_temporary_skyframe_state(&self) {
+        let dropper = self.dropper.lock().clone();
+        if let Some(dropper) = dropper {
+            dropper.drop_state();
+        }
+    }
+}
+
+impl blaze_skyframe::UnnecessaryTemporaryStateDropperReceiver for SkyframeExecutorDropperReceiver {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4392 SkyframeExecutor.unnecessaryTemporaryStateDropperReceiver.onEvaluationStarted
+    fn on_evaluation_started(
+        &self,
+        dropper: Arc<dyn blaze_skyframe::UnnecessaryTemporaryStateDropper>,
+    ) {
+        *self.dropper.lock() = Some(dropper);
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4397 SkyframeExecutor.unnecessaryTemporaryStateDropperReceiver.onEvaluationFinished
+    fn on_evaluation_finished(&self) {
+        let dropper = self.dropper.lock().take();
+        if let Some(dropper) = dropper {
+            dropper.drop_state();
+        }
     }
 }
 

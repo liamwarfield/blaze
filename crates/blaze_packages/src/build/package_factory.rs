@@ -564,9 +564,17 @@ impl DebugPrintHandler {
 }
 
 impl blaze_starlark::thread::StarlarkEvents for DebugPrintHandler {
+    // Java: com/google/devtools/build/lib/events/Event.java:425 Event.makeDebugPrintHandler
+    // Java: net/starlark/java/eval/StarlarkThread.java:428 StarlarkThread.getCallerLocation
+    // A print with no Starlark caller frame (no location here) is at `Location.BUILTIN`, as
+    // getCallerLocation gives for a thread at top level.
     fn debug(&self, location: Option<&Location>, message: &str) {
         self.handler.handle(&blaze_events::Event::debug_at(
-            location.map(crate::package::package::to_event_location),
+            Some(
+                location
+                    .map(crate::package::package::to_event_location)
+                    .unwrap_or_else(|| blaze_events::Location::builtin().clone()),
+            ),
             message,
         ));
     }
@@ -576,5 +584,32 @@ impl blaze_starlark::thread::StarlarkEvents for DebugPrintHandler {
             location.map(crate::package::package::to_event_location),
             message,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DebugPrintHandler;
+    use blaze_events::{Event, EventCollector, Location};
+    use blaze_starlark::thread::StarlarkEvents;
+    use std::sync::Arc;
+
+    // Java: src/test/java/com/google/devtools/build/lib/events/EventTest.java:274 EventTest.debugPrintHandler
+    // The Java test prints through a transient thread with no frames; here that is a print with
+    // no caller location.
+    #[test]
+    fn debug_print_handler() {
+        let handler = Arc::new(EventCollector::new());
+        let print_handler = DebugPrintHandler::new(handler.clone());
+
+        print_handler.debug(None, "someMessage");
+
+        assert_eq!(
+            handler.iter().collect::<Vec<_>>(),
+            vec![Event::debug_at(
+                Some(Location::builtin().clone()),
+                "someMessage"
+            )]
+        );
     }
 }

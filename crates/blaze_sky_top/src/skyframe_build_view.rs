@@ -231,6 +231,7 @@ pub fn configure_targets(
     // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here: RSS
     // against MemTotal / cgroup memory.max), performance, c44eaf05; see high_water_mark_limiter.
     let _hwm_guard = crate::high_water_mark_limiter::HighWaterMarkGuard::start(
+        skyframe_executor.unnecessary_temporary_state_dropper_receiver(),
         skyframe_executor.get_syscall_cache(),
         &skyframe_executor.memory_pressure_options(),
     );
@@ -1401,7 +1402,7 @@ fn evaluate_build_driver_keys(
         // wait for the AnalysisOperationWatcher's go-ahead.
         // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
         stall_gate: Some(stall_gate),
-        ..blaze_skyframe::EvaluationContext::default()
+        ..skyframe_executor.new_evaluation_context()
     };
     skyframe_executor.get_evaluator().evaluate(&roots, &ctx)
 }

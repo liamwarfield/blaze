@@ -20,18 +20,14 @@ fn test_command_echo() {
     );
 }
 
-#[test]
-#[ignore = "moved: runs as blaze_exec/tests/shell_command_using_linux_sandbox_test.rs test_linux_sandboxed_command_echo (LinuxSandboxCommandLineBuilder lives in blaze_exec, above this crate)"]
-fn test_linux_sandboxed_command_echo() {}
+// Moved: `test_linux_sandboxed_command_echo` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_linux_sandbox_test.rs `test_linux_sandboxed_command_echo`.
 
-#[test]
-#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; LinuxSandboxCommandLineBuilder is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_linux_sandbox_test.rs when the binary is"]
-fn test_linux_sandboxed_command_with_statistics_spend_user_time() {}
+// Moved: `test_linux_sandboxed_command_with_statistics_spend_user_time` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_linux_sandbox_test.rs `test_linux_sandboxed_command_with_statistics_spend_user_time`.
 
-#[test]
-#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; LinuxSandboxCommandLineBuilder is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_linux_sandbox_test.rs when the binary is"]
-fn test_linux_sandboxed_command_with_statistics_spend_system_time() {}
+// Moved: `test_linux_sandboxed_command_with_statistics_spend_system_time` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_linux_sandbox_test.rs `test_linux_sandboxed_command_with_statistics_spend_system_time`.
 
-#[test]
-#[ignore = "waits on Execution 3 (exec-6): the cpu_time_spender test binary is not ported; LinuxSandboxCommandLineBuilder is in blaze_exec now, and the test moves beside blaze_exec/tests/shell_command_using_linux_sandbox_test.rs when the binary is"]
-fn test_linux_sandboxed_command_with_statistics_spend_user_and_system_time() {}
+// Moved: `test_linux_sandboxed_command_with_statistics_spend_user_and_system_time` runs in blaze_exec (the sandbox and process-wrapper launchers are there, above this crate):
+// crates/blaze_exec/tests/shell_command_using_linux_sandbox_test.rs `test_linux_sandboxed_command_with_statistics_spend_user_and_system_time`.

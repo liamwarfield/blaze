@@ -389,17 +389,11 @@ fn test_file_write_action_with_compression_does_not_force_lazy_string() {
 // AbstractFileWriteActionTest
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; the test is kept there \
-            (tests/analysis_actions_execute_test.rs), ignored for: needs an \
-            AbstractFileWriteAction subclass overriding afterWrite"]
-fn execute_action_successful_write_calls_after_write() {}
+// Moved: `execute_action_successful_write_calls_after_write` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `abstract_file_write_action_test::execute_action_successful_write_calls_after_write`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; the test is kept there \
-            (tests/analysis_actions_execute_test.rs), ignored for: needs an \
-            AbstractFileWriteAction subclass overriding afterWrite"]
-fn execute_action_failed_write_does_not_call_after_write() {}
+// Moved: `execute_action_failed_write_does_not_call_after_write` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `abstract_file_write_action_test::execute_action_failed_write_does_not_call_after_write`.
 
 // ---------------------------------------------------------------------------------------------
 // Oracle checks (not in the Java tests).

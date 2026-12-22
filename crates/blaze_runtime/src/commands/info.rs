@@ -54,6 +54,8 @@ pub struct BuildConfigurationSupplier {
     graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
     /// The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit.
     builtin_modules: Option<crate::workspace::BuiltinModules>,
+    /// `runtime.getRuleClassProvider()`.
+    rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
     configuration:
         Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>>,
 }
@@ -82,6 +84,7 @@ impl BuildConfigurationSupplier {
                 .get_blaze_workspace()
                 .get_module_file_function_builtin_modules()
                 .cloned(),
+            rule_class_provider: env.get_runtime().get_rule_class_provider().clone(),
             configuration: None,
         }
     }
@@ -93,7 +96,6 @@ impl BuildConfigurationSupplier {
         Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>,
         AbruptExitException,
     > {
-        use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
         use blaze_build_config::top_level::create_build_options;
         use blaze_sky_top::skyframe_executor::{SkyframeExecutor, SkyframeExecutorInputs};
         if let Some(c) = &self.configuration {
@@ -108,7 +110,8 @@ impl BuildConfigurationSupplier {
         // PORT: the supplier does not hold the environment, so `hasSyncedPackageLoading` is not
         // set; the only other caller in `info` (`build-language`) is not ported.
         crate::commands::query::prepare_package_loading();
-        let rule_class_provider = Arc::new(BazelRuleClassProvider::create());
+        // runtime.createBuildOptions(optionsParsingResult): the runtime's provider.
+        let rule_class_provider = self.rule_class_provider.configuration.clone();
         // TODO(bazel-team): What if there are multiple configurations? [multi-config]
         let build_options = create_build_options(&rule_class_provider, &self.options);
         let reporter: Arc<dyn blaze_events::ExtendedEventHandler> = self.reporter.clone();
@@ -117,7 +120,7 @@ impl BuildConfigurationSupplier {
         let Some(workspace) = self.workspace.clone() else {
             panic!("IllegalStateException: 'info' ran outside a workspace");
         };
-        let executor = SkyframeExecutor::create_with_builtin_modules(
+        let executor = SkyframeExecutor::create_with_rule_class_providers(
             SkyframeExecutorInputs {
                 incremental: Some(self.incremental.clone()),
                 workspace,
@@ -140,6 +143,8 @@ impl BuildConfigurationSupplier {
             },
             None,
             self.builtin_modules.clone(),
+            None,
+            Some(&self.rule_class_provider),
         );
         let executor = match executor {
             Ok(e) => e,

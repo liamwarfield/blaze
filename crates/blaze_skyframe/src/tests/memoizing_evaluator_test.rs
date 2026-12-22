@@ -5191,3 +5191,114 @@ fn interrupt_pending_with_all_roots_done_returns_cached_result() {
     );
     tester.evaluator.clear_interrupt();
 }
+
+use blaze_util::concurrent::listenable_future::{ListenableFuture as _, SettableFuture};
+
+// Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5702 MemoizingEvaluatorTest.externalDep
+#[test]
+#[ignore = "stage 0b: dependOnFuture's restart (the function returns null with the futures pending and runs again once they are done; the blocking form waits instead)"]
+fn external_dep() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        external_dep_with(1, 0);
+        external_dep_with(2, 0);
+        external_dep_with(1, 1);
+        external_dep_with(1, 2);
+        external_dep_with(2, 1);
+        external_dep_with(2, 2);
+        let _ = tx.send(());
+    });
+    // A function that waits for futures nobody completes fails the test instead of hanging it.
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("the evaluation failed or hung");
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5711 MemoizingEvaluatorTest.externalDep
+fn external_dep_with(first_pass_count: usize, second_pass_count: usize) {
+    let parent_key = k("parentKey");
+    let first_pass_latch = Latch::new(1);
+    let second_pass_latch = Latch::new(1);
+    let tester = new_tester();
+    // The function's fields: Skyframe has no continuations (see the Java comment there).
+    #[derive(Default)]
+    struct Passes {
+        first_pass: Option<Vec<Arc<SettableFuture>>>,
+        second_pass: Option<Vec<Arc<SettableFuture>>>,
+    }
+    let passes: Arc<Mutex<Passes>> = Arc::default();
+    {
+        let (first_pass_latch, second_pass_latch) =
+            (first_pass_latch.clone(), second_pass_latch.clone());
+        tester.set_builder("parentKey", move |_, env| {
+            let first_done = passes.lock().first_pass.is_some();
+            if !first_done {
+                let first_pass: Vec<Arc<SettableFuture>> = (0..first_pass_count)
+                    .map(|_| SettableFuture::create())
+                    .collect();
+                passes.lock().first_pass = Some(first_pass.clone());
+                for future in &first_pass {
+                    env.depend_on_future(future.clone())?;
+                }
+                assert!(env.values_missing());
+                let first_pass_latch = first_pass_latch.clone();
+                std::thread::spawn(move || {
+                    first_pass_latch.wait("the first pass's external deps were not added");
+                    for future in &first_pass {
+                        future.set();
+                    }
+                });
+                return Ok(None);
+            }
+            let second_pending = passes.lock().second_pass.is_none();
+            if second_pending && second_pass_count > 0 {
+                for future in passes.lock().first_pass.as_ref().expect("first pass") {
+                    assert!(future.is_done());
+                }
+                let second_pass: Vec<Arc<SettableFuture>> = (0..second_pass_count)
+                    .map(|_| SettableFuture::create())
+                    .collect();
+                passes.lock().second_pass = Some(second_pass.clone());
+                for future in &second_pass {
+                    env.depend_on_future(future.clone())?;
+                }
+                assert!(env.values_missing());
+                let second_pass_latch = second_pass_latch.clone();
+                std::thread::spawn(move || {
+                    second_pass_latch.wait("the second pass's external deps were not added");
+                    for future in &second_pass {
+                        future.set();
+                    }
+                });
+                return Ok(None);
+            }
+            for future in passes.lock().second_pass.iter().flatten() {
+                assert!(future.is_done());
+            }
+            Ok(Some("done!".into()))
+        });
+    }
+    let ev = tester_evaluator(tester);
+    {
+        let parent_key = parent_key.clone();
+        let first_pass_done = AtomicBool::new(false);
+        ev.graph.listeners_for_testing.inject(Arc::new(
+            move |key: &SkyKey, event_type: EventType, _: Order, _: &ListenerContext| {
+                // NodeEntry.addExternalDep is called as part of bookkeeping at the end of
+                // AbstractParallelEvaluator.Evaluate#run.
+                if *key == parent_key && event_type == EventType::AddExternalDep {
+                    if !first_pass_done.swap(true, Ordering::SeqCst) {
+                        first_pass_latch.count_down();
+                    } else {
+                        second_pass_latch.count_down();
+                    }
+                }
+            },
+        ));
+    }
+    let result = eval(&ev, false, 2, std::slice::from_ref(&parent_key));
+    assert!(!result.has_error());
+    assert_eq!(
+        result.get(&T("parentKey")).as_deref().map(String::as_str),
+        Some("done!")
+    );
+}

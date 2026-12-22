@@ -285,13 +285,17 @@ fn create_skyframe_executor_internal(
         incremental: Some(incremental),
         syscall_cache: None,
     };
-    // The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit.
-    let created = SkyframeExecutor::create_with_builtin_modules(
+    // The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit; the
+    // runtime's rule class provider (Java: the server's executor is built with it,
+    // BlazeRuntime.java:1728).
+    let created = SkyframeExecutor::create_with_rule_class_providers(
         inputs,
         None,
         env.get_blaze_workspace()
             .get_module_file_function_builtin_modules()
             .cloned(),
+        None,
+        Some(env.get_runtime().get_rule_class_provider()),
     );
     if let Ok(skyframe_executor) = &created {
         skyframe_executor.set_lockfile_module_installed(lockfile_module_installed(env));

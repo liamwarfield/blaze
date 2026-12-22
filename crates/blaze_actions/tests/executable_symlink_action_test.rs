@@ -166,21 +166,14 @@ fn create_artifact(root: &ArtifactRoot, name: &str) -> Artifact {
     )
 }
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs executable_symlink_action_test::test_simple"]
-fn test_simple() {}
+// Moved: `test_simple` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `executable_symlink_action_test::test_simple`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs \
-            executable_symlink_action_test::test_fail_if_input_is_not_a_file"]
-fn test_fail_if_input_is_not_a_file() {}
+// Moved: `test_fail_if_input_is_not_a_file` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `executable_symlink_action_test::test_fail_if_input_is_not_a_file`.
 
-#[test]
-#[ignore = "execution is in blaze_exec, which depends on this crate; ported there: \
-            tests/analysis_actions_execute_test.rs executable_symlink_to_non_executable_file_fails"]
-fn test_fail_if_input_is_not_executable() {}
+// Moved: `test_fail_if_input_is_not_executable` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::executable_symlink_to_non_executable_file_fails`.
 
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, serialization): ExecutableSymlinkActionTest.testCodec (ExecutableSymlinkActionTest.java:145) needs the Skyframe serialization framework (SerializationTester)"]
