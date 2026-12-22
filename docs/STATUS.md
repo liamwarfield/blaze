@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 16:17 (root).** Checks on 57n (`62fa38c2`) are complete: the guard's
+FAIL is only the linked-binary differences (second reference `oracle-9.3.2-relink-1222`: eight
+comparisons, each 100% MATCH), and the server-mode suite (`blaze-62fa38c-daemon`) retains 2,867
+of 2,871 baseline functions, lost 4 (the X.509-v1 TLS functions, as on 57l), new 1. Cargo and
+probes were released at 16:16. In hand: the engine owner's step 9 (repairs for the review's
+A-1 to A-3; then a re-check as a new reviewer task, then `porting-159.md` into `PORTING.md`);
+Analysis 2: adiag, wsf, apce, bsl; server-5: mieq, zips, the builtins file-node probe, trim;
+config: h3, h3b, mi, pval; exec-6: A, B, 6, C (31 ConvenienceSymlinkTest cases); patch owner:
+hs1 (heap stamp), evg2 (guard), ev1. Details in decisions 16:17.
+
 **State on 2026-12-22, 15:36 (root).** The engine review of `62fa38c2` returned **STOP**
 (`docs/reviews/2026-12-22-engine-steps.md`): A-1 (`depend_on_future` waits in error bubbling;
 repair by code), A-2 (the `registerDependencies` row stood on a false premise; row corrected,
