@@ -106,6 +106,15 @@ here, and the row names it.
 
 Where the working tree already runs a test that was proposed here, the port stands.
 
+Added to the `dead at the pin` category on 2026-12-22 (root; the 20 in the table is the count at
+the ruling and is kept as such): 19 tests of four `lib/util/io` classes that nothing outside
+their own files refers to in `src/main` or `src/tools` (bare-name grep by the sweep thread,
+repeated by root), so `--test_output` and worker logs never pass through them:
+`LinePrefixingOutputStreamTest` (5), `StreamDemultiplexerTest` (5), `StreamMultiplexerTest` (7),
+`StreamMultiplexerParallelStressTest` (2). None has a port or a stub in `crates/`; the classes
+carry `PORT: skipped (dead-at-pin)` lines in `crates/blaze_util/src/java_idioms.rs`.
+`LineFlushingOutputStream` has no test class at the pin.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
