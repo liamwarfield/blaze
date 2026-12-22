@@ -1,0 +1,4 @@
+FATAL: bazel crashed due to an internal error. Printing stack trace:
+java.lang.RuntimeException: Unrecoverable error while evaluating node 'REPOSITORY_DIRECTORY:@@+dl+r' (requested by nodes 'PACKAGE_LOOKUP:@@+dl+r//')
+Caused by: net.starlark.java.eval.Starlark$UncheckedEvalException: NullPointerException thrown during Starlark evaluation (repository @r)
+Caused by: java.lang.NullPointerException: Cannot invoke "String.length()" because "<parameter3>" is null

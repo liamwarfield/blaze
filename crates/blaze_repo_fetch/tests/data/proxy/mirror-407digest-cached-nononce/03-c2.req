@@ -1,0 +1,8 @@
+GET http://origin.example/g HTTP/1.1
+Proxy-Authorization: Digest username="user", realm="blaze-proxy", nonce="0123456789abcdef", nc=00000002, uri="http://origin.example/g", response="b2efb7bb122130d50b52b6ce694e0162211f3e04d140817c48d17d93c2a34dd3", algorithm=SHA-256, cnonce="GMKNDCGGIJIMPOBKOBIGBGGBDANOANLGDDCCOKIB", qop=auth
+Accept-Encoding: gzip
+User-Agent: Bazel/release 9.3.2
+Host: origin.example
+Accept: */*
+Proxy-Connection: keep-alive
+

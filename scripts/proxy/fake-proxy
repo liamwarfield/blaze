@@ -11,6 +11,7 @@ import threading
 
 USAGE = """\
 usage: scripts/proxy/fake-proxy <port> <log-dir> <response>[,<response>...]
+       scripts/proxy/fake-proxy selftest
        scripts/proxy/fake-proxy help
 
 Listens on 127.0.0.1:<port> (0 picks a free port; the chosen port is printed on the first line
@@ -30,6 +31,8 @@ the NN-th <response> of the list; the last one repeats. A <response> is one of:
                 Content-Length: 0, the connection
                 stays open (Connection/Proxy-Connection: keep-alive) for the client's next try.
   407close:<schemes>  the same with "Connection: close"; the proxy closes after the answer.
+  404           Other methods than CONNECT: "HTTP/1.1 404 Not Found", Content-Length: 0, the
+                connection stays open (a download that fails, for a mirror list).
 
 The Proxy-Authenticate values are:
   basic      Basic realm="blaze-proxy"
@@ -116,6 +119,8 @@ def answer(spec, method):
             b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nContent-Type: text/plain\r\n\r\nhello\n",
             "keep",
         )
+    if spec == "404" and method != b"CONNECT":
+        return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", "keep"
     kind, _, schemes = spec.partition(":")
     if kind not in ("407", "407close"):
         raise SystemExit("unknown response: " + spec)
@@ -177,7 +182,63 @@ def serve(sock, log_dir, responses):
         sock.close()
 
 
+def selftest():
+    """The answers of the schemes added for unchecked exceptions, and one served request."""
+    import base64
+    import shutil
+    import struct
+    import tempfile
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+    import compare_common as cc
+    st = cc.Selftest("proxy/fake-proxy")
+    text = lambda spec: answer(spec, b"GET")[0].decode("latin-1")
+    st.check("407: (empty list) sends no Proxy-Authenticate",
+             "Proxy-Authenticate" not in text("407:") and text("407:").startswith(
+                 "HTTP/1.1 407 "))
+    st.check("ntlmbad is NTLM %%%%", "\r\nProxy-Authenticate: NTLM %%%%\r\n" in text(
+        "407:ntlmbad"))
+    nonce = text("407:digestnononce")
+    st.check("digestnononce has a realm and no nonce",
+             'realm="blaze-proxy"' in nonce and "nonce" not in nonce.replace("digestnononce", ""))
+    big = base64.b64decode(SCHEMES["ntlm2big"][5:])
+    ok = base64.b64decode(SCHEMES["ntlm2"][5:])
+    st.check("ntlm2big: target info at 0x7ffffffc, length 0x12, its end past 2^31",
+             struct.unpack("<HHI", big[40:48]) == (0x12, 0x12, 0x7FFFFFFC)
+             and 0x7FFFFFFC + 0x12 > 0x7FFFFFFF, big[40:48].hex())
+    st.check("ntlm2big is ntlm2 but for that offset", big[:44] == ok[:44] and big[48:] == ok[48:])
+    st.check("404 answers a GET with 404 Not Found, no body",
+             text("404") == "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+    try:
+        answer("404", b"CONNECT")
+        st.check("404 is refused for CONNECT", False)
+    except SystemExit:
+        st.check("404 is refused for CONNECT", True)
+    base = os.path.join(os.path.expanduser("~"), ".cache", "blaze", "work", "proxy-selftest")
+    os.makedirs(base, exist_ok=True)
+    log = tempfile.mkdtemp(prefix="fake-proxy-", dir=base)
+    try:
+        a, b = socket.socketpair()
+        t = threading.Thread(target=serve, args=(a, log, ["407:", "ok"]), daemon=True)
+        t.start()
+        b.sendall(b"GET http://origin.example/f HTTP/1.1\r\nHost: origin.example\r\n\r\n")
+        first = b.recv(65536)
+        b.close()
+        t.join(5)
+        events = open(os.path.join(log, "events.txt")).read().splitlines()
+        st.check("a served 407: answers without Proxy-Authenticate",
+                 first.startswith(b"HTTP/1.1 407 ") and b"Proxy-Authenticate" not in first)
+        st.check("the request head is logged (01-c1.req, events)",
+                 os.path.exists(os.path.join(log, "01-c1.req"))
+                 and events[:2] == ["accept c1", "request 01-c1 GET http://origin.example/f HTTP/1.1"],
+                 repr(events))
+    finally:
+        shutil.rmtree(log)
+    return st.finish()
+
+
 def main():
+    if sys.argv[1:] == ["selftest"]:
+        return selftest()
     if len(sys.argv) != 4 or sys.argv[1] == "help":
         sys.stdout.write(USAGE)
         return 0

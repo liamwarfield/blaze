@@ -11,6 +11,7 @@ import threading
 
 USAGE = """\
 usage: scripts/proxy/fake-socks <port> <log-dir> <spec>[,<spec>...]
+       scripts/proxy/fake-socks selftest
        scripts/proxy/fake-socks help
 
 Listens on 127.0.0.1:<port> (0 picks a free port; the chosen port is printed on the first line
@@ -286,7 +287,55 @@ def serve(sock, log_dir, specs):
         sock.close()
 
 
+def selftest():
+    """v4reject's answer to a SOCKS5 greeting and to a SOCKS4 request, and its logs."""
+    import shutil
+    import tempfile
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+    import compare_common as cc
+    st = cc.Selftest("proxy/fake-socks")
+    base = os.path.join(os.path.expanduser("~"), ".cache", "blaze", "work", "proxy-selftest")
+    os.makedirs(base, exist_ok=True)
+    log = tempfile.mkdtemp(prefix="fake-socks-", dir=base)
+    reject = b"\x00\x5b" + bytes(6)
+
+    def exchange(sent):
+        a, b = socket.socketpair()
+        t = threading.Thread(target=serve, args=(a, log, ["v4reject"]), daemon=True)
+        t.start()
+        b.sendall(sent)
+        got = b""
+        while len(got) < 8:
+            more = b.recv(64)
+            if not more:
+                break
+            got += more
+        b.close()
+        t.join(10)
+        return got
+
+    try:
+        got = exchange(b"\x05\x02\x00\x02")
+        st.check("v4reject answers a SOCKS5 greeting with 00 5b and six zero bytes",
+                 got == reject, got.hex())
+        got = exchange(b"\x04\x01\x00\x50\x7f\x00\x00\x01user\x00")
+        st.check("v4reject answers a SOCKS4 request the same way", got == reject, got.hex())
+        events = open(os.path.join(log, "events.txt")).read().splitlines()
+        st.check("events: greeting, reply 91, close by client; then the SOCKS4 request",
+                 events == ["accept c1", "greeting c1 v5 methods 0002", "reply c1 v4 91",
+                            "close c1 by client", "accept c2",
+                            "connect c2 v4 cmd 1 127.0.0.1:80 userid 'user'", "reply c2 v4 91",
+                            "close c2 by client"], repr(events))
+        st.check("c1.socks holds the greeting",
+                 open(os.path.join(log, "c1.socks"), "rb").read() == b"\x05\x02\x00\x02")
+    finally:
+        shutil.rmtree(log)
+    return st.finish()
+
+
 def main():
+    if sys.argv[1:] == ["selftest"]:
+        return selftest()
     if len(sys.argv) != 4 or sys.argv[1] == "help":
         sys.stdout.write(USAGE)
         return 0

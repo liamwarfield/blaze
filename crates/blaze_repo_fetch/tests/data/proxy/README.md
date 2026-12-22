@@ -223,3 +223,41 @@ NTLM message), and looks, ignoring case, for the machine's host name (whole and 
 label), the login name and the home directory path. It prints only the kind of a finding, never
 the value, and exits 1 when it finds one. Run on the new and re-recorded directories before they
 were placed here (2026-12-13): clean.
+
+## Unchecked exceptions while a challenge is answered, added 2026-12-13 (remote-9)
+
+Recorded with `PROXY_RUN_HOSTNAME=blazehost scripts/proxy/run oracle <dir> <url>
+<VAR>=http://user:pass@127.0.0.1:PORT <responses> --max_idle_secs=60`. These use the fake
+proxy's schemes `ntlmbad` (`NTLM %%%%`, not base64), `digestnononce` (a Digest challenge
+without a nonce), `ntlm2big` (`ntlm2` with its target information at offset 0x7ffffffc) and the
+empty list `407:` (a 407 without `Proxy-Authenticate`). For a crash, `stderr.txt` keeps the
+`FATAL:` line, the exception under it and every `Caused by:` line, without the stack frames;
+otherwise the `WARNING: Download` and `Error in download` lines.
+
+| scenario | responses | requests (connections) | result |
+|---|---|---|---|
+| http-407ntlm-bad | `407:ntlm,407:ntlmbad` | 2 (2) | crash, exit 37: `RuntimeException: java.lang.IllegalArgumentException: Illegal base64 character 25` |
+| https-407ntlm-bad | the same | 2 (2) | `UnrecoverableHttpException Illegal base64 character 25`, exit 7 |
+| http-407ntlm-noheader | `407:ntlm,407:` | 2 (2) | crash: `RuntimeException: java.lang.NullPointerException: Cannot invoke "String.length()" ...` |
+| https-407ntlm-noheader | the same | 2 (2) | crash: the NullPointerException itself |
+| mirror-407digest-cached-nononce | two URLs, `407:digest256,ok,407:digestnononce` | 3 (2) | the first download 200; the second crashes: `RuntimeException: java.lang.NullPointerException: Cannot invoke "String.equals(Object)" ...` |
+| mirror-https-407digest-cached-nononce | the same, https | 3 (3) | the first tunnel granted, TLS fails; its retry crashes with the NullPointerException itself |
+| http-407ntlm2big | `407:ntlm,407:ntlm2big` | 3 (3) | `GET returned 407`, exit 7 |
+
+Through the proxy, the exception is thrown while `getInputStream` answers the 407. HttpConnector
+calls `getResponseCode` first, which asks `getInputStream` again and gets the exception it kept,
+wrapped in a new `RuntimeException`. Nothing catches that: Starlark wraps it
+(`UncheckedEvalException`), Skyframe reports an unrecoverable error, and the server crashes.
+
+In a tunnel, the 407 is answered inside `connect()`, which HttpConnector calls before
+`getResponseCode`, and the exception comes out unwrapped. HttpConnector turns an
+IllegalArgumentException into an UnrecoverableHttpException with its message; a
+NullPointerException goes on and crashes the server.
+
+The NullPointerException messages are the JVM's own text and are taken from these recordings.
+
+`http-407ntlm2big` ends in no exception. The end of the target information passes 2^31, but
+`Arrays.copyOfRange` subtracts the start from that end in the same 32-bit arithmetic, which
+gives the length back. The copy then starts past the end of the message, which `NTLM.Reader`
+reports as its NTLMException. No type 3 is sent, the first attempt fails with "Authentication
+failure" and is retried, and the retry's type 2 gets no answer.

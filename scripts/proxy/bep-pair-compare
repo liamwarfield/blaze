@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""usage: scripts/proxy/bep-pair-compare ORACLE_BEP CANDIDATE_BEP [--binary PATH]... | help
+
+Compares two --build_event_json_file outputs of one scripts/proxy/run scenario (oracle and
+Blaze), for the fetch events of the downloads. scripts/bep-compare does the same against a
+corpus project's recording only; this tool takes two files and reuses its pieces unchanged:
+both files are normalised by scripts/oracle/surfaces.normalise_bep (paths of the proxy
+workspace, the output user root, the home directory and the given binaries, the user and the
+host name erased) and compared item by item (key = canonical event id); the raw progress-event
+skeleton is compared as bep-compare compares it (scripts/bep-compare progress_skeleton).
+Printed as well: the ordered list of event ids of each side with the fetch events marked, so
+their place among their neighbours shows. Exit 1 on any difference. Reads only.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import socket
+import sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(SCRIPTS, "oracle"))
+
+import oracle_common as oc  # noqa: E402
+import oracle_compare as cmp  # noqa: E402
+import surfaces  # noqa: E402
+from normalise import Context  # noqa: E402
+
+
+def load_bep_compare():
+    path = os.path.join(SCRIPTS, "bep-compare")
+    loader = importlib.machinery.SourceFileLoader("bep_compare", path)
+    spec = importlib.util.spec_from_loader("bep_compare", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def order(events):
+    out = []
+    for e in events:
+        kind = next(iter(e["id"]))
+        if kind == "fetch":
+            out.append("FETCH %s %s" % (oc.canonical(e["id"]["fetch"]), oc.canonical(e["fetch"])))
+        else:
+            out.append(kind)
+    return out
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0 if len(argv) > 1 and argv[1] in ("help", "-h", "--help") else 2
+    oracle_path, cand_path = argv[1], argv[2]
+    binaries = []
+    rest = argv[3:]
+    while rest:
+        if rest[0] != "--binary" or len(rest) < 2:
+            print(__doc__.strip())
+            return 2
+        binaries.append(os.path.abspath(rest[1]))
+        rest = rest[2:]
+    home = os.path.expanduser("~")
+    paths = {
+        "workspace": os.path.join(home, ".cache/blaze/work/proxy/ws"),
+        "output_user_root": os.path.join(home, ".cache/blaze/oracle-out/proxy-ur"),
+        "home": home,
+    }
+    if binaries:
+        paths["binary"] = binaries[0]
+    ctx = Context(paths, os.environ.get("USER"), socket.gethostname())
+    bc = load_bep_compare()
+    ref_events, cand_events = read(oracle_path), read(cand_path)
+    ref, cand = surfaces.normalise_bep(ctx, ref_events), surfaces.normalise_bep(ctx, cand_events)
+    bad = 0
+    for key in sorted(set(ref) | set(cand)):
+        if key not in cand:
+            print("MISSING %s" % key[:160])
+            bad += 1
+        elif key not in ref:
+            print("EXTRA %s" % key[:160])
+            bad += 1
+        elif oc.canonical(ref[key]) != oc.canonical(cand[key]):
+            print("DIFF %s" % key[:160])
+            for line in cmp.describe_diff(ref[key], cand[key], cmp.diff_paths(ref[key], cand[key]))[:8]:
+                print(line)
+            bad += 1
+    po, pc = bc.progress_skeleton(ref_events), bc.progress_skeleton(cand_events)
+    progress_ok = oc.canonical(po) == oc.canonical(pc)
+    oo, co = order(ref_events), order(cand_events)
+    print("event order (oracle | candidate):")
+    for i in range(max(len(oo), len(co))):
+        a = oo[i] if i < len(oo) else "-"
+        b = co[i] if i < len(co) else "-"
+        print("  %s %-60s | %s" % ("  " if a == b else "!=", a[:60], b[:60]))
+    fetch_o = [x for x in oo if x.startswith("FETCH")]
+    fetch_c = [x for x in co if x.startswith("FETCH")]
+    print("items %d, differing %d; progress skeleton %s; fetch events %s; order %s" % (
+        len(set(ref) | set(cand)), bad, "MATCH" if progress_ok else "DIFF",
+        "MATCH" if fetch_o == fetch_c else "DIFF", "MATCH" if oo == co else "DIFF"))
+    return 1 if bad or not progress_ok or oo != co else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

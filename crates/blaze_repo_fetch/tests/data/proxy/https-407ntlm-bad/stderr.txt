@@ -1,0 +1,2 @@
+WARNING: Download from https://origin.example/f failed: class com.google.devtools.build.lib.bazel.repository.downloader.UnrecoverableHttpException Illegal base64 character 25
+Error in download: java.io.IOException: Error downloading [https://origin.example/f] to <output_base>/external/+dl+r/f0: Illegal base64 character 25

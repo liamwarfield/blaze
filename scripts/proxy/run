@@ -48,6 +48,8 @@
 # under empty tmpfs mounts there, so a host name that does not resolve (take one under .invalid,
 # RFC 2606) fails inside the namespace and no lookup leaves it. The fake proxy listens on port
 # 1080 of that loopback. Combines with PROXY_RUN_HOSTNAME.
+# PROXY_RUN_BEP=1 (optional): the proxied command also writes the Build Event Protocol as JSON to
+# <out-dir>/bep.json (`--build_event_json_file`), for the fetch events of the downloads.
 # netcheck <name>: sets up the same namespace and prints its interfaces and addresses, the hidden
 # resolver directories, and the answers of `getent ahosts <name>` and of getaddrinfo for <name>;
 # the proof that a lookup of <name> stays inside.
@@ -193,6 +195,9 @@ fi
 if [[ -n ${PROXY_RUN_PRIVATE_NET:-} && $PROXY_RUN_PRIVATE_NET != 1 ]]; then
   echo "PROXY_RUN_PRIVATE_NET must be 1 or unset: $PROXY_RUN_PRIVATE_NET" >&2; exit 2
 fi
+if [[ -n ${PROXY_RUN_BEP:-} && $PROXY_RUN_BEP != 1 ]]; then
+  echo "PROXY_RUN_BEP must be 1 or unset: $PROXY_RUN_BEP" >&2; exit 2
+fi
 if [[ $bin == oracle ]]; then
   bin=~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
   /usr/bin/python3 -I "$cc" check-oracle "$bin" >/dev/null || exit 2
@@ -264,6 +269,7 @@ elif [[ -n ${PROXY_RUN_HOSTNAME:-} ]]; then
     "$PROXY_RUN_HOSTNAME")
 fi
 code=$(launch "$out" "$ws" "${penvs[@]}" \
-  "${wrap[@]}" "$bin" "${common[@]}" "${extra[@]}" query @r//:all --repository_cache="$rc" --color=no --curses=no)
+  "${wrap[@]}" "$bin" "${common[@]}" "${extra[@]}" query @r//:all --repository_cache="$rc" --color=no --curses=no \
+  ${PROXY_RUN_BEP:+--build_event_json_file="$out/bep.json"})
 echo "$code" > "$out/exit-code"
 echo "$out exit=$code"

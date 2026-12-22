@@ -1,0 +1,12 @@
+accept c1
+request 01-c1 CONNECT origin.example:443 HTTP/1.1
+response 01-c1 HTTP/1.1 407 Proxy Authentication Required
+close c1 by client
+accept c2
+request 02-c2 CONNECT origin.example:443 HTTP/1.1
+response 02-c2 HTTP/1.1 200 Connection established
+close c2 by proxy after 445 tunnel bytes
+accept c3
+request 03-c3 CONNECT origin.example:443 HTTP/1.1
+response 03-c3 HTTP/1.1 407 Proxy Authentication Required
+close c3 by client
