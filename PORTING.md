@@ -156,16 +156,35 @@ same option names, defaults, converters, tags and help text.
 - Requests are evaluated one at a time, in order (Java collects all requests of a run and
   evaluates none before the function returns). Where a Java function relies on that, port it as
   written and mark the spot `// PORT: request order`.
-- Not ported, fails with `unported!`: `env.get_state` (SkyKeyComputeState),
-  `env.register_dependencies`, `env.depend_on_future`, `SkyframeLookupResult::query_dep`; also
-  absent: `EvaluationProgressReceiver`, `SkyFunction.Reset`, partial reevaluation, the per-key
-  keep_going predicate, `EventFilter` (see `crates/blaze_skyframe/src/lib.rs`, "Not ported").
-  Also absent, added 2026-12-13 from the audit of ignored tests: `env.getParallelEvaluationExecutor`
-  (stage 0b of `docs/skyframe-restart.md`) and `ConcurrentSkyFunctionEnvironment` (stage 2, with
-  GLOBS): state machines run one after the other today; parallel, interruptible invalidation
-  (`InvalidatingNodeVisitor`, `EagerInvalidator`; stage 0b): invalidation is sequential and runs
-  to completion today. None of these is "not applicable"; each stays open under the port of the
-  restart model.
+- The engine API of `crates/blaze_skyframe` has no `unported!` left. What it has, and what it
+  lacks, is listed in `crates/blaze_skyframe/src/lib.rs` under "Not ported":
+  - **Ported** and usable as in Java:
+    - `env.get_state` (`SkyKeyComputeState`, `ClassToInstanceMapSkyKeyComputeState`);
+    - the evaluation's state dropper and its receiver;
+    - `env.get_parallel_evaluation_executor`;
+    - the per-key keep_going predicate (`EvaluationContext::keep_going_predicate`);
+    - `SkyframeLookupResult::query_dep`;
+    - `EvaluationProgressReceiver`, `SkyFunction.Reset` (rewinding) and `EventFilter`.
+  - **In the blocking form** until stage 0b of `docs/skyframe-restart.md`.
+    `env.depend_on_future` makes the calling thread wait for the future in normal evaluation,
+    and the function goes on in the same run. During error bubbling it is Java's: no wait, and
+    `values_missing()` turns true. A caller goes on after the call, as after a request; it does
+    not return right after it.
+  - **Present in the node entry only** until stage 0b: partial reevaluation
+    (`Key::SUPPORTS_PARTIAL_REEVALUATION`, `PartialReevaluationMailbox`) and
+    `Key::SKIPS_BATCH_PREFETCH`. The evaluator ignores both, so do not set them on a product key
+    before then. `GlobsValue`'s `skipsBatchPrefetch` comes with stage 2.
+  - **Absent, each open under the restart model:**
+    - `ConcurrentSkyFunctionEnvironment` (stage 2, with GLOBS): state machines run one after the
+      other today.
+    - Parallel, interruptible invalidation (`InvalidatingNodeVisitor`, `EagerInvalidator`;
+      stage 0b): invalidation is sequential and runs to completion today.
+  - **Absent, with no stage:** max transitive source versions (no Bazel function reads them),
+    Skyfocus, graph statistics (`postLoggingStats`), key interning.
+  - **Not applicable**, with its rows in `docs/not-ported.md` (the two rows of 2026-12-22):
+    `env.register_dependencies`. Its one call at the pin is `BzlLoadFunction.java:307`, in bzl
+    inlining, which is not ported and is reached at the pin only by tests
+    (`BuildViewTestCase.java:388`).
 
 ## Tests
 

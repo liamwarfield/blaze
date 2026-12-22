@@ -58,6 +58,18 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 16:41 (root).** Checkpoint 57o is `b02f625e` (binary
+`~/.cache/blaze/work/root-runs/blaze-b02f625`; check and build from a clean copy passed, no
+tests run by it): 0 `unported!(`, 0 `unimplemented!(`, 393 `#[ignore]`. It holds the engine's
+step 9, the repairs for the engine review's STOP; the re-check of A-1 to A-3 is a new reviewer
+task bound to the commit after it. The review of the site removals outside the engine returned
+PASS at `62fa38c2` (`docs/reviews/2026-12-22-site-removals.md`; F-2 with server-5, F-3 with
+Analysis 2). After the re-check: the erratum 11 review, then stage 0b. Owners' queues: Analysis
+2 adiag, wsf, apce, bsl, then the kept-graph finding of server-5 and F-3; server-5 trim (after
+apce), F-11, F-2, the build-failure message for `rewinding_test.rs:1741`; exec-6 A, B, 6, C;
+config h3b's assertion, whole-crate runs; patch owner ev1 (waits on Analysis 2's yes), tp1.
+No guard or suite has run on 57o. Details in decisions 16:26 and 16:41.
+
 **State on 2026-12-22, 16:17 (root).** Checks on 57n (`62fa38c2`) are complete: the guard's
 FAIL is only the linked-binary differences (second reference `oracle-9.3.2-relink-1222`: eight
 comparisons, each 100% MATCH), and the server-mode suite (`blaze-62fa38c-daemon`) retains 2,867
