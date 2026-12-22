@@ -666,7 +666,7 @@ the threads' brief (section of 06:42).
 
 | Other measures | |
 | --- | --- |
-| Needed Java without a port, at `2a0c6b0` (`scripts/coverage/java-map build` on a `git archive` of the commit; output in `~/.cache/blaze/work/root-runs/map-54/`) | about 4.1k lines: 416 in 15 untouched files, about 3.7k inside 535 unmarked methods of 204 partly ported files |
+| Needed Java without a port, at `b02f625e` (checkpoint 57o; `scripts/coverage/java-map build` on a `git archive` of the commit; output in `~/.cache/blaze/work/root-runs/map-57o/`, the list by crate in `root-runs/map-57o-needed.tsv`) | 54 files outside the ruled-out serialization cluster: 345 lines in 12 files with no marker, and 173 methods with a body and no marker in 42 partly marked files (those files have 2,798 lines in all). At `2a0c6b0` the same measure gave about 4.1k lines (416 in 15 files, about 3.7k in 535 methods of 204 files). An unmarked method is not always unported: the owners classify each row (marker missing, to port, or a `docs/not-ported.md` row), asked 2026-12-22, 16:53 |
 | The same map's other classes, not counted above | remote analysis caching 13.1k lines (out of scope, ruling of 11-19); JVM-only 49 files; other operating systems 32 files; Starlark interpreter (starlark-rust by decision) 91 files |
 | `PORT: skipped` comments (1,484 at `2a0c6b0`), audited (docs/reviews/2026-12-03-audit-port-skips.md) | 119 hide observable behaviour (3 S1, 70 S2, 46 S3; nearly all a profile task or a `java.log` line) and 23 are unsure: all now sites of their crate's owner; 1,342 valid |
 
