@@ -58,6 +58,18 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 15:36 (root).** The engine review of `62fa38c2` returned **STOP**
+(`docs/reviews/2026-12-22-engine-steps.md`): A-1 (`depend_on_future` waits in error bubbling;
+repair by code), A-2 (the `registerDependencies` row stood on a false premise; row corrected,
+a row for bzl inlining added, ruled again in decisions 15:36), A-3 (ignore reasons: stage 5,
+not 0b). The engine owner repairs them after the suite; then a new reviewer task re-checks,
+then the erratum 11 review, then stage 0b. `skymeld_parallelism_test` at overlap 0 is failing,
+not ignored. Guard on 57n: FAIL in both modes with the totals of 57l (145,412 of 145,505;
+145,418 of 145,507), to be read with the second reference when the chain
+(`root-runs/chain-57n.log`) ends; the server-mode suite (label `blaze-62fa38c-daemon`) runs
+until about 16:12 and holds Cargo. Owners wait for root's word, with rulings of 15:35 in hand
+(decisions 15:36).
+
 **State on 2026-12-22, 15:12 (root).** Checkpoint 57n is `62fa38c2`, binary
 `~/.cache/blaze/work/root-runs/blaze-62fa38c`. At it `crates/` holds 0 `unported!(`, 0
 `unimplemented!(`, 0 `todo!(`; 430 `#[ignore]`. What the count does not see is listed in the
