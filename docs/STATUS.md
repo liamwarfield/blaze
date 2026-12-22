@@ -58,6 +58,26 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 13:20 (root).** The work is ordered by the user's decision of this day:
+`unported!(` and `unimplemented!(` to zero first; exact output is not the bar. Counts at
+checkpoint 57l (`21b28879`): 32 and 103. In the working tree at 13:18: 25 and 97.
+
+- Checks on 57l: server-mode suite valid, 2,867 of 2,871 functions retained (the four lost are
+  the X.509-v1 TLS functions). Guard: FAIL in both modes, on 23 linked binaries of brotli and
+  re2 only; cause is the machine's glibc update of 12-18 (an oracle build of today, label
+  `oracle-9.3.2-relink-1222`, matches Blaze 100% on `outputs` and `execlog`). Until the
+  reference is re-recorded, read a guard run with that label as the second reference
+  (decisions, 2026-12-22 13:20). The one-process suite on 57l was not run.
+- Awake: engine (I3), Analysis 2, server-5, remote-9, config, exec-6, query-6; every plan per
+  site is ruled (decisions, same entry). Asleep: patch owner, sweep, repo-tests-1. No reviewer.
+- Next: landings come in with time and counts; rows go into `docs/not-ported.md` as steps land
+  (I3's five are in; owed: I3 `registerDependencies`, server-5's three in
+  `~/.cache/blaze/work/server-5/staged/not-ported-rows.md`, remote-9's NFC row); owners' whole
+  crate runs; then checkpoint 57m. I3 sends thread-peak numbers before the parallelism repair
+  R1 lands. query-6's printer steps need each owner's yes (exec-6's goes through root).
+- Listed, not worked on: everything in the "deferred" list of the 12:10 entry, and the
+  re-recording of the reference's build surfaces.
+
 **2026-12-22 12:10.** **New priority from the user: every `unported!(` (32) and
 `unimplemented!(` (103, all `blaze_skyframe` test stubs) goes first; exact output match is no
 longer the golden standard (nothing is broken on purpose).** All threads stopped on the weekly
