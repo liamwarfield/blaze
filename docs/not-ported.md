@@ -273,6 +273,14 @@ from an owned vector, and starlark-rust exposes no list mutation outside the eva
 `StarlarkListTest` are under the decision; `testMutatorsCheckMutability` is ported and runs
 (`crates/blaze_starlark/tests/starlark_list_test.rs`).
 
+Added on 2026-12-22, 23:09 (root; query-6's read of `blaze_skyframe`'s test classes). To
+`serialization`, 1 test: `SkyKeyTest.testHashCodeTransience` (`SkyKeyTest.java:30`). It counts the
+calls of a key argument's `hashCode` before and after the key is serialized and read back
+(`RoundTripping.roundTrip`): the cached hash of `AbstractSkyKey` is not serialized and is computed
+again. Blaze has no Skyframe serialization, so there is nothing to read back. With it, 57 tests are
+in that category today. By the same read, of the 49 tests the Java map called unmatched in that
+crate, 36 are ported, 5 are the rows above, and 7 are owed (`GraphTraversingHelperTest`, all of it).
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
