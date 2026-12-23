@@ -5637,3 +5637,36 @@ Each entry: date, decision, why, who decided.
   analysis harness (granted to query-6 as new files in `blaze_sky_top`). Two product items go to server-5:
   `InstrumentationOutputFactory` is ported as a class (its 8 tests check observable path rules), and
   `FileType`'s missing methods are read for callers at the pin. The Merkle tree step: option B, as ruled.
+- 2026-12-22, 19:02. **Checkpoint 57p is `d8173047`; the owners pause for its guard and suite; the edge readers outside the engine; landings of 18:23 to 18:54.**
+  (1) Checkpoint 57p: `7104aa9a` (the tree, copied under the tree lock at 18:54:57) and `d8173047` (review
+  responses, patch list, probe tools). It builds from a clean worktree; binary
+  `~/.cache/blaze/work/root-runs/blaze-d817304` (sha256 starts `c5ebab029fce178d`). In that commit:
+  `unported!(`, `unimplemented!(`, `todo!(` 0; lines with `#[ignore` 351 (393 at 57o). Java map of it
+  (`~/.cache/blaze/work/root-runs/map-57p/`): outside the out-of-scope serialization cluster two needed files
+  are not fully ported (`ThreadSafety.java`, annotations only; `DummyCppIncludeScanningContext.java`).
+  (2) Nothing full had run since 57o, with about seventy landings between. All nine owners were told at 19:00
+  to finish the running step and then start no Cargo run and no probe until root's word. The referee guard
+  (one-process and server mode; brotli, re2, workerd) started 19:00:22 in unit `root-guard-d817304`; the
+  server-mode suite follows in `root-suite-5f68157` (baseline 2,871 of 2,891). The engine owner's step 0b-1d
+  waits for both.
+  (3) Analysis 2's list of who reads graph edges outside the engine, against Java with `keepEdges` false:
+  cquery and aquery, the memory dump, the conflict walk and the old-node deletion are guarded in Java and the
+  guards are ported; ONE Java branch is not ported: the non-tracking sweep over the whole graph in
+  `collectActionLookupValuesInBuild` (SkyframeExecutor.java:3689-3701), where Blaze has only the edge walk
+  (`skyframe_build_view.rs:884`). It goes into the wiring step with its own test, with the two places that
+  rebuild a kept graph with edges hard-coded (`incremental.rs:639`, `:682`). Where Java has no guard and would
+  throw on such a server (vendor, SkyQuery, Skyfocus, `dump --skyframe`), the owner reports what Blaze does;
+  a silent wrong answer is not accepted. For the node dropping: the graph removal goes through the engine's
+  handle (InMemoryGraphImpl.java:103, :114-127); the two function names the receiver needs move down into
+  `blaze_sky_loading::sky_functions` instead of new crate dependencies (root's yes for the `blaze_rules`
+  site).
+  (4) Landings, as their owners report them: patch owner: `GccParamFileEscaperTest` 18:23:27 (2/0/0); patch
+  0106 18:32:49, the fix of 0065: `*` and `**` parameters keep their source names (`h(x, y, k, a, kw)` as
+  Java's StarlarkFunction.toString :238; a bare `*` binds no name, Resolver.java:1108); `patch_01*` 7/0/0,
+  `blaze_starlarkdocextract` whole 80/0/0; the three callers of `def_parameters` each move toward Java.
+  exec-6: `failure_during_rewind_stops_normally` un-ignored 18:49:57 (1 passed, 8 parameter combinations, the
+  build-failed message as Java's); the receiver note corrected 18:53:52: under Skymeld Blaze builds the
+  rewinding receiver without Java's two tolerance flags, so with `--discard_analysis_cache` it throws on an
+  inconsistency Java tolerates (a masked deviation; fixed in the node-dropping step). Its site step (one
+  output-directory helper per command, the throttle flag wired) had both owners' yes and was landing at the
+  time of the copy; its probe of the crash case waits for the end of the pause.
