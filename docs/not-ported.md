@@ -501,7 +501,7 @@ analysis codec registry and compares the result. 83 in that category. No stub; a
 ported test file names it in the method's place.
 
 Added on 2026-12-23, 06:00 (root; asked by the test-port thread with its first batch of
-`PackageLoadingTest`, the Java read by root). `jvm`, 1 more:
+that class, the Java read by root). `jvm`, 1 more:
 `PackageLoadingTest.testASTIsNotRetained` (`pkgcache/PackageLoadingTest.java:228`). Its one
 assertion is `MoreAsserts.assertInstanceOfNotReachable(pkg1, StarlarkFile.class)`
 (`testutil/MoreAsserts.java:56`), which walks the JVM object graph from the package by reflection
@@ -527,6 +527,25 @@ and runs its round trips, with the value-sharing codec in one of its two paramet
 `SerializationTester` and compares four fields of the copy read back. Neither asserts anything
 outside the round trip. No stub; a comment in each ported test file names the method in its
 place.
+
+Added on 2026-12-23, 06:52 (root; the size given by the analysis thread, the pin read by root).
+`dead at the pin`, 5 more, the "sandwich" tests of `BuiltinsInjectionTest`
+(`skyframe/BuiltinsInjectionTest.java`): `BuiltinsInjectionTest.nativeRulesCanUseSymbolsFromBuiltins`
+(:723), `BuiltinsInjectionTest.nativeRuleFailsToFindUnknownBuiltin` (:737),
+`BuiltinsInjectionTest.nativeRulesCanCallFunctionsDefinedInBuiltins` (:754),
+`BuiltinsInjectionTest.nativeRulesCanPassCtxToBuiltinsDefinedHelpers` (:777) and
+`BuiltinsInjectionTest.nativeRulesCanDisplayUsefulStarlarkStackTrace` (:796); each of the five is
+`dead at the pin`. They test `RuleContext.getStarlarkDefinedBuiltin`
+(`analysis/RuleContext.java:1016`) and `RuleContext.callStarlarkOrThrowRuleError` (:1036) through
+three native rule factories defined in the test. A grep of the two bare method names over
+`src/main` and `src/tools` finds only the two definitions: no native rule at the pin looks a
+symbol up in `exported_to_java` or calls a Starlark function on its own thread
+(`AnalysisEnvironment.getStarlarkDefinedBuiltins`, :132, has the first method as its one caller).
+The last three would also need a Starlark thread for a native rule's `RuleContext`
+(`getStarlarkThread`, `initStarlarkRuleContext` on the native path), which no product path
+builds a caller for. This replaces root's earlier word that the five were owed. No stub; a
+comment in `crates/blaze_packages/tests/builtins_injection_test.rs` names them, and
+`RuleContext`'s `PORT: skipped` line names both methods.
 
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
