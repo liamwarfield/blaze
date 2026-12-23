@@ -5563,3 +5563,26 @@ Each entry: date, decision, why, who decided.
   another with other builtins. Java has no memo (StarlarkExecTransitionLoader.java:93, :113). GO instead for a
   key of (flag string, identity of the graph's transition value), with a test shown to fail on the cut key, and
   a read of what compares these providers by identity; if nothing does, the memo goes.
+- 2026-12-22, 18:35. **Landings of 18:28 to 18:33; the exec-transition memo goes; the two semantics copies of the module resolution; the Merkle tree step ruled.**
+  (1) remote-9: `TaskDeduplicator` ported as a generic class with its 20 JUnit tests, landed 18:28:46 (lib
+  170 passed, 0 failed, 0 ignored; `task_deduplicator_test` 20/0/0; no caller changed). With it a typed future
+  written from Guava's documented behaviour (`util/listenable_future.rs`); one declared difference (one lock
+  over the map where Java locks a bucket).
+  (2) Ruling on moving `MerkleTreeComputer` onto it (remote-9's plan-2): option B, inside `blaze_remote`: each
+  computation on its own thread in a scope opened by the starting call; joiners share the one computation as in
+  Java, the restart model and `Abandoned` go. Option A (Java's global pool, MerkleTreeComputer.java:150) needs
+  owned inputs through the spawn runners of `blaze_exec` and is not taken now; it is not ruled out. B's two
+  declared deviations are listed: an interrupted call returns only after the computations it started that
+  others still need; one thread per computation where Java has a fixed pool. Conditions: the owner states how
+  many threads one large action can start and what bounds it; tests pin both sides of the wait deviation; no
+  `unsafe`; a reviewer reads B with the deduplicator and the future at checkpoint 57p (a verdict is bound to a
+  commit).
+  (3) Semantics stage 1: S1-b'' GO to Analysis 2: the memo of exec-transition providers
+  (`dependency_resolver.rs:736-787`) is dropped, as Java has none; a test shown failing on the string-keyed
+  memo first; the owner reports why the memo existed and any slowdown.
+  (4) server-5's read of the two semantics copies in module resolution: both injections carry the same value;
+  GO for its steps a to c (remove `BzlmodConfig.starlark_semantics` and its injection, remove
+  `FetchSetup.starlark_semantics`, drop the line in `blaze_sky_top`), remote-9 warned before its shared test
+  helper changes.
+  (5) Working tree at 18:35: `unported!(`, `unimplemented!(`, `todo!(` 0; `#[ignore]` 345. Third clean of
+  `target/` at 18:33:02: 93 GB to 134 GB free. No guard and no suite has run since checkpoint 57o.
