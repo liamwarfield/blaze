@@ -423,6 +423,16 @@ Added on 2026-12-23, 02:09 (root; named by the sweep thread, the Java read by ro
 the class's only method: a `SerializationTester` round trip of a `FileAccessException` that
 compares the message; 78 in that category. No stub.
 
+Added on 2026-12-23, 02:12 (root; raised by the execution thread, the Java read by root). One
+parameter value, not a test: `VirtualActionInputTest` (`VirtualActionInputTest.java:42-57`) runs
+`testAtomicallyWriteRelativeTo` (`:60`) and the method at `:80` once per `FileSystemType`, and the
+value `JAVA` builds a `JavaIoFileSystem`. That class is not ported: Bazel uses it only when its
+JNI library cannot be loaded (`BazelFileSystemModule.java:89-93`, `JniLoader.isJniAvailable()`
+false), `WindowsFileSystem` extends it, and `FileContentsProxy` names it in a comment; Blaze has no
+JNI and always has its native file system. Category `jvm`. Both methods are ported and run for
+`IN_MEMORY` and `NATIVE` in `crates/blaze_exec/tests/virtual_action_input_test.rs`; the `JAVA`
+case is a comment there, with no `#[ignore]` stub. No count changes.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
