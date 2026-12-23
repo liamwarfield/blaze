@@ -238,8 +238,8 @@ starlark-rust decision, 12 tests: `ResolverTest.testBindingScopeAndIndex_basic`,
 (`ResolverTest.java:465-636`). They assert the scope and the slot index the Java resolver stores
 on each identifier; starlark-rust keeps its own. The one Java reader outside the interpreter that
 is ported, `TypeResolver.java:226`, reads only identifiers that introduce a name, and the Rust
-`set_type` (`crates/blaze_starlark/src/type_resolver.rs:65`, `:67`) reads those from the table
-`bind` fills (`resolver.rs:428`), by the patch owner's read; nothing is guessed there. The other 53
+`set_type` (`crates/blaze_starlark/src/syntax/java/type_resolver.rs:65`, `:67`) reads those from the table
+`bind` fills (`syntax/java/resolver.rs:428`), by the patch owner's read; nothing is guessed there. The other 53
 `ResolverTest` methods are ported and run.
 
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
