@@ -198,8 +198,8 @@ impl BuildEvent for BuildToolLogs {
                 ..Default::default()
             });
         }
+        // PORT: skipped, not reachable at the pin: both callers of asStreamProto run it only after Futures.allAsList of the event's remote uploads succeeded (FileTransport.java:289-292, BuildEventServiceUploader.java:697-700 before :412), and no uploader overrides the default waitForRemoteUploads (BuildEventArtifactUploader.java:107), so every future is done, not cancelled and not failed here; the records at :96 and :99: BuildToolLogs.asStreamProto
         for (name, uri) in &self.future_uris {
-            // Dropped unfinished uploads are only logged in Java.
             if let Some(uri) = uri {
                 tool_logs.log.push(bes::File {
                     name: name.clone(),

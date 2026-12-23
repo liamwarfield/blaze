@@ -1,0 +1,67 @@
+prefix | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1 | endObject -> ok
+prefix_after_ws_comment | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1 | endObject -> ok
+prefix_no_newline | beginObject -> java.lang.IllegalStateException: "Expected BEGIN_OBJECT but was STRING at line 1 column 1 path $\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+prefix_crlf | beginObject -> java.lang.IllegalStateException: "Expected BEGIN_OBJECT but was STRING at line 1 column 1 path $\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+prefix_then_error | beginObject -> ok | nextName -> "x" | nextInt -> java.io.EOFException: "End of input at line 1 column 8 path $.x"
+prefix_then_error_line2 | beginObject -> ok | nextName -> "x" | nextInt -> java.io.EOFException: "End of input at line 2 column 3 path $.x"
+prefix_second_document | beginObject -> ok | endObject -> ok | beginObject -> java.lang.IllegalStateException: "Expected BEGIN_OBJECT but was STRING at line 2 column 1 path $\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+prefix_short_stream | beginObject -> java.lang.IllegalStateException: "Expected BEGIN_OBJECT but was STRING at line 1 column 1 path $\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+prefix_only | beginObject -> java.io.EOFException: "End of input at line 1 column 6 path $"
+bom | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1 | endObject -> ok
+bom_then_error | beginObject -> ok | nextName -> "x" | nextInt -> java.io.EOFException: "End of input at line 1 column 3 path $.x"
+bom_twice | beginObject -> java.lang.IllegalStateException: "Expected BEGIN_OBJECT but was STRING at line 1 column 1 path $\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+bom_then_prefix | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1 | endObject -> ok
+bom_second_line | beginObject -> ok | endObject -> ok | beginObject -> java.lang.IllegalStateException: "Expected BEGIN_OBJECT but was STRING at line 2 column 1 path $\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+escape_pair | beginObject -> ok | nextName -> "o" | outputBytes -> f09f9880
+escape_lone_high | beginObject -> ok | nextName -> "o" | outputBytes -> 613f62
+escape_lone_low | beginObject -> ok | nextName -> "o" | outputBytes -> 613f62
+escape_high_then_raw_bmp | beginObject -> ok | nextName -> "o" | outputBytes -> 3fc3a9
+escape_pair_upper_hex | beginObject -> ok | nextName -> "o" | outputBytes -> f09f9880
+raw_non_bmp_then_error | beginObject -> ok | nextName -> "o" | nextString -> "\ud83d\ude00" | nextName -> com.google.gson.stream.MalformedJsonException: "Unterminated object at line 1 column 11 path $.o\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json"
+raw_non_bmp_name_error_column | beginObject -> ok | nextName -> "\ud83d\ude00" | nextInt -> java.lang.NumberFormatException: "For input string: \u0022x\u0022"
+escape_plus_hex | beginObject -> ok | nextName -> "o" | outputBytes -> com.google.gson.stream.MalformedJsonException: "Malformed Unicode escape \u005cu+123 at line 1 column 9 path $.o\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json"
+escape_bad_hex | beginObject -> ok | nextName -> "o" | outputBytes -> com.google.gson.stream.MalformedJsonException: "Malformed Unicode escape \u005cu12g4 at line 1 column 9 path $.o\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json"
+escape_single_quote_newline | beginObject -> ok | nextName -> "o" | outputBytes -> 6127620a63
+raw_control_char | beginObject -> ok | nextName -> "o" | outputBytes -> 6109620163
+int_f_suffix | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1
+int_d_suffix | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1
+int_decimal | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1
+int_exp | beginObject -> ok | nextName -> "exitCode" | nextInt -> 100
+int_hex | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "For input string: \u00220x10\u0022"
+int_nan | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was NaN at line 1 column 16 path $.exitCode"
+int_inf_word | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "For input string: \u0022inf\u0022"
+int_infinity | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was Infinity at line 1 column 21 path $.exitCode"
+int_neg_infinity | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was -Infinity at line 1 column 22 path $.exitCode"
+int_plus | beginObject -> ok | nextName -> "exitCode" | nextInt -> 5
+int_leading_zero | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1
+int_too_big | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was 2147483648 at line 1 column 23 path $.exitCode"
+int_frac | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was 1.5 at line 1 column 16 path $.exitCode"
+int_dot_five | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was .5 at line 1 column 15 path $.exitCode"
+int_one_dot | beginObject -> ok | nextName -> "exitCode" | nextInt -> 1
+int_neg_zero | beginObject -> ok | nextName -> "exitCode" | nextInt -> 0
+int_big_exp | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was 1e10 at line 1 column 17 path $.exitCode"
+int_hex_float | beginObject -> ok | nextName -> "exitCode" | nextInt -> 8
+int_quoted_spaces | beginObject -> ok | nextName -> "exitCode" | nextInt -> 2
+int_quoted_empty | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "empty String"
+int_quoted_blank | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "empty String"
+int_quoted_decimal | beginObject -> ok | nextName -> "exitCode" | nextInt -> java.lang.NumberFormatException: "Expected an int but was 1.5 at line 1 column 18 path $.exitCode"
+int_quoted_f | beginObject -> ok | nextName -> "exitCode" | nextInt -> 3
+int_quoted_arabic_digit | beginObject -> ok | nextName -> "exitCode" | nextInt -> 3
+int_quoted_fullwidth_digit | beginObject -> ok | nextName -> "exitCode" | nextInt -> 7
+int_single_quoted | beginObject -> ok | nextName -> "exitCode" | nextInt -> 4
+skip_value_path | beginObject -> ok | nextName -> "x" | skipValue -> ok | getPath -> $.x | nextName -> "y" | getPath -> $.y
+skip_value_then_error_path | beginObject -> ok | nextName -> "x" | skipValue -> ok | getPath -> $.x | hasNext -> com.google.gson.stream.MalformedJsonException: "Unterminated object at line 1 column 9 path $.x\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json"
+skip_name | beginObject -> ok | skipValue -> ok | getPath -> $.<skipped> | skipValue -> ok | getPath -> $.<skipped> | hasNext -> true
+skip_end_object | beginObject -> ok | nextName -> "a" | nextInt -> 1 | skipValue -> ok | getPath -> $ | beginObject -> ok
+skip_end_array | beginArray -> ok | nextInt -> 1 | skipValue -> ok | getPath -> $
+skip_end_nested | beginObject -> ok | nextName -> "o" | beginObject -> ok | skipValue -> ok | getPath -> $.o | hasNext -> true | endObject -> java.lang.IllegalStateException: "Expected END_OBJECT but was NAME at line 1 column 10 path $.o\u000aSee https://github.com/google/gson/blob/main/Troubleshooting.md#unexpected-json-structure"
+skip_eof | beginObject -> ok | endObject -> ok | skipValue -> ok | getPath -> $
+utf8_overlong_e0 | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbdefbfbdefbfbd62
+utf8_surrogate_ed | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbd62
+utf8_above_max_f4 | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbdefbfbdefbfbdefbfbd62
+utf8_overlong_c0 | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbdefbfbd62
+utf8_truncated_e2 | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbd4162
+utf8_truncated_f0 | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbd62
+utf8_stray_continuation | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbdefbfbd62
+utf8_f5 | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbdefbfbd62
+utf8_e0_a0_then_quote | beginObject -> ok | nextName -> "o" | outputBytes -> 61efbfbd

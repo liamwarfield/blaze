@@ -21,6 +21,7 @@ pub mod spawn_input_expander;
 pub mod spawn_log_context;
 pub mod spawn_log_module;
 pub mod spawn_log_reconstructor;
+pub mod spawn_progress_event;
 pub mod spawn_runner;
 pub mod spawn_strategy_policy;
 pub mod spawn_strategy_registry;

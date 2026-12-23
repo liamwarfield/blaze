@@ -172,8 +172,10 @@ impl TestCommandSupport {
         })
     }
 
-    /// The listener, for the `@Subscribe` methods without a Blaze event type
-    /// (`analysisFailure`, `buildInterrupted`, `populateTests`).
+    /// The listener, for the subscriptions whose event types this crate cannot name:
+    /// `analysisFailure` (`AnalysisFailureEvent`, declared in blaze_sky_top) and
+    /// `buildInterrupted` (`BuildInterruptedEvent`, declared in blaze_bep). The test command in
+    /// blaze_runtime forwards them; [`Self::subscriber`] dispatches the rest.
     pub fn listener(&self) -> &AggregatingTestListener {
         &self.listener
     }

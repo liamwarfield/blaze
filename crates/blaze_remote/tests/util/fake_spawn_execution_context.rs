@@ -31,6 +31,9 @@ pub struct FakeSpawnExecutionContext {
 
     digest: Mutex<Option<Digest>>,
     client_env: IndexMap<String, String>,
+    /// Blaze-only: what `report` (and the reporter of `progress_reporter`) received. Java's
+    /// `report` does nothing; the record serves the blaze_only tests of the download progress.
+    reported: Arc<Mutex<Vec<ProgressStatus>>>,
 }
 
 #[allow(dead_code)]
@@ -50,6 +53,7 @@ impl FakeSpawnExecutionContext {
             out_err,
             digest: Mutex::new(None),
             client_env: IndexMap::new(),
+            reported: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -66,6 +70,11 @@ impl FakeSpawnExecutionContext {
     /// `execRoot` (what `getPathResolver()` resolves against).
     pub fn exec_root(&self) -> &Path {
         &self.exec_root
+    }
+
+    /// Blaze-only: the statuses reported so far.
+    pub fn reported(&self) -> Vec<ProgressStatus> {
+        self.reported.lock().clone()
     }
 }
 
@@ -135,8 +144,15 @@ impl SpawnExecutionContext for FakeSpawnExecutionContext {
     }
 
     // Java: com/google/devtools/build/lib/remote/util/FakeSpawnExecutionContext.java:128 FakeSpawnExecutionContext.report
-    fn report(&self, _progress: ProgressStatus) {
-        // Intentionally left empty.
+    fn report(&self, progress: ProgressStatus) {
+        // Intentionally left empty (Java). Blaze-only: recorded, see `reported`.
+        self.reported.lock().push(progress);
+    }
+
+    fn progress_reporter(&self) -> blaze_exec::exec::spawn_runner::ProgressReporter {
+        // `this::report`: records as `report` does.
+        let reported = Arc::clone(&self.reported);
+        Arc::new(move |progress: ProgressStatus| reported.lock().push(progress))
     }
 
     // Java: com/google/devtools/build/lib/remote/util/FakeSpawnExecutionContext.java:138 FakeSpawnExecutionContext.isRewindingEnabled

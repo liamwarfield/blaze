@@ -544,9 +544,9 @@ where
         variable_name: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<()> {
-        // PORT: a frozen provider (loaded from another .bzl) is never exported here; Java would
-        // fail its owner check (`export extensionLabel=..., but owner=...`).
-        if V::FROZEN || self.is_exported() {
+        // The hook exports only what is not exported yet.
+        // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1429 BzlLoadFunction.execAndExport
+        if self.is_exported() {
             return Ok(());
         }
         let extension_label = match BzlInitThreadContext::from_or_null(eval) {
@@ -554,6 +554,24 @@ where
             // Not a .bzl initialization thread: no post-assignment hook.
             None => return Ok(()),
         };
+        // A provider made on a .bzl load thread is exported only by that file: checkArgument
+        // throws an unchecked IllegalArgumentException, which crashes the server.
+        // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:480 StarlarkProvider.export
+        if let Some(SymbolOwner::BzlLoad { label, key }) =
+            self.identity_token.as_ref().map(|token| &token.owner)
+            && *label != extension_label
+        {
+            panic!(
+                "IllegalArgumentException: export extensionLabel={extension_label}, but owner={key}"
+            );
+        }
+        // PORT: a frozen provider comes from a finished evaluation of another file (a file cannot
+        // load itself), so the check above has thrown for it when a .bzl load made it; one made
+        // on a thread of another owner (tests: Java's `else` branch) stays unexported, since a
+        // frozen value is not changed.
+        if V::FROZEN {
+            return Ok(());
+        }
         self.export(extension_label, variable_name);
         Ok(())
     }

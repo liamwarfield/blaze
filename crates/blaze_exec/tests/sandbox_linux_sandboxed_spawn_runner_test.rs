@@ -143,6 +143,9 @@ impl SpawnExecutionContext for SpawnExecutionContextForTesting {
     fn report(&self, progress: ProgressStatus) {
         self.reported_status.lock().unwrap().push(progress);
     }
+    fn progress_reporter(&self) -> blaze_exec::exec::spawn_runner::ProgressReporter {
+        unreachable!("a local spawn runner reports no download progress")
+    }
     fn get_client_env(&self) -> &IndexMap<String, String> {
         &self.client_env
     }

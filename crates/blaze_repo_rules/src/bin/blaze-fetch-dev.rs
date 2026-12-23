@@ -5,7 +5,7 @@
 //!         fetch [options...] [--repo=@@name ...] [--dev_extension=<lockfile id> ...]`
 //!
 //! `blaze-fetch-dev [--workspace DIR] [--output_base DIR] [--install_base DIR] mod [options...]
-//! <subcommand> [args...]` runs `bazel mod` (like `blaze-mod-dev`) on this evaluator, so that
+//! <subcommand> [args...]` runs `bazel mod` on this evaluator, so that
 //! non-registry overrides (`archive_override`, `git_override`) are really fetched.
 //!
 //! `--dev_extension` (not a Bazel option) also evaluates the module extension with that lockfile
@@ -277,7 +277,7 @@ fn real_main() -> i32 {
 }
 
 /// `bazel mod` on the fetching evaluator: `ModCommand.execInternal` +
-/// `BazelLockFileModule.afterCommand`, as `blaze-mod-dev` does with its local-only config.
+/// `BazelLockFileModule.afterCommand`.
 // PORT: dev tool, not a Bazel class.
 fn mod_main(
     args: Vec<String>,

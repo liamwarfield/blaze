@@ -508,9 +508,7 @@ fn test_shorthand_display_form() {
     );
 }
 
-#[test]
-#[ignore = "moved: runs as blaze_starlark/tests/label_test.rs starlark_str_and_repr (the Label's Starlark value, Starlark.str and Starlark.repr live in blaze_starlark, above this crate)"]
-fn starlark_str_and_repr() {}
+// Java: LabelTest.starlarkStrAndRepr runs in blaze_starlark/tests/label_test.rs
 
 #[test]
 fn starlark_str_canonical_label_literal() {

@@ -272,8 +272,11 @@ impl CommandEnvironment {
         let wait_time_millis = wait_time_in_ms + command_options.wait_time;
         let command_start_time = command_start_time - command_options.startup_time;
 
-        // PORT: http timeout scaling, downloader setup and the parallel-download check are
-        // not ported (no downloader in W1).
+        // The HttpDownloader and the parallel-download check are made with the command's
+        // executor (crates/blaze_repo_rules `setup.rs` http_downloader_from_options, from
+        // SkyframeExecutor::create); the warning is given here, at Java's place. As in Java,
+        // the new reporter has no handler yet (the dispatcher adds its stored handler
+        // later), so the warning is not shown; the oracle prints none.
         if command_options.http_timeout_scaling <= 0.0 {
             reporter.handle(&blaze_events::Event::warn(
                 "Ignoring request to scale http timeouts by a non-positive factor",

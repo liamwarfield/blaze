@@ -1586,6 +1586,21 @@ fn test_absolute_symlinks_to_files_outside_root_when_external_assumed_non_existe
     assert!(!value.exists());
 }
 
+// Java: FileFunctionTest.testAbsoluteSymlinksReferredByInternalFilesToFilesOutsideRootWhenExternalAssumedNonExistentAndImmutable
+#[test]
+fn test_absolute_symlinks_referred_by_internal_files_to_files_outside_root_when_external_assumed_non_existent_and_immutable()
+ {
+    let mut f = Fixture::new();
+    // Java's `/outsideroot/src/foo/bar` and the link `/root/src` -> `/outsideroot/src`: a
+    // directory link inside the package root whose absolute target is outside it (and outside
+    // the output base).
+    f.setup.scratch.file("outsideroot/src/foo/bar", "");
+    let outside_src = f.setup.scratch.dir("outsideroot/src");
+    f.symlink("src", outside_src.get_path_string());
+    let value = value_assuming_external_non_existent(&mut f, "src/foo/bar");
+    assert!(!value.exists());
+}
+
 // Java: FileFunctionTest.testRelativeSymlinksToFilesOutsideRootWhenExternalAssumedNonExistentAndImmutable
 #[test]
 fn test_relative_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable() {

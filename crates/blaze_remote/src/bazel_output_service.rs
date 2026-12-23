@@ -79,7 +79,7 @@ pub type PathSupplier = Arc<dyn Fn() -> Path + Send + Sync>;
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:526 BazelOutputService.BazelOutputServiceFile.isSpecialFile
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:531 BazelOutputService.BazelOutputServiceFile.getSize
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceFile.getLastModifiedTime
-// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceFile.getLastChangeTime
+// PORT: skipped, Java throws UnsupportedOperationException; its caller on these records (FilesystemValueChecker.java:403) catches it and uses -1, which blaze_sky_exec's output_checker.rs ports inline, and FileStateValue.java:163 asks it only of a regular file without a digest, which these records never are: BazelOutputService.BazelOutputServiceFile.getLastChangeTime
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceFile.getNodeId
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:551 BazelOutputService.BazelOutputServiceFile.getDigest
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:559 BazelOutputService.BazelOutputServiceSymlink.isFile
@@ -88,7 +88,7 @@ pub type PathSupplier = Arc<dyn Fn() -> Path + Send + Sync>;
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:574 BazelOutputService.BazelOutputServiceSymlink.isSpecialFile
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getSize
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getLastModifiedTime
-// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getLastChangeTime
+// PORT: skipped, Java throws UnsupportedOperationException; its caller on these records (FilesystemValueChecker.java:403) catches it and uses -1, which blaze_sky_exec's output_checker.rs ports inline, and FileStateValue.java:163 asks it only of a regular file without a digest, which these records never are: BazelOutputService.BazelOutputServiceSymlink.getLastChangeTime
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getNodeId
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getDigest
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:607 BazelOutputService.BazelOutputServiceDirectory.isFile
@@ -97,7 +97,7 @@ pub type PathSupplier = Arc<dyn Fn() -> Path + Send + Sync>;
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:622 BazelOutputService.BazelOutputServiceDirectory.isSpecialFile
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getSize
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:632 BazelOutputService.BazelOutputServiceDirectory.getLastModifiedTime
-// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getLastChangeTime
+// PORT: skipped, Java throws UnsupportedOperationException; its caller on these records (FilesystemValueChecker.java:403) catches it and uses -1, which blaze_sky_exec's output_checker.rs ports inline, and FileStateValue.java:163 asks it only of a regular file without a digest, which these records never are: BazelOutputService.BazelOutputServiceDirectory.getLastChangeTime
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getNodeId
 // PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getDigest
 #[derive(Debug, Clone, PartialEq)]
@@ -990,6 +990,7 @@ impl blaze_exec::exec::action_execution_context::ActionFinalizer for BazelOutput
     fn finalize_action(
         &self,
         _action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+        _action_ref: &blaze_actions::actions::action::ActionRef,
         outputs: &[ActionInputRef],
         output_metadata_store: &dyn OutputMetadataStore,
     ) -> Result<(), blaze_exec::exec::action_execution_context::SpawnCacheError> {

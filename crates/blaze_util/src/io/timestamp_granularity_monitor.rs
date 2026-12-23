@@ -32,7 +32,7 @@ use crate::profiler::Clock;
 /// PORT: Java's fields are plain (the class is `@ThreadCompatible`, the two flags `volatile`);
 /// here every field is atomic so that one monitor can be shared by the evaluator threads of a
 /// command through an `Arc`.
-// Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:68 TimestampGranularityMonitor
+// Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:76 TimestampGranularityMonitor
 pub struct TimestampGranularityMonitor {
     /// The time of the start of the current Blaze command, in milliseconds.
     command_start_time_millis: AtomicI64,
@@ -50,7 +50,7 @@ pub struct TimestampGranularityMonitor {
 }
 
 impl TimestampGranularityMonitor {
-    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:98 TimestampGranularityMonitor.<init>
+    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:107 TimestampGranularityMonitor.<init>
     pub fn new(clock: Arc<dyn Clock>) -> TimestampGranularityMonitor {
         TimestampGranularityMonitor {
             command_start_time_millis: AtomicI64::new(0),
@@ -63,7 +63,7 @@ impl TimestampGranularityMonitor {
 
     /// Record the time at which the Blaze command started. This is needed for use by
     /// [`Self::wait_for_timestamp_granularity`].
-    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:106 TimestampGranularityMonitor.setCommandStartTime
+    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:115 TimestampGranularityMonitor.setCommandStartTime
     pub fn set_command_start_time(&self) {
         let now = self.clock.current_time_millis();
         self.command_start_time_millis.store(now, Ordering::SeqCst);
@@ -74,17 +74,21 @@ impl TimestampGranularityMonitor {
     }
 
     /// Record that the output of this Blaze command depended on the contents of a build file or
-    /// source file with the specified time stamp.
-    ///
-    /// PORT: the two "Will have to wait ..." info lines (TimestampGranularityMonitor.java:130,
-    /// :137) name the file's path, which Java's caller (`FileStateValue`) passes in; this method
-    /// takes no path (its callers are in blaze_sky_loading and blaze_sky_exec), so they are not
-    /// logged.
-    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:118 TimestampGranularityMonitor.notifyDependenceOnFileTime
-    pub fn notify_dependence_on_file_time(&self, ctime_millis: i64) {
+    /// source file with the specified time stamp. `path` is the text of the file's
+    /// `PathFragment` (Java's `%s` of it), or `None` where Java passes null.
+    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:127 TimestampGranularityMonitor.notifyDependenceOnFileTime
+    pub fn notify_dependence_on_file_time(&self, path: Option<&str>, ctime_millis: i64) {
         if !self.wait_a_millisecond.load(Ordering::SeqCst)
             && ctime_millis == self.command_start_time_millis.load(Ordering::SeqCst)
         {
+            if let Some(path) = path {
+                // logger.atInfo() of TimestampGranularityMonitor.java:130.
+                crate::server_logger::info(
+                    "com.google.devtools.build.lib.util.io.TimestampGranularityMonitor",
+                    "notifyDependenceOnFileTime",
+                    &format!("Will have to wait for a millisecond on completion because of {path}"),
+                );
+            }
             self.wait_a_millisecond.store(true, Ordering::SeqCst);
         }
         if !self.wait_a_second.load(Ordering::SeqCst)
@@ -93,6 +97,14 @@ impl TimestampGranularityMonitor {
                     .command_start_time_millis_rounded
                     .load(Ordering::SeqCst)
         {
+            if let Some(path) = path {
+                // logger.atInfo() of TimestampGranularityMonitor.java:137.
+                crate::server_logger::info(
+                    "com.google.devtools.build.lib.util.io.TimestampGranularityMonitor",
+                    "notifyDependenceOnFileTime",
+                    &format!("Will have to wait for a second on completion because of {path}"),
+                );
+            }
             self.wait_a_second.store(true, Ordering::SeqCst);
         }
     }
@@ -114,7 +126,7 @@ impl TimestampGranularityMonitor {
     ///
     /// PORT: a Rust sleep is not interrupted, so the "INFO: Hang on a second..." and "Hang on a
     /// millisecond..." lines Java prints when the sleeping thread is interrupted cannot occur.
-    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:149 TimestampGranularityMonitor.waitForTimestampGranularity
+    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:158 TimestampGranularityMonitor.waitForTimestampGranularity
     pub fn wait_for_timestamp_granularity(&self) {
         let wait_a_second = self.wait_a_second.load(Ordering::SeqCst);
         if wait_a_second || self.wait_a_millisecond.load(Ordering::SeqCst) {
@@ -153,7 +165,7 @@ impl TimestampGranularityMonitor {
 
     /// Rounds the specified time, in milliseconds, down to the nearest second, and returns the
     /// result in milliseconds.
-    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:202 TimestampGranularityMonitor.roundDown
+    // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:203 TimestampGranularityMonitor.roundDown
     fn round_down(millis: i64) -> i64 {
         millis / 1000 * 1000
     }
@@ -191,7 +203,7 @@ mod tests {
         let clock = Arc::new(ManualClock(AtomicI64::new(1_234_567)));
         let tsgm = TimestampGranularityMonitor::new(clock.clone());
         tsgm.set_command_start_time();
-        tsgm.notify_dependence_on_file_time(1_000);
+        tsgm.notify_dependence_on_file_time(None, 1_000);
         assert!(!tsgm.will_wait_a_second_for_testing());
         assert!(!tsgm.will_wait_a_millisecond_for_testing());
         tsgm.wait_for_timestamp_granularity();
@@ -202,7 +214,7 @@ mod tests {
         let clock = Arc::new(ManualClock(AtomicI64::new(1_234_567)));
         let tsgm = TimestampGranularityMonitor::new(clock.clone());
         tsgm.set_command_start_time();
-        tsgm.notify_dependence_on_file_time(1_234_567);
+        tsgm.notify_dependence_on_file_time(None, 1_234_567);
         assert!(tsgm.will_wait_a_millisecond_for_testing());
         assert!(!tsgm.will_wait_a_second_for_testing());
         clock.0.store(1_234_568, Ordering::SeqCst);
@@ -214,7 +226,7 @@ mod tests {
         let clock = Arc::new(ManualClock(AtomicI64::new(1_234_567)));
         let tsgm = TimestampGranularityMonitor::new(clock.clone());
         tsgm.set_command_start_time();
-        tsgm.notify_dependence_on_file_time(1_234_000);
+        tsgm.notify_dependence_on_file_time(None, 1_234_000);
         assert!(tsgm.will_wait_a_second_for_testing());
         clock.0.store(1_235_050, Ordering::SeqCst);
         tsgm.wait_for_timestamp_granularity();
@@ -225,7 +237,7 @@ mod tests {
         let clock = Arc::new(ManualClock(AtomicI64::new(5_000)));
         let tsgm = TimestampGranularityMonitor::new(clock.clone());
         tsgm.set_command_start_time();
-        tsgm.notify_dependence_on_file_time(5_000);
+        tsgm.notify_dependence_on_file_time(None, 5_000);
         assert!(tsgm.will_wait_a_second_for_testing());
         assert!(tsgm.will_wait_a_millisecond_for_testing());
         clock.0.store(7_001, Ordering::SeqCst);

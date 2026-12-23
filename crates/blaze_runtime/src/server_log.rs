@@ -1037,6 +1037,11 @@ pub fn configure_from_jvm_flags(jvm_flags: &[String]) {
 /// `LogManager.readConfiguration(InputStream)` followed by the root logger's lazy handler
 /// initialisation: the properties, the root logger's level (`.level`) and its handlers
 /// (`handlers`). The handler opens its file on the first record.
+///
+/// PORT: Java's `readConfiguration` first resets every logger's level, the template logger's
+/// included; here `TEMPLATE_LOGGER_LEVEL` survives a second read. The server cannot see this:
+/// it reads the configuration once, at startup (`configure_from_jvm_flags`), before any
+/// `setup_logging`; only tests read it again.
 pub fn read_configuration(bytes: &[u8]) {
     let props = load_properties(bytes);
     let root_level = props.get(".level").map(|v| java_trim(v).to_string());
@@ -1055,6 +1060,8 @@ pub fn read_configuration(bytes: &[u8]) {
     if let Some(level) = root_level.as_deref().and_then(find_level) {
         *ROOT_LOGGER_LEVEL.lock() = level;
     }
+    // The root level and the loggers' levels from the properties may have changed.
+    forget_effective_levels();
     let mut handler = None;
     for name in handler_names {
         if name == SIMPLE_LOG_HANDLER_CLASS {
@@ -1074,20 +1081,129 @@ pub fn read_configuration(bytes: &[u8]) {
 /// Whether [`read_configuration`] ran.
 static CONFIGURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The loggers of the crates below the runtime write here too.
+/// The loggers of the crates below the runtime write here too; the query decides as
+/// [`log_with_cause`] does, before the record's text is built.
 fn set_sink() {
-    blaze_util::server_logger::set_sink(|level, class, method, message, cause| {
-        use blaze_options::converters::LogLevel;
-        let level = match level {
-            blaze_util::server_logger::Level::Severe => LogLevel::SEVERE,
-            blaze_util::server_logger::Level::Warning => LogLevel::WARNING,
-            blaze_util::server_logger::Level::Info => LogLevel::INFO,
-            blaze_util::server_logger::Level::Fine => LogLevel::FINE,
-            blaze_util::server_logger::Level::Finer => LogLevel::FINER,
-            blaze_util::server_logger::Level::Finest => LogLevel::FINEST,
-        };
-        log_with_cause(level, class, method, message, cause)
+    blaze_util::server_logger::set_sink_with_loggable(
+        |level, class, method, message, cause| {
+            log_with_cause(log_level_of(level), class, method, message, cause)
+        },
+        |level, class| is_loggable(log_level_of(level), class),
+    );
+}
+
+/// The `LogLevel` of a `blaze_util::server_logger` record.
+fn log_level_of(level: blaze_util::server_logger::Level) -> blaze_options::converters::LogLevel {
+    use blaze_options::converters::LogLevel;
+    match level {
+        blaze_util::server_logger::Level::Severe => LogLevel::SEVERE,
+        blaze_util::server_logger::Level::Warning => LogLevel::WARNING,
+        blaze_util::server_logger::Level::Info => LogLevel::INFO,
+        blaze_util::server_logger::Level::Fine => LogLevel::FINE,
+        blaze_util::server_logger::Level::Finer => LogLevel::FINER,
+        blaze_util::server_logger::Level::Finest => LogLevel::FINEST,
+    }
+}
+
+/// Whether [`log_with_cause`] would write a record of `level` from `source_class_name`: the level
+/// of that class's logger ([`logger_is_loggable`]), then a handler that takes the level.
+pub fn is_loggable(level: blaze_options::converters::LogLevel, source_class_name: &str) -> bool {
+    logger_is_loggable(level, source_class_name)
+        && SERVER_LOG_HANDLER
+            .lock()
+            .as_ref()
+            .is_some_and(|handler| handler.is_loggable(level_int_value(level)))
+}
+
+/// The name of the logger `DebugLoggerConfigurator.setupLogging` sets the level of
+/// (`templateLogger`).
+// Java: com/google/devtools/build/lib/util/DebugLoggerConfigurator.java:33 DebugLoggerConfigurator.templateLogger
+const TEMPLATE_LOGGER_NAME: &str = "com.google.devtools.build";
+
+/// `Logger.isLoggable` of the logger of `source_class_name`.
+fn logger_is_loggable(level: blaze_options::converters::LogLevel, source_class_name: &str) -> bool {
+    let logger_level = effective_logger_level(source_class_name);
+    !(level_int_value(level) < logger_level || logger_level == i32::MAX)
+}
+
+/// `Logger.getEffectiveLevel` of the logger of `source_class_name`, as kept in
+/// [`EFFECTIVE_LEVELS`]: a logger seen before takes one shared lock and no allocation.
+///
+/// PORT: Flogger names a class's logger after the class that declares it; a nested class's
+/// records (binary name `Outer$Inner`) use the enclosing class's logger.
+fn effective_logger_level(source_class_name: &str) -> i32 {
+    let name = source_class_name
+        .split('$')
+        .next()
+        .unwrap_or(source_class_name);
+    let generation = {
+        let kept = EFFECTIVE_LEVELS.read();
+        if let Some(&level) = kept.levels.as_ref().and_then(|levels| levels.get(name)) {
+            return level;
+        }
+        kept.generation
+    };
+    let level = compute_effective_logger_level(name);
+    let mut kept = EFFECTIVE_LEVELS.write();
+    // A level that changed while this one was computed may have been missed: keep it only when
+    // nothing was forgotten in between.
+    if kept.generation == generation {
+        kept.levels
+            .get_or_insert_with(HashMap::new)
+            .insert(name.to_owned(), level);
+    }
+    level
+}
+
+/// The effective level of the logger `name`: the first level set on it or on an ancestor (the
+/// dotted prefixes of its name), else the root logger's. A logger's level is `templateLogger`'s
+/// from `setupLogging` (`--logging`), else a `<name>.level` property of the logging
+/// configuration (LogManager gives a logger, and an ancestor that such a property names, that
+/// level when the logger is made).
+fn compute_effective_logger_level(mut name: &str) -> i32 {
+    let template_level = *TEMPLATE_LOGGER_LEVEL.lock();
+    loop {
+        if name == TEMPLATE_LOGGER_NAME
+            && let Some(level) = template_level
+        {
+            return level_int_value(level);
+        }
+        if let Some(level) = get_log_manager_property(&format!("{name}.level"))
+            .as_deref()
+            .and_then(|v| find_level(java_trim(v)))
+        {
+            return level;
+        }
+        match name.rfind('.') {
+            Some(i) => name = &name[..i],
+            None => break,
+        }
+    }
+    *ROOT_LOGGER_LEVEL.lock()
+}
+
+/// The effective levels of the loggers computed so far, by logger name. Java keeps each
+/// logger's effective level in the logger and recomputes it when a level is set; here the kept
+/// levels are forgotten ([`forget_effective_levels`]) whenever a level they come from changes:
+/// the template level ([`setup_logging`]), the root level and the `<name>.level` properties
+/// ([`read_configuration`]).
+static EFFECTIVE_LEVELS: parking_lot::RwLock<EffectiveLevels> =
+    parking_lot::RwLock::new(EffectiveLevels {
+        generation: 0,
+        levels: None,
     });
+
+struct EffectiveLevels {
+    /// Counts the times the kept levels were forgotten.
+    generation: u64,
+    levels: Option<HashMap<String, i32>>,
+}
+
+/// Forgets the kept effective levels; called after a level they come from was set.
+fn forget_effective_levels() {
+    let mut kept = EFFECTIVE_LEVELS.write();
+    kept.generation += 1;
+    kept.levels = None;
 }
 
 /// Opens the server log in `<output_base>` when no logging configuration was read
@@ -1185,6 +1301,8 @@ pub fn setup_logging(level: blaze_options::converters::LogLevel) {
     let mut current = CURRENT_VERBOSITY_LEVEL.lock();
     if *current != Some(level) {
         *TEMPLATE_LOGGER_LEVEL.lock() = Some(level);
+        // The `com.google.devtools.build.*` loggers' effective levels change.
+        forget_effective_levels();
         log(
             blaze_options::converters::LogLevel::INFO,
             "com.google.devtools.build.lib.util.DebugLoggerConfigurator",
@@ -1221,13 +1339,7 @@ pub fn log_with_cause(
     message: &str,
     cause: Option<&str>,
 ) {
-    // Logger.isLoggable: the effective level of the logger (the root logger's when
-    // setupLogging did not set one).
-    let logger_level = TEMPLATE_LOGGER_LEVEL
-        .lock()
-        .map(level_int_value)
-        .unwrap_or_else(|| *ROOT_LOGGER_LEVEL.lock());
-    if level_int_value(level) < logger_level || logger_level == i32::MAX {
+    if !logger_is_loggable(level, source_class_name) {
         return;
     }
     let millis = std::time::SystemTime::now()

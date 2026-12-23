@@ -557,6 +557,12 @@ pub trait ExecutableAction: Action {
         )
     }
 
+    /// Prepares for input discovery; `ActionExecutionFunction` calls it once per execution
+    /// state, before its first call of [`Self::discover_inputs`]. Does nothing unless overridden
+    /// (`CppCompileAction` drops the inputs an earlier discovery left on the action).
+    // Java: com/google/devtools/build/lib/actions/Action.java:176 Action.prepareInputDiscovery
+    fn prepare_input_discovery(&self) {}
+
     /// `getInputFilesForExtraAction(actionExecutionContext)`: the inputs an extra action
     /// shadowing this action needs. `Ok(None)` where Java returns null (a Skyframe restart).
     ///

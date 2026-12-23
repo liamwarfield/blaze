@@ -71,14 +71,22 @@ impl TargetConfiguredEvent {
     }
 
     // Java: com/google/devtools/build/lib/analysis/TargetConfiguredEvent.java:62 TargetConfiguredEvent.bepTestSize
-    fn bep_test_size(size: Option<PackagesTestSize>) -> TestSize {
+    fn bep_test_size(target_name: &str, size: Option<PackagesTestSize>) -> TestSize {
         match size {
             Some(PackagesTestSize::Small) => TestSize::Small,
             Some(PackagesTestSize::Medium) => TestSize::Medium,
             Some(PackagesTestSize::Large) => TestSize::Large,
             Some(PackagesTestSize::Enormous) => TestSize::Enormous,
-            // Logged in Java: "Target %s has a test size of: %s".
-            None => TestSize::Unknown,
+            None => {
+                // Java: com/google/devtools/build/lib/analysis/TargetConfiguredEvent.java:71 TargetConfiguredEvent.bepTestSize
+                // `size` is null on this path.
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.analysis.TargetConfiguredEvent",
+                    "bepTestSize",
+                    &format!("Target {target_name} has a test size of: null"),
+                );
+                TestSize::Unknown
+            }
         }
     }
 }
@@ -107,7 +115,8 @@ impl BuildEvent for TargetConfiguredEvent {
             builder.tag.extend(tags.iter().cloned());
         }
         if let Some(size) = self.target.test_size {
-            builder.test_size = Self::bep_test_size(size) as i32;
+            // `target.getName()` is the label's name.
+            builder.test_size = Self::bep_test_size(self.target.label.get_name(), size) as i32;
         }
         Ok(proto_chaining_with(self, Payload::Configured(builder)))
     }

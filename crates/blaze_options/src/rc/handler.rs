@@ -426,6 +426,7 @@ impl<'p> BlazeOptionHandler<'p> {
                     .expect("re-encoded InvocationPolicy");
                 let options_policy_enforcer = InvocationPolicyEnforcer::new(
                     combined_policy,
+                    blaze_util::server_logger::Level::Info,
                     self.options_parser.get_conversion_context().cloned(),
                 );
                 // Enforce the invocation policy. It is intentional that this is the last step in
@@ -466,6 +467,16 @@ impl<'p> BlazeOptionHandler<'p> {
         })();
         let exit_code = exit_code.map_err(|e| {
             let log_message = "Error parsing options";
+            // Java: com/google/devtools/build/lib/runtime/BlazeOptionHandler.java:547 BlazeOptionHandler.parseOptionsInternal
+            blaze_util::server_logger::info_with_cause(
+                "com.google.devtools.build.lib.runtime.BlazeOptionHandler",
+                "parseOptionsInternal",
+                log_message,
+                &format!(
+                    "com.google.devtools.common.options.OptionsParsingException: {}",
+                    e.get_message()
+                ),
+            );
             process_options_parsing_exception(event_handler, &e, log_message)
         });
 

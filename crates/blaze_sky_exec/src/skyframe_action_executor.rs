@@ -55,7 +55,7 @@ use blaze_exec::exec::module_action_context_registry::ModuleActionContextRegistr
 use blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem;
 use blaze_exec::exec::single_build_file_cache::SingleBuildFileCache;
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
-use blaze_exec::exec::spawn_runner::ProgressStatus;
+use blaze_exec::exec::spawn_runner::{ProgressReporter, ProgressStatus};
 use blaze_exec::exec::spawn_strategy_registry::SpawnStrategyRegistry;
 use blaze_exec::util::FileOutErr;
 use blaze_optdefs::command::action_execution_context::ShowSubcommands;
@@ -1979,9 +1979,14 @@ impl SkyframeActionExecutor {
         }
         // PORT: Java registers a dependency on the primary action's completion future and
         // restarts; Blaze's evaluator does not restart, so this thread waits for the result.
+        // Whether the primary action is done is read once (Java reads `state.isDone()` once,
+        // under the state's lock), so that the copy that announced `actionStarted` is the copy
+        // that waits.
+        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:108 ActionExecutionState.getResultOrDependOnFuture
+        let primary_done = cell.get().is_some();
         // `sharedActionCallback.actionStarted()` when the primary action is not done yet.
         // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:86 ActionExecutionState.getResultOrDependOnFuture
-        if cell.get().is_none() {
+        if !primary_done {
             self.shared_action_started(
                 env.listener(),
                 has_discovered_inputs,
@@ -1994,14 +1999,17 @@ impl SkyframeActionExecutor {
         // (crate::action_execution_permit). Java waits only for a primary that is not done: a done
         // one's result is read at once, with the permit held (ActionExecutionState.java:108).
         // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:115 ActionExecutionState.getResultOrDependOnFuture
-        if cell.get().is_none() {
+        if !primary_done {
             permit.give_back();
         }
+        // Whether this copy waited where Java's returns null and is restarted.
+        let mut restarted = !primary_done;
         let waited = match wait_for_shared_result(&cell) {
             // Java: the primary action lost inputs and its state is not done; this node waits for
             // its completion future (`obsolete` sets it) and restarts, so this wait gives the
             // permit back too.
             Err(ExecutionFailure::LostInputs(_)) => {
+                restarted = true;
                 permit.give_back();
                 match rewind_signal.wait() {
                     Ok(RewindOutcome::Obsolete) => Err(ExecutionFailure::RestartNode),
@@ -2015,6 +2023,15 @@ impl SkyframeActionExecutor {
         // interrupt (AbstractQueueVisitor.java:429, :489-492).
         if matches!(waited, Err(ExecutionFailure::Interrupted)) {
             return waited;
+        }
+        // A copy that waited goes on only where Java's restart would run: once the evaluation
+        // prevents new evaluations, the completion's enqueue marks the node in flight and nothing
+        // more, and a task that starts after the visitor blocks new actions returns unrun. The
+        // stop can come before the interrupt of this thread, so the wake reads it.
+        // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:234 NodeEntryVisitor.innerEnqueueEvaluation
+        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:429 AbstractQueueVisitor.WrappedRunnable.run
+        if restarted && env.new_evaluations_prevented() {
+            return Err(ExecutionFailure::Interrupted);
         }
         permit
             .take_again()
@@ -2103,7 +2120,10 @@ impl SkyframeActionExecutor {
         // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:112 RemoteOutputService.updateActionFileSystemContext
         // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:477 SkyframeActionExecutor.updateActionFileSystemContext
         if let Some(file_system) = output_metadata_store.get_action_file_system() {
-            file_system.update_context(ActionMetadataSnapshot::of(action.as_ref()));
+            file_system.update_context(
+                ActionMetadataSnapshot::of(action.as_ref()),
+                Some(action.clone()),
+            );
         }
         let context = ActionExecutionContextImpl {
             action: action.clone(),
@@ -2474,7 +2494,7 @@ impl SkyframeActionExecutor {
                 let outputs: Vec<ActionInputRef> =
                     action.get_outputs().iter().map(artifact_input).collect();
                 let metadata = ActionMetadataSnapshot::of(action.as_ref());
-                finalizer.finalize_action(&*metadata, &outputs, &**output_metadata_store)
+                finalizer.finalize_action(&*metadata, action, &outputs, &**output_metadata_store)
             };
             // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1342 ActionRunner.actuallyCompleteAction
             let _c =
@@ -3195,7 +3215,10 @@ impl SkyframeActionExecutor {
             // updateActionFileSystemContext(action, actionFileSystem,
             // THROWING_OUTPUT_METADATA_STORE_FOR_ACTIONFS): RemoteOutputService ignores the store.
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:112 RemoteOutputService.updateActionFileSystemContext
-            action_file_system.update_context(ActionMetadataSnapshot::of(action.as_ref()));
+            action_file_system.update_context(
+                ActionMetadataSnapshot::of(action.as_ref()),
+                Some(action.clone()),
+            );
             // Note that when not using ActionFS, a global setup of the parent directories of the
             // OutErr streams is sufficient.
             setup_action_fs_file_out_err(context.get_file_out_err(), action.as_ref())?;
@@ -4469,7 +4492,10 @@ fn file_artifact_value_from_stat(
         // Note that TimestampGranularityMonitor#notifyDependenceOnFileTime is a thread-safe
         // method.
         if let Some(tsgm) = tsgm {
-            tsgm.notify_dependence_on_file_time(stat.get_last_change_time());
+            tsgm.notify_dependence_on_file_time(
+                Some(path.get_path_string()),
+                stat.get_last_change_time(),
+            );
         }
         return Ok(FileArtifactValue::create_for_normal_file(
             None,
@@ -5633,6 +5659,34 @@ fn action_exec_root(
     }
 }
 
+/// `progress.postTo(eventHandler, action)`: the event of each `ProgressStatus`, for `action`.
+// Java: com/google/devtools/build/lib/exec/SpawnRunner.java:117 SpawnRunner.ProgressStatus.postTo
+fn post_progress_status(
+    event_handler: &dyn ExtendedEventHandler,
+    action: ActionRef,
+    progress: &ProgressStatus,
+) {
+    match progress {
+        // Java: com/google/devtools/build/lib/exec/SpawnSchedulingEvent.java:36 SpawnSchedulingEvent.postTo
+        ProgressStatus::Scheduling(name) => event_handler.post(Arc::new(SchedulingActionEvent {
+            action,
+            strategy: name.clone(),
+        })),
+        // Java: com/google/devtools/build/lib/exec/SpawnExecutingEvent.java:41 SpawnExecutingEvent.postTo
+        ProgressStatus::Executing(name) => event_handler.post(Arc::new(RunningActionEvent {
+            action,
+            strategy: name.clone(),
+        })),
+        // Java: com/google/devtools/build/lib/exec/SpawnCheckingCacheEvent.java:34 SpawnCheckingCacheEvent.postTo
+        ProgressStatus::CheckingCache(name) => event_handler.post(Arc::new(CachingActionEvent {
+            action,
+            strategy: name.clone(),
+        })),
+        // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:44 SpawnProgressEvent.postTo
+        ProgressStatus::Progress(event) => event.post_to(event_handler, action),
+    }
+}
+
 impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:529 ActionExecutionContext.getSyscallCache
     fn get_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
@@ -5701,29 +5755,21 @@ impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
     /// action is posted.
     // Java: com/google/devtools/build/lib/exec/SpawnRunner.java:117 SpawnRunner.ProgressStatus.postTo
     fn post_progress(&self, _action: &dyn ActionExecutionMetadata, progress: &ProgressStatus) {
-        let event_handler = self.get_event_handler();
+        post_progress_status(self.get_event_handler(), self.action.clone(), progress);
+    }
+    /// `spawnExecutionContext::report` held by a download listener: posts as
+    /// [`ActionExecutionContext::post_progress`] does, through the context's event handler and
+    /// for the context's action.
+    // Java: com/google/devtools/build/lib/exec/AbstractSpawnStrategy.java:368 SpawnExecutionContextImpl.report
+    fn progress_poster(&self) -> Option<ProgressReporter> {
+        let event_handler = Arc::clone(&self.event_handler);
         let action = self.action.clone();
-        match progress {
-            // Java: com/google/devtools/build/lib/exec/SpawnSchedulingEvent.java:36 SpawnSchedulingEvent.postTo
-            ProgressStatus::Scheduling(name) => {
-                event_handler.post(Arc::new(SchedulingActionEvent {
-                    action,
-                    strategy: name.clone(),
-                }))
-            }
-            // Java: com/google/devtools/build/lib/exec/SpawnExecutingEvent.java:41 SpawnExecutingEvent.postTo
-            ProgressStatus::Executing(name) => event_handler.post(Arc::new(RunningActionEvent {
-                action,
-                strategy: name.clone(),
-            })),
-            // Java: com/google/devtools/build/lib/exec/SpawnCheckingCacheEvent.java:34 SpawnCheckingCacheEvent.postTo
-            ProgressStatus::CheckingCache(name) => {
-                event_handler.post(Arc::new(CachingActionEvent {
-                    action,
-                    strategy: name.clone(),
-                }))
-            }
-        }
+        Some(Arc::new(move |progress: ProgressStatus| {
+            post_progress_status(&*event_handler, action.clone(), &progress)
+        }))
+    }
+    fn get_action_ref(&self) -> Option<ActionRef> {
+        Some(self.action.clone())
     }
     fn get_verbose_failures(&self) -> bool {
         self.executor.verbose_failures
@@ -5897,7 +5943,7 @@ mod output_error_text_tests {
         )
     }
 
-    fn output() -> Artifact {
+    pub(super) fn output() -> Artifact {
         let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
         let exec_root = fs.get_path("/execroot");
         let root =
@@ -5910,7 +5956,7 @@ mod output_error_text_tests {
         )
     }
 
-    fn action(output: &Artifact) -> FileWriteAction {
+    pub(super) fn action(output: &Artifact) -> FileWriteAction {
         FileWriteAction::create(
             owner(),
             output.clone(),
@@ -7681,5 +7727,70 @@ mod skyframe_input_metadata_provider_tests {
 
         // verify(env, never()).getValue(any()): the probe requested no dependency.
         assert!(graph.get_direct_deps(&SkyKey::new(ProbeKey)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod progress_status_tests {
+    use std::sync::Arc;
+
+    use blaze_actions::actions::action::ActionRef;
+    use blaze_events::StoredEventHandler;
+    use blaze_exec::exec::spawn_progress_event::SpawnProgressEvent;
+    use blaze_exec::exec::spawn_runner::ProgressStatus;
+
+    use super::output_error_text_tests::{action, output};
+    use super::post_progress_status;
+    use crate::events::{ActionProgressEvent, RunningActionEvent, downcast_event};
+
+    /// `SpawnProgressEvent.postTo`: the progress of a download is posted as an
+    /// `ActionProgressEvent` of the action, with the progress id, text and finished flag.
+    // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:44 SpawnProgressEvent.postTo
+    #[test]
+    fn blaze_only_spawn_progress_posts_an_action_progress_event_of_the_action() {
+        let out = output();
+        let action: ActionRef = Arc::new(action(&out));
+        let events = StoredEventHandler::new();
+
+        post_progress_status(
+            &events,
+            action.clone(),
+            &ProgressStatus::Progress(SpawnProgressEvent::create(
+                "p/out",
+                "Downloading p/out, 1 B / 2 B",
+                false,
+            )),
+        );
+
+        let posts = events.get_posts();
+        assert_eq!(posts.len(), 1);
+        let event = downcast_event::<ActionProgressEvent>(&posts[0])
+            .expect("the post is an ActionProgressEvent");
+        assert!(Arc::ptr_eq(&event.action, &action));
+        assert_eq!(event.progress_id, "p/out");
+        assert_eq!(event.progress, "Downloading p/out, 1 B / 2 B");
+        assert!(!event.finished);
+    }
+
+    /// The statuses that were posted before keep their events (`SpawnExecutingEvent.postTo`).
+    // Java: com/google/devtools/build/lib/exec/SpawnExecutingEvent.java:41 SpawnExecutingEvent.postTo
+    #[test]
+    fn blaze_only_executing_status_still_posts_a_running_action_event() {
+        let out = output();
+        let action: ActionRef = Arc::new(action(&out));
+        let events = StoredEventHandler::new();
+
+        post_progress_status(
+            &events,
+            action.clone(),
+            &ProgressStatus::Executing("remote".to_string()),
+        );
+
+        let posts = events.get_posts();
+        assert_eq!(posts.len(), 1);
+        let event = downcast_event::<RunningActionEvent>(&posts[0])
+            .expect("the post is a RunningActionEvent");
+        assert!(Arc::ptr_eq(&event.action, &action));
+        assert_eq!(event.strategy, "remote");
     }
 }

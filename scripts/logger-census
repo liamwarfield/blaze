@@ -30,10 +30,16 @@ How a Rust call is matched to a Java call (first rule that fires; each Rust call
 Limits (read such cases by hand):
   - Only `logger.at...` statements are found (the GoogleLogger field named `logger`); loggers
     under another name, `java.util.logging` calls and `System.err` prints are not counted.
-  - The Rust side is `server_logger::<level>(...)` calls only; a Rust helper that wraps
-    server_logger with its own name hides its callers (the helper's own call is counted once).
-    Calls made through a helper are not seen: their Java rows show as not ported (example:
-    blaze_events ui.rs `log_io_warning`, six UiEventHandler rows ported through it).
+  - The Rust side is `server_logger::<level>(...)` calls, and the calls of a local helper that
+    passes one of its parameters as the message: a closure `let NAME = |p..| ...` or a
+    `fn NAME(p..)` enclosing the server_logger call (example: blaze_runtime bazel_modules.rs
+    `log`, six SkymeldModule rows). Each call of NAME in the same file, after the helper's
+    start, counts as a call with the helper's class, method and level and the text of the
+    argument in that parameter's place; the helper's own call is then not counted. Callers in
+    other files, and helpers that build the message from their parameters, are not followed
+    (the helper's own call is counted once).
+  - A Rust literal continued with a backslash at a line end is read without the line break and the
+    next line's indentation; the literals of a `concat!` are joined without a space.
   - Text matching uses words of two letters or more; a call whose text is built at run time
     (no literal) matches only on class, method and level, so two such calls in one method can
     swap. Rust texts in a variable are not followed.
@@ -201,6 +207,76 @@ def java_calls():
 
 # ---------------------------------------------------------------- Rust side
 
+def split_args(args_s):
+    """Top-level comma-separated arguments of a call's argument text."""
+    args, cur, d, i = [], [], 0, 0
+    while i < len(args_s):
+        c = args_s[i]
+        if c == '"':
+            j = i + 1
+            while j < len(args_s) and args_s[j] != '"':
+                j += 2 if args_s[j] == "\\" else 1
+            cur.append(args_s[i:j + 1])
+            i = j + 1
+            continue
+        if c in "([{":
+            d += 1
+        elif c in ")]}":
+            d -= 1
+        if c == "," and d == 0:
+            args.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if "".join(cur).strip():
+        args.append("".join(cur).strip())
+    return args
+
+
+def call_args(text, open_paren):
+    """(argument text, index of the closing parenthesis) of the call opening at open_paren."""
+    depth = 0
+    e = open_paren
+    while e < len(text):
+        if text[e] == "(":
+            depth += 1
+        elif text[e] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        e += 1
+    return text[open_paren + 1:e], e
+
+
+def message_text(arg):
+    """The literal text of a message argument (Rust literal continuations removed)."""
+    pieces = re.findall(r'"((?:[^"\\]|\\.)*)"', arg, re.S)
+    pieces = [re.sub(r"\\\n\s*", "", x) for x in pieces]
+    return ("" if re.match(r"\s*concat!", arg) else " ").join(pieces)
+
+
+# A local helper around a server_logger call: `let NAME = |params| ...` or `fn NAME(params)`.
+HELPER = re.compile(r"\blet\s+(\w+)\s*=\s*(?:move\s*)?\|([^|]*)\||\bfn\s+(\w+)\s*(?:<[^>{]*>)?\s*\(([^)]*)\)")
+
+
+def helper_of(text, at, ident):
+    """(name, parameter names, start offset, is_fn) of the nearest helper before `at` that has
+    a parameter named ident, or None."""
+    best = None
+    for h in HELPER.finditer(text, max(0, at - 1500), at):
+        best = h
+    if best is None:
+        return None
+    name = best.group(1) or best.group(3)
+    params = [x.strip() for x in split_args(best.group(2) if best.group(1) else best.group(4))]
+    params = [x for x in params if not re.match(r"^&?(?:'\w+\s+)?(?:mut\s+)?self\b", x)]
+    names = [re.match(r"^(?:mut\s+)?(\w+)", x).group(1) if re.match(r"^(?:mut\s+)?(\w+)", x) else "" for x in params]
+    if ident not in names:
+        return None
+    return name, names, best.start(), best.group(3) is not None
+
+
 def rust_calls(roots):
     """[(origin, rel_path, line, level, class, method, text, comments)]."""
     out = []
@@ -218,41 +294,8 @@ def rust_calls(roots):
                 prefix = text[ls:m.start()]
                 if "//" in prefix:
                     continue
-                k = m.end() - 1
-                depth = 0
-                e = k
-                while e < len(text):
-                    if text[e] == "(":
-                        depth += 1
-                    elif text[e] == ")":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    e += 1
-                args_s = text[k + 1:e]
-                # split top-level args
-                args, cur, d, i = [], [], 0, 0
-                while i < len(args_s):
-                    c = args_s[i]
-                    if c == '"':
-                        j = i + 1
-                        while j < len(args_s) and args_s[j] != '"':
-                            j += 2 if args_s[j] == "\\" else 1
-                        cur.append(args_s[i:j + 1])
-                        i = j + 1
-                        continue
-                    if c in "([{":
-                        d += 1
-                    elif c in ")]}":
-                        d -= 1
-                    if c == "," and d == 0:
-                        args.append("".join(cur).strip())
-                        cur = []
-                    else:
-                        cur.append(c)
-                    i += 1
-                if "".join(cur).strip():
-                    args.append("".join(cur).strip())
+                args_s, _ = call_args(text, m.end() - 1)
+                args = split_args(args_s)
                 fn = m.group(1)
                 if fn == "log":
                     lv = re.search(r"Level::(\w+)", args[0]) if args else None
@@ -268,11 +311,44 @@ def rust_calls(roots):
                     return consts.get(a.strip(), "")
                 cls = lit(args[0]) if args else ""
                 meth = lit(args[1]) if len(args) > 1 else ""
-                msg = " ".join(re.findall(r'"((?:[^"\\]|\\.)*)"', args[2])) if len(args) > 2 else ""
+                msg = message_text(args[2]) if len(args) > 2 else ""
                 no = text.count("\n", 0, m.start()) + 1
                 comments = " ".join(l for l in lines[max(0, no - 5):no] if "//" in l)
-                out.append(dict(origin=origin, rs=rel, line=no, level=level, cls=cls, method=meth,
-                                text=msg, comments=comments, used=False))
+                record = dict(origin=origin, rs=rel, line=no, level=level, cls=cls, method=meth,
+                              text=msg, comments=comments, used=False)
+                # the message is a parameter of a local helper: count the helper's callers
+                ident = re.match(r"^&?\s*(\w+)$", args[2]) if len(args) > 2 else None
+                helper = helper_of(text, m.start(), ident.group(1)) if ident else None
+                callers = []
+                if helper:
+                    name, names, start, is_fn = helper
+                    index = names.index(ident.group(1))
+                    # class and method given as helper parameters too (`fn log_info(method, ..)`)
+                    pos = [names.index(a.strip().lstrip("&").strip()) if a.strip().lstrip("&").strip() in names else None
+                           for a in args[:2]]
+                    call_re = re.compile(r"(?<![\w.:])(?:self\.|Self::)?" + re.escape(name) + r"\s*\(")
+                    # a closure's callers end where a later `let NAME =` shadows it
+                    shadow = None if is_fn else re.compile(r"\blet\s+" + re.escape(name) + r"\s*=").search(text, start + 1)
+                    for c in call_re.finditer(text, 0 if is_fn else start, shadow.start() if shadow else len(text)):
+                        if re.search(r"\bfn\s*$", text[max(0, c.start() - 8):c.start()]):
+                            continue
+                        if re.search(r"\blet\s*$", text[max(0, c.start() - 8):c.start()]):
+                            continue
+                        cs = text.rfind("\n", 0, c.start()) + 1
+                        if "//" in text[cs:c.start()]:
+                            continue
+                        cargs = split_args(call_args(text, c.end() - 1)[0])
+                        if len(cargs) <= index:
+                            continue
+                        cno = text.count("\n", 0, c.start()) + 1
+                        extra = {}
+                        for key, k in zip(("cls", "method"), pos):
+                            if k is not None and k < len(cargs):
+                                extra[key] = lit(cargs[k])
+                        callers.append(dict(record, line=cno, text=message_text(cargs[index]),
+                                            comments=" ".join(l for l in lines[max(0, cno - 5):cno] if "//" in l),
+                                            **extra))
+                out.extend(callers or [record])
     return out
 
 

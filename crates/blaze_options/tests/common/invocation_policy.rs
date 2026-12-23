@@ -48,6 +48,7 @@ pub fn create_options_policy_enforcer(
     let policy_base64 = base64::engine::general_purpose::STANDARD.encode(&out);
     InvocationPolicyEnforcer::new(
         InvocationPolicyParser::parse_policy(Some(&policy_base64)).unwrap(),
+        blaze_util::server_logger::Level::Info,
         /* conversion_context= */ None,
     )
 }

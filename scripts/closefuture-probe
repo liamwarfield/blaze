@@ -1,0 +1,46 @@
+#!/bin/bash
+# Usage: scripts/closefuture-probe run [--out DIR]
+#        scripts/closefuture-probe help
+#
+# Shows, with the Guava classes of the oracle's own server jar (the Guava at the pin), what
+# FileTransport.SequentialWriter's cancel listener sees (FileTransport.java:232-238 and the guard
+# of closeNow at :214): a listener added with addListener(..., directExecutor()) to a
+# SettableFuture, then cancel(true). Prints isCancelled() and isDone() as the listener sees
+# them, and whether the guard `if (closeFuture.isDone()) return;` would return.
+#
+# Writes the probe's Java source and output under DIR (default
+# ~/.cache/blaze/work/sweep-2/probe-closenow). Uses the system `java` (source launcher) with the
+# oracle install base's A-server.jar on the class path. No network, no Cargo, no server.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "closefuture-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/sweep-2/probe-closenow"
+if [[ "${1:-}" == "--out" ]]; then out="$2"; fi
+jar="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/A-server.jar"
+mkdir -p "$out"
+cat > "$out/CloseFutureProbe.java" <<'JAVA'
+import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.SettableFuture;
+
+public class CloseFutureProbe {
+  public static void main(String[] args) {
+    SettableFuture<Void> closeFuture = SettableFuture.create();
+    closeFuture.addListener(
+        () -> {
+          boolean cancelled = closeFuture.isCancelled();
+          boolean done = closeFuture.isDone();
+          System.out.println("listener: isCancelled=" + cancelled + " isDone=" + done);
+          if (cancelled) {
+            System.out.println("closeNow called; guard isDone() returns: " + done);
+          }
+        },
+        MoreExecutors.directExecutor());
+    System.out.println("cancel(true) returned " + closeFuture.cancel(true));
+    System.out.println("set(null) after cancel returned " + closeFuture.set(null));
+  }
+}
+JAVA
+java -cp "$jar" "$out/CloseFutureProbe.java" | tee "$out/output.txt"

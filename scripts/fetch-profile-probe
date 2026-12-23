@@ -1,0 +1,72 @@
+#!/bin/bash
+# Gaps row 34 (sweep-2): which profiled tasks of a repository fetch sit on virtual-thread lanes
+# ("<prefix>-<n> (Virtual)", Profiler.borrowLane, Profiler.java:1104) and under which names.
+# usage: scripts/fetch-profile-probe <oracle|blaze> <binary>
+#        scripts/fetch-profile-probe summary <profile.json>
+#        scripts/fetch-profile-probe help
+# One workspace (a `git archive` copy of the brotli checkout at its HEAD, made once; the
+# checkout itself is not written) and one output root per side under
+# ~/.cache/blaze/work/sweep-2/probe34/<side>/. Runs `clean --expunge` (so every repository is
+# fetched again, from the shared repository cache), then
+# `build --nobuild --profile=<side dir>/profile.json //...`, then `shutdown`. Prints the build's
+# exit code and stderr tail, then the summary: every thread-name record of the profile with its
+# tid, and for each tid the count of complete events and the first event names.
+# Startup options: --max_idle_secs=60 and the side's output root; --jobs=4 and the shared
+# repository cache. The Blaze side runs in daemon server mode. The commands run under
+# systemd-run with the agents' memory caps. Refuses to run while a root-* user unit is active.
+set -u
+summary() {
+  python3 -I - "$1" <<'EOF'
+import json, sys, collections
+d = json.load(open(sys.argv[1]))
+ev = d["traceEvents"] if isinstance(d, dict) else d
+names = {}
+for e in ev:
+    if e.get("ph") == "M" and e.get("name") == "thread_name":
+        names[e.get("tid")] = e.get("args", {}).get("name")
+per = collections.defaultdict(list)
+for e in ev:
+    if e.get("ph") in ("X", "i", "I", "b", "e"):
+        per[e.get("tid")].append((e.get("cat", ""), e.get("name", "")))
+for tid in sorted(set(names) | set(per), key=lambda t: (str(names.get(t, "")), str(t))):
+    evs = per.get(tid, [])
+    print(f"tid {tid}\t{names.get(tid)!r}\t{len(evs)} events")
+    for cat, name in evs[:6]:
+        print(f"    {cat}: {name[:110]}")
+EOF
+}
+if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,19p "$0"; exit 0; fi
+if [ "$1" = summary ]; then summary "$2"; exit 0; fi
+side=$1
+bin=$(readlink -f "$2")
+case $side in oracle|blaze) ;; *) echo "side must be oracle or blaze" >&2; exit 2;; esac
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/sweep-2/probe34/$side
+ws=$dir/ws
+mkdir -p "$dir/out"
+if [ ! -e "$ws/MODULE.bazel" ]; then
+  mkdir -p "$ws"
+  git -C "$HOME/.cache/blaze/corpus/brotli" archive HEAD | tar -x -C "$ws"
+fi
+rm -f "$dir/profile.json" "$dir/build.stdout" "$dir/build.stderr" "$dir/build.rc" "$dir/clean.log" "$dir/shutdown.log"
+runner=$dir/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/fetch-profile-probe.'
+  echo 'export BLAZE_SERVER_MODE=daemon'
+  printf 'cd %q\n' "$ws"
+  printf 'b=%q\n' "$bin"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
+  printf 'c=(--jobs=4 %q)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$dir"
+  echo '"$b" "${s[@]}" clean --expunge > "$d/clean.log" 2>&1'
+  echo '"$b" "${s[@]}" build "${c[@]}" --nobuild "--profile=$d/profile.json" //... > "$d/build.stdout" 2> "$d/build.stderr"; echo $? > "$d/build.rc"'
+  echo '"$b" "${s[@]}" shutdown > "$d/shutdown.log" 2>&1'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+echo "== build rc=$(cat "$dir/build.rc" 2>/dev/null)"
+echo "== stderr (tail)"; tail -8 "$dir/build.stderr" 2>/dev/null
+if [ -s "$dir/profile.json" ]; then echo "== summary of $dir/profile.json"; summary "$dir/profile.json"; fi

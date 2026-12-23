@@ -273,7 +273,7 @@ fn open_file_connection(url: &JavaUri) -> UrlConnection {
     let path = url.get_path().unwrap_or_default();
     let mut headers = Vec::new();
     // `new File(path)`: the JDK encodes the file name with `sun.jnu.encoding` (ISO-8859-1 for
-    // Bazel's server; jnu_util.c getString8859_1Chars), `?` for each UTF-16 unit above U+00FF.
+    // Bazel's server; jni_util.c getString8859_1Chars), `?` for each UTF-16 unit above U+00FF.
     // The path's chars are the URL's own (internal, from Starlark) or decoded from `%XX` escapes
     // as UTF-8.
     let os_path = OsString::from_vec(jni_latin1_chars(&path).into_owned());

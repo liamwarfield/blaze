@@ -258,6 +258,9 @@ pub struct SkyframeExecutor {
     unnecessary_temporary_state_dropper_receiver: Arc<SkyframeExecutorDropperReceiver>,
     /// The command's options (`AnalysisOptions` for the analysis-cache decision).
     options: Arc<OptionsParser>,
+    /// The helper that sorts the files the loading functions see (internal, external, output).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:361 SkyframeExecutor.externalFilesHelper
+    external_files_helper: Arc<blaze_sky_loading::file_state::ExternalFilesHelper>,
 }
 
 impl Drop for SkyframeExecutor {
@@ -695,6 +698,19 @@ impl SkyframeExecutor {
             Arc::new(repository_functions.bzlmod_config),
         );
         builder = register_loading_functions(builder, &loading_config);
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:741 SkyframeExecutor.<init>
+        // PORT: the loading functions make their helper inside `register_loading_functions`;
+        // this one is made from the same configuration over the same external-files knowledge,
+        // which is the state the callers of either read and note.
+        let external_files_helper = Arc::new(
+            blaze_sky_loading::file_state::ExternalFilesHelper::create_with_knowledge(
+                loading_config.pkg_locator.clone(),
+                loading_config.external_file_action,
+                loading_config.directories.clone(),
+                loading_config.repo_contents_cache_path.clone(),
+                loading_config.external_files_knowledge.clone(),
+            ),
+        );
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1693 SkyframeExecutor.preparePackageLoading
         builder = inject_loading_precomputed_with_package_options(
             builder,
@@ -1179,6 +1195,7 @@ impl SkyframeExecutor {
                 SkyframeExecutorDropperReceiver::default(),
             ),
             options: inputs.options.clone(),
+            external_files_helper,
         })
     }
 
@@ -1309,6 +1326,29 @@ impl SkyframeExecutor {
 
     pub fn get_evaluator(&self) -> &Arc<Evaluator> {
         &self.evaluator
+    }
+
+    /// `externalFilesHelper`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:361 SkyframeExecutor.externalFilesHelper
+    pub fn external_files_helper(
+        &self,
+    ) -> &Arc<blaze_sky_loading::file_state::ExternalFilesHelper> {
+        &self.external_files_helper
+    }
+
+    /// `getDifferencerForTesting().getDiff(null, ...)`: the invalidated keys
+    /// (`changedKeysWithoutNewValues`) and the injected keys with their new values
+    /// (`changedKeysWithNewValues`) the evaluator's differencer holds for its next evaluation,
+    /// taken as Java's `getDiff` takes them (the evaluator's `get_recorded_diff_for_testing`).
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:239 SequencedSkyframeExecutor.getDifferencerForTesting
+    #[cfg(any(test, feature = "testing"))]
+    pub fn get_recorded_diff_for_testing(
+        &self,
+    ) -> (
+        Vec<SkyKey>,
+        indexmap::IndexMap<SkyKey, blaze_skyframe::SkyValue>,
+    ) {
+        self.evaluator.get_recorded_diff_for_testing()
     }
 
     /// An `EvaluationContext` whose evaluation hands its dropper to this executor (see

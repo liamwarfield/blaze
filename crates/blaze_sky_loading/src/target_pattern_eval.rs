@@ -105,11 +105,43 @@ pub trait TargetPatternResolver<T> {
     fn get_target_kind(&self, target: &T) -> String;
 }
 
-// Java: com/google/devtools/build/lib/cmdline/TargetPattern.java:845 TargetPattern.label
+// Java: com/google/devtools/build/lib/cmdline/TargetPattern.java:925 TargetPattern.label
 fn label(pkg: &PackageIdentifier, name: &str) -> Result<Label, TargetParsingException> {
     Label::create_in_package(pkg, name).map_err(|e| {
-        TargetParsingException::new(e.get_message(), TargetPatternsCode::LabelSyntaxError)
+        TargetParsingException::new(
+            format!(
+                "invalid target name: '{}'; {}",
+                blaze_cmdline::sanitize_control_chars(name),
+                blaze_cmdline::sanitize_control_chars(e.get_message())
+            ),
+            TargetPatternsCode::TargetFormatInvalid,
+        )
     })
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    // Not a Java test: TargetPattern.label (TargetPattern.java:925-937) on a target name with a
+    // control character; Java's message has the prefix and sanitizes both parts, with
+    // TARGET_FORMAT_INVALID. The inner message is the label validator's, in the form the oracle
+    // prints for the same name in pattern parsing (probe of 2026-12-23,
+    // ~/.cache/blaze/work/config-cluster/tpl-oracle.sh, `build 'tpl/a<TAB>b'`: "invalid target
+    // name 'tpl/a<?>b': target names may not contain non-printable characters: '\x09'"). From
+    // the command line parsing rejects such a name first, so InterpretPathAsTarget.eval (:362,
+    // :374) does not reach this with it; the test calls `label` directly.
+    #[test]
+    fn blaze_only_invalid_target_name_is_prefixed_sanitized_and_target_format_invalid() {
+        let pkg = PackageIdentifier::create_in_main_repo_str("pkg");
+        let e = label(&pkg, "a\tb").expect_err("a tab is not valid in a target name");
+        assert_eq!(e.get_code(), TargetPatternsCode::TargetFormatInvalid);
+        assert_eq!(
+            e.get_message(),
+            "invalid target name: 'a<?>b'; invalid target name 'a<?>b': target names may not \
+             contain non-printable characters: '\\x09'"
+        );
+    }
 }
 
 /// Evaluates `pattern` with `resolver`, passing the targets to `callback`.

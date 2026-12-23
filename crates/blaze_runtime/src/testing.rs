@@ -64,8 +64,11 @@ pub fn new_command(
     // Allow the command to edit the options.
     command.edit_options(&mut options_parser);
     // Enforce the test invocation policy once the options have been added.
-    let options_policy_enforcer =
-        InvocationPolicyEnforcer::new(runtime.get_module_invocation_policy(), None);
+    let options_policy_enforcer = InvocationPolicyEnforcer::new(
+        runtime.get_module_invocation_policy(),
+        blaze_util::server_logger::Level::Fine,
+        None,
+    );
     if let Err(e) = options_policy_enforcer.enforce(
         &mut options_parser,
         command_annotation.name(),

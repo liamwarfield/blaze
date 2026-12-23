@@ -66,3 +66,5 @@ blaze_skyframe = { path = "../blaze_skyframe", features = ["testing"] }
 blaze_analysis = { path = "../blaze_analysis", features = ["testing"] }
 # OS of the resource-set tests (StarlarkRuleContextTest).
 blaze_shell = { path = "../blaze_shell" }
+# SyntheticAttributeHashCalculator (synthetic_attribute_hash_recovery_test).
+blaze_query = { path = "../blaze_query" }

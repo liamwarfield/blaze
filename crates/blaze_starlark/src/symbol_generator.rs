@@ -27,12 +27,21 @@ pub enum SymbolOwner {
     /// The label of the evaluated file, for the threads whose context sets one
     /// ([`crate::ThreadContext::with_file_label`]).
     ///
-    /// PORT: Java's owners there are keyed by Skyframe keys (`BzlLoadThreadOwner`,
-    /// BzlLoadThreadOwner.java:75, :80; the package or package piece id, Package.java:602, :636,
-    /// PackagePiece.java:317, :528; `MacroInstance.UniqueId`, MacroClass.java:420; the repo name,
-    /// RepositoryFetchFunction.java:655). Blaze keeps the file label it used before; two
-    /// evaluations of one file therefore share an owner, as the Java keys of one file do.
+    /// PORT: Java's owners there are keyed by Skyframe keys (the package or package piece id,
+    /// Package.java:602, :636, PackagePiece.java:317, :528; `MacroInstance.UniqueId`,
+    /// MacroClass.java:420; the repo name, RepositoryFetchFunction.java:655). Blaze keeps the
+    /// file label it used before; two evaluations of one file therefore share an owner, as the
+    /// Java keys of one file do. A .bzl load thread has [`SymbolOwner::BzlLoad`] instead.
     Label(Label),
+    /// The owner of a .bzl file's load thread (Java `BzlLoadThreadOwner`): the file's label and
+    /// `key`, the `toString` of its `BzlLoadValue.Key` (which `StarlarkProvider.export`'s owner
+    /// check prints).
+    ///
+    /// PORT: Java's record also holds the module, so each evaluation is an owner of its own;
+    /// here two evaluations of one key share an owner, and two keys of one file (a build key and
+    /// a prelude or Bzlmod key) do not, as their Java records do not.
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadThreadOwner.java:56 BzlLoadThreadOwner
+    BzlLoad { label: Label, key: String },
     /// An owner keyed by a value, `SymbolGenerator.create(owner)` (Java: `owner.equals`).
     /// `class` names the Java class of the owner, so that keys of different classes stay
     /// unequal; `key` is the owner's identity within its class.
@@ -56,7 +65,9 @@ impl fmt::Display for SymbolOwner {
             // PORT: Java prints `Object.toString()` (class name and identity hash), which has no
             // stable counterpart; Blaze prints the transient owner's id.
             SymbolOwner::Transient(id) => write!(f, "transient-{id}"),
-            SymbolOwner::Label(label) => write!(f, "{}", label.get_canonical_form()),
+            SymbolOwner::Label(label) | SymbolOwner::BzlLoad { label, .. } => {
+                write!(f, "{}", label.get_canonical_form())
+            }
             SymbolOwner::Keyed { key, .. } => f.write_str(key),
         }
     }

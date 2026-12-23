@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use blaze_runtime::collect_local_resource_usage::CollectLocalResourceUsage;
+use blaze_util::profiler::counter_series::CounterSeriesTraceData;
 use blaze_util::profiler::json_profile::{JsonProfile, TraceEvent};
 use blaze_util::profiler::thread_metadata::current_thread_id;
+use blaze_util::profiler::virtual_thread::run_as_virtual_thread;
 use blaze_util::profiler::{Clock, Format, ProfilePhase, Profiler, ProfilerTask, ProfilerTaskSet};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -906,15 +908,107 @@ fn test_local_actions_counted() {
 
 // Java: src/test/java/com/google/devtools/build/lib/profiler/ProfilerTest.java:1212 ProfilerTest.testVirtualThread
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
-fn test_virtual_thread() {}
+fn test_virtual_thread() {
+    let f = Fixture::new();
+    let p = f.profiler;
+    let buffer = f.start(all_tasks());
+
+    // `Thread.ofVirtual().name("foo-", 0)`: each task runs on a new virtual thread, named from
+    // the prefix and a counter per factory.
+    let run = |name: &str, description: &str| {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                run_as_virtual_thread(name, || {
+                    let _c = p.profile(ProfilerTask::PHASE, description);
+                    f.clock.advance_millis(100);
+                })
+            });
+        })
+    };
+    run("foo-0", "virtual task 1");
+    run("bar-0", "virtual task 2");
+    run("foo-1", "virtual task 3");
+    run("bar-1", "virtual task 4");
+
+    p.stop().unwrap();
+
+    let json_profile = parse(&buffer);
+    let events: Vec<&TraceEvent> = phase_events(&json_profile);
+
+    assert_eq!(events.len(), 4);
+
+    let first = events[0];
+    assert_eq!(first.process_id, CounterSeriesTraceData::PROCESS_ID);
+    assert_eq!(first.name(), "virtual task 1");
+
+    let second = events[1];
+    assert_eq!(first.process_id, CounterSeriesTraceData::PROCESS_ID);
+    assert_eq!(second.name(), "virtual task 2");
+
+    let third = events[2];
+    assert_eq!(first.process_id, CounterSeriesTraceData::PROCESS_ID);
+    assert_eq!(third.name(), "virtual task 3");
+
+    let fourth = events[3];
+    assert_eq!(first.process_id, CounterSeriesTraceData::PROCESS_ID);
+    assert_eq!(fourth.name(), "virtual task 4");
+
+    assert_eq!(first.thread_id(), third.thread_id());
+    assert_eq!(second.thread_id(), fourth.thread_id());
+    assert_ne!(first.thread_id(), second.thread_id());
+}
+
+/// The events of category `ProfilerTask.PHASE.description`, in order.
+fn phase_events(json_profile: &JsonProfile) -> Vec<&TraceEvent> {
+    json_profile
+        .get_trace_events()
+        .iter()
+        .filter(|e| e.category() == Some(ProfilerTask::PHASE.description()))
+        .collect()
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/profiler/ProfilerTest.java:1286 ProfilerTest.testVirtualThreadTaskStartedAfterStop
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
-fn test_virtual_thread_task_started_after_stop() {}
+fn test_virtual_thread_task_started_after_stop() {
+    let f = Fixture::new();
+    let p = f.profiler;
+    let buffer = f.start(all_tasks());
+    p.stop().unwrap();
+
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            run_as_virtual_thread("foo-0", || {
+                let _c = p.profile(ProfilerTask::PHASE, "virtual task 1");
+                f.clock.advance_millis(100);
+            })
+        });
+    });
+
+    let json_profile = parse(&buffer);
+    assert!(phase_events(&json_profile).is_empty());
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/profiler/ProfilerTest.java:1313 ProfilerTest.testVirtualThreadTaskEndedAfterStop
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
-fn test_virtual_thread_task_ended_after_stop() {}
+fn test_virtual_thread_task_ended_after_stop() {
+    let f = Fixture::new();
+    let p = f.profiler;
+    let buffer = f.start(all_tasks());
+
+    // `CountDownLatch(1)`.
+    let (profiler_stopped_tx, profiler_stopped_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let future = s.spawn(move || {
+            run_as_virtual_thread("foo-0", || {
+                let _c = p.profile(ProfilerTask::PHASE, "virtual task 1");
+                profiler_stopped_rx.recv().unwrap();
+            })
+        });
+        p.stop().unwrap();
+        profiler_stopped_tx.send(()).unwrap();
+        future.join().unwrap();
+    });
+
+    let json_profile = parse(&buffer);
+    assert!(phase_events(&json_profile).is_empty());
+}

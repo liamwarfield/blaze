@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use crate::actions::{
     ExecException, InputMapping, InputMetadataProvider, Spawn, SpawnResult, SpawnResultBuilder,
 };
+use crate::exec::spawn_progress_event::SpawnProgressEvent;
 use crate::exec::tree_deleter::TreeDeleter;
 use crate::util::FileOutErr;
 
@@ -30,7 +31,15 @@ pub enum ProgressStatus {
     // Java: com/google/devtools/build/lib/exec/SpawnCheckingCacheEvent.java:25 SpawnCheckingCacheEvent.SpawnCheckingCacheEvent
     // Java: com/google/devtools/build/lib/exec/SpawnCheckingCacheEvent.java:29 SpawnCheckingCacheEvent.create
     CheckingCache(String),
+    /// `SpawnProgressEvent.create(resourceId, progress, finished)`: the progress of a
+    /// long-running part of the spawn (a download of the remote cache).
+    // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:32 SpawnProgressEvent
+    Progress(SpawnProgressEvent),
 }
+
+/// A `report(ProgressStatus)` that may outlive the borrow of the context it reports for
+/// ([`SpawnExecutionContext::progress_reporter`]).
+pub type ProgressReporter = Arc<dyn Fn(ProgressStatus) + Send + Sync>;
 
 /// `SpawnRunner.SpawnExecutionContext`: what a runner may ask of the strategy that called it.
 ///
@@ -69,6 +78,13 @@ pub trait SpawnExecutionContext: Send + Sync {
     ) -> Arc<InputMapping>;
     /// `report(ProgressStatus)`.
     fn report(&self, progress: ProgressStatus);
+    /// `spawnExecutionContext::report` as a listener: reports as [`Self::report`] does.
+    ///
+    /// PORT: Java's method reference holds the context. The listener of a remote download
+    /// is called from the tasks of the remote runtime, which cannot borrow the context, so
+    /// the context hands out an owned reporter.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1245 RemoteExecutionService.downloadOutputs
+    fn progress_reporter(&self) -> ProgressReporter;
     /// `isRewindingEnabled()`.
     fn is_rewinding_enabled(&self) -> bool {
         false

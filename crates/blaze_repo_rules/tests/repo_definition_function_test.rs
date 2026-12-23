@@ -71,7 +71,7 @@ fn test_repo_spec_bazel_module() {
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepoDefinitionFunctionTest.java:64 RepoDefinitionFunctionTest.testRepoSpec_nonRegistryOverride
 #[test]
-#[ignore = "needs BuildViewTestCase.invalidatePackages(false) (BuildViewTestCase.java:603: files invalidated, configurations kept); blaze_sky_top testing's invalidate_packages rebuilds the executor and its configuration, whose exec transition load fails on the missing local_path_override directory: 'cannot create the SkyframeExecutor: Bad Starlark transition reference from --experimental_exec_config: @_builtins//:common/builtin_exec_platforms.bzl%bazel_exec_transition. ccc+ must create a directory.' (build_view_test_case.rs:1372)"]
+#[ignore = "needs BuildViewTestCase.invalidatePackages(false) to keep the executor (BuildViewTestCase.java:603: files invalidated only); the harness drops its executor at the end of each command (build_view_test_case.rs:1765-1767) and the next request creates a new one, whose creation evaluates the main repository mapping (build_view_test_case.rs:2205-2209), which fails on the missing local_path_override directory: 'InvalidConfigurationException: Cannot find main repository mapping: ... error during computation of main repo mapping: ccc+ must create a directory'"]
 fn test_repo_spec_non_registry_override() {
     let mut t = BuildViewTestCase::new();
     t.scratch.overwrite_file(
@@ -91,7 +91,7 @@ fn test_repo_spec_non_registry_override() {
             &create_module_key("ccc", "2.0"),
             &["module(name='ccc', version='2.0')"],
         );
-    t.invalidate_packages();
+    t.invalidate_packages_also_configs(false);
 
     let value = evaluate_repo_definition(&mut t, "ccc+");
     assert_found(&value, "local_repository", "ccc+", "/foo/bar/C");

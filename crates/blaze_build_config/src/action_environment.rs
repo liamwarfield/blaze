@@ -125,26 +125,6 @@ impl std::fmt::Debug for ActionEnvironment {
     }
 }
 
-const FALLBACK_SHELL: &str = "/bin/bash";
-
-// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:116 BazelRuleClassProvider.getDefaultPathFromOptions
-/// PORT: `System.getenv("BAZEL_SH")` is the server's environment; Blaze runs in-process, so it is
-/// the process environment.
-pub fn get_default_path_from_options(options: &ShellConfigurationOptions) -> Option<PathFragment> {
-    if let Some(shell_executable) = &options.shell_executable {
-        return Some(shell_executable.0.clone());
-    }
-    // Honor BAZEL_SH env variable for backwards compatibility.
-    std::env::var_os("BAZEL_SH")
-        .map(|path| PathFragment::create(&blaze_util::string_encoding::platform_to_internal(&path)))
-}
-
-// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:130 BazelRuleClassProvider.getShellExecutableForOs
-pub fn get_shell_executable_for_os(options: &ShellConfigurationOptions) -> PathFragment {
-    // PORT: Linux only; SHELL_EXECUTABLES maps LINUX to /bin/bash.
-    get_default_path_from_options(options).unwrap_or_else(|| PathFragment::create(FALLBACK_SHELL))
-}
-
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:163 BazelRuleClassProvider.pathOrDefault
 pub fn path_or_default(_path: Option<&str>, _sh: Option<&PathFragment>) -> String {
     // PORT: skipped (platform): Windows only (MSYS root computation).
@@ -160,7 +140,9 @@ pub fn shell_action_env(options: &BuildOptions) -> ActionEnvironment {
         .get::<BazelRuleClassProviderStrictActionEnvOptions>()
         .expect("StrictActionEnvOptions")
         .use_strict_action_env;
-    let shell_executable = get_shell_executable_for_os(
+    // Java passes OS.getCurrent(); Blaze runs on Linux only.
+    let shell_executable = crate::fragments::bazel_rule_class_provider::get_shell_executable_for_os(
+        "LINUX",
         options
             .get::<ShellConfigurationOptions>()
             .expect("ShellConfiguration.Options"),

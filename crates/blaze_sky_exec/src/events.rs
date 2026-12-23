@@ -496,16 +496,10 @@ pub struct RunningActionEvent {
 }
 
 /// Notifies that an in-flight action has made progress.
-// Java: com/google/devtools/build/lib/actions/ActionProgressEvent.java:29 ActionProgressEvent
-// Java: com/google/devtools/build/lib/actions/ActionProgressEvent.java:38 ActionProgressEvent.create
-// (the getters are the public fields; `create` is the struct literal)
-#[derive(Clone)]
-pub struct ActionProgressEvent {
-    pub action: ActionRef,
-    pub progress_id: String,
-    pub progress: String,
-    pub finished: bool,
-}
+///
+/// PORT: ported in `blaze_exec` (Java's `lib/actions`), where the remote prefetcher can post
+/// it too; re-exported here with the other action events.
+pub use blaze_exec::actions::action_progress_event::ActionProgressEvent;
 
 /// Event for an action that has finished input discovery (the action of a shared action that
 /// discovers inputs).
@@ -597,7 +591,6 @@ postable! {
     CachingActionEvent => "CachingActionEvent",
     SchedulingActionEvent => "SchedulingActionEvent",
     RunningActionEvent => "RunningActionEvent",
-    ActionProgressEvent => "ActionProgressEvent",
     ActionScanningCompletedEvent => "ActionScanningCompletedEvent",
     DiscoveredInputsEvent => "DiscoveredInputsEvent",
     SomeExecutionStartedEvent => "SomeExecutionStartedEvent",

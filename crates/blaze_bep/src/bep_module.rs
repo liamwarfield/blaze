@@ -283,36 +283,40 @@ impl BuildEventStreamerBuilder {
         ctx: &BepCommandContext,
         uploader_factory: Arc<dyn BuildEventArtifactUploaderFactory>,
     ) -> (Option<BepStreamer>, Vec<BepTransportError>) {
-        Self::from_options_with_bes_transport(
+        let mut errors = Vec::new();
+        let streamer = Self::from_options_with_bes_transport(
             bep_options,
             bes_stream_options,
             ctx,
             uploader_factory,
+            &mut |error| errors.push(error),
             |_, _| None,
-        )
+        );
+        (streamer, errors)
     }
 
     /// [`Self::from_options_with_uploader_factory`] with the Build Event Service transport:
     /// `create_bes_transport` runs after the file transports were created
     /// (`createBepTransports` calls `createBesTransport` last) and gets the shared uploader
     /// supplier (`uploaderSupplier.get()`) and artifact group namer; the transport it returns
-    /// is added after the file transports.
+    /// is added after the file transports. Each file transport that cannot be opened is handed
+    /// to `report_error` at once (`reportError`), so before `create_bes_transport` runs.
     // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:825 BuildEventServiceModule.createBepTransports
     pub fn from_options_with_bes_transport(
         bep_options: &BuildEventProtocolOptions,
         bes_stream_options: &BuildEventStreamOptions,
         ctx: &BepCommandContext,
         uploader_factory: Arc<dyn BuildEventArtifactUploaderFactory>,
+        report_error: &mut dyn FnMut(BepTransportError),
         create_bes_transport: impl FnOnce(
             &dyn Fn() -> Arc<dyn BuildEventArtifactUploader>,
             Arc<dyn crate::buildeventstream::build_event_context::ArtifactGroupNamer>,
         ) -> Option<Arc<dyn BuildEventTransport>>,
-    ) -> (Option<BepStreamer>, Vec<BepTransportError>) {
+    ) -> Option<BepStreamer> {
         let uploader_supplier = ThrowingBuildEventArtifactUploaderSupplier::new(uploader_factory);
         let bep_options = Arc::new(bep_options.clone());
         let artifact_group_namer = Arc::new(CountingArtifactGroupNamer::new());
         let mut transports: Vec<Arc<dyn BuildEventTransport>> = Vec::new();
-        let mut errors = Vec::new();
 
         if !bes_stream_options.build_event_text_file.is_empty() {
             match ctx.output_stream_factory.create(
@@ -327,7 +331,7 @@ impl BuildEventStreamerBuilder {
                     artifact_group_namer.clone(),
                     bes_stream_options.build_event_text_file_upload_mode,
                 ))),
-                Err(exception) => errors.push(BepTransportError {
+                Err(exception) => report_error(BepTransportError {
                     message: format!(
                         "Unable to write to '{}'. Omitting --build_event_text_file.",
                         bes_stream_options.build_event_text_file
@@ -349,7 +353,7 @@ impl BuildEventStreamerBuilder {
                     artifact_group_namer.clone(),
                     bes_stream_options.build_event_binary_file_upload_mode,
                 ))),
-                Err(exception) => errors.push(BepTransportError {
+                Err(exception) => report_error(BepTransportError {
                     message: format!(
                         "Unable to write to '{}'. Omitting --build_event_binary_file.",
                         bes_stream_options.build_event_binary_file
@@ -372,7 +376,7 @@ impl BuildEventStreamerBuilder {
                     JsonFormatFileTransport::bep_type_registry(),
                     bes_stream_options.build_event_json_file_upload_mode,
                 ))),
-                Err(exception) => errors.push(BepTransportError {
+                Err(exception) => report_error(BepTransportError {
                     message: format!(
                         "Unable to write to '{}'. Omitting --build_event_json_file.",
                         bes_stream_options.build_event_json_file
@@ -387,7 +391,7 @@ impl BuildEventStreamerBuilder {
             transports.push(bes_transport);
         }
         if transports.is_empty() {
-            return (None, errors);
+            return None;
         }
         let streamer = Builder::new()
             .build_event_transports(transports)
@@ -397,12 +401,9 @@ impl BuildEventStreamerBuilder {
             .artifact_group_namer(artifact_group_namer)
             .oom_message(ctx.oom_message.clone())
             .build();
-        (
-            Some(BepStreamer {
-                streamer: Arc::new(streamer),
-            }),
-            errors,
-        )
+        Some(BepStreamer {
+            streamer: Arc::new(streamer),
+        })
     }
 }
 

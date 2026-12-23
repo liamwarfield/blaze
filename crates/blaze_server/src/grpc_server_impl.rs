@@ -626,8 +626,8 @@ impl GrpcServerImpl {
                 ..Default::default()
             });
             observer.on_completed();
-            // PORT: skipped, logging of a StatusRuntimeException ("Client cancelled command
-            // while rejecting it"): unreachable at the pin. grpc-java (javap of A-server.jar):
+            // Dead at the pin: logging of a StatusRuntimeException ("Client cancelled command
+            // while rejecting it"): the catch is never entered. grpc-java (javap of A-server.jar):
             // ServerCallStreamObserverImpl.onNext throws only when `cancelled` is set on a
             // streaming call, the call listener sets `cancelled` only without an onCancelHandler,
             // and BlockingStreamObserver always sets one; onCompleted only closes the call.
@@ -666,10 +666,10 @@ impl GrpcServerImpl {
                 command_id: command_id.clone(),
                 ..Default::default()
             });
-            // PORT: skipped, logging of a StatusRuntimeException ("The client cancelled the
-            // command before receiving the command id"): unreachable at the pin, as the catch of
-            // the rejection above (BlockingStreamObserver sets an onCancelHandler, so grpc-java's
-            // onNext never throws on this call).
+            // Dead at the pin: logging of a StatusRuntimeException ("The client cancelled the
+            // command before receiving the command id"): the catch is never entered, as the
+            // catch of the rejection above (BlockingStreamObserver sets an onCancelHandler, so
+            // grpc-java's onNext never throws on this call).
 
             let rpc_out_err = OutErr::create(
                 Arc::new(RpcOutputStream {
@@ -788,10 +788,10 @@ impl GrpcServerImpl {
             .extend(result.get_response_extensions().iter().cloned());
         observer.on_next(response);
         observer.on_completed();
-        // PORT: skipped, logging of a StatusRuntimeException ("The client cancelled the command
-        // before receiving the command id"): unreachable at the pin, as the catch of the rejection
-        // in this method (BlockingStreamObserver sets an onCancelHandler, so grpc-java's onNext
-        // never throws; onCompleted only closes the call).
+        // Dead at the pin: logging of a StatusRuntimeException ("The client cancelled the
+        // command before receiving the command id"): the catch is never entered, as the catch of
+        // the rejection in this method (BlockingStreamObserver sets an onCancelHandler, so
+        // grpc-java's onNext never throws; onCompleted only closes the call).
 
         if result.shutdown() {
             match &*self.server.lock() {
@@ -848,8 +848,8 @@ impl GrpcServerImpl {
     // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:715 GrpcServerImpl.doCancel
     fn do_cancel(self: &Arc<Self>, request: &CancelRequest) -> CancelResponse {
         self.command_manager.do_cancel(request);
-        // PORT: skipped, logging of a StatusRuntimeException ("Client cancelled RPC of
-        // cancellation request for %s"): unreachable at the pin. `cancel` is a unary call, and
+        // Dead at the pin: logging of a StatusRuntimeException ("Client cancelled RPC of
+        // cancellation request for %s"): the catch is never entered. `cancel` is a unary call, and
         // grpc-java's ServerCallStreamObserverImpl.onNext throws only on a server-streaming or
         // bidirectional call (javap of A-server.jar); onCompleted only closes the call.
         CancelResponse {
@@ -888,9 +888,9 @@ impl GrpcServerImpl {
     // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:741 GrpcServerImpl.doUpdateTerminalSize
     fn do_update_terminal_size(&self, request: &TerminalSizeRequest) -> TerminalSizeResponse {
         self.command_manager.do_update_terminal_size(request);
-        // PORT: skipped, logging of a StatusRuntimeException ("Client cancelled terminal size
-        // update for command id %s"): unreachable at the pin, as the catch of do_cancel (a unary
-        // call: grpc-java's onNext never throws on it).
+        // Dead at the pin: logging of a StatusRuntimeException ("Client cancelled terminal size
+        // update for command id %s"): the catch is never entered, as the catch of do_cancel (a
+        // unary call: grpc-java's onNext never throws on it).
         TerminalSizeResponse {
             cookie: self.response_cookie.clone(),
         }

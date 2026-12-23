@@ -354,7 +354,10 @@ impl FileStateValue {
             return if stat_no_follow.is_special_file() {
                 // Java: com/google/devtools/build/lib/actions/FileStateValue.java:525 SpecialFileStateValue.fromStat
                 if let Some(tsgm) = tsgm {
-                    tsgm.notify_dependence_on_file_time(stat_no_follow.get_last_change_time());
+                    tsgm.notify_dependence_on_file_time(
+                        Some(path.get_path_string()),
+                        stat_no_follow.get_last_change_time(),
+                    );
                 }
                 Ok(FileStateValue::SpecialFile {
                     contents_proxy: FileContentsProxy::create(stat_no_follow),
@@ -411,7 +414,10 @@ impl FileStateValue {
                 // Note that TimestampGranularityMonitor#notifyDependenceOnFileTime is a
                 // thread-safe method.
                 if let Some(tsgm) = tsgm {
-                    tsgm.notify_dependence_on_file_time(stat.get_last_change_time());
+                    tsgm.notify_dependence_on_file_time(
+                        Some(path.get_path_string()),
+                        stat.get_last_change_time(),
+                    );
                 }
                 Ok(FileStateValue::RegularFileWithContentsProxy {
                     size: stat.get_size(),

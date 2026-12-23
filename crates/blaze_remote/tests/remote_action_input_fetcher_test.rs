@@ -506,7 +506,8 @@ impl AbstractActionInputPrefetcher for SpyPrefetcher {
     async fn do_download_file(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
-        reporter: &Reporter,
+        action_ref: Option<&blaze_actions::actions::action::ActionRef>,
+        reporter: &Arc<Reporter>,
         input: &ActionInputRef,
         temp_path: &Path,
         metadata: &FileArtifactValue,
@@ -521,7 +522,7 @@ impl AbstractActionInputPrefetcher for SpyPrefetcher {
             None => {
                 self.inner
                     .do_download_file(
-                        action, reporter, input, temp_path, metadata, priority, reason,
+                        action, action_ref, reporter, input, temp_path, metadata, priority, reason,
                     )
                     .await
             }
@@ -901,8 +902,17 @@ impl Fixture {
     /// execRoot, tempPathGenerator, DUMMY_REMOTE_OUTPUT_CHECKER,
     /// ActionOutputDirectoryHelper.createForTesting(), OutputPermissions.READONLY)`.
     fn new_fetcher(&self, cas: &Cas) -> RemoteActionInputFetcher {
+        self.new_fetcher_with_reporter(cas, Reporter::new(None))
+    }
+
+    /// [`Self::new_fetcher`] with the given reporter.
+    fn new_fetcher_with_reporter(
+        &self,
+        cas: &Cas,
+        reporter: Arc<Reporter>,
+    ) -> RemoteActionInputFetcher {
         RemoteActionInputFetcher::new(
-            Reporter::new(None),
+            reporter,
             "none",
             "none",
             self.new_combined_cache(cas),
@@ -1022,6 +1032,7 @@ fn prefetch_files_file_exists_do_not_download() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1046,6 +1057,7 @@ fn prefetch_files_file_exists_records_contents_proxy() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1075,6 +1087,7 @@ fn prefetch_files_file_exists_but_content_mismatches_download() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1101,6 +1114,7 @@ fn invalidate_downloads_redownloads_file_deleted_after_download() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1116,6 +1130,7 @@ fn invalidate_downloads_redownloads_file_deleted_after_download() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1139,6 +1154,7 @@ fn invalidate_downloads_intact_file_not_redownloaded() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1151,6 +1167,7 @@ fn invalidate_downloads_intact_file_not_redownloaded() {
     prefetcher.invalidate_downloads([a.get_exec_path()]);
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1182,6 +1199,7 @@ fn prefetch_files_download_remote_files() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1221,6 +1239,7 @@ fn prefetch_files_download_remote_files_with_resolved_path() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1258,6 +1277,7 @@ fn prefetch_files_download_remote_trees() {
     let inputs: Vec<ActionInputRef> = children.iter().map(input).collect();
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &inputs,
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1296,6 +1316,7 @@ fn prefetch_files_download_remote_trees_partial() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(first_child), input(second_child)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1338,6 +1359,7 @@ fn prefetch_files_download_remote_trees_with_resolved_path() {
     let inputs: Vec<ActionInputRef> = children.iter().map(input).collect();
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &inputs,
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1385,6 +1407,7 @@ fn prefetch_files_download_remote_trees_for_action_template_expansion() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(first_child)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1396,6 +1419,7 @@ fn prefetch_files_download_remote_trees_for_action_template_expansion() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(second_child)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1415,6 +1439,7 @@ fn prefetch_files_missing_files_fails() {
 
     let result = wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(&a)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1444,6 +1469,7 @@ fn prefetch_files_ignore_non_remote_files() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(&a)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1476,6 +1502,7 @@ fn prefetch_files_ignore_non_remote_files_tree() {
     let inputs: Vec<ActionInputRef> = children.iter().map(input).collect();
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &inputs,
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1516,6 +1543,7 @@ fn prefetch_files_tree_files_minimize_filesystem_operations() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(first_child), input(second_child)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1532,6 +1560,7 @@ fn prefetch_files_tree_files_minimize_filesystem_operations() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(first_child), input(second_child)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1565,6 +1594,7 @@ fn prefetch_files_tree_files_sequential_calls_reopen_ancestors() {
     // then restore its output permissions.
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(&children[0])],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1575,6 +1605,7 @@ fn prefetch_files_tree_files_sequential_calls_reopen_ancestors() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(&children[1])],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -1614,6 +1645,7 @@ fn prefetch_files_tree_files_multiple_threads_wait_for_permissions_to_be_set() {
     let prefetch = || {
         wait(prefetcher.prefetch_files_interruptibly(
             f.action(),
+            None,
             &[input(child)],
             &supplier(&metadata),
             Priority::MEDIUM,
@@ -1698,6 +1730,7 @@ fn prefetch_files_tree_files_concurrent_finalizations_do_not_race_permissions() 
         let first_prefetch = s.spawn(|| {
             let result = wait(prefetcher.prefetch_files_interruptibly(
                 f.action(),
+                None,
                 &[input(&children[0])],
                 &supplier(&metadata),
                 Priority::MEDIUM,
@@ -1712,6 +1745,7 @@ fn prefetch_files_tree_files_concurrent_finalizations_do_not_race_permissions() 
         let second_prefetch = s.spawn(|| {
             wait(prefetcher.prefetch_files_interruptibly(
                 f.action(),
+                None,
                 &[input(&children[1])],
                 &supplier(&metadata),
                 Priority::MEDIUM,
@@ -1825,6 +1859,7 @@ fn prefetch_files_tree_files_many_concurrent_overlapping_calls() {
                     ];
                     if let Err(e) = wait(prefetcher.prefetch_files_interruptibly(
                         f.action(),
+                        None,
                         &inputs,
                         &supplier(&metadata),
                         Priority::MEDIUM,
@@ -1880,6 +1915,7 @@ fn prefetch_files_multiple_threads_download_is_cancelled() {
         let _ = wait_or_cancel(
             prefetcher.prefetch_files_interruptibly(
                 f.action(),
+                None,
                 &[input(&artifact)],
                 &supplier(&metadata),
                 Priority::MEDIUM,
@@ -1954,6 +1990,7 @@ fn prefetch_files_multiple_threads_download_is_not_cancelled_by_other_threads() 
             let _ = wait_or_cancel(
                 prefetcher.prefetch_files_interruptibly(
                     f.action(),
+                    None,
                     &[input(&artifact)],
                     &supplier(&metadata),
                     Priority::MEDIUM,
@@ -1965,6 +2002,7 @@ fn prefetch_files_multiple_threads_download_is_not_cancelled_by_other_threads() 
         let successful_thread = s.spawn(|| {
             if wait(prefetcher.prefetch_files_interruptibly(
                 f.action(),
+                None,
                 &[input(&artifact)],
                 &supplier(&metadata),
                 Priority::MEDIUM,
@@ -2011,6 +2049,7 @@ fn prefetch_file_interrupting_metadata_supplier_interrupts_download() {
 
     let result = get_from_future(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(&a1)],
         &interrupted_metadata_supplier,
         Priority::MEDIUM,
@@ -2050,6 +2089,7 @@ fn prefetch_files_on_interrupt_delete_partial_downloaded_file() {
             match wait_or_cancel(
                 prefetcher.prefetch_files_interruptibly(
                     f.action(),
+                    None,
                     &[input(&a1)],
                     &supplier(&metadata),
                     Priority::MEDIUM,
@@ -2091,6 +2131,7 @@ fn missing_inputs_exception_has_lost_inputs() {
 
     let e = wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -2129,6 +2170,7 @@ fn test_staging_virtual_action_input() {
         |_unused: &ActionInputRef| -> io::Result<Option<FileArtifactValue>> { Ok(None) };
     wait(action_input_fetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         std::slice::from_ref(&a),
         &null_supplier,
         Priority::MEDIUM,
@@ -2155,6 +2197,7 @@ fn test_staging_empty_virtual_action_input() {
         |_unused: &ActionInputRef| -> io::Result<Option<FileArtifactValue>> { Ok(None) };
     wait(action_input_fetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[empty_marker()],
         &null_supplier,
         Priority::MEDIUM,
@@ -2176,6 +2219,7 @@ fn prefetch_files_missing_files_fails_with_specific_message() {
 
     let error = wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &[input(&a)],
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -2280,6 +2324,7 @@ fn rewound_action_output_exec_root_on_overlay_file_system_redownloaded() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -2294,6 +2339,7 @@ fn rewound_action_output_exec_root_on_overlay_file_system_redownloaded() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -2316,6 +2362,7 @@ fn prefetch_files_exec_root_on_overlay_file_system_replaces_parent_file() {
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),
+        None,
         &keys(&metadata),
         &supplier(&metadata),
         Priority::MEDIUM,
@@ -2335,4 +2382,117 @@ impl Drop for CancelledGuard {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
+}
+
+/// The `ActionProgressEvent`s among the posts of `events`.
+fn action_progress_events(
+    events: &blaze_events::StoredEventHandler,
+) -> Vec<blaze_exec::actions::action_progress_event::ActionProgressEvent> {
+    events
+        .get_posts()
+        .iter()
+        .filter_map(|post| {
+            let any: &dyn Any = &**post;
+            any.downcast_ref::<blaze_exec::actions::action_progress_event::ActionProgressEvent>()
+                .cloned()
+        })
+        .collect()
+}
+
+/// A `FileWriteAction` writing `output`: an action for the progress events to hold.
+fn progress_action(output: &BlazeArtifact) -> blaze_actions::actions::action::ActionRef {
+    let owner = blaze_actions::ActionOwner::create_dummy(
+        Some(Label::parse_canonical("//null/action:owner").unwrap()),
+        blaze_events::location::Location::from_file_line_column("/ws/BUILD", 1, 1),
+        "genrule rule",
+        "k8-fastbuild",
+        "abc",
+        None,
+        false,
+        Some(blaze_actions::actions::platform_info::empty_platform_info()),
+        Vec::new(),
+        IndexMap::new(),
+    );
+    Arc::new(
+        blaze_actions::analysis::actions::file_write_action::FileWriteAction::create(
+            owner,
+            output.clone(),
+            "x".to_string(),
+            false,
+            blaze_actions::analysis::actions::file_write_action::Compression::DISALLOW,
+        ),
+    )
+}
+
+/// `RemoteActionInputFetcher.doDownloadFile`'s listener `progress -> { if (action != null) {
+/// progress.postTo(reporter, action); } }`: a prefetch for an action posts the progress of its
+/// download to the fetcher's own reporter, as `ActionProgressEvent`s of that action.
+// Java: com/google/devtools/build/lib/remote/RemoteActionInputFetcher.java:146 RemoteActionInputFetcher.doDownloadFile
+#[test]
+fn blaze_only_prefetch_for_an_action_posts_the_download_progress_to_the_reporter() {
+    let f = Fixture::set_up();
+    let mut metadata = MetadataMap::new();
+    let mut cas = Cas::new();
+    let a1 = f.create_remote_artifact("file1", "hello world", &mut metadata, Some(&mut cas));
+    let reporter = Reporter::new(None);
+    let events = Arc::new(blaze_events::StoredEventHandler::new());
+    reporter.add_handler(events.clone());
+    let prefetcher: Arc<dyn AbstractActionInputPrefetcher> =
+        register_prefetcher(f.new_fetcher_with_reporter(&cas, reporter));
+    let action = progress_action(&a1);
+
+    wait(prefetcher.prefetch_files_interruptibly(
+        f.action(),
+        Some(&action),
+        &keys(&metadata),
+        &supplier(&metadata),
+        Priority::MEDIUM,
+        Reason::INPUTS,
+    ))
+    .unwrap();
+
+    assert_eq!(read_content(&a1.get_path()), "hello world");
+    let progress = action_progress_events(&events);
+    assert!(!progress.is_empty(), "no ActionProgressEvent was posted");
+    assert!(progress.iter().all(|e| Arc::ptr_eq(&e.action, &action)));
+    assert!(
+        progress
+            .iter()
+            .all(|e| e.progress_id == progress[0].progress_id)
+    );
+    assert!(
+        progress[0].progress.starts_with("Downloading "),
+        "{:?}",
+        progress[0].progress
+    );
+    assert!(progress.last().unwrap().finished);
+}
+
+/// Without the action (`ActionInputPrefetcher::prefetch_files` without an `ActionRef`) the
+/// download posts no progress, as Java's listener does for a null action.
+// Java: com/google/devtools/build/lib/remote/RemoteActionInputFetcher.java:146 RemoteActionInputFetcher.doDownloadFile
+#[test]
+fn blaze_only_prefetch_without_an_action_posts_no_download_progress() {
+    let f = Fixture::set_up();
+    let mut metadata = MetadataMap::new();
+    let mut cas = Cas::new();
+    let a1 = f.create_remote_artifact("file1", "hello world", &mut metadata, Some(&mut cas));
+    let reporter = Reporter::new(None);
+    let events = Arc::new(blaze_events::StoredEventHandler::new());
+    reporter.add_handler(events.clone());
+    let prefetcher: Arc<dyn AbstractActionInputPrefetcher> =
+        register_prefetcher(f.new_fetcher_with_reporter(&cas, reporter));
+
+    wait(prefetcher.prefetch_files_interruptibly(
+        None,
+        None,
+        &keys(&metadata),
+        &supplier(&metadata),
+        Priority::MEDIUM,
+        Reason::INPUTS,
+    ))
+    .unwrap();
+
+    assert_eq!(read_content(&a1.get_path()), "hello world");
+    assert!(action_progress_events(&events).is_empty());
 }

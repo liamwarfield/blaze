@@ -5105,3 +5105,47 @@ fn build_remote_action_code_point_sorting() {
         ]
     );
 }
+
+/// `downloadOutputs`'s listener `action.getSpawnExecutionContext()::report`: the progress of each
+/// download is reported to the spawn's context as `SpawnProgressEvent`s, the last one finished.
+// Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1245 RemoteExecutionService.downloadOutputs
+#[test]
+fn blaze_only_download_outputs_reports_the_download_progress_to_the_spawn_context() {
+    let mut f = Fixture::set_up();
+    let d1 = f.add_contents_str("content1");
+    let r = ActionResult {
+        exit_code: 0,
+        output_files: vec![OutputFile {
+            path: "outputs/file1".to_string(),
+            digest: Some(d1.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let result = from_cache(r);
+    let spawn = f.new_spawn_from_result(&result);
+    let context = f.new_spawn_execution_context(&spawn);
+    f.outputs_to_download = OutputsToDownload::All;
+    let service = f.new_remote_execution_service();
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+
+    service.download_outputs(&action, &result).unwrap();
+
+    assert_eq!(read_content(&f.exec_path("outputs/file1")), "content1");
+    let progress: Vec<_> = context
+        .reported()
+        .into_iter()
+        .filter_map(|status| match status {
+            blaze_exec::exec::ProgressStatus::Progress(event) => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert!(!progress.is_empty(), "no SpawnProgressEvent was reported");
+    assert!(
+        progress
+            .iter()
+            .all(|e| e.progress_id == progress[0].progress_id && e.progress_id.contains("file1")),
+        "{progress:?}"
+    );
+    assert!(progress.last().unwrap().finished, "{progress:?}");
+}

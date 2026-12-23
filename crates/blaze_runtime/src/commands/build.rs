@@ -423,6 +423,13 @@ fn run_build_with_bep(
     });
     if let Some(test_support) = &test_support {
         env.get_event_bus().register(test_support.subscriber());
+        // Registered next to the listener's own subscriber: the bus hands each post to its
+        // subscribers in registration order (a post made inside a subscriber is dispatched at
+        // once, nested), so per post this one follows the listener's subscriber, and the listener
+        // sees AnalysisFailureEvent in the bus's order of its other events (TestAnalyzedEvent,
+        // TargetCompleteEvent), as one Java subscriber would.
+        env.get_event_bus()
+            .register(Arc::new(AnalysisFailureForwarder(test_support.clone())));
     }
 
     // Java: com/google/devtools/build/lib/runtime/commands/BuildCommand.java:74 BuildCommand.exec
@@ -2124,6 +2131,7 @@ impl RuntimeExecutionPhase {
         &self,
         skyframe_executor: &SkyframeExecutor,
         config: &blaze_buildtool::buildtool::execution_tool::ExecutionToolConfig,
+        resource_manager: &blaze_exec::actions::resource_manager::ResourceManager,
         reporter: Arc<dyn ExtendedEventHandler>,
         keep_going: bool,
         keys_to_execute: &[BuildDriverKey],
@@ -2166,6 +2174,7 @@ impl RuntimeExecutionPhase {
                     skyframe_executor.get_evaluator(),
                     &test_completion_key,
                     config,
+                    resource_manager,
                     reporter.clone(),
                 );
             // SkyframeExecutor.runExclusiveTest, finally:
@@ -2820,6 +2829,8 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             // and the build-info artifacts of createResult.
             &artifacts_to_build,
             &state.config,
+            // env.getLocalResourceManager()
+            &state.prepared.resource_manager,
             reporter.clone(),
         );
         // SkyframeExecutor.buildArtifacts, finally: cleanUpAfterSingleEvaluationWithActionExecution
@@ -2859,6 +2870,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             match self.run_exclusive_tests(
                 skyframe_executor,
                 &state.config,
+                &state.prepared.resource_manager,
                 reporter.clone(),
                 request.keep_going,
                 &keys_to_execute,
@@ -3757,6 +3769,33 @@ fn non_merged_execution_error_map_in_java_order(
         }
     }
     ordered
+}
+
+/// `AggregatingTestListener.analysisFailure`, the listener's subscription to
+/// `AnalysisFailureEvent`: blaze_buildtool, which holds the listener, cannot name the event
+/// (blaze_sky_top declares it and depends on blaze_buildtool), so the test command forwards it.
+struct AnalysisFailureForwarder(Arc<TestCommandSupport>);
+
+impl blaze_events::EventBus for AnalysisFailureForwarder {
+    // Java: com/google/devtools/build/lib/runtime/AggregatingTestListener.java:218 AggregatingTestListener.analysisFailure
+    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
+        if let Some(e) = blaze_sky_exec::events::downcast_event::<
+            blaze_sky_top::analysis_failure_event::AnalysisFailureEvent,
+        >(&event)
+        {
+            // event.getFailedTarget(): the listener keys its aggregators by label and
+            // configuration checksum.
+            let failed_target = e.get_failed_target();
+            self.0.listener().analysis_failure(
+                &blaze_buildtool::runtime::aggregating_test_listener::ConfiguredTargetKey {
+                    label: failed_target.get_label().clone(),
+                    configuration_checksum: failed_target
+                        .get_configuration_checksum()
+                        .map(str::to_owned),
+                },
+            );
+        }
+    }
 }
 
 /// The UI's `TestSummary` subscription (`UiStateTracker.testSummary`): the failed-test count of

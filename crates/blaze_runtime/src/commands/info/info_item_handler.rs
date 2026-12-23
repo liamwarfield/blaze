@@ -170,8 +170,21 @@ impl InfoItemHandler for RemoteRequestedInfoItemHandler {
             info_item: info_items,
             print_keys: self.print_keys,
         };
-        // PORT: the logger.atFine() line (the response in single-line text format) goes to the
-        // server log only; Blaze has none.
+        // Java: com/google/devtools/build/lib/runtime/commands/info/RemoteRequestedInfoItemHandler.java:57 RemoteRequestedInfoItemHandler.close
+        const CLASS: &str =
+            "com.google.devtools.build.lib.runtime.commands.info.RemoteRequestedInfoItemHandler";
+        if blaze_util::server_logger::is_loggable(blaze_util::server_logger::Level::Fine, CLASS) {
+            blaze_util::server_logger::fine(
+                CLASS,
+                "close",
+                &format!(
+                    "Blaze info is invoked by a remote client. InfoResponse = {}",
+                    blaze_protos::text_format::printer()
+                        .emitting_single_line(true)
+                        .print_to_string(&info_response)
+                ),
+            );
+        }
         // `Any.pack(infoResponse)`.
         self.response_extensions.lock().push(Any {
             type_url: format!("type.googleapis.com/{}", InfoResponse::FULL_NAME),

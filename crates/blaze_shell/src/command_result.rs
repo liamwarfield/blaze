@@ -159,9 +159,12 @@ impl CommandResult {
 
     // Java: com/google/devtools/build/lib/shell/CommandResult.java:101 CommandResult.logThis
     pub(crate) fn log_this(&self) {
-        // PORT: Java formats the texts lazily (LazyArgs), only when a record is logged; here they
-        // are made before the sink's level filter sees the records.
+        // The texts are made only when the records are logged (Java's LazyArgs); the three
+        // records share one level.
         const CLASS: &str = "com.google.devtools.build.lib.shell.CommandResult";
+        if !blaze_util::server_logger::is_loggable(blaze_util::server_logger::Level::Finer, CLASS) {
+            return;
+        }
         blaze_util::server_logger::finer(CLASS, "logThis", &self.termination_status().to_string());
 
         if self.stdout_stream().is_no_output_collected() {

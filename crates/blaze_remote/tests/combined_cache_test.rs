@@ -80,7 +80,7 @@ impl InputMetadataProvider for NoMetadata {
 
 /// `mock(SpawnExecutionContext.class)`: records the reported progress.
 struct MockSpawnExecutionContext {
-    reported: Mutex<Vec<ProgressStatus>>,
+    reported: Arc<Mutex<Vec<ProgressStatus>>>,
     file_out_err: FileOutErr,
     client_env: IndexMap<String, String>,
 }
@@ -125,6 +125,11 @@ impl SpawnExecutionContext for MockSpawnExecutionContext {
     }
     fn report(&self, progress: ProgressStatus) {
         self.reported.lock().push(progress);
+    }
+    fn progress_reporter(&self) -> blaze_exec::exec::spawn_runner::ProgressReporter {
+        // `this::report`: records as `report` does.
+        let reported = Arc::clone(&self.reported);
+        Arc::new(move |progress: ProgressStatus| reported.lock().push(progress))
     }
     fn get_client_env(&self) -> &IndexMap<String, String> {
         &self.client_env
@@ -321,7 +326,7 @@ impl Fixture {
         let exec_root = Path::create_from_str(&format!("{root}/execroot/main"), &fs);
         exec_root.create_directory_and_parents().unwrap();
         let spawn_execution_context = MockSpawnExecutionContext {
-            reported: Mutex::new(Vec::new()),
+            reported: Arc::new(Mutex::new(Vec::new())),
             file_out_err: FileOutErr::new(
                 exec_root.get_relative_str("mock-stdout"),
                 exec_root.get_relative_str("mock-stderr"),

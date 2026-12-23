@@ -766,10 +766,29 @@ fn convert_action_executed(
             configuration_checksum: Some(owner.get_configuration_checksum().to_string()),
             build_configuration_event: owner.get_build_configuration_event().cloned(),
         }),
+        // Java computes the command line in ActionExecutedEvent.asStreamProto (:233-239), which
+        // catches only CommandLineExpansionException; the interrupt is kept for it.
         arguments: e
             .action
             .as_command_action()
-            .and_then(|c| c.get_arguments().ok()),
+            .map(|c| match c.get_arguments() {
+                Ok(arguments) => Ok(arguments),
+                Err(blaze_actions::actions::action::CommandLineError::CommandLineExpansion(ex)) => {
+                    Err(
+                        blaze_bep::events::actions_events::CommandLineFailure::Expansion(
+                            ex.message,
+                        ),
+                    )
+                }
+                Err(blaze_actions::actions::action::CommandLineError::Interrupted(_)) => {
+                    // PORT: Java expands in the transport's thread, so the posting thread keeps
+                    // its interrupt status. Here the expansion runs on the posting thread and
+                    // Starlark's interrupt check clears that thread's flag; it is set again.
+                    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:322 FileTransport.asStreamProto
+                    blaze_util::thread_interrupt::interrupt_current();
+                    Err(blaze_bep::events::actions_events::CommandLineFailure::Interrupted)
+                }
+            }),
         is_extra_action,
     };
     Some(ActionExecutedEvent::new(
@@ -977,8 +996,15 @@ fn create_bes_transport(
             Arc::new(t) as Arc<dyn blaze_bep::buildeventstream::transport::BuildEventTransport>
         }),
         Err(error) => {
-            // reportError: logging is not ported.
+            // reportError
             if error.report_event {
+                // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:189 BuildEventServiceModule.reportError
+                blaze_util::server_logger::severe(
+                    BES_MODULE_CLASS,
+                    "reportError",
+                    &error.message,
+                    error.cause.as_deref(),
+                );
                 // reportCommandLineError(commandLineReporter, exception)
                 env.get_reporter()
                     .handle(&Event::error(error.exception_message.clone()));
@@ -1180,6 +1206,41 @@ fn create_abrupt_exit_exception(
 // Java: com/google/common/util/concurrent/TimeoutFuture.java TimeoutFuture.TimeoutFutureException
 const TIMEOUT_EXCEPTION_MESSAGE: &str =
     "com.google.common.util.concurrent.TimeoutFuture$TimeoutFutureException: Timed out";
+
+/// The source class of the records `BuildEventServiceModule` logs.
+const BES_MODULE_CLASS: &str =
+    "com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule";
+
+/// `toString()` of the exception `get()` of the module's `Futures.allAsList` over the close
+/// futures throws for `outcome`: an `ExecutionException`, whose message is the `toString()` of
+/// its cause (the close future's `AbruptExitException`, or the exception of `withTimeout`).
+/// `None` for a cancelled future, whose `CancellationException` none of the module's catch
+/// clauses take (and for a closed one).
+// Java: com/google/common/util/concurrent/AbstractFuture.java AbstractFuture.getDoneValue
+fn close_failure_to_string(outcome: &TimedOutcome) -> Option<String> {
+    match outcome {
+        TimedOutcome::TimedOut => Some(format!(
+            "java.util.concurrent.ExecutionException: {TIMEOUT_EXCEPTION_MESSAGE}"
+        )),
+        TimedOutcome::Done(Err(e)) => Some(format!(
+            "java.util.concurrent.ExecutionException: \
+             com.google.devtools.build.lib.util.AbruptExitException: {}",
+            e.message
+        )),
+        TimedOutcome::Cancelled | TimedOutcome::Done(Ok(())) => None,
+    }
+}
+
+/// `toString()` of the `TimeoutException` a timed `get` of a Guava future throws when `timeout`
+/// units pass first (`unit`: the unit's name in lower case).
+///
+/// PORT: Guava's message goes on with how far the wait overran and the `toString()` of the
+/// future (object identity hashes and its state), which cannot be reproduced; the port gives the
+/// class and the fixed start of the message, as [`TIMEOUT_EXCEPTION_MESSAGE`] does.
+// Java: com/google/common/util/concurrent/AbstractFutureState.java AbstractFutureState.blockingGet
+fn timed_get_exception_to_string(timeout: u128, unit: &str) -> String {
+    format!("java.util.concurrent.TimeoutException: Waited {timeout} {unit}")
+}
 
 /// What waiting for a close future with its timeout gave.
 #[derive(Clone, Debug)]
@@ -1460,7 +1521,7 @@ fn wait_for_build_event_transports_to_close(
 
 /// `blazeShutdown()`: waits (at most `getMaxWaitForPreviousInvocation()`, five seconds) for the
 /// uploads the last command left running, then cancels what is left. A failure or a timeout is
-/// only logged by Java (logging is not ported).
+/// only logged.
 ///
 // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:512 BuildEventServiceModule.blazeShutdown
 pub(crate) fn blaze_shutdown_pending_uploads() {
@@ -1470,20 +1531,43 @@ pub(crate) fn blaze_shutdown_pending_uploads() {
     }
     // Uninterruptibles.getUninterruptibly(Futures.allAsList(...), 5, SECONDS): the first failure
     // ends the wait.
-    let until = std::time::Instant::now() + max_wait_for_previous_invocation();
+    let max_wait = max_wait_for_previous_invocation();
+    let until = std::time::Instant::now() + max_wait;
+    let mut exception: Option<String> = None;
     'wait: loop {
         let mut all_done = true;
         for upload in &pending {
             match upload.close.poll() {
                 None => all_done = false,
                 Some(TimedOutcome::Done(Ok(()))) => {}
-                Some(_) => break 'wait,
+                Some(outcome) => {
+                    exception = close_failure_to_string(&outcome);
+                    break 'wait;
+                }
             }
         }
-        if all_done || std::time::Instant::now() >= until {
+        if all_done {
+            break;
+        }
+        if std::time::Instant::now() >= until {
+            // The wait is getMaxWaitForPreviousInvocation().toSeconds() seconds, which
+            // getUninterruptibly hands to get() in nanoseconds.
+            exception = Some(timed_get_exception_to_string(
+                u128::from(max_wait.as_secs()) * 1_000_000_000,
+                "nanoseconds",
+            ));
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if let Some(exception) = exception {
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:523 BuildEventServiceModule.blazeShutdown
+        blaze_util::server_logger::warning(
+            BES_MODULE_CLASS,
+            "blazeShutdown",
+            "Encountered Exception when closing BEP transports in Blaze's shutting down sequence",
+            Some(&exception),
+        );
     }
     // finally: cancelAndResetPendingUploads(), then uploaderFactoryToCleanup.shutdown()
     cancel_and_reset_pending_uploads();
@@ -1540,7 +1624,8 @@ pub(crate) fn wait_for_previous_invocation(
         .collect();
 
     let started = std::time::Instant::now();
-    let until = started + max_wait_for_previous_invocation();
+    let max_wait = max_wait_for_previous_invocation();
+    let until = started + max_wait;
     // Uninterruptibles.getUninterruptibly(Futures.allAsList(...), 5s): the first failure ends
     // the wait.
     let mut failure: Option<TimedOutcome> = None;
@@ -1568,15 +1653,28 @@ pub(crate) fn wait_for_previous_invocation(
     }
     let waited_millis = started.elapsed().as_millis();
     if timed_out {
-        reporter.handle(&Event::warn(format!(
+        let msg = format!(
             "The background upload of the Build Event Protocol for the previous invocation \
              failed to complete in {}.{:03} seconds. Cancelling and starting a new invocation...",
             waited_millis / 1000,
             waited_millis % 1000
-        )));
+        );
+        reporter.handle(&Event::warn(msg.clone()));
+        // getUninterruptibly hands the getMaxWaitForPreviousInvocation().toMillis() milliseconds
+        // to get() in nanoseconds.
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:306 BuildEventServiceModule.waitForPreviousInvocation
+        blaze_util::server_logger::warning(
+            BES_MODULE_CLASS,
+            "waitForPreviousInvocation",
+            &msg,
+            Some(&timed_get_exception_to_string(
+                max_wait.as_millis() * 1_000_000,
+                "nanoseconds",
+            )),
+        );
         cancel_close_futures = pending.clone();
     } else if let Some(failure) = failure {
-        let msg = match failure {
+        let msg = match &failure {
             // Futures.withTimeout wraps the TimeoutException in an ExecutionException when the
             // future times out.
             TimedOutcome::TimedOut => "The background upload of the Build Event Protocol for \
@@ -1584,7 +1682,8 @@ pub(crate) fn wait_for_previous_invocation(
                 and starting a new invocation..."
                 .to_string(),
             // PORT: a cancelled future (CancellationException) is not an ExecutionException in
-            // Java and leaves this method; the port reports it as a failure.
+            // Java and leaves this method; the port reports it as a failure, and logs it without
+            // a cause.
             TimedOutcome::Cancelled => "The background upload of the Build Event Protocol for \
                 the previous invocation failed with the following exception: 'Task was \
                 cancelled.'. Ignoring the failure and starting a new invocation..."
@@ -1599,7 +1698,14 @@ pub(crate) fn wait_for_previous_invocation(
             ),
             TimedOutcome::Done(Ok(())) => unreachable!(),
         };
-        reporter.handle(&Event::warn(msg));
+        reporter.handle(&Event::warn(msg.clone()));
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:326 BuildEventServiceModule.waitForPreviousInvocation
+        blaze_util::server_logger::warning(
+            BES_MODULE_CLASS,
+            "waitForPreviousInvocation",
+            &msg,
+            close_failure_to_string(&failure).as_deref(),
+        );
         cancel_close_futures = pending.clone();
     } else if waited_millis > 100 {
         reporter.handle(&Event::info(format!(
@@ -1750,7 +1856,30 @@ impl BepCommandSupport {
             .unwrap_or_else(|| panic!("NullPointerException: BuildEventServiceOptions"));
         let ui_uses_color = ui_options.use_color();
         let mut bes_transport_created = false;
-        let (streamer, errors) = BuildEventStreamerBuilder::from_options_with_bes_transport(
+        // createBepTransports: each transport that cannot be opened is omitted and reported at
+        // once, before the Build Event Service transport is created.
+        let mut report_error = |error: blaze_bep::bep_module::BepTransportError| {
+            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:189 BuildEventServiceModule.reportError
+            blaze_util::server_logger::severe(
+                BES_MODULE_CLASS,
+                "reportError",
+                &error.message,
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &error.exception,
+                )),
+            );
+            // reportCommandLineError(commandLineReporter, exception)
+            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:168 BuildEventServiceModule.reportCommandLineError
+            env.get_reporter()
+                .handle(&Event::error(error.exception.to_string()));
+            // moduleEnvironment.exit(createAbruptExitException(exception, msg, besCode))
+            env.exit(create_abrupt_exit_exception(
+                &error.exception.to_string(),
+                &error.message,
+                failure_details::build_progress::Code::BesLocalWriteError,
+            ));
+        };
+        let streamer = BuildEventStreamerBuilder::from_options_with_bes_transport(
             &bep_options,
             &bes_stream_options,
             &BepCommandContext {
@@ -1758,6 +1887,7 @@ impl BepCommandSupport {
                 oom_message: common_options.oom_message.clone(),
             },
             uploader_factory,
+            &mut report_error,
             |uploader_supplier, artifact_group_namer| {
                 // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:917 BuildEventServiceModule.createBepTransports
                 let transport = create_bes_transport(
@@ -1782,21 +1912,6 @@ impl BepCommandSupport {
                 Some(transport)
             },
         );
-        // createBepTransports: each transport that cannot be opened is omitted and reported.
-        for error in errors {
-            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:180 BuildEventServiceModule.reportError
-            // logger.atSevere().withCause(exception).log("%s", msg): logging is not ported.
-            // reportCommandLineError(commandLineReporter, exception)
-            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:168 BuildEventServiceModule.reportCommandLineError
-            env.get_reporter()
-                .handle(&Event::error(error.exception.to_string()));
-            // moduleEnvironment.exit(createAbruptExitException(exception, msg, besCode))
-            env.exit(create_abrupt_exit_exception(
-                &error.exception.to_string(),
-                &error.message,
-                failure_details::build_progress::Code::BesLocalWriteError,
-            ));
-        }
         let ui_debug_all_events = ui_options.experimental_ui_debug_all_events;
         // Exit early if there are no transports to stream to. However, report that the set of
         // transports has been determined so that interested parties always get this event if
@@ -2571,27 +2686,55 @@ impl BepCommandSupport {
             })
             .collect();
         *PENDING_UPLOADS.lock() = uploads.clone();
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:480 BuildEventServiceModule.forceShutdownBuildEventStreamer
+        blaze_util::server_logger::info(
+            BES_MODULE_CLASS,
+            "forceShutdownBuildEventStreamer",
+            "Closing pending build event transports",
+        );
         // GC thrashing during severe OOMs may prevent future completion, so don't wait forever
         // (--bes_oom_finish_upload_timeout); otherwise getUninterruptibly(besClosedFuture).
         let deadline = (reason == AbortReason::OutOfMemory).then(|| {
             std::time::Instant::now() + self.bes.bes_options.bes_oom_finish_upload_timeout
         });
-        // A failed close is only logged by Java (`logger.atSevere()...log("Failed to close a
-        // build event transport")`); logging is not ported, so the results are not read.
         // Futures.allAsList(...).get(): the first failure (or the deadline) ends the wait.
+        let mut exception: Option<String> = None;
         'wait: loop {
             let mut all_done = true;
             for upload in &uploads {
                 match upload.close.poll() {
                     None => all_done = false,
                     Some(TimedOutcome::Done(Ok(()))) => {}
-                    Some(_) => break 'wait,
+                    Some(outcome) => {
+                        exception = close_failure_to_string(&outcome);
+                        break 'wait;
+                    }
                 }
             }
-            if all_done || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            if all_done {
+                break;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                // besClosedFuture.get(besOomFinishUploadTimeout.toMillis(), MILLISECONDS)
+                exception = Some(timed_get_exception_to_string(
+                    self.bes
+                        .bes_options
+                        .bes_oom_finish_upload_timeout
+                        .as_millis(),
+                    "milliseconds",
+                ));
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(exception) = exception {
+            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:493 BuildEventServiceModule.forceShutdownBuildEventStreamer
+            blaze_util::server_logger::severe(
+                BES_MODULE_CLASS,
+                "forceShutdownBuildEventStreamer",
+                "Failed to close a build event transport",
+                Some(&exception),
+            );
         }
         // finally: cancelAndResetPendingUploads()
         cancel_and_reset_pending_uploads();
@@ -2601,7 +2744,13 @@ impl BepCommandSupport {
     /// `INTERNAL` (`OUT_OF_MEMORY` for an OOM crash), then the uploader factory is shut down.
     // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:500 BuildEventServiceModule.blazeShutdownOnCrash
     pub(crate) fn blaze_shutdown_on_crash(&self, exit_code: &DetailedExitCode) {
-        // logger.atWarning().log("Attempting to close BES streamer on crash")
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:502 BuildEventServiceModule.blazeShutdownOnCrash
+        blaze_util::server_logger::warning(
+            BES_MODULE_CLASS,
+            "blazeShutdownOnCrash",
+            "Attempting to close BES streamer on crash",
+            None,
+        );
         self.force_shutdown_build_event_streamer(
             if exit_code.get_exit_code() == blaze_util::ExitCode::OOM_ERROR {
                 AbortReason::OutOfMemory
@@ -2628,6 +2777,13 @@ impl BepCommandSupport {
         if !streamer.is_closed() {
             // This should not occur, but close with an internal error if a {@link
             // BuildEventStreamer} bug manifests as an unclosed streamer.
+            // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:667 BuildEventServiceModule.afterCommand
+            blaze_util::server_logger::warning(
+                BES_MODULE_CLASS,
+                "afterCommand",
+                "Attempting to close BES streamer after command",
+                None,
+            );
             self.reporter
                 .handle(&Event::warn("BES was not properly closed"));
             self.force_shutdown_build_event_streamer(AbortReason::Internal);
@@ -4147,4 +4303,42 @@ pub(crate) mod bes_module_tests {
     fn oom_bes_closes_after_special_case_timeout_thrown_from_skyframe() {}
 
     // Java: BazelBuildEventServiceModuleTest.commandLineEvents_includesFlagsFromFlagsets runs in blaze_runtime/tests/bazel_build_event_service_module_test.rs
+}
+
+#[cfg(test)]
+mod bes_module_log_tests {
+    use super::*;
+    use blaze_bep::buildeventstream::transport::TransportCloseError;
+
+    /// PORT: Blaze only. The causes of the module's records for a failed close: the
+    /// `ExecutionException` around the close future's `AbruptExitException` or around the
+    /// timeout of `withTimeout`; none for a cancelled future.
+    #[test]
+    fn blaze_only_a_failed_close_is_logged_with_its_execution_exception() {
+        assert_eq!(
+            close_failure_to_string(&TimedOutcome::Done(Err(TransportCloseError {
+                message: "The Build Event Protocol upload failed: x".to_owned(),
+                code: "BES_UPLOAD_LOCAL_FILE_ERROR",
+            }))),
+            Some(
+                "java.util.concurrent.ExecutionException: \
+                 com.google.devtools.build.lib.util.AbruptExitException: The Build Event \
+                 Protocol upload failed: x"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            close_failure_to_string(&TimedOutcome::TimedOut),
+            Some(
+                "java.util.concurrent.ExecutionException: \
+                 com.google.common.util.concurrent.TimeoutFuture$TimeoutFutureException: Timed out"
+                    .to_owned()
+            )
+        );
+        assert_eq!(close_failure_to_string(&TimedOutcome::Cancelled), None);
+        assert_eq!(
+            timed_get_exception_to_string(5_000_000_000, "nanoseconds"),
+            "java.util.concurrent.TimeoutException: Waited 5000000000 nanoseconds"
+        );
+    }
 }

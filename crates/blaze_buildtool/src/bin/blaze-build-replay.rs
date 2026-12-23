@@ -910,6 +910,7 @@ fn main() -> ExitCode {
         &driver_keys,
         &workspace_status_artifacts,
         &config,
+        &prepared.resource_manager,
         reporter.clone(),
     )
     .expect("interrupted");

@@ -185,8 +185,10 @@ pub struct Environment<'a> {
     previously_requested_deps: GroupedDeps,
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:112 encounteredErrorDuringBubbling
     encountered_error_during_bubbling: bool,
-    /// The pending futures the function depended on during error bubbling
-    /// ([`Environment::depend_on_future`]); `None` until the first.
+    /// The futures the function depended on and did not wait for to their end
+    /// ([`Environment::depend_on_future`]): pending ones during error bubbling, and in normal
+    /// evaluation one that completed after the evaluation failed or its visitor blocked new
+    /// actions; `None` until the first.
     // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:29 externalDeps
     external_deps: Option<Vec<Arc<dyn ListenableFuture>>>,
     /// See [`Environment::set_fetch_informees`].
@@ -370,6 +372,14 @@ impl<'a> Environment<'a> {
             self.key
         );
         Ok(())
+    }
+
+    /// The futures this run depended on and did not wait for to their end (Java's
+    /// `externalDeps`): in normal evaluation only those that completed after the evaluation
+    /// failed or its visitor blocked new actions (`depend_on_future`).
+    // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:29 AbstractSkyFunctionEnvironment.externalDeps
+    pub(crate) fn external_deps(&self) -> Option<Vec<Arc<dyn ListenableFuture>>> {
+        self.external_deps.clone()
     }
 
     pub(crate) fn into_parts(self) -> (EnvState, bool, EnvListener<'a>) {
@@ -598,6 +608,10 @@ impl<'a> Environment<'a> {
     /// `cancelExternalDeps`) and the futures of an evaluation that stops while the node waits
     /// (lib/concurrent/AbstractQueueVisitor.java:599-605, :652-658), and the wait ends with
     /// `Interrupted`.
+    /// If the future completes after the evaluation failed, or while its visitor blocks new
+    /// actions, before the wait sees the stop, the call is Java's: the future is recorded as an
+    /// external dep, `values_missing()` turns true and it returns `Ok`; the function then
+    /// returns `Ok(None)` and the node stays in flight with its deps and the external dep.
     ///
     /// During error bubbling it is Java's: no wait; the future is recorded as an external dep of
     /// this run and `values_missing()` turns true. Bubbling registers no dep and does not use the
@@ -643,32 +657,37 @@ impl<'a> Environment<'a> {
             return Err(Interrupted);
         }
         // The future completed after the evaluation was interrupted or failed (the loop reads
-        // the future first): Java's run returned with the future pending and its re-run, enqueued
-        // when the future completes (NodeEntryVisitor.java:161-169), never starts
-        // (NodeEntryVisitor.java:234-238; AbstractQueueVisitor.java:429-433). The run does not
-        // go on as that re-run: the wait ends with `Interrupted`, as when the loop sees the stop
-        // first.
-        // PORT: Java's run goes on to its end with `valuesMissing()` true and returns null; its
-        // node, registered with the deps the run requested (AbstractParallelEvaluator.java:696,
-        // :762-771) and with an external dep (:722-724, :777), stays in flight and is a
-        // candidate of error bubbling. Here the function's code after the call sees
-        // `Interrupted`, and the node ends `undone(Aborted)` without `awaits_deps`
-        // (`Ret::Abandoned`; after an interrupt `undone(Interrupted)`), so bubbling does not count
-        // it, and the deps requested since the last blocking request are not registered. No
-        // product function calls this (the shared action's wait is its own,
-        // crates/blaze_sky_exec); step A-4b of the restart plan (erratum 15, section 3) brings
-        // Java's form.
-        // The same when the visitor blocks new actions (an unhandled throwable with FAIL_FAST,
-        // which the product's analysis visitor with a CPU-heavy pool and its merged
+        // the future first). After an interrupt the wait ends with `Interrupted`, as when the loop
+        // sees the interrupt first.
+        // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:106 AbstractSkyFunctionEnvironment.dependOnFuture
+        if self.run.ev.interrupt_flag().load(Ordering::SeqCst) {
+            return Err(Interrupted);
+        }
+        // After a failure, or while the visitor blocks new actions (an unhandled throwable with
+        // FAIL_FAST, which the product's analysis visitor with a CPU-heavy pool and its merged
         // analysis-and-execution visitor use, lib/runtime/QuiescingExecutorsImpl.java:132-140,
-        // :147-165): the re-run is a task of that visitor and returns unrun
-        // (AbstractQueueVisitor.java:429-433, :489-491); `resolve` then ends the node as
-        // abandoned, not interrupted (`Ret::Abandoned`).
+        // :147-165), this run is Java's first run: Java's `dependOnFuture` does not wait, it
+        // records the future as an external dep (`values_missing()` turns true) and the run goes
+        // on to its end and returns null. Its re-run, enqueued when the future completes
+        // (NodeEntryVisitor.java:161-169), never starts (NodeEntryVisitor.java:234-238;
+        // AbstractQueueVisitor.java:429-433, :489-491). So the call returns `Ok` with the future
+        // recorded; `resolve` registers the run's deps and the external dep and leaves the node
+        // in flight, awaiting its deps (AbstractParallelEvaluator.java:696, :722-724, :762-771,
+        // :777), a candidate of error bubbling.
+        // PORT: a restartable function keeps the A-4 form (the wait ends with `Interrupted`)
+        // until stage 0b-3, which brings external deps to the restartable mode. A future still
+        // pending when the loop sees the stop is cancelled and the wait ends with `Interrupted`
+        // (above), as the visitor cancels the futures of a stopped evaluation
+        // (lib/concurrent/AbstractQueueVisitor.java:599-605, :652-658); Java's run would have
+        // returned null before that, which comes with stage 0b-3 as well.
         // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:234 NodeEntryVisitor.innerEnqueueEvaluation
         // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:429 AbstractQueueVisitor.WrappedRunnable.run
-        self.check_interrupted()?;
-        if self.run.visitor_blocks_new_actions() {
-            return Err(Interrupted);
+        if self.run.aborting.load(Ordering::SeqCst) || self.run.visitor_blocks_new_actions() {
+            if self.restartable {
+                return Err(Interrupted);
+            }
+            self.external_deps.get_or_insert_with(Vec::new).push(future);
+            return Ok(());
         }
         Ok(())
     }

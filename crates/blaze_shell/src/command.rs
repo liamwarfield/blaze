@@ -289,13 +289,11 @@ impl Command {
 
     // Java: com/google/devtools/build/lib/shell/Command.java:433 Command.logCommand
     fn log_command(&self) {
-        // PORT: Java formats the text lazily (LazyArgs), only when the record is logged; here it
-        // is made before the sink's level filter sees the record.
-        blaze_util::server_logger::fine(
-            "com.google.devtools.build.lib.shell.Command",
-            "logCommand",
-            &self.to_debug_string(),
-        );
+        // The text is made only when the record is logged (Java's LazyArgs).
+        const CLASS: &str = "com.google.devtools.build.lib.shell.Command";
+        if blaze_util::server_logger::is_loggable(blaze_util::server_logger::Level::Fine, CLASS) {
+            blaze_util::server_logger::fine(CLASS, "logCommand", &self.to_debug_string());
+        }
     }
 }
 

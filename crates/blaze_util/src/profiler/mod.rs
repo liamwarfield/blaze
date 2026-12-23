@@ -28,6 +28,7 @@ pub mod profiler_task;
 pub mod stat_recorder;
 pub mod thread_metadata;
 pub mod trace_data;
+pub mod virtual_thread;
 
 pub use auto_profiler::AutoProfiler;
 pub use counter_series::{CounterSeriesTask, CounterSeriesTaskColor, TimeSeries};

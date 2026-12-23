@@ -10,6 +10,9 @@ use blaze_vfs::Path;
 
 use crate::directories::BlazeDirectories;
 
+/// The logger's name (Java `GoogleLogger.forEnclosingClass()`).
+const LOGGER_CLASS: &str = "com.google.devtools.build.lib.runtime.BlazeWorkspace";
+
 /// The modules `ModuleFileFunction` treats as built-in (implicit dependencies of every module,
 /// each with its non-registry override).
 pub type BuiltinModules =
@@ -201,8 +204,11 @@ impl BlazeWorkspace {
             ws.write_output_base_readme_file();
             ws.write_do_not_build_here_files();
         }
-        // PORT: outputBaseFilesystemTypeName (FileSystemUtils.getFileSystem) is only used for
-        // logging and BEP; not ported.
+        // Not ported, dead at the pin: outputBaseFilesystemTypeName
+        // (FileSystemUtils.getFileSystem) is read only by
+        // CommandEnvironment.determineOutputFileSystem (CommandEnvironment.java:997), which
+        // feeds only BuildStartingEvent.outputFileSystem (BuildStartingEvent.java:45), and
+        // nothing at the pin reads that.
         ws
     }
 
@@ -330,29 +336,50 @@ impl BlazeWorkspace {
             "so if you change anything here you may mess up Bazel's cache.".to_string(),
         ];
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        // Failures are only logged (logger.atWarning) in Java.
         // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:422 BlazeWorkspace.writeOutputBaseReadmeFile
-        let _ = blaze_vfs::file_system_utils::write_iso_latin1(&output_base_readme_file, &lines);
+        if let Err(e) =
+            blaze_vfs::file_system_utils::write_iso_latin1(&output_base_readme_file, &lines)
+        {
+            // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:440 BlazeWorkspace.writeOutputBaseReadmeFile
+            blaze_util::server_logger::warning(
+                LOGGER_CLASS,
+                "writeOutputBaseReadmeFile",
+                &format!("Couldn't write to '{output_base_readme_file}'"),
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
+        }
     }
 
-    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:185 BlazeWorkspace.writeDoNotBuildHereFile
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:444 BlazeWorkspace.writeDoNotBuildHereFile
     fn write_do_not_build_here_file(&self, file_path: &Path) {
         let workspace = self.get_workspace().expect("checkNotNull");
-        if let Some(parent) = file_path.get_parent_directory()
-            && parent.create_directory_and_parents().is_err()
-        {
-            return;
+        let result = file_path
+            .get_parent_directory()
+            .map_or(Ok(()), |parent| parent.create_directory_and_parents())
+            .and_then(|()| {
+                // FileSystemUtils.writeContent(filePath, ISO_8859_1, getWorkspace().toString()).
+                file_path.get_output_stream().and_then(|mut out| {
+                    out.write_all(&blaze_util::string_encoding::latin1_encode_lossy(
+                        workspace.get_path_string(),
+                    ))
+                })
+            });
+        if let Err(e) = result {
+            // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:449 BlazeWorkspace.writeDoNotBuildHereFile
+            blaze_util::server_logger::warning(
+                LOGGER_CLASS,
+                "writeDoNotBuildHereFile",
+                &format!("Couldn't write to '{file_path}'"),
+                Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                    &e,
+                )),
+            );
         }
-        // Failures are only logged (logger.atWarning) in Java.
-        // FileSystemUtils.writeContent(filePath, ISO_8859_1, getWorkspace().toString()).
-        let _ = file_path.get_output_stream().and_then(|mut out| {
-            out.write_all(&blaze_util::string_encoding::latin1_encode_lossy(
-                workspace.get_path_string(),
-            ))
-        });
     }
 
-    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:185 BlazeWorkspace.writeDoNotBuildHereFile
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:453 BlazeWorkspace.writeDoNotBuildHereFile
     fn write_do_not_build_here_files(&self) {
         self.write_do_not_build_here_file(
             &self

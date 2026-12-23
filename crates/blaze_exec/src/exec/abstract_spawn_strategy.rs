@@ -24,7 +24,9 @@ use crate::exec::action_execution_context::{
     no_cache,
 };
 use crate::exec::spawn_input_expander::SpawnInputExpander;
-use crate::exec::spawn_runner::{ProgressStatus, SpawnExecutionContext, SpawnRunner};
+use crate::exec::spawn_runner::{
+    ProgressReporter, ProgressStatus, SpawnExecutionContext, SpawnRunner,
+};
 use crate::util::FileOutErr;
 
 /// Last unique identifier assigned to a spawn by this strategy.
@@ -461,6 +463,28 @@ impl SpawnExecutionContext for SpawnExecutionContextImpl<'_> {
         }
         self.action_execution_context
             .post_progress(action, &progress);
+    }
+
+    // Java: com/google/devtools/build/lib/exec/AbstractSpawnStrategy.java:368 SpawnExecutionContextImpl.report
+    fn progress_reporter(&self) -> ProgressReporter {
+        // The same early return as `report`: an action without a primary output posts no
+        // progress.
+        let poster = if self
+            .spawn
+            .get_resource_owner()
+            .get_primary_output()
+            .is_none()
+        {
+            None
+        } else {
+            self.action_execution_context.progress_poster()
+        };
+        match poster {
+            Some(poster) => poster,
+            // PORT: a context without an owned poster (`ActionExecutionContext::progress_poster`)
+            // drops the progress, as its `post_progress` does.
+            None => Arc::new(|_progress: ProgressStatus| {}),
+        }
     }
 
     fn is_rewinding_enabled(&self) -> bool {

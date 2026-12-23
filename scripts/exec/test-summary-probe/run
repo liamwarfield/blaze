@@ -14,25 +14,28 @@
 # OUTDIR/<case>.err and OUTDIR/<case>.exit. Run it under
 #   systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0 ...
 # May fetch registry files into the repository cache (allowed for oracle probes).
+# PROBE_BINARY=<path> runs that binary instead of the oracle (a Blaze binary: also set
+# BLAZE_SERVER_MODE=daemon, so the cases share one server as the oracle's do).
 set -u
-if [ "${1:-}" = help ] || [ $# -lt 1 ]; then sed -n 2,16p "$0"; exit 0; fi
+if [ "${1:-}" = help ] || [ $# -lt 1 ]; then sed -n 2,18p "$0"; exit 0; fi
 out=$(readlink -f "$1")
-oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+oracle=${PROBE_BINARY:-$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64}
 ws=$out/ws
 mkdir -p "$ws/foo"
 : > "$ws/MODULE.bazel"
 cat > "$ws/foo/conflict.bzl" <<'BZL'
 def _conflict_test_impl(ctx):
     conflict_output = ctx.actions.declare_file("conflict_output")
+    other = ctx.actions.declare_file("other" + ctx.attr.name)
     ctx.actions.run_shell(
-        outputs = [conflict_output],
-        command = "touch %s" % conflict_output.path,
+        outputs = [conflict_output, other],
+        command = "touch %s %s" % (conflict_output.path, other.path),
     )
     executable = ctx.actions.declare_file(ctx.attr.name + ".sh")
     ctx.actions.write(executable, "#!/bin/sh\nexit 0\n", is_executable = True)
     return [DefaultInfo(
         executable = executable,
-        files = depset([conflict_output, executable]),
+        files = depset([conflict_output, other, executable]),
     )]
 
 conflict_test = rule(

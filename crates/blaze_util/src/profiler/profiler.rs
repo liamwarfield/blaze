@@ -20,6 +20,7 @@ use super::stat_recorder::{
 };
 use super::thread_metadata::{ThreadMetadata, current_thread_id};
 use super::trace_data::TaskData;
+use super::virtual_thread::{self, BorrowedLaneSlot};
 
 /// Port of `com.google.devtools.build.lib.clock.Clock`, the clock the profiler reads.
 ///
@@ -35,7 +36,7 @@ pub trait Clock: Send + Sync {
 }
 
 /// Collector used by the profiler to collect local resources.
-// Java: com/google/devtools/build/lib/profiler/LocalResourceCollector.java:19 LocalResourceCollector
+// Java: com/google/devtools/build/lib/profiler/LocalResourceCollector.java:20 LocalResourceCollector
 pub trait LocalResourceCollector: Send + Sync {
     /// Start collecting.
     fn start(&self);
@@ -46,7 +47,7 @@ pub trait LocalResourceCollector: Send + Sync {
 }
 
 /// Interface for collecting counter series.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:696 Profiler.CounterSeriesCollector
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:671 Profiler.CounterSeriesCollector
 pub trait CounterSeriesCollector: Send {
     fn collect(&mut self, delta_nanos: f64, consumer: &mut dyn FnMut(&CounterSeriesTask, f64));
 }
@@ -56,7 +57,7 @@ pub trait CounterSeriesCollector: Send {
 pub type CounterSeriesMap = Vec<(CounterSeriesTask, Vec<f64>)>;
 
 /// File format enum.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:119 Profiler.Format
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:94 Profiler.Format
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -65,7 +66,7 @@ pub enum Format {
 }
 
 /// A task that was very slow.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:125 Profiler.SlowTask
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:100 Profiler.SlowTask
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlowTask {
     duration_nanos: i64,
@@ -96,7 +97,7 @@ impl SlowTask {
 }
 
 /// `Extrema.max(SIZE)` of slow tasks: the largest elements, sorted from most extreme to least.
-// Java: com/google/devtools/build/lib/collect/Extrema.java:28 Extrema
+// Java: com/google/devtools/build/lib/collect/Extrema.java:26 Extrema
 #[derive(Default)]
 struct MaxExtrema {
     k: usize,
@@ -136,7 +137,7 @@ impl MaxExtrema {
 ///
 /// `extrema_aggregators` is sharded so that all threads need not compete for the same lock if
 /// they do the same operation at the same time.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:301 Profiler.SlowestTaskAggregator
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:276 Profiler.SlowestTaskAggregator
 struct SlowestTaskAggregator {
     extrema_aggregators: Vec<Mutex<MaxExtrema>>,
 }
@@ -153,7 +154,7 @@ impl SlowestTaskAggregator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:315 Profiler.SlowestTaskAggregator.add
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:290 Profiler.SlowestTaskAggregator.add
     fn add(&self, task_data: &TaskData) {
         let shard = task_data.thread_id.rem_euclid(SHARDS as i64) as usize;
         self.extrema_aggregators[shard]
@@ -161,14 +162,14 @@ impl SlowestTaskAggregator {
             .aggregate(SlowTask::new(task_data));
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:323 Profiler.SlowestTaskAggregator.clear
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:298 Profiler.SlowestTaskAggregator.clear
     fn clear(&self) {
         for extrema in &self.extrema_aggregators {
             extrema.lock().clear();
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:333 Profiler.SlowestTaskAggregator.getSlowestTasks
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:308 Profiler.SlowestTaskAggregator.getSlowestTasks
     fn get_slowest_tasks(&self) -> Vec<SlowTask> {
         // This is slow, but since it only happens during the end of the invocation, it's OK.
         let mut merged_extrema = MaxExtrema::new(SIZE);
@@ -215,7 +216,7 @@ struct Inner {
 /// (asynchronously) in the file for future analysis.
 ///
 /// Implemented as singleton so any caller should use `Profiler::instance()` to obtain reference.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:110 Profiler
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:85 Profiler
 pub struct Profiler {
     active: AtomicBool,
     record_all_durations: AtomicBool,
@@ -235,7 +236,7 @@ static INSTANCE: OnceLock<Profiler> = OnceLock::new();
 
 /// `getProcessCpuTime()`: `OperatingSystemMXBean.getProcessCpuTime()`, the CPU time of the
 /// process in nanoseconds.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:452 Profiler.getProcessCpuTime
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:427 Profiler.getProcessCpuTime
 pub fn get_process_cpu_time_nanos() -> i64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -250,7 +251,7 @@ pub fn get_process_cpu_time_nanos() -> i64 {
 }
 
 /// The returned scope of [`Profiler::profile`]; ends the task when dropped or closed.
-// Java: com/google/devtools/build/lib/profiler/SilentCloseable.java:17 SilentCloseable
+// Java: com/google/devtools/build/lib/profiler/SilentCloseable.java:19 SilentCloseable
 #[must_use = "the task ends when this is dropped"]
 pub struct SilentCloseable {
     scope: Option<Box<Scope>>,
@@ -261,6 +262,7 @@ enum Scope {
         start_time_nanos: i64,
         type_: ProfilerTask,
         description: String,
+        lane: Option<Arc<BorrowedLane>>,
     },
     Action {
         start_time_nanos: i64,
@@ -270,6 +272,7 @@ enum Scope {
         primary_output: Option<String>,
         target_label: Option<String>,
         configuration: Option<String>,
+        lane: Option<Arc<BorrowedLane>>,
     },
     LaneTask {
         lane_id: i64,
@@ -300,14 +303,11 @@ impl Drop for SilentCloseable {
                 start_time_nanos,
                 type_,
                 description,
+                lane,
             } => {
-                // Java: com/google/devtools/build/lib/profiler/Profiler.java:829 Profiler.reallyProfile
-                profiler.complete_task_on_lane(
-                    current_thread_id(),
-                    start_time_nanos,
-                    type_,
-                    description,
-                );
+                // Java: com/google/devtools/build/lib/profiler/Profiler.java:801 Profiler.reallyProfile
+                let lane = LaneGuard::new(profiler, lane);
+                profiler.complete_task_on_lane(lane.id(), start_time_nanos, type_, description);
             }
             Scope::Action {
                 start_time_nanos,
@@ -317,10 +317,12 @@ impl Drop for SilentCloseable {
                 primary_output,
                 target_label,
                 configuration,
+                lane,
             } => {
-                // Java: com/google/devtools/build/lib/profiler/Profiler.java:908 Profiler.profileAction
+                // Java: com/google/devtools/build/lib/profiler/Profiler.java:872 Profiler.profileAction
+                let lane = LaneGuard::new(profiler, lane);
                 profiler.complete_action(
-                    current_thread_id(),
+                    lane.id(),
                     start_time_nanos,
                     type_,
                     description,
@@ -370,7 +372,7 @@ impl Profiler {
         profiler
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:396 Profiler.initHistograms
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:371 Profiler.initHistograms
     fn init_histograms(&self) {
         let mut histograms: Vec<Option<Box<dyn StatRecorder>>> = Vec::new();
         for task in ProfilerTask::VALUES {
@@ -403,7 +405,7 @@ impl Profiler {
     /// Runs `f` on the task histograms. This must be called between calls to `start` and
     /// `stop`, or the returned recorders are all empty. The stat recorders are indexed by
     /// `ProfilerTask#ordinal`.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:425 Profiler.getTasksHistograms
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:400 Profiler.getTasksHistograms
     pub fn with_tasks_histograms<R>(
         &self,
         f: impl FnOnce(&[Option<Box<dyn StatRecorder>>]) -> R,
@@ -413,7 +415,7 @@ impl Profiler {
         f(&self.tasks_histograms.read())
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:430 Profiler.instance
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:405 Profiler.instance
     pub fn instance() -> &'static Profiler {
         INSTANCE.get_or_init(Profiler::new)
     }
@@ -433,7 +435,7 @@ impl Profiler {
 
     /// Returns the nanoTime of the current profiler instance, or an arbitrary constant if not
     /// active.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:437 Profiler.nanoTimeMaybe
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:412 Profiler.nanoTimeMaybe
     pub fn nano_time_maybe() -> i64 {
         let instance = Self::instance();
         if instance.is_active() {
@@ -445,7 +447,7 @@ impl Profiler {
     }
 
     /// Returns the elapsed wall clock time since the profile has been started.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:445 Profiler.getProfileElapsedTime
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:420 Profiler.getProfileElapsedTime
     pub fn get_profile_elapsed_time_nanos() -> i64 {
         let instance = Self::instance();
         let inner = instance.inner.read();
@@ -458,7 +460,7 @@ impl Profiler {
     }
 
     /// Returns the CPU time since the profile has been started.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:459 Profiler.getServerProcessCpuTime
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:434 Profiler.getServerProcessCpuTime
     pub fn get_server_process_cpu_time_nanos() -> i64 {
         let instance = Self::instance();
         let inner = instance.inner.read();
@@ -480,7 +482,7 @@ impl Profiler {
     ///
     /// PORT: `bazel_version` is what Java's writer reads from `BlazeVersionInfo` (see
     /// [`JsonTraceFileWriter::new`]); `build_id` is the command id's `toString()`.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:478 Profiler.start
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:453 Profiler.start
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
@@ -571,7 +573,7 @@ impl Profiler {
 
     /// Returns the slowest tasks. This must be called between calls to `start` and `stop`, or
     /// the returned list is empty.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:557 Profiler.getSlowestTasks
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:532 Profiler.getSlowestTasks
     pub fn get_slowest_tasks(&self) -> Vec<SlowTask> {
         let _sync = self.sync.lock();
         let mut slowest_tasks_by_type = Vec::new();
@@ -581,7 +583,7 @@ impl Profiler {
         slowest_tasks_by_type
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:569 Profiler.collectActionCounts
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:544 Profiler.collectActionCounts
     fn collect_action_counts(&self) {
         let (clock, action_count_start_time) = {
             let inner = self.inner.read();
@@ -658,7 +660,7 @@ impl Profiler {
 
     /// Disable profiling and complete profile file creation. Subsequent calls to
     /// beginTask/endTask will no longer be recorded in the profile.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:632 Profiler.stop
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:607 Profiler.stop
     pub fn stop(&self) -> io::Result<()> {
         let _sync = self.sync.lock();
         if !self.active.load(Ordering::SeqCst) {
@@ -690,7 +692,7 @@ impl Profiler {
     /// Clears the records the profiler instance keeps.
     ///
     /// Should always be called between a `stop()` and a subsequent `start`.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:660 Profiler.clear
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:635 Profiler.clear
     pub fn clear(&self) {
         let _sync = self.sync.lock();
         crate::check_state!(!self.active.load(Ordering::SeqCst));
@@ -714,13 +716,13 @@ impl Profiler {
     }
 
     /// Returns true iff profiling is currently enabled.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:679 Profiler.isActive
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:654 Profiler.isActive
     #[inline]
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:683 Profiler.isProfiling
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:658 Profiler.isProfiling
     #[inline]
     pub fn is_profiling(&self, type_: ProfilerTask) -> bool {
         let ordinal = type_.ordinal();
@@ -733,12 +735,12 @@ impl Profiler {
 
     /// Unless --record_full_profiler_data is given we drop small tasks and add their time to the
     /// parents duration.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:691 Profiler.wasTaskSlowEnoughToRecord
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:666 Profiler.wasTaskSlowEnoughToRecord
     fn was_task_slow_enough_to_record(&self, type_: ProfilerTask, duration: i64) -> bool {
         self.record_all_durations.load(Ordering::Relaxed) || duration >= type_.min_duration()
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:700 Profiler.registerCounterSeriesCollector
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:675 Profiler.registerCounterSeriesCollector
     pub fn register_counter_series_collector(&self, collector: Box<dyn CounterSeriesCollector>) {
         if !self.is_active() {
             return;
@@ -751,7 +753,7 @@ impl Profiler {
     }
 
     /// Adds a whole action count series to the writer bypassing histogram and subtask creation.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:709 Profiler.logCounters
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:684 Profiler.logCounters
     pub fn log_counters(
         &self,
         counter_series_map: CounterSeriesMap,
@@ -773,7 +775,7 @@ impl Profiler {
 
     /// Adds task directly to the main queue bypassing task stack. Used for simple tasks that are
     /// known to not have any subtasks.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:730 Profiler.logTask
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:705 Profiler.logTask
     fn log_task(
         &self,
         start_time_nanos: i64,
@@ -781,7 +783,7 @@ impl Profiler {
         type_: ProfilerTask,
         description: &str,
     ) {
-        // PORT: borrowLane() is null on a platform thread; Rust threads are never virtual.
+        let lane = LaneGuard::new(self, self.borrow_lane());
         crate::check_state!(!description.is_empty(), "No description -> not helpful");
         if duration < 0 {
             // See note in Clock#nanoTime, which is used by Profiler#nanoTimeMaybe.
@@ -803,7 +805,7 @@ impl Profiler {
             // by #clear.
             if self.was_task_slow_enough_to_record(type_, duration) {
                 let data = TaskData::new(
-                    current_thread_id(),
+                    lane.id(),
                     start_time_nanos,
                     duration,
                     Some(type_),
@@ -824,7 +826,7 @@ impl Profiler {
     /// task and not stored directly.
     ///
     /// `start_time_nanos`: task start time (obtained through [`Profiler::nano_time_maybe`]).
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:777 Profiler.logSimpleTask
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:752 Profiler.logSimpleTask
     pub fn log_simple_task(&self, start_time_nanos: i64, type_: ProfilerTask, description: &str) {
         if let Some(clock) = self.clock() {
             self.log_task(
@@ -837,7 +839,7 @@ impl Profiler {
     }
 
     /// Note that start and stop time must both be acquired from the same clock instance.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:795 Profiler.logSimpleTask
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:770 Profiler.logSimpleTask
     pub fn log_simple_task_start_stop(
         &self,
         start_time_nanos: i64,
@@ -853,7 +855,7 @@ impl Profiler {
         );
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:810 Profiler.logSimpleTaskDuration
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:785 Profiler.logSimpleTaskDuration
     pub fn log_simple_task_duration(
         &self,
         start_time_nanos: i64,
@@ -865,25 +867,27 @@ impl Profiler {
     }
 
     /// Used to log "events" happening at a specific time - tasks with zero duration.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:816 Profiler.logEventAtTime
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:791 Profiler.logEventAtTime
     pub fn log_event_at_time(&self, at_time_nanos: i64, type_: ProfilerTask, description: &str) {
         self.log_task(at_time_nanos, 0, type_, description);
     }
 
     /// Used to log "events" - tasks with zero duration.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:822 Profiler.logEvent
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:797 Profiler.logEvent
     pub fn log_event(&self, type_: ProfilerTask, description: &str) {
         self.log_event_at_time(self.now(), type_, description);
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:826 Profiler.reallyProfile
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:801 Profiler.reallyProfile
     fn really_profile(&self, type_: ProfilerTask, description: String) -> SilentCloseable {
         let start_time_nanos = self.now();
+        let lane = self.borrow_lane();
         SilentCloseable {
             scope: Some(Box::new(Scope::Task {
                 start_time_nanos,
                 type_,
                 description,
+                lane,
             })),
         }
     }
@@ -893,7 +897,7 @@ impl Profiler {
     ///
     /// Use of this method allows to support nested task monitoring. For tasks that are known to
     /// not have any subtasks, `log_simple_task()` should be used instead.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:857 Profiler.profile
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:832 Profiler.profile
     #[inline]
     pub fn profile(&self, type_: ProfilerTask, description: &str) -> SilentCloseable {
         if self.is_active() && self.is_profiling(type_) {
@@ -904,7 +908,7 @@ impl Profiler {
     }
 
     /// Version of [`Profiler::profile`] that avoids creating string unless actually profiling.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:865 Profiler.profile
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:840 Profiler.profile
     #[inline]
     pub fn profile_with(
         &self,
@@ -919,7 +923,7 @@ impl Profiler {
     }
 
     /// Convenience method that uses [`ProfilerTask::INFO`].
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:889 Profiler.profile
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:864 Profiler.profile
     #[inline]
     pub fn profile_info(&self, description: &str) -> SilentCloseable {
         self.profile(ProfilerTask::INFO, description)
@@ -927,7 +931,7 @@ impl Profiler {
 
     /// Similar to [`Profiler::profile`], but specific to action-related events. Takes an extra
     /// argument: primaryOutput.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:897 Profiler.profileAction
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:872 Profiler.profileAction
     pub fn profile_action(
         &self,
         type_: ProfilerTask,
@@ -939,6 +943,7 @@ impl Profiler {
     ) -> SilentCloseable {
         if self.is_active() && self.is_profiling(type_) {
             let start_time_nanos = self.now();
+            let lane = self.borrow_lane();
             let (include_primary_output, include_target_label, include_configuration) = {
                 let inner = self.inner.read();
                 (
@@ -968,6 +973,7 @@ impl Profiler {
                     } else {
                         None
                     },
+                    lane,
                 })),
             }
         } else {
@@ -975,23 +981,19 @@ impl Profiler {
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:930 Profiler.countAction
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:905 Profiler.countAction
     fn count_action(type_: ProfilerTask) -> bool {
         type_ == ProfilerTask::ACTION || type_ == ProfilerTask::DISCOVER_INPUTS
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:934 Profiler.completeTask
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:909 Profiler.completeTask
     pub fn complete_task(&self, start_time_nanos: i64, type_: ProfilerTask, description: &str) {
-        self.complete_task_on_lane(
-            current_thread_id(),
-            start_time_nanos,
-            type_,
-            description.to_string(),
-        );
+        let lane = LaneGuard::new(self, self.borrow_lane());
+        self.complete_task_on_lane(lane.id(), start_time_nanos, type_, description.to_string());
     }
 
     /// Records the end of the task.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:944 Profiler.completeTask
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:919 Profiler.completeTask
     fn complete_task_on_lane(
         &self,
         lane_id: i64,
@@ -1040,7 +1042,7 @@ impl Profiler {
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:966 Profiler.completeAction
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:941 Profiler.completeAction
     #[allow(clippy::too_many_arguments)]
     fn complete_action(
         &self,
@@ -1073,7 +1075,7 @@ impl Profiler {
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:995 Profiler.recordTask
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:970 Profiler.recordTask
     fn record_task(&self, data: TaskData) {
         let (writer, action_count, action_cache_count, local_action_count) = {
             let inner = self.inner.read();
@@ -1112,7 +1114,7 @@ impl Profiler {
     }
 
     /// Convenience method to log phase marker tasks.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1024 Profiler.markPhase
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:999 Profiler.markPhase
     pub fn mark_phase(&self, phase: ProfilePhase) {
         crate::profiler::memory_profiler::MemoryProfiler::instance().mark_phase(phase);
         if self.is_active() && self.is_profiling(ProfilerTask::PHASE) {
@@ -1125,7 +1127,7 @@ impl Profiler {
     ///
     /// PORT: Java adds a listener to a `ListenableFuture`; the caller drops the returned scope
     /// where the future completes.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1187 Profiler.profileFuture
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1162 Profiler.profileFuture
     pub fn profile_future(
         &self,
         prefix: &str,
@@ -1144,7 +1146,7 @@ impl Profiler {
     /// Creates a profiler that can be used to profile async operations of a task.
     ///
     /// `prefix`: the prefix of the virtual lanes. Similar to the thread name prefix.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1286 Profiler.profileAsync
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1261 Profiler.profileAsync
     pub fn profile_async(&self, prefix: &str, description: &str) -> AsyncProfiler {
         AsyncProfiler {
             lane: self.multi_lane_generator.acquire(self, prefix),
@@ -1154,7 +1156,7 @@ impl Profiler {
     }
 }
 
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:622 Profiler.hasNonZeroValues
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:597 Profiler.hasNonZeroValues
 fn has_non_zero_values(counters_series_map: &CounterSeriesMap) -> bool {
     counters_series_map
         .iter()
@@ -1163,13 +1165,13 @@ fn has_non_zero_values(counters_series_map: &CounterSeriesMap) -> bool {
 }
 
 /// A virtual lane (`Profiler.Lane`).
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:1060 Profiler.Lane
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:1035 Profiler.Lane
 struct Lane {
     generator: Arc<LaneGenerator>,
     id: i64,
 }
 
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:1076 Profiler.LaneGenerator
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:1051 Profiler.LaneGenerator
 struct LaneGenerator {
     prefix: String,
     available_lanes: Mutex<VecDeque<i64>>,
@@ -1177,7 +1179,7 @@ struct LaneGenerator {
 }
 
 impl LaneGenerator {
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1087 Profiler.LaneGenerator.acquire
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1062 Profiler.LaneGenerator.acquire
     fn acquire(self: &Arc<Self>, profiler: &Profiler) -> Lane {
         let polled = self.available_lanes.lock().pop_front();
         // It might create more virtual lanes, but it's fine for our purpose.
@@ -1205,13 +1207,13 @@ impl LaneGenerator {
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1109 Profiler.LaneGenerator.release
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1084 Profiler.LaneGenerator.release
     fn release(&self, lane_id: i64) {
         self.available_lanes.lock().push_back(lane_id);
     }
 }
 
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:1034 Profiler.MultiLaneGenerator
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:1009 Profiler.MultiLaneGenerator
 #[derive(Default)]
 struct MultiLaneGenerator {
     lane_generators: Mutex<Vec<(String, Arc<LaneGenerator>)>>,
@@ -1219,7 +1221,7 @@ struct MultiLaneGenerator {
 
 impl MultiLaneGenerator {
     /// Returns the lane if the profiler is active, otherwise `None`.
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1041 Profiler.MultiLaneGenerator.acquire
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1016 Profiler.MultiLaneGenerator.acquire
     fn acquire(&self, profiler: &Profiler, prefix: &str) -> Option<Lane> {
         if !profiler.is_active() {
             return None;
@@ -1242,10 +1244,135 @@ impl MultiLaneGenerator {
         Some(lane_generator.acquire(profiler))
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1055 Profiler.MultiLaneGenerator.reset
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1030 Profiler.MultiLaneGenerator.reset
     fn reset(&self) {
         self.lane_generators.lock().clear();
     }
+
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1025 Profiler.MultiLaneGenerator.release
+    fn release(&self, lane: &Lane) {
+        lane.generator.release(lane.id);
+    }
+}
+
+/// A lane a virtual thread borrowed, with the count of its tasks still open (Java keeps the
+/// count on the lane, `Lane.refCount`, Profiler.java:1038; only borrowing uses it).
+pub(crate) struct BorrowedLane {
+    lane: Lane,
+    ref_count: AtomicI32,
+}
+
+/// The lane of one task and its release when dropped: the `finally` around each use of
+/// `borrowLane` (Profiler.java:706-740, :803-810, :882-897, :910-916).
+struct LaneGuard<'a> {
+    profiler: &'a Profiler,
+    lane: Option<Arc<BorrowedLane>>,
+}
+
+impl<'a> LaneGuard<'a> {
+    fn new(profiler: &'a Profiler, lane: Option<Arc<BorrowedLane>>) -> Self {
+        LaneGuard { profiler, lane }
+    }
+
+    fn id(&self) -> i64 {
+        Profiler::get_lane_id(self.lane.as_deref())
+    }
+}
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        self.profiler.release_lane(self.lane.take());
+    }
+}
+
+impl Profiler {
+    /// The lane the current virtual thread writes its tasks on (`None` on a thread that is not
+    /// virtual, or while the profiler is not active).
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1104 Profiler.borrowLane
+    fn borrow_lane(&self) -> Option<Arc<BorrowedLane>> {
+        if !virtual_thread::is_virtual() || !self.is_active() {
+            return None;
+        }
+        // borrowedLane.get(): the initial value (Profiler.java:1091-1101) is computed once per
+        // thread, until a release removes it. The lane is acquired outside the thread state,
+        // since the acquisition enqueues to the trace writer, which reads that state.
+        let prefix = virtual_thread::with_current(|vt| {
+            let vt = vt?;
+            if !matches!(vt.borrowed_lane, BorrowedLaneSlot::Unset) {
+                return None;
+            }
+            // virtualThreadPrefix.get() (Profiler.java:1089): computed once per thread.
+            if vt.prefix.is_none() {
+                vt.prefix = Some(guess_thread_prefix(&vt.name));
+            }
+            vt.prefix.clone()
+        });
+        if let Some(prefix) = prefix {
+            // checkState(lane.refCount == 0) holds: each borrowing starts a new count.
+            let slot = match self.multi_lane_generator.acquire(self, &prefix) {
+                None => BorrowedLaneSlot::Null,
+                Some(lane) => BorrowedLaneSlot::Lane(Arc::new(BorrowedLane {
+                    lane,
+                    ref_count: AtomicI32::new(0),
+                })),
+            };
+            virtual_thread::with_current(|vt| {
+                if let Some(vt) = vt {
+                    vt.borrowed_lane = slot;
+                }
+            });
+        }
+        virtual_thread::with_current(|vt| match vt.map(|vt| &vt.borrowed_lane) {
+            Some(BorrowedLaneSlot::Lane(lane)) => {
+                lane.ref_count.fetch_add(1, Ordering::SeqCst);
+                Some(lane.clone())
+            }
+            _ => None,
+        })
+    }
+
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1117 Profiler.getLaneId
+    fn get_lane_id(lane: Option<&BorrowedLane>) -> i64 {
+        match lane {
+            None => current_thread_id(),
+            Some(lane) => lane.lane.id,
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1124 Profiler.releaseLane
+    fn release_lane(&self, lane: Option<Arc<BorrowedLane>>) {
+        let Some(lane) = lane else {
+            return;
+        };
+        if lane.ref_count.fetch_sub(1, Ordering::SeqCst) - 1 == 0 {
+            // borrowedLane.remove(), on the current thread.
+            virtual_thread::with_current(|vt| {
+                if let Some(vt) = vt {
+                    vt.borrowed_lane = BorrowedLaneSlot::Unset;
+                }
+            });
+            self.multi_lane_generator.release(&lane.lane);
+        }
+    }
+}
+
+/// The prefix of the lanes of a virtual thread, from its name: the name cut before its trailing
+/// digits, or before its last character when that is not a digit; "Other" when no cut is found.
+/// Indices are UTF-16 units, as Java's.
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:1135 Profiler.guessThreadPrefix
+fn guess_thread_prefix(thread_name: &str) -> String {
+    // checkState(currentThread.isVirtual()): the one caller, borrow_lane, runs on a marked thread.
+    let units: Vec<u16> = thread_name.encode_utf16().collect();
+    // Assume the thread name has format "prefix%d"
+    let mut i = units.len() as isize - 1;
+    while i > 0 {
+        let ch = units[i as usize];
+        if !(u16::from(b'0')..=u16::from(b'9')).contains(&ch) && (i as usize) < units.len() - 1 {
+            return String::from_utf16_lossy(&units[..i as usize + 1]);
+        }
+        i -= 1;
+    }
+    "Other".to_string()
 }
 
 /// The scope [`Profiler::profile_future`] returns: completes the task on its lane and releases
@@ -1273,7 +1400,7 @@ impl Drop for LaneScope {
 ///
 /// This profiler is thread-compatible but not thread-safe. You should create one profiler per
 /// task.
-// Java: com/google/devtools/build/lib/profiler/Profiler.java:1213 Profiler.AsyncProfiler
+// Java: com/google/devtools/build/lib/profiler/Profiler.java:1188 Profiler.AsyncProfiler
 pub struct AsyncProfiler {
     lane: Option<Lane>,
     start_time_nanos: i64,
@@ -1281,7 +1408,7 @@ pub struct AsyncProfiler {
 }
 
 impl AsyncProfiler {
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1224 Profiler.AsyncProfiler.profile
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1199 Profiler.AsyncProfiler.profile
     pub fn profile(&self, type_: ProfilerTask, description: &str) -> SilentCloseable {
         let profiler = Profiler::instance();
         match &self.lane {
@@ -1300,14 +1427,14 @@ impl AsyncProfiler {
         }
     }
 
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1232 Profiler.AsyncProfiler.profile
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1207 Profiler.AsyncProfiler.profile
     pub fn profile_info(&self, description: &str) -> SilentCloseable {
         self.profile(ProfilerTask::INFO, description)
     }
 }
 
 impl Drop for AsyncProfiler {
-    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1274 Profiler.AsyncProfiler.close
+    // Java: com/google/devtools/build/lib/profiler/Profiler.java:1249 Profiler.AsyncProfiler.close
     fn drop(&mut self) {
         // PORT: Java dereferences a null lane (an inactive profiler) here; an AsyncProfiler made
         // while the profiler was inactive records nothing.

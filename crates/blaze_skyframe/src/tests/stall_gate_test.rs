@@ -1711,3 +1711,194 @@ fn a_launched_task_runs_as_the_execution_pools_whatever_its_route() {
         "the launched task handed its execution-phase dep to the execution pool"
     );
 }
+
+/// Records the keys the progress receiver is told are evaluated (`evaluated`) or deleted.
+#[derive(Default)]
+struct RootReports {
+    evaluated: Mutex<Vec<SkyKey>>,
+    deleted: Mutex<Vec<SkyKey>>,
+}
+impl EvaluationProgressReceiver for RootReports {
+    fn deleted(&self, sky_key: &SkyKey) {
+        self.deleted.lock().push(sky_key.clone());
+    }
+    fn evaluated(
+        &self,
+        sky_key: &SkyKey,
+        _state: EvaluationState,
+        _new_value: Option<&SkyValue>,
+        _new_error: Option<&ErrorInfo>,
+        _direct_deps: Option<&GroupedDeps>,
+    ) {
+        self.evaluated.lock().push(sky_key.clone());
+    }
+}
+
+/// A stallable root that was done before the evaluation is reported to the progress receiver at
+/// once, without the go-ahead and without a task, while another root is evaluated (Java,
+/// ParallelEvaluator.java:150-156: DONE, `informProgressReceiverThatValueIsDone` on the
+/// evaluating thread). Review of 58b, A-15: it was handed to a held task, which the quiescence
+/// without the go-ahead dropped, so the report was never made.
+#[test]
+fn a_stallable_root_done_before_the_evaluation_is_reported_at_once_without_the_go_ahead() {
+    let reported = within(60, || {
+        let reports = Arc::new(RootReports::default());
+        let ev = EvaluatorBuilder::new()
+            .progress_receiver(reports.clone())
+            .typed_function::<Completion, _>(move |k, _| Ok(Some(format!("c{}", k.0))))
+            .typed_function::<Driver, _>(move |k, _| Ok(Some(format!("d{}", k.0))))
+            .build();
+        // First evaluation, without a stall gate: the completion key is evaluated and done.
+        let r = ev
+            .evaluate(&[SkyKey::new(Completion(0))], &ctx(false, 2))
+            .unwrap();
+        assert!(r.get(&Completion(0)).is_some(), "{r:?}");
+        reports.evaluated.lock().clear();
+        // Second evaluation: no go-ahead; a regular root that is not done keeps it going.
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let ctx = context_with(executor, &gate, false, 512);
+        let r = ev
+            .evaluate(&[SkyKey::new(Completion(0)), SkyKey::new(Driver(0))], &ctx)
+            .unwrap();
+        assert!(r.get(&Driver(0)).is_some(), "{r:?}");
+        let evaluated = reports.evaluated.lock().clone();
+        evaluated.contains(&SkyKey::new(Completion(0)))
+    });
+    assert!(
+        reported,
+        "the stallable root done before the evaluation was not reported"
+    );
+}
+
+/// A stallable root whose task is dropped at the quiescence without the go-ahead is in flight,
+/// with its null reverse dep, as Java's root is after `addReverseDepAndCheckIfDone(null)` and
+/// `enqueueEvaluation` (ParallelEvaluator.java:145-149): the next evaluation deletes it
+/// (AbstractInMemoryMemoizingEvaluator.java:131-134). Review of 58b, A-15: it was only created,
+/// not in flight, and the next evaluation kept it.
+#[test]
+fn a_dropped_stallable_root_is_in_flight_and_is_deleted_at_the_next_evaluation() {
+    let (first_value, deleted) = within(60, || {
+        let reports = Arc::new(RootReports::default());
+        let ev = EvaluatorBuilder::new()
+            .progress_receiver(reports.clone())
+            .typed_function::<Completion, _>(move |k, _| Ok(Some(format!("c{}", k.0))))
+            .inject(Input("id"), "u".to_owned())
+            .build();
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let ctx = context_with(executor, &gate, false, 512);
+        let r = ev
+            .evaluate(
+                &[SkyKey::new(Input("id")), SkyKey::new(Completion(0))],
+                &ctx,
+            )
+            .unwrap();
+        let first_value = r.get(&Completion(0)).is_some();
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let ctx = context_with(executor, &gate, false, 512);
+        ev.evaluate(&[SkyKey::new(Input("id"))], &ctx).unwrap();
+        let deleted = reports.deleted.lock().clone();
+        (first_value, deleted.contains(&SkyKey::new(Completion(0))))
+    });
+    assert!(
+        !first_value,
+        "the stallable root was evaluated without the go-ahead"
+    );
+    assert!(
+        deleted,
+        "the dropped stallable root was not deleted at the next evaluation"
+    );
+}
+
+/// Guard (it passes before and after the A-15 step): a stallable root that a dep request of an
+/// earlier root already registered answers ALREADY_EVALUATING on the evaluating thread and gets
+/// no task of its own (ParallelEvaluator.java:157-158); it is evaluated once, by the request,
+/// after the go-ahead.
+#[test]
+fn a_stallable_root_already_evaluating_as_a_dep_of_an_earlier_root_is_evaluated_once() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    let (completion, driver, runs) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                move |k, env| {
+                    if k.0 == 1 {
+                        std::thread::sleep(Duration::from_millis(200));
+                        give_go_ahead(&gate, &executor);
+                        return Ok(Some("gave the go-ahead".to_owned()));
+                    }
+                    let Some(v) = env.get_value(Completion(0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("d({v})")))
+                }
+            })
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .build();
+        // The evaluating thread's registration of the stallable root waits until the request of
+        // `Driver(0)` has registered it.
+        let driver_registered = Arc::new(AtomicBool::new(false));
+        {
+            let driver_registered = driver_registered.clone();
+            ev.graph.listeners_for_testing.inject(Arc::new(
+                move |key: &SkyKey,
+                      event_type: EventType,
+                      order: Order,
+                      context: &ListenerContext| {
+                    if *key != SkyKey::new(Completion(0)) || event_type != EventType::AddReverseDep
+                    {
+                        return;
+                    }
+                    match (order, context) {
+                        (Order::After, ListenerContext::Key(parent))
+                            if *parent == SkyKey::new(Driver(0)) =>
+                        {
+                            driver_registered.store(true, Ordering::SeqCst);
+                        }
+                        (Order::Before, ListenerContext::Null) => {
+                            for _ in 0..3000 {
+                                if driver_registered.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            panic!("Driver(0) did not request Completion(0) within 30 s");
+                        }
+                        _ => {}
+                    }
+                },
+            ));
+        }
+        let ctx = context_with(executor, &gate, true, 512);
+        let r = ev
+            .evaluate(
+                &[
+                    SkyKey::new(Driver(0)),
+                    SkyKey::new(Completion(0)),
+                    SkyKey::new(Driver(1)),
+                ],
+                &ctx,
+            )
+            .unwrap();
+        (
+            r.get(&Completion(0)).map(|v| (*v).clone()),
+            r.get(&Driver(0)).map(|v| (*v).clone()),
+            runs.load(Ordering::SeqCst),
+        )
+    });
+    assert_eq!(completion.as_deref(), Some("c0"));
+    assert_eq!(driver.as_deref(), Some("d(c0)"));
+    assert_eq!(runs, 1);
+}

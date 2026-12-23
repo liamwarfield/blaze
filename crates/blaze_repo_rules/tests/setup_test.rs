@@ -802,7 +802,6 @@ fn http_max_parallel_downloads_must_be_positive() {
     );
 }
 
-// Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:303 CommandEnvironment.<init>
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:305 BazelRepositoryModule.beforeCommand
 #[test]
 fn non_positive_scales_and_negative_retries_are_ignored_with_java_s_warnings() {
@@ -820,7 +819,6 @@ fn non_positive_scales_and_negative_retries_are_ignored_with_java_s_warnings() {
     assert_eq!(
         s.events(),
         vec![
-            "Warning: Ignoring request to scale http timeouts by a non-positive factor".to_string(),
             "Warning: Ignoring request to scale timeouts for repositories by a non-positive \
              factor"
                 .to_string(),

@@ -121,7 +121,7 @@ fn path_or_default_on_linux() {
     );
 }
 
-// PORT: skipped (platform): src/test/java/com/google/devtools/build/lib/bazel/rules/BazelRuleClassProviderTest.java:169 BazelRuleClassProviderTest.pathOrDefaultOnWindows tests the Windows (MSYS) branch of pathOrDefault, which Blaze, Linux only, does not have (action_environment.rs:149)
+// PORT: skipped (platform): src/test/java/com/google/devtools/build/lib/bazel/rules/BazelRuleClassProviderTest.java:169 BazelRuleClassProviderTest.pathOrDefaultOnWindows tests the Windows (MSYS) branch of pathOrDefault, which Blaze, Linux only, does not have (action_environment.rs `path_or_default`)
 
 // Java: src/test/java/com/google/devtools/build/lib/bazel/rules/BazelRuleClassProviderTest.java:186 BazelRuleClassProviderTest.optionsAlsoApplyToHost
 #[test]

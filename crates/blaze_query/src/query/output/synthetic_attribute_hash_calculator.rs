@@ -24,6 +24,25 @@ fn write_varint(out: &mut Vec<u8>, mut value: u64) {
     }
 }
 
+/// `catch (IllegalArgumentException e)`: the `toString()` of `e` if a caught panic is one.
+///
+/// PORT: Blaze's ports throw a Java exception as a panic whose text is
+/// `<SimpleClassName>: <message>` (or the bare class name without a message), so the text's
+/// prefix stands for Java's class test. Subclasses of `IllegalArgumentException` that the port
+/// writes under their own names (`NumberFormatException`, `PatternSyntaxException` and the like)
+/// are not taken; no ported computed default reaches one.
+fn illegal_argument_exception_text(payload: &(dyn std::any::Any + Send)) -> Option<String> {
+    let text = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())?;
+    if text == "IllegalArgumentException" || text.starts_with("IllegalArgumentException: ") {
+        Some(format!("java.lang.{text}"))
+    } else {
+        None
+    }
+}
+
 /// Calculator for a synthetic attribute hash of a rule.
 // Java: com/google/devtools/build/lib/query2/query/output/SyntheticAttributeHashCalculator.java:37 SyntheticAttributeHashCalculator
 pub struct SyntheticAttributeHashCalculator;
@@ -81,10 +100,36 @@ impl SyntheticAttributeHashCalculator {
                     continue;
                 }
 
-                // PORT: Java catches the IllegalArgumentException that AbstractAttributeMapper.get
-                // throws on a type mismatch and skips the attribute (logging a warning);
-                // blaze_packages' mapper fails loudly there instead.
-                value_to_hash = computed_default.get_default(&raw_attribute_mapper);
+                // Java: com/google/devtools/build/lib/query2/query/output/SyntheticAttributeHashCalculator.java:97 SyntheticAttributeHashCalculator.compute
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    computed_default.get_default(&raw_attribute_mapper)
+                })) {
+                    Ok(value) => value_to_hash = value,
+                    Err(payload) => match illegal_argument_exception_text(&*payload) {
+                        // TODO(mschaller): Catching IllegalArgumentException isn't ideal. It's
+                        // thrown by AbstractAttributeMapper#get if the attribute's type doesn't
+                        // match its value, which would happen if a ComputedDefault function
+                        // accessed an attribute whose value was configurable. We check whether the
+                        // ComputedDefault declared any configurable attribute dependencies above,
+                        // but someone could make a mistake and fail to declare something. There's
+                        // no mechanism that enforces correct declaration right now. This allows us
+                        // to recover from such an error by skipping an attribute, as opposed to
+                        // crashing.
+                        Some(e) => {
+                            // Java: com/google/devtools/build/lib/query2/query/output/SyntheticAttributeHashCalculator.java:108 SyntheticAttributeHashCalculator.compute
+                            blaze_util::server_logger::warning(
+                                "com.google.devtools.build.lib.query2.query.output.SyntheticAttributeHashCalculator",
+                                "compute",
+                                &format!(
+                                    "Recovering from failed evaluation of ComputedDefault attribute value: {e}"
+                                ),
+                                None,
+                            );
+                            continue;
+                        }
+                        None => std::panic::resume_unwind(payload),
+                    },
+                }
             }
 
             let attr_pb = match (&value_to_hash, serialized_attributes.get(attr_name)) {

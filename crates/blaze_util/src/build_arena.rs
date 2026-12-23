@@ -40,9 +40,11 @@
 //! the analysis test harness's quiescent release (blaze_sky_top `testing::arena_release`): when
 //! no fixture is alive and no lease is held. Other test binaries call neither, except this
 //! module's own unit tests, which call [`release_if_unused`] directly. Between two releases a
-//! per-command slot lives across the fixtures that share it, so a memo keyed by an address must
-//! also check that a hit was taken on the same heap. Concurrent executors in one process (cargo
-//! tests) are safe by rule 1.
+//! per-command slot lives across the fixtures that share it. A slot whose keys name a value by
+//! its address keeps that value in the entry (`StarlarkTransitionCache` in blaze_analysis,
+//! `MapEachAdaptors` in blaze_actions), so the address names no other value while the entry
+//! lives and a hit needs no check of its heap. Concurrent executors in one process (cargo tests)
+//! are safe by rule 1.
 //!
 //! Release order: the graph is gone first (rule 1 and 2); then the slots in the order of
 //! [`ReleaseOrder`]: per-command state, then memo tables, then the heaps.

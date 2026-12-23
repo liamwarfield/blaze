@@ -97,16 +97,19 @@ pub fn lines_as_string(lines: &[&str]) -> String {
 pub struct Scratch {
     fs: FileSystemRef,
     working_dir: Path,
+    /// The test directory: nothing outside it is written or deleted (see [`Scratch::writable`]).
+    root: Path,
     /// Set whenever a file changes (the harness rebuilds its evaluator before the next request;
     /// see `BuildViewTestCase`).
     modified: std::sync::atomic::AtomicBool,
 }
 
 impl Scratch {
-    pub fn new(fs: FileSystemRef, working_dir: Path) -> Scratch {
+    pub fn new(fs: FileSystemRef, working_dir: Path, root: Path) -> Scratch {
         Scratch {
             fs,
             working_dir,
+            root,
             modified: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -126,10 +129,29 @@ impl Scratch {
             .get_relative(&PathFragment::create(path_name))
     }
 
+    /// [`Scratch::resolve`] for a path this scratch writes or deletes: it must lie under the test
+    /// directory.
+    ///
+    /// PORT: Java's absolute scratch paths are on the test's in-memory file system; here they
+    /// would be the host's, so a path outside the test directory is refused.
+    fn writable(&self, path_name: &str) -> Path {
+        let path = self.resolve(path_name);
+        if !path.as_fragment().starts_with(self.root.as_fragment()) {
+            panic!(
+                "Scratch: {} is outside the test directory {}: Java's scratch writes into the \
+                 test's in-memory file system; write it under the test directory (see \
+                 starlark_rule_context_test.rs outside_workspace)",
+                path.get_path_string(),
+                self.root.get_path_string()
+            );
+        }
+        path
+    }
+
     /// `Scratch.dir`.
     // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:110 Scratch.dir
     pub fn dir(&self, path_name: &str) -> Path {
-        let dir = self.resolve(path_name);
+        let dir = self.writable(path_name);
         std::fs::create_dir_all(os(&dir)).expect("create scratch directory");
         dir
     }
@@ -155,14 +177,14 @@ impl Scratch {
     /// already exists.
     // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:188 Scratch.overwriteFile
     pub fn overwrite_file(&self, path_name: &str, lines: &[&str]) -> Path {
-        let old_file = self.resolve(path_name);
+        let old_file = self.writable(path_name);
         let _ = std::fs::remove_file(os(&old_file));
         self.file(path_name, lines)
     }
 
     /// `Scratch.overwriteFile(pathName, byte[] content)`.
     pub fn overwrite_file_bytes(&self, path_name: &str, content: &[u8]) -> Path {
-        let old_file = self.resolve(path_name);
+        let old_file = self.writable(path_name);
         let _ = std::fs::remove_file(os(&old_file));
         self.file_bytes(path_name, content)
     }
@@ -170,7 +192,7 @@ impl Scratch {
     /// `Scratch.appendFile`.
     // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:163 Scratch.appendFile
     pub fn append_file(&self, path_name: &str, lines: &[&str]) -> Path {
-        let path = self.resolve(path_name);
+        let path = self.writable(path_name);
         let mut content = String::new();
         if path.exists() {
             content.push_str(&self.read_file(path_name));
@@ -183,7 +205,7 @@ impl Scratch {
     /// `Scratch.deleteFile`.
     // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:208 Scratch.deleteFile
     pub fn delete_file(&self, path_name: &str) -> bool {
-        let deleted = std::fs::remove_file(os(&self.resolve(path_name))).is_ok();
+        let deleted = std::fs::remove_file(os(&self.writable(path_name))).is_ok();
         self.modified.store(true, Ordering::SeqCst);
         deleted
     }
@@ -198,7 +220,7 @@ impl Scratch {
     /// Creates a new scratch file, ensuring parents exist.
     // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:213 Scratch.newFile
     fn new_file(&self, path_name: &str) -> Path {
-        let file = self.resolve(path_name);
+        let file = self.writable(path_name);
         let parent = file
             .get_parent_directory()
             .expect("a scratch file has a parent");
@@ -213,7 +235,7 @@ impl Scratch {
     pub fn chmod(&self, path_name: &str, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(
-            os(&self.resolve(path_name)),
+            os(&self.writable(path_name)),
             std::fs::Permissions::from_mode(mode),
         )
         .expect("chmod scratch file");
@@ -242,5 +264,49 @@ mod tests {
             "{} is left behind",
             std::path::Path::new(&root).display()
         );
+    }
+
+    /// Root's approval (2026-12-23): a write or a delete outside the test directory panics with
+    /// the refusal and touches nothing.
+    #[test]
+    fn blaze_only_a_write_or_delete_outside_the_test_directory_panics() {
+        let dir = TestDirectory::new();
+        let workspace = dir.root.get_child("workspace");
+        let scratch = Scratch::new(dir.fs.clone(), workspace, dir.root.clone());
+        // A path beside the test directory, in this test's own name.
+        let outside =
+            std::env::temp_dir().join(format!("blaze_scratch_outside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).expect("create the outside directory");
+        let kept = outside.join("kept");
+        std::fs::write(&kept, "x").expect("write the outside file");
+        let name = |n: &str| outside.join(n).to_str().expect("utf-8").to_owned();
+        let refusal = |r: std::thread::Result<()>| {
+            let e = r.expect_err("a path outside the test directory must be refused");
+            let m = e.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(m.contains("is outside the test directory"), "{m}");
+        };
+        refusal(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || {
+                scratch.file(&name("new"), &["x"]);
+            },
+        )));
+        refusal(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || {
+                scratch.dir(&name("new_dir"));
+            },
+        )));
+        refusal(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || {
+                scratch.delete_file(&name("kept"));
+            },
+        )));
+        assert!(!outside.join("new").exists());
+        assert!(!outside.join("new_dir").exists());
+        assert_eq!(std::fs::read_to_string(&kept).expect("still there"), "x");
+        std::fs::remove_dir_all(&outside).expect("remove the outside directory");
+        // Inside the test directory, absolute or relative, writing works.
+        scratch.file("pkg/BUILD", &[]);
+        scratch.file(dir.root.get_child("other").get_path_string(), &[]);
     }
 }

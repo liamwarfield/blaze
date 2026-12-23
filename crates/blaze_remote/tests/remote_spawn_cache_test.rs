@@ -276,7 +276,7 @@ impl RemoteOutputInjector for RecordingRemoteOutputInjector {
 struct TestSpawnExecutionContext {
     inner: FakeSpawnExecutionContext,
     digest: Mutex<Option<blaze_protos::tools::protos::Digest>>,
-    reported: Mutex<Vec<ProgressStatus>>,
+    reported: Arc<Mutex<Vec<ProgressStatus>>>,
 }
 
 impl TestSpawnExecutionContext {
@@ -295,7 +295,7 @@ fn create_spawn_execution_context(
     TestSpawnExecutionContext {
         inner: FakeSpawnExecutionContext::new(spawn, fake_file_cache, exec_root.clone(), out_err),
         digest: Mutex::new(None),
-        reported: Mutex::new(Vec::new()),
+        reported: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -355,6 +355,11 @@ impl SpawnExecutionContext for TestSpawnExecutionContext {
 
     fn report(&self, progress: ProgressStatus) {
         self.reported.lock().push(progress);
+    }
+    fn progress_reporter(&self) -> blaze_exec::exec::spawn_runner::ProgressReporter {
+        // `this::report`: records as `report` does.
+        let reported = Arc::clone(&self.reported);
+        Arc::new(move |progress: ProgressStatus| reported.lock().push(progress))
     }
 
     fn is_rewinding_enabled(&self) -> bool {

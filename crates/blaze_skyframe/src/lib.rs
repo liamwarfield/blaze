@@ -496,7 +496,7 @@ unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *con
 // PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching): SkyKey.getCanonicalName, SkyKey.valueIsShareable
 // PORT: skipped, keys are not interned (thin refcounted keys compared by value; the graph keeps one canonical copy per key): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
 // PORT: skipped, each key type is a struct with derived equality and hashing (Key impls), not an argument wrapper: AbstractSkyKey.<init>, AbstractSkyKey.argument, AbstractSkyKey.hashCode, AbstractSkyKey.equals, AbstractSkyKey.WithCachedHashCode.<init>, AbstractSkyKey.WithCachedHashCode.hashCode
-// PORT: skipped, values are never cleared (no `isCleared` state): SkyValue.isCleared
+// PORT: skipped, not a method of every value here: the values that can be cleared port it on their own types (crates/blaze_analysis configured_target_value.rs:109, aspect_value.rs:139), where its readers call it (crates/blaze_runtime commands/dump.rs:548, crates/blaze_sky_top incremental.rs:2562); every other value keeps Java's default, false: SkyValue.isCleared
 /// A type-erased, cheaply clonable key (8-byte thin pointer to a single refcounted allocation).
 /// Java: `SkyKey`.
 ///

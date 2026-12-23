@@ -2,10 +2,26 @@
 //! remote worker (the CAS) and a fake Bazel output service, both on 127.0.0.1, and checks the
 //! calls the service gets: StartBuild, FinalizeArtifacts, BatchStat, StageArtifacts and
 //! FinalizeBuild of each build, and Clean of `clean`. Bazel has no such integration test at the
-//! pin; the expected calls follow BazelOutputService.java (cited at each check).
+//! pin. Every check is pinned to the oracle record below; the cites at the checks name the lines
+//! of BazelOutputService.java that make each call.
 //!
-//! PORT: the expectations are read from the Java, not yet recorded from the oracle: an oracle
-//! probe against the same fake service is owed (remote-9, D).
+//! The record: scripts/remote/output-service-probe ran Bazel at the pin against
+//! scripts/remote/fake-output-service.py on 2026-12-23 (side `oracle-1223`), in
+//! ~/.cache/blaze/work/remote-9/ofs-probe/oracle-1223: the requests in `log/requests.jsonl`
+//! (normalised by scripts/remote/output-service-compare) and the output path
+//! `ur/<md5>/execroot/_main/bazel-out`, a symbolic link to the prefix joined with the suffix the
+//! service answered. As there: StartBuild's fields (args, prefix, the one alias of the output
+//! path to "."), a new build id per build under one output base id, StartBuild first and
+//! FinalizeBuild last in each build, the content digests of the finalized and staged outputs,
+//! and one Clean with the output base id for `clean`.
+//!
+//! The calls for the genrule's output in each build: for `//:a` in the record, the step `build`
+//! has one BatchStat path and one FinalizeArtifacts entry; `nothing` has one BatchStat path, no
+//! FinalizeArtifacts entry; `cached` (after `clean`) has one StageArtifacts entry, one BatchStat
+//! path and one FinalizeArtifacts entry. No build stages anything else. BatchStat calls run
+//! concurrently, so their order is not checked. The workspace status files are left out: the
+//! harness's status action is the dummy of AnalysisTestUtil.java:225, not the action the oracle
+//! runs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -415,6 +431,50 @@ fn check_build_calls(fixture: &Fixture, calls: &[Call]) -> (StartBuildRequest, V
     (start.clone(), middle)
 }
 
+/// The paths of one build's BatchStat calls, in the order received.
+fn batch_stat_paths(middle: &[Call]) -> Vec<String> {
+    middle
+        .iter()
+        .filter_map(|c| match c {
+            Call::BatchStat(r) => Some(r.paths.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The paths of one build's FinalizeArtifacts entries, in the order received.
+fn finalize_paths(middle: &[Call]) -> Vec<String> {
+    middle
+        .iter()
+        .filter_map(|c| match c {
+            Call::FinalizeArtifacts(r) => Some(r.artifacts.iter().map(|a| a.path.clone())),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The paths of one build's StageArtifacts entries, in the order received.
+fn stage_paths(middle: &[Call]) -> Vec<String> {
+    middle
+        .iter()
+        .filter_map(|c| match c {
+            Call::StageArtifacts(r) => Some(r.artifacts.iter().map(|a| a.path.clone())),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The paths under a `bin` directory (the genrule's outputs, not the workspace status files),
+/// sorted.
+fn under_bin(paths: Vec<String>) -> Vec<String> {
+    let mut paths: Vec<String> = paths.into_iter().filter(|p| p.contains("/bin/")).collect();
+    paths.sort();
+    paths
+}
+
 /// The path of `foo.out` relative to the output path, as the service sees it
 /// (`execRoot.getRelative(execPath).relativeTo(outputPath)`, BazelOutputService.java:449).
 fn foo_out(paths: impl Iterator<Item = String>) -> Option<String> {
@@ -465,6 +525,10 @@ fn blaze_only_build_rebuild_clean_and_cached_build_call_the_output_service() {
         std::fs::read_to_string(target.join(&foo_path)).unwrap(),
         "foo"
     );
+    // The oracle's step `build`.
+    assert_eq!(under_bin(batch_stat_paths(&middle1)), [foo_path.clone()]);
+    assert_eq!(under_bin(finalize_paths(&middle1)), [foo_path.clone()]);
+    assert_eq!(stage_paths(&middle1), Vec::<String>::new());
 
     // Second build: the output files of the first are checked through BatchStat.
     let (start2, middle2) = check_build_calls(&f, &by_command[1].1);
@@ -482,6 +546,10 @@ fn blaze_only_build_rebuild_clean_and_cached_build_call_the_output_service() {
         stat_paths.contains(&foo_path),
         "foo.out is not stat-ed: {stat_paths:#?}"
     );
+    // The oracle's step `nothing`.
+    assert_eq!(under_bin(batch_stat_paths(&middle2)), [foo_path.clone()]);
+    assert_eq!(under_bin(finalize_paths(&middle2)), Vec::<String>::new());
+    assert_eq!(stage_paths(&middle2), Vec::<String>::new());
 
     // clean: one Clean with the output base id.
     let clean_calls = &by_command[2].1;
@@ -508,6 +576,10 @@ fn blaze_only_build_rebuild_clean_and_cached_build_call_the_output_service() {
         Some(&digest_of("foo")),
         "{staged:#?}"
     );
+    // The oracle's step `cached`.
+    assert_eq!(stage_paths(&middle3), [foo_path.clone()]);
+    assert_eq!(under_bin(batch_stat_paths(&middle3)), [foo_path.clone()]);
+    assert_eq!(under_bin(finalize_paths(&middle3)), [foo_path.clone()]);
     assert_eq!(
         std::fs::read_to_string(Path::new(&f.t.get_output_path()).join(&foo_path)).unwrap(),
         "foo"

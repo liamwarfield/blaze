@@ -5,8 +5,6 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
-# until src/bin/blaze-mod-dev.rs is removed (next step)
-autobins = false
 
 [dependencies]
 blaze_util = { path = "../blaze_util" }

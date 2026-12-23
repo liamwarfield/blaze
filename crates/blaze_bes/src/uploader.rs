@@ -27,6 +27,8 @@ use blaze_protos::failure_details::build_progress::Code as BuildProgressCode;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
 use blaze_shell::thread_interrupt::{self, ThreadInterrupt};
 use blaze_util::ExitCode;
+use blaze_util::profiler::google_auto_profiler_utils::{self, LogSite};
+use blaze_util::server_logger;
 use parking_lot::{Condvar, Mutex};
 
 use crate::availability_event::{
@@ -37,6 +39,10 @@ use crate::client::{
     LifecycleEvent, PublishError, Status, StreamContext, StreamEvent, status_to_string,
     status_with_description,
 };
+
+/// The source class of the uploader's log records (`GoogleLogger.forEnclosingClass()`).
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceUploader.java:115 BuildEventServiceUploader.logger
+const CLASS: &str = "com.google.devtools.build.lib.buildeventservice.BuildEventServiceUploader";
 
 /// `Sleeper`: sleeps on the calling thread; an interrupt ends the sleep.
 pub trait Sleeper: Send + Sync {
@@ -120,6 +126,11 @@ impl CommandQueue {
 
     fn len(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    /// `Iterables.limit(commandQueue, limit)` as `%s` prints it.
+    fn first_to_string(&self, limit: usize) -> String {
+        iterable_to_string(self.queue.lock().iter().take(limit).map(command_to_string))
     }
 
     /// `takeFirst()`: waits for a command; an interrupt of the calling thread ends the wait with
@@ -433,7 +444,7 @@ impl Inner {
         bp_code: BuildProgressCode,
         cause_message: &str,
     ) -> FailureDetail {
-        // logger.atSevere(): logging is not ported.
+        server_logger::severe(CLASS, "logAndSetException", message, None);
         let failure_detail = FailureDetail {
             message: format!("{message} {cause_message}"),
             category: Some(failure_detail::Category::BuildProgress(
@@ -504,6 +515,7 @@ impl Inner {
                                     "java.util.concurrent.CancellationException: Task was cancelled."
                                         .to_string(),
                                 ));
+                                log_upload_bug();
                                 self.finish_run(Ok(()));
                                 return;
                             }
@@ -530,6 +542,7 @@ impl Inner {
                 // catch (Throwable e): closeFuture.setException(e); throw e (after the finally
                 // block). The close future holds the panic for its waiter.
                 self.close_future.set_panicked(payload);
+                log_upload_bug();
                 self.finish_run(Ok(()));
             }
         }
@@ -643,7 +656,14 @@ impl Inner {
                     Command::OpenStream => {
                         // Invariant: commandQueue only contains commands of type
                         // SendRegularBuildEvent or SendLastBuildEvent.
-                        // logger.atInfo(): logging is not ported.
+                        server_logger::info(
+                            CLASS,
+                            "publishBuildEvents",
+                            &format!(
+                                "Starting publishBuildEvents: commandQueue={}",
+                                self.command_queue.len()
+                            ),
+                        );
                         let queue = self.command_queue.clone();
                         let stream_context = self.bes_client.open_stream(
                             &self.command_context,
@@ -667,9 +687,9 @@ impl Inner {
                         // local upload does (LocalFileUploadException with its IOException).
                         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceUploader.java:684 BuildEventServiceUploader.waitForUploads
                         if let Some(message) = event.remote_upload_failure() {
-                            return Err(UploadError::LocalFileUpload(UploadFailure::Failed(
-                                std::io::Error::other(message),
-                            )));
+                            let failure = UploadFailure::Failed(std::io::Error::other(message));
+                            log_upload_failure(&failure);
+                            return Err(UploadError::LocalFileUpload(failure));
                         }
                         let path_converter = self.wait_for_uploads(local_file_upload_progress)?;
                         let serialized_regular_build_event = self
@@ -721,6 +741,7 @@ impl Inner {
                                     actual_seq_num
                                 );
                                 ack_queue.push_front(expected);
+                                server_logger::info(CLASS, "publishBuildEvents", &message);
                                 self.abort_stream(status_with_description(
                                     tonic::Code::FailedPrecondition,
                                     &message,
@@ -730,6 +751,7 @@ impl Inner {
                             let message = format!(
                                 "Received ACK (seqNum={actual_seq_num}) when no ACK was expected"
                             );
+                            server_logger::info(CLASS, "publishBuildEvents", &message);
                             self.abort_stream(status_with_description(
                                 tonic::Code::FailedPrecondition,
                                 &message,
@@ -742,6 +764,11 @@ impl Inner {
                         *self.stream_context.lock() = None;
                         if stream_status.code() == tonic::Code::Ok {
                             if last_event_sent && ack_queue.is_empty() {
+                                server_logger::info(
+                                    CLASS,
+                                    "publishBuildEvents",
+                                    "publishBuildEvents was successful",
+                                );
                                 // Upload successful. Break out from the while(true) loop.
                                 return Ok(());
                             } else {
@@ -778,6 +805,7 @@ impl Inner {
                                 "Not retrying publishBuildEvents: status='{}'",
                                 status_to_string(&stream_status)
                             );
+                            server_logger::info(CLASS, "publishBuildEvents", &message);
                             let detailed_code = if should_start_new_invocation(&stream_status) {
                                 BuildProgressCode::BesUploadTimeoutError
                             } else {
@@ -796,6 +824,7 @@ impl Inner {
                                  status='{}'",
                                 status_to_string(&stream_status)
                             );
+                            server_logger::info(CLASS, "publishBuildEvents", &message);
                             return Err(UploadError::DetailedStatus(self.with_failure_detail(
                                 stream_status,
                                 BuildProgressCode::BesUploadRetryLimitExceededFailure,
@@ -812,6 +841,15 @@ impl Inner {
                                 .add_first(Command::SendSerializedBuildEvent(unacked));
                         }
                         let sleep_millis = self.retry_sleep_millis(retry_attempt);
+                        server_logger::info(
+                            CLASS,
+                            "publishBuildEvents",
+                            &format!(
+                                "Retrying stream: status='{}', sleepMillis={}",
+                                status_to_string(&stream_status),
+                                sleep_millis
+                            ),
+                        );
                         self.sleeper.sleep_millis(sleep_millis)?;
                         // If we made progress, meaning the server ACKed events that we sent,
                         // then reset the retry counter to 0.
@@ -830,7 +868,25 @@ impl Inner {
             result,
             Err(UploadError::Interrupted | UploadError::LocalFileUpload(_))
         ) {
-            // logger.atInfo() of the queues: logging is not ported.
+            let limit = 30;
+            server_logger::info(
+                CLASS,
+                "publishBuildEvents",
+                &format!(
+                    "Publish interrupt. Showing up to {} items from queues: ack_queue_size: {}, \
+                     ack_queue: {}, command_queue_size: {}, command_queue: {}",
+                    limit,
+                    ack_queue.len(),
+                    iterable_to_string(ack_queue.iter().take(limit).map(|request| {
+                        format!(
+                            "SendSerializedBuildEvent[request={}]",
+                            stream_event_to_string(request)
+                        )
+                    })),
+                    self.command_queue.len(),
+                    self.command_queue.first_to_string(limit)
+                ),
+            );
             let stream_context = self.stream_context.lock();
             if let Some(stream_context) = &*stream_context {
                 stream_context.abort_stream(Status::cancelled(""));
@@ -838,9 +894,23 @@ impl Inner {
         }
         // finally: cancel all pending local file uploads. Dropping a command's future cancels
         // its upload (the uploader's promise is then completed into nothing).
-        ack_queue.clear();
-        while self.command_queue.poll_first().is_some() {}
-        let _ = self.command_queue.len();
+        server_logger::info(
+            CLASS,
+            "publishBuildEvents",
+            "About to cancel all local file uploads",
+        );
+        {
+            let _profiler = google_auto_profiler_utils::logged(
+                LogSite {
+                    class_name: CLASS,
+                    method_name: "publishBuildEvents",
+                },
+                "local file upload cancellation",
+            );
+            ack_queue.clear();
+            while self.command_queue.poll_first().is_some() {}
+            let _ = self.command_queue.len();
+        }
         result
     }
 
@@ -852,7 +922,11 @@ impl Inner {
             stream_context.half_close_stream();
         }
         self.half_close_future.set(Ok(()));
-        // logger.atInfo(): logging is not ported.
+        server_logger::info(
+            CLASS,
+            "halfCloseEventUploadingStream",
+            "BES uploader is half-closed",
+        );
     }
 
     /// Sends a [`LifecycleEvent`] to the BES backend.
@@ -873,6 +947,7 @@ impl Inner {
                             "Not retrying publishLifecycleEvent: status='{}'",
                             status_to_string(&status)
                         );
+                        server_logger::info(CLASS, "publishLifecycleEvent", &message);
                         return Err(UploadError::DetailedStatus(self.with_failure_detail(
                             status,
                             BuildProgressCode::BesStreamNotRetryingFailure,
@@ -880,6 +955,15 @@ impl Inner {
                         )));
                     }
                     let sleep_millis = self.retry_sleep_millis(retry_attempt);
+                    server_logger::info(
+                        CLASS,
+                        "publishLifecycleEvent",
+                        &format!(
+                            "Retrying publishLifecycleEvent: status='{}', sleepMillis={}",
+                            status_to_string(&status),
+                            sleep_millis
+                        ),
+                    );
                     cause = Some(status);
                     self.sleeper.sleep_millis(sleep_millis)?;
                     retry_attempt += 1;
@@ -917,7 +1001,7 @@ impl Inner {
             }
             if let Some(result) = future.get_timeout(Duration::from_millis(10)) {
                 return result.map_err(|failure| {
-                    // logger.atWarning(): logging is not ported.
+                    log_upload_failure(&failure);
                     UploadError::LocalFileUpload(failure)
                 });
             }
@@ -952,6 +1036,108 @@ impl Inner {
 }
 
 /// The close failure of an `AbruptExitException` with `failure_detail`.
+/// `logger.atSevere().log("BES upload failed due to a RuntimeException / Error. This is a
+/// bug.")` of `run`'s `catch (Throwable e)`.
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceUploader.java:375 BuildEventServiceUploader.run
+fn log_upload_bug() {
+    server_logger::severe(
+        CLASS,
+        "run",
+        "BES upload failed due to a RuntimeException / Error. This is a bug.",
+        None,
+    );
+}
+
+/// `logger.atWarning().withCause(e).log("Failed to upload files referenced by build event: %s",
+/// e.getMessage())` of `waitForUploads`, `e` the `ExecutionException` of a failed upload: its
+/// message is the cause's `toString()`, its own `toString()` that message after the class name.
+/// A cancelled upload throws `CancellationException`, which that `catch` does not take.
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceUploader.java:703 BuildEventServiceUploader.waitForUploads
+fn log_upload_failure(failure: &UploadFailure) {
+    if let UploadFailure::Failed(_) = failure {
+        let message = failure.get_message();
+        server_logger::warning(
+            CLASS,
+            "waitForUploads",
+            &format!("Failed to upload files referenced by build event: {message}"),
+            Some(&format!(
+                "java.util.concurrent.ExecutionException: {message}"
+            )),
+        );
+    }
+}
+
+/// `Iterables.toString`: `[a, b, c]`.
+fn iterable_to_string(items: impl Iterator<Item = String>) -> String {
+    format!("[{}]", items.collect::<Vec<_>>().join(", "))
+}
+
+/// `instant.toString()` (`DateTimeFormatter.ISO_INSTANT`).
+fn instant_to_string(instant: &Instant) -> String {
+    blaze_util::thread_dumper::format_instant(instant.epoch_second, instant.nano as u32)
+}
+
+/// `StreamEvent.toString()` (a record's: `Name[field=value, ...]` in component order) for the
+/// interrupt log of `publishBuildEvents`.
+///
+/// PORT: a `BazelEvent`'s `payload` is left out: its `ByteString.toString()` holds an identity
+/// hash. `StreamFinished` prints all its components.
+fn stream_event_to_string(event: &StreamEvent) -> String {
+    match event {
+        StreamEvent::BazelEvent {
+            event_time,
+            sequence_number,
+            ..
+        } => format!(
+            "BazelEvent[eventTime={}, sequenceNumber={sequence_number}]",
+            instant_to_string(event_time)
+        ),
+        StreamEvent::StreamFinished {
+            event_time,
+            sequence_number,
+        } => format!(
+            "StreamFinished[eventTime={}, sequenceNumber={sequence_number}]",
+            instant_to_string(event_time)
+        ),
+    }
+}
+
+/// `Command.toString()` (a record's: `Name[field=value, ...]` in component order) for the
+/// interrupt log of `publishBuildEvents`.
+///
+/// PORT: a `SendRegularBuildEvent`'s `event` and `localFileUploadProgress` are left out: their
+/// `toString()` holds identity hashes. The other records print all their components.
+fn command_to_string(command: &Command) -> String {
+    match command {
+        Command::OpenStream => "OpenStream[]".to_string(),
+        Command::StreamComplete(status) => {
+            format!("StreamComplete[status={}]", status_to_string(status))
+        }
+        Command::AckReceived(sequence_number) => {
+            format!("AckReceived[sequenceNumber={sequence_number}]")
+        }
+        Command::SendRegularBuildEvent {
+            sequence_number,
+            creation_time,
+            ..
+        } => format!(
+            "SendRegularBuildEvent[sequenceNumber={sequence_number}, creationTime={}]",
+            instant_to_string(creation_time)
+        ),
+        Command::SendLastBuildEvent {
+            sequence_number,
+            creation_time,
+        } => format!(
+            "SendLastBuildEvent[sequenceNumber={sequence_number}, creationTime={}]",
+            instant_to_string(creation_time)
+        ),
+        Command::SendSerializedBuildEvent(request) => format!(
+            "SendSerializedBuildEvent[request={}]",
+            stream_event_to_string(request)
+        ),
+    }
+}
+
 fn close_error(failure_detail: &FailureDetail) -> TransportCloseError {
     let code = match &failure_detail.category {
         Some(failure_detail::Category::BuildProgress(p)) => {
@@ -1028,6 +1214,86 @@ mod tests {
         assert_eq!(
             io_exception_message(&std::io::Error::from_raw_os_error(21)),
             "Is a directory"
+        );
+    }
+
+    /// The records of the uploader's class that reached the server log sink of this process.
+    static RECORDS: parking_lot::Mutex<
+        Vec<(server_logger::Level, String, String, Option<String>)>,
+    > = parking_lot::Mutex::new(Vec::new());
+
+    fn capture(
+        level: server_logger::Level,
+        class: &str,
+        method: &str,
+        message: &str,
+        cause: Option<&str>,
+    ) {
+        if class == CLASS {
+            RECORDS.lock().push((
+                level,
+                method.to_string(),
+                message.to_string(),
+                cause.map(str::to_string),
+            ));
+        }
+    }
+
+    /// `waitForUploads`'s warning (BuildEventServiceUploader.java:703): the message carries the
+    /// `ExecutionException`'s message (the cause's `toString()`), the record its `toString()`.
+    #[test]
+    fn blaze_only_failed_upload_logs_a_warning_with_the_execution_exception() {
+        server_logger::set_sink(capture);
+        log_upload_failure(&UploadFailure::Failed(std::io::Error::other("disk gone")));
+        log_upload_failure(&UploadFailure::Cancelled);
+        let records: Vec<_> = RECORDS
+            .lock()
+            .iter()
+            .filter(|(_, method, _, _)| method == "waitForUploads")
+            .cloned()
+            .collect();
+        assert_eq!(
+            records,
+            vec![(
+                server_logger::Level::Warning,
+                "waitForUploads".to_string(),
+                "Failed to upload files referenced by build event: java.io.IOException: disk gone"
+                    .to_string(),
+                Some(
+                    "java.util.concurrent.ExecutionException: java.io.IOException: disk gone"
+                        .to_string()
+                ),
+            )]
+        );
+    }
+
+    /// The queue items of the interrupt log (BuildEventServiceUploader.java:600): records as
+    /// Java prints them (times as `Instant.toString()`), in `Iterables.toString`'s brackets.
+    #[test]
+    fn blaze_only_queue_items_print_as_records() {
+        let queue = CommandQueue::default();
+        queue.add_last(Command::OpenStream);
+        queue.add_last(Command::AckReceived(3));
+        queue.add_last(Command::SendSerializedBuildEvent(
+            StreamEvent::StreamFinished {
+                event_time: Instant::of_epoch_milli(0),
+                sequence_number: 4,
+            },
+        ));
+        queue.add_last(Command::SendLastBuildEvent {
+            sequence_number: 5,
+            creation_time: Instant::of_epoch_milli(1500),
+        });
+        assert_eq!(
+            queue.first_to_string(2),
+            "[OpenStream[], AckReceived[sequenceNumber=3]]"
+        );
+        assert_eq!(
+            queue.first_to_string(30),
+            "[OpenStream[], AckReceived[sequenceNumber=3], \
+             SendSerializedBuildEvent[request=StreamFinished[eventTime=1970-01-01T00:00:00Z, \
+             sequenceNumber=4]], SendLastBuildEvent[sequenceNumber=5, \
+             creationTime=1970-01-01T00:00:01.500Z]]"
         );
     }
 }

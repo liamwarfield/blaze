@@ -36,7 +36,7 @@ use crate::combined_cache::{CombinedCache, DownloadProgressReporter};
 use crate::common::bulk_transfer_exception::BulkTransferException;
 use crate::common::errors;
 use crate::common::output_digest_mismatch_exception::OutputDigestMismatchException;
-use crate::common::progress_status_listener::{ProgressStatusListener, no_action};
+use crate::common::progress_status_listener::{ProgressStatusListener, SpawnProgressEvent};
 use crate::common::remote_action_execution_context::{CachePolicy, RemoteActionExecutionContext};
 use crate::common::remote_cache_client::ActionKey;
 use crate::common::remote_path_resolver::RemotePathResolver;
@@ -1148,16 +1148,18 @@ impl RemoteExecutionService {
         )
     }
 
-    /// `action.getSpawnExecutionContext()::report` as a `ProgressStatusListener`.
+    /// `action.getSpawnExecutionContext()::report` as a `ProgressStatusListener`: each
+    /// `SpawnProgressEvent` of a download is reported to the spawn's context, which posts it as
+    /// an `ActionProgressEvent` (the "Downloading <file>, <n> / <m>" line of the progress bar).
     ///
-    /// PORT: missing hook `SpawnExecutionContext.report(SpawnProgressEvent)`: `blaze_exec`'s
-    /// `ProgressStatus` has no variant for the event (in Java it becomes an
-    /// `ActionProgressEvent`, the "Downloading <file>, <n> / <m>" line of the progress bar), and
-    /// the listener of a `DownloadProgressReporter` must not borrow the execution context. The
-    /// progress of the downloads is not reported; nothing else depends on it.
+    /// PORT: the listener is called from the download tasks, which cannot borrow the context;
+    /// it holds the context's owned reporter (`SpawnExecutionContext::progress_reporter`).
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1245 RemoteExecutionService.downloadOutputs
-    fn progress_status_listener(_action: &RemoteAction<'_>) -> Arc<dyn ProgressStatusListener> {
-        no_action()
+    fn progress_status_listener(action: &RemoteAction<'_>) -> Arc<dyn ProgressStatusListener> {
+        let report = action.get_spawn_execution_context().progress_reporter();
+        Arc::new(move |progress: SpawnProgressEvent| {
+            report(blaze_exec::exec::ProgressStatus::Progress(progress))
+        })
     }
 
     /// `checkNotNull(remoteActionFileSystem).injectRemoteFile(path, digest, size, expirationTime,

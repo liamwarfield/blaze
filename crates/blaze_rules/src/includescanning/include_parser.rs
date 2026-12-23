@@ -534,12 +534,18 @@ impl Hints {
             }
             let root = source_root.get_relative(&PathFragment::create(&relative_path));
 
-            // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:422 Hints.getHintedInclusionsLegacy
-            blaze_util::server_logger::fine(
+            let log_fine = blaze_util::server_logger::is_loggable(
+                blaze_util::server_logger::Level::Fine,
                 CLASS,
-                METHOD,
-                &format!("hint for {} {path_string} root: {root}", rule.rule_type),
             );
+            // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:422 Hints.getHintedInclusionsLegacy
+            if log_fine {
+                blaze_util::server_logger::fine(
+                    CLASS,
+                    METHOD,
+                    &format!("hint for {} {path_string} root: {root}", rule.rule_type),
+                );
+            }
             // The assumption is made here that all files specified by this hint are under the same
             // package path as the original file -- this filesystem tree traversal is completely
             // ignorant of package paths. This could be violated if there were a hint that resolved
@@ -547,14 +553,16 @@ impl Hints {
             // different package paths. In that case, this traversal would fail to pick up
             // foo/bar/**/*.h. No examples of this currently exist in the INCLUDE_HINTS file.
             // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:431 Hints.getHintedInclusionsLegacy
-            blaze_util::server_logger::fine(
-                CLASS,
-                METHOD,
-                &format!(
-                    "Globbing: {root} {}",
-                    rule.find_filter.as_deref().unwrap_or("null")
-                ),
-            );
+            if log_fine {
+                blaze_util::server_logger::fine(
+                    CLASS,
+                    METHOD,
+                    &format!(
+                        "Globbing: {root} {}",
+                        rule.find_filter.as_deref().unwrap_or("null")
+                    ),
+                );
+            }
             // new UnixGlob.Builder(root, syscallCache).addPattern(rule.findFilter).glob()
             let mut builder = blaze_packages::build::unix_glob::UnixGlobBuilder::new(
                 root,
@@ -614,17 +622,22 @@ impl Hints {
                     Kind::Angle
                 },
             );
-            let message = format!(
-                "hint for {} {path_string} root: {inclusion}",
-                rule.rule_type
-            );
+            const CLASS: &str = "com.google.devtools.build.lib.includescanning.IncludeParser$Hints";
+            let message = blaze_util::server_logger::is_loggable(
+                blaze_util::server_logger::Level::Fine,
+                CLASS,
+            )
+            .then(|| {
+                format!(
+                    "hint for {} {path_string} root: {inclusion}",
+                    rule.rule_type
+                )
+            });
             hints.insert(inclusion);
             // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:474 Hints.getHintedInclusions
-            blaze_util::server_logger::fine(
-                "com.google.devtools.build.lib.includescanning.IncludeParser$Hints",
-                "getHintedInclusions",
-                &message,
-            );
+            if let Some(message) = message {
+                blaze_util::server_logger::fine(CLASS, "getHintedInclusions", &message);
+            }
         }
         hints.into_iter().collect()
     }

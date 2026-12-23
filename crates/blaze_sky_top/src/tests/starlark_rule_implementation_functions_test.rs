@@ -704,9 +704,20 @@ fn test_methods(builder: &mut starlark::environment::GlobalsBuilder) {
             ("optional_key", heap.alloc_str(optional_key).to_value()),
         ])))
     }
+
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2181 StarlarkRuleImplementationFunctionsTest.throw2
+    fn throw2() -> starlark::Result<starlark::values::none::NoneType> {
+        // PORT: Java throws InterruptedException; starlark-rust has no such error, and a native
+        // raises it as the product's natives do: an error whose text is "Evaluation cancelled",
+        // which blaze_starlark reads as `EvalErrorKind::Cancelled` (error.rs:522-523; the glob
+        // natives, blaze_packages build/starlark_native_module.rs:108 and :169).
+        Err(starlark::Error::new_other(anyhow::anyhow!(
+            "Evaluation cancelled"
+        )))
+    }
 }
 
-/// `defineTestMethods()`: binds `mock` in the test module.
+/// `defineTestMethods()`: binds the test methods (`mock`, `throw2`) in the test module.
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:243 StarlarkRuleImplementationFunctionsTest.defineTestMethods
 fn define_test_methods(ev: &mut blaze_analysis::starlark::testing::RuleContextEval<'_, '_>) {
     static TEST_METHODS: std::sync::OnceLock<starlark::environment::Globals> =
@@ -716,12 +727,9 @@ fn define_test_methods(ev: &mut blaze_analysis::starlark::testing::RuleContextEv
             .with(test_methods)
             .build()
     });
-    let mock = globals
-        .iter()
-        .find(|(name, _)| *name == "mock")
-        .map(|(_, value)| value)
-        .expect("the mock method is defined");
-    ev.update("mock", mock.to_value());
+    for (name, value) in globals.iter() {
+        ev.update(name, value.to_value());
+    }
 }
 
 /// `(Map<?, ?>) ev.lookup("a")`, its values as strings.
@@ -3203,8 +3211,20 @@ fn test_code_coverage_configuration_access() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2186 StarlarkRuleImplementationFunctionsTest.testNoStackTraceOnInterrupt
 #[test]
-#[ignore = "needs a native method that raises InterruptedException (the test's throw2, EvalErrorKind::Cancelled); interrupts in Starlark are the patch owner's (decision of 2026-12-04, patch 0095)"]
-fn test_no_stack_trace_on_interrupt() {}
+fn test_no_stack_trace_on_interrupt() {
+    let mut t = set_up();
+    let error = t.with_rule_context_eval("//foo:foo", |ev| {
+        define_test_methods(ev);
+        ev.eval(&["throw2()"])
+            .expect_err("expected an InterruptedException")
+    });
+    // assertThrows(InterruptedException.class, ...): the Blaze form is EvalErrorKind::Cancelled.
+    assert_eq!(
+        error.kind,
+        blaze_starlark::error::EvalErrorKind::Cancelled,
+        "{error}"
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2192 StarlarkRuleImplementationFunctionsTest.testGlobInImplicitOutputs
 #[test]

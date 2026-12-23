@@ -2435,7 +2435,7 @@ fn enqueue_done_future() {
 /// PORT: the Rust future carries no exception; the failure the Java future completes with
 /// (`UnsupportedOperationException`) is kept beside it, set before the future completes.
 #[test]
-#[ignore = "stage 0b: dependOnFuture's restart (the function returns null with the future pending and runs again once it is done; the blocking form waits instead)"]
+#[ignore = "stage 0b-3: dependOnFuture's restart (the function returns null with the future pending and runs again once it is done; the blocking form waits instead)"]
 fn enqueue_bad_future() {
     within_a_minute(|| {
         let parent_key = k("parentKey");
@@ -2497,7 +2497,7 @@ fn enqueue_bad_future() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:310 ParallelEvaluatorTest.dependsOnKeyAndFuture
 #[test]
-#[ignore = "stage 0b: dependOnFuture's restart (the function returns null with the future pending and runs again once it is done; the blocking form waits instead)"]
+#[ignore = "stage 0b-3: dependOnFuture's restart (the function returns null with the future pending and runs again once it is done; the blocking form waits instead)"]
 fn depends_on_key_and_future() {
     within_a_minute(|| {
         let parent_key = k("parentKey");

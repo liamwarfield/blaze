@@ -35,12 +35,16 @@ use crate::exceptions::PackageLoadingCode;
 use crate::native_rules::RuleClassProvider;
 use crate::package::ConfigSettingVisibilityPolicy;
 use crate::package::Globber;
+use crate::package::GlobberError;
 use crate::package::GlobberOperation;
 use crate::package::InvalidPackageException;
 use crate::package::Package;
 use crate::package::PackageSettings;
 use crate::package::PackageValidator;
 use crate::package::TargetDefinitionContext;
+
+/// The logger's name (Java `GoogleLogger.forEnclosingClass()`).
+const CLASS: &str = "com.google.devtools.build.lib.packages.PackageFactory";
 
 /// The BUILD file evaluation was interrupted (Java `InterruptedException`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -399,21 +403,49 @@ impl PackageFactory {
         {
             let facts = &build_file_program.build_facts;
             let allow_empty = true;
-            // Ignore exceptions. Errors will be properly reported when the actual globbing is
-            // done.
-            let _ = globber.run_async(&facts.globs, &[], GlobberOperation::Files, allow_empty);
-            let _ = globber.run_async(
-                &facts.globs_with_dirs,
-                &[],
-                GlobberOperation::FilesAndDirs,
-                allow_empty,
-            );
-            let _ = globber.run_async(
-                &facts.subpackages,
-                &[],
-                GlobberOperation::Subpackages,
-                allow_empty,
-            );
+            // One try around the three calls: the first BadGlobException skips the rest.
+            for (patterns, operation) in [
+                (&facts.globs, GlobberOperation::Files),
+                (&facts.globs_with_dirs, GlobberOperation::FilesAndDirs),
+                (&facts.subpackages, GlobberOperation::Subpackages),
+            ] {
+                match globber.run_async(patterns, &[], operation, allow_empty) {
+                    Ok(_) => {}
+                    // PORT: Java's runAsync may throw InterruptedException (Globber.java:47),
+                    // which leaves executeBuildFile (:481). Java's NonSkyframeGlobber only starts
+                    // the glob there; Blaze's computes it, and its interrupt check consumes the
+                    // thread's status (unix_glob.rs, `interrupted()` in GlobVisitor::glob), so
+                    // the interrupt is returned here rather than lost.
+                    Err(GlobberError::Interrupted) => return Err(BuildFileInterrupted),
+                    // PORT: runAsync declares no IOException (Globber.java:47-49); Blaze's
+                    // run_async never returns Io (an I/O error is kept in the glob's result,
+                    // glob_cache.rs safe_glob_unsorted), so this arm is not reached.
+                    Err(GlobberError::Io(_)) => {}
+                    Err(GlobberError::BadGlob(ex)) => {
+                        // Java: com/google/devtools/build/lib/packages/PackageFactory.java:494 PackageFactory.executeBuildFile
+                        if blaze_util::server_logger::is_loggable(
+                            blaze_util::server_logger::Level::Warning,
+                            CLASS,
+                        ) {
+                            blaze_util::server_logger::warning(
+                                CLASS,
+                                "executeBuildFile",
+                                &format!(
+                                    "Suppressing exception for globs=[{}], globsWithDirs=[{}]",
+                                    facts.globs.join(", "),
+                                    facts.globs_with_dirs.join(", ")
+                                ),
+                                Some(&format!(
+                                    "com.google.devtools.build.lib.packages.Globber$BadGlobException: {ex}"
+                                )),
+                            );
+                        }
+                        // Ignore exceptions. Errors will be properly reported when the actual
+                        // globbing is done.
+                        break;
+                    }
+                }
+            }
         }
 
         let cpu_semaphore = with_builder(ctx, |b| b.get_cpu_bound_semaphore().cloned());
@@ -507,8 +539,25 @@ impl PackageFactory {
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:505 PackageFactory.executeBuildFileImpl
     fn handle_eval_error(ctx: &ThreadContext, ex: &EvalError) -> Result<(), BuildFileInterrupted> {
         if ex.kind == EvalErrorKind::Cancelled {
-            // Suppress the interrupted exception: we have an error of our own to return.
             if with_builder(ctx, |b| b.contains_errors()) {
+                // Suppress the interrupted exception: we have an error of our own to return.
+                // Java: com/google/devtools/build/lib/packages/PackageFactory.java:552 PackageFactory.executeBuildFileImpl
+                blaze_util::thread_interrupt::interrupt_current();
+                // Java: com/google/devtools/build/lib/packages/PackageFactory.java:553 PackageFactory.executeBuildFileImpl
+                if blaze_util::server_logger::is_loggable(
+                    blaze_util::server_logger::Level::Info,
+                    CLASS,
+                ) {
+                    let description = with_builder(ctx, |b| b.get_short_description());
+                    blaze_util::server_logger::info_with_cause(
+                        CLASS,
+                        "executeBuildFileImpl",
+                        &format!(
+                            "Suppressing InterruptedException for {description} because an error was also found"
+                        ),
+                        "java.lang.InterruptedException",
+                    );
+                }
                 return Ok(());
             }
             return Err(BuildFileInterrupted);

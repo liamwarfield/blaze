@@ -1781,13 +1781,6 @@ impl CppCompileAction {
         }
     }
 
-    /// Make sure to clear the additional inputs potentially left over from an old build (in case
-    /// we ran discoverInputs, but not beginExecution).
-    // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:651 CppCompileAction.prepareInputDiscovery
-    pub fn prepare_input_discovery(&self) {
-        self.clear_additional_inputs();
-    }
-
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:569 CppCompileAction.getTopLevelModules
     fn get_top_level_modules(&self) -> Option<NestedSet<Artifact>> {
         self.exec_state
@@ -2720,6 +2713,13 @@ impl CppCompileAction {
 
 #[allow(clippy::result_large_err)]
 impl ExecutableAction for CppCompileAction {
+    /// Make sure to clear the additional inputs potentially left over from an old build (in case
+    /// we ran discoverInputs, but not beginExecution).
+    // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:651 CppCompileAction.prepareInputDiscovery
+    fn prepare_input_discovery(&self) {
+        self.clear_additional_inputs();
+    }
+
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1927 CppCompileAction.getInputFilesForExtraAction
     fn get_input_files_for_extra_action_with_context(
         &self,

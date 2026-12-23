@@ -770,11 +770,12 @@ impl blaze_exec::exec::action_execution_context::ActionFinalizer for RemoteOutpu
     fn finalize_action(
         &self,
         action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+        action_ref: &blaze_actions::actions::action::ActionRef,
         outputs: &[ActionInputRef],
         output_metadata_store: &dyn blaze_exec::actions::cache::output_metadata_store::OutputMetadataStore,
     ) -> Result<(), blaze_exec::exec::action_execution_context::SpawnCacheError> {
         if let Some(fetcher) = &self.action_input_fetcher {
-            fetcher.finalize_action(action, outputs, output_metadata_store)?;
+            fetcher.finalize_action(action, action_ref, outputs, output_metadata_store)?;
         }
         self.lease_service.finalize_action();
         Ok(())
@@ -1451,7 +1452,7 @@ impl blaze_remote::remote_important_output_handler::GeneratingActionGraph
     fn get_generating_action(
         &self,
         artifact: &blaze_actions::Artifact,
-    ) -> Arc<dyn blaze_exec::actions::ActionExecutionMetadata> {
+    ) -> blaze_actions::actions::action::ActionRef {
         let graph = self
             .graph
             .upgrade()
@@ -1468,7 +1469,7 @@ impl blaze_remote::remote_important_output_handler::GeneratingActionGraph
             artifact,
             action.get_mnemonic()
         );
-        blaze_exec::actions::action_adapters::ActionMetadataSnapshot::of(&**action)
+        action.clone()
     }
 }
 

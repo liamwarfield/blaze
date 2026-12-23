@@ -14,6 +14,15 @@ first wording. Whether that closes the condition is the reviewer's call, not roo
 `3e222762…`, `environment.rs` `d3f3c9c3…`). **Java paths** are relative to
 `src/main/java/com/google/devtools/build/`.
 
+These cites are of the files A-4 landed (2026-12-23 08:38:51). Later steps moved lines, and
+sections 1 to 5 still cite the A-4 files:
+- acc1 (`environment.rs` `9d62e904…`): 28 lines added at :493
+  (`Environment::new_evaluations_prevented`), so environment.rs cites from :493 on are 28 lower
+  than in the tree after it;
+- acc2 (`evaluator.rs` `d6600c30…`): 32 lines added at :1698 and two marker lines changed;
+- the A-15 mark (`evaluator.rs` `2f73e037…`): 10 comment lines added at :2909;
+- A-4b (section 6), with its own sums and cites.
+
 ## 1. The condition, as the reviewer wrote it
 
 The PASS at `ef318436`, condition 2:
@@ -186,6 +195,7 @@ it?** No.
 - 0b-3 then adds `registerExternalDeps`' re-run (:777, NodeEntryVisitor.java:152-171) for the
   restartable mode on top, without reworking A-4b's lines.
 - Until A-4b lands, the PORT note at environment.rs:617-643 names the difference as above.
+- A-4b has landed since: section 6.
 
 ## 4. Condition 3: the timing deviation
 
@@ -258,6 +268,26 @@ the frame waited for is one.
     from a value read earlier; its content does not depend on a key read in a suffix.
 - So I found no product site where a key read in a suffix, made done only by the waited
   evaluations, feeds a non-stored event. The sweep is a heuristic over line order, not a proof.
+**Other side effects of the suffix** (review of 58c, S4). Besides events and the deps it
+registers (above), a function's run has these channels:
+- **Its return.** Not committed in either: the evaluation has failed or the visitor blocks new
+  actions, and the node is left in flight (Java's run returns null; Blaze's woken frame returns
+  null on the missing dep, or since A-4b also after a future, section 6). The next evaluation
+  deletes it (evaluator.rs:1436-1444; AbstractInMemoryMemoizingEvaluator.java:131-134).
+- **Its compute state** (`SkyKeyComputeState`). The state cache belongs to one evaluation in
+  both: Java's is a field of the evaluator (AbstractParallelEvaluator.java:104), built for each
+  evaluation (AbstractInMemoryMemoizingEvaluator.java:158); Blaze's is the run's
+  (`Run::state_cache`, evaluator.rs:2595). Within the evaluation only the node's next run reads
+  it, and that run never starts. Error bubbling drops every state before it runs a function
+  (ParallelEvaluator.java:295; evaluator.rs:7889). So a state written from a value read late is
+  never read: the compute state is not a channel.
+- **Effects of the function's own code outside the graph** (process-wide caches, files, work it
+  starts). The engine has no part in them; they are the same channel as a non-stored event: an
+  effect made between the blocking request and the next return on a missing value, which
+  depends on a key read there. The sweep above covers events only; I have not swept product
+  functions for such effects. By the argument above (the first read after a wake under the stop
+  is the waited dep, missing), a function that returns on each missing value has none.
+
 - **The deviation is listed** in the PORT note at evaluator.rs:7302-7313 and here, as a deviation
   of the blocking engine until stage 7 (where a function no longer waits, and its run after the
   null is Java's in time as well).
@@ -300,3 +330,66 @@ The ParallelEvaluatorTest ports that judge the unchanged behaviour (all in
 - the four fullEventStorage_/noEventStorage_ stored/unstored event tests.
 
 They run in the whole `blaze_skyframe` lib of the step; each passed in the staged run above.
+
+## 6. Step A-4b: `depend_on_future`'s Java form under a stop
+
+Section 3 planned it; this is what landed. Cites are of the A-4b files (the staged
+files of root's landing record).
+
+**What changed.**
+- `Environment::depend_on_future` (environment.rs:622), after the wait, when the future
+  completed after the evaluation stopped (the loop reads the future first):
+  - after an interrupt (:663): `Err(Interrupted)`, as before;
+  - after a failure, or while the visitor blocks new actions (:685): the future is recorded as
+    an external dep (Java's `dependOnFuture`, AbstractSkyFunctionEnvironment.java:106-114),
+    `values_missing()` turns true (:431; Java :102), and the call returns `Ok`.
+- `Run::resolve` reads the run's external deps (evaluator.rs:6455) and, on the null path after
+  the run's deps are registered and before the "no dependencies were requested" check
+  (Java's `externalDeps == null` there, AbstractParallelEvaluator.java:703), does
+  (evaluator.rs:6784-6817):
+  - `add_external_dep` (Java :722);
+  - what `registerExternalDeps` does for futures that are complete (NodeEntryVisitor.java:152-171):
+    signal the node with its own version, and if that makes it ready, the enqueue, which is
+    dropped as the evaluation prevents new evaluations or the visitor blocks new actions; only
+    its progress bookkeeping is kept (`enqueue_progress`);
+  - the node ends `awaiting_deps(Aborted)` (or `InCycle` with a dep in a cycle and none
+    aborted), in flight, a candidate of error bubbling.
+- A child in error takes the child-error path first (Java :625-644 comes before :703), which
+  adds no external dep, as in Java.
+
+**Left, and named at their sites.**
+- A restartable function keeps A-4's form (`Err(Interrupted)`) until stage 0b-3, which brings
+  external deps to the restartable mode (environment.rs:686-688; evaluator.rs:4389-4391).
+- A future still pending when the wait's loop sees the stop is cancelled and the call ends
+  with `Interrupted`, as the visitor cancels the futures of a stopped evaluation
+  (lib/concurrent/AbstractQueueVisitor.java:599-605, :652-658). Java's run would have returned
+  null before; that and the listener on a pending future (`registerExternalDeps`) come with
+  stage 0b-3.
+- No product function calls `depend_on_future` (section 3); the shared action's wait is
+  blaze_sky_exec's.
+
+**Tests** (crates/blaze_skyframe/src/tests/abort_wake_test.rs). Two of A-4's tests change their
+expected outcome and name, and one is new:
+
+| Test | Tree (before), measured | Staged, measured |
+|---|---|---|
+| `a_future_completed_after_the_abort_is_an_external_dep_with_values_missing` (was `..._ends_the_wait_with_interrupted`) | fails at :283: `(false, false)`, not `(Ok, values missing)` | passes |
+| `a_future_completed_after_the_visitor_blocks_new_actions_is_an_external_dep_with_values_missing` (likewise) | fails at :350: `(false, false)` | passes |
+| `a_parent_whose_future_completed_after_the_abort_is_a_candidate_of_error_bubbling` (new) | fails at :497: "error bubbling did not reach the parent" | passes |
+| the other three tests of A-4 | pass | pass |
+
+The new test is the bubbling judge of section 3: the parent registers the key in error without
+waiting for it (`lookup_deferring`), then depends on a future completed when the error is
+committed. Before A-4b the parent was abandoned and bubbling stopped at the root in error
+(evaluator.rs:7995-8015, which counts only parents awaiting their deps); with A-4b it reaches
+the parent, as Java's bubbling does through the reverse deps the error had at its commit
+(ParallelEvaluator.java:305-323).
+
+Runs, both held back (nothing landed), against the tree after the A-15 mark (`evaluator.rs`
+`2f73e037…`, `environment.rs` `9d62e904…`):
+- tree side, only the test file swapped in: check clean; `abort_wake_test` 3 passed, 3 failed.
+  Log `~/.cache/blaze/work/try-swap-test/20261223-093849-2296393.log`.
+- staged: check clean; whole `blaze_skyframe` lib in one process, `--test-threads=4`: 765
+  passed, 0 failed, 19 ignored (764 plus the new test). Log
+  `~/.cache/blaze/work/try-swap-test/20261223-095325-2882984.log`. The three
+  `parallel_evaluator_test::depend_on_future_*` tests pass.

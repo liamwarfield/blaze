@@ -206,8 +206,12 @@ impl DumpCommand {
             }
             SkyframeDumpOption::OFF => {}
         }
-        // PORT: the `catch (InterruptedException e)` of exec is not reachable: none of the dumps
-        // above evaluates or polls for interrupts on an empty graph.
+        // PORT: the `catch (InterruptedException e)` of exec (DumpCommand.java:430) is not
+        // reachable. Only two calls of its `try` declare the exception: dumpRuleStats, whose
+        // getSkyframeStats throws nothing in Bazel's executor (SequencedSkyframeExecutor.java:522,
+        // a loop over the done values), and dumpSkyframeMemory, which is not applicable here (it
+        // fails above without measuring). The other dumps read the graph and never wait or poll
+        // for an interrupt.
         failure.unwrap_or_else(BlazeCommandResult::success)
     }
 }

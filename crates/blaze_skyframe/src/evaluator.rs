@@ -603,7 +603,7 @@ impl ExtendedEventHandler for NoopEventHandler {
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:123 EvaluationContext.getUnnecessaryTemporaryStateDropperReceiver
 // Java: com/google/devtools/build/skyframe/EvaluationContext.java:209 EvaluationContext.Builder.setUnnecessaryTemporaryStateDropperReceiver
 // PORT: skipped, partial reevaluation is not ported (stage 0b of docs/skyframe-restart.md): NodeEntryVisitor.PartialReevaluationRunnableMaker.make, NodeEntryVisitor.enqueuePartialReevaluation, NodeEntryVisitor.getMailbox
-// PORT: skipped, external deps are registered only by the restart form of Environment.dependOnFuture (stage 0b; the blocking form waits within the run, `Environment::depend_on_future`): NodeEntryVisitor.registerExternalDeps
+// PORT: ported elsewhere, in evaluator.rs (`Run::resolve`, for a future that completed after the evaluation stopped; the re-run it enqueues never starts there; its listener on a pending future comes with stage 0b-3): NodeEntryVisitor.registerExternalDeps
 // PORT: skipped, the blocking engine has no Evaluate runnable to make (stage 0b): ParallelEvaluatorContext.RunnableMaker.make
 // PORT: ported elsewhere, in evaluator.rs (the flag `Run::aborting`, read in `Run::enqueue_evaluation`): NodeEntryVisitor.shouldPreventNewEvaluations
 // PORT: ported elsewhere, in evaluator.rs (`Run::note_crash` keeps the first crash, `Run::propagate_crash_if_any` rethrows it; without the "Crashes detected: " error event of AbstractParallelEvaluator.java:923-927): NodeEntryVisitor.noteCrash, NodeEntryVisitor.getCrashes
@@ -1695,6 +1695,38 @@ impl Evaluator {
         self.incremental.lock().values_to_delete.extend(to_delete);
     }
 
+    /// The changes recorded since the last evaluation started, taken from the differencer: the
+    /// keys marked changed ([`Evaluator::invalidate`], `invalidate_transient_errors`) and the
+    /// injected keys with their new values ([`Evaluator::inject`]). As Java's `getDiff`, it
+    /// consumes them: the differencer is empty afterwards, and the next evaluation applies only
+    /// what is recorded after this call.
+    ///
+    /// Java's test helper reads `getDifferencerForTesting().getDiff(null, ...)`, which returns an
+    /// `ImmutableDiff`: the list of invalidated keys (`changedKeysWithoutNewValues`) and the map of
+    /// injected keys to their `Delta` (`changedKeysWithNewValues`); the differencer clears itself
+    /// in that call. This returns the same two parts, each delta reduced to its new value.
+    ///
+    /// PORT: Java hands out the executor's differencer; this testing seam returns its diff
+    /// instead, so the crate's `Delta` stays private. Compiled only for this crate's tests and
+    /// with the `testing` feature, which only test harnesses turn on.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:239 SequencedSkyframeExecutor.getDifferencerForTesting
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:41 SequencedRecordingDifferencer.getDiff
+    #[cfg(any(test, feature = "testing"))]
+    pub fn get_recorded_diff_for_testing(&self) -> (Vec<SkyKey>, IndexMap<SkyKey, SkyValue>) {
+        let diff = self
+            .incremental
+            .lock()
+            .differencer
+            .get_diff(None, Version::minimal());
+        let invalidated = diff.changed_keys_without_new_values().to_vec();
+        let injected = diff
+            .changed_keys_with_new_values()
+            .iter()
+            .map(|(key, delta)| (key.clone(), delta.new_value.clone()))
+            .collect();
+        (invalidated, injected)
+    }
+
     /// Whether an evaluation has run on this graph (Java's `lastGraphVersion != null`).
     ///
     /// PORT: Java's evaluator lives with the server, so `deleteDirty` always finds one; a Blaze
@@ -1728,7 +1760,7 @@ impl Evaluator {
 
     /// Marks `keys` changed: at the start of the next evaluation they and their reverse
     /// transitive closure are dirtied. Java: `RecordingDifferencer.invalidate`.
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:47 SequencedRecordingDifferencer.invalidate
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:48 SequencedRecordingDifferencer.invalidate
     pub fn invalidate(&self, keys: impl IntoIterator<Item = SkyKey>) {
         self.incremental.lock().differencer.invalidate(keys);
     }
@@ -1892,7 +1924,7 @@ impl Evaluator {
     /// Injects a value: at the start of the next evaluation the node for `key` gets `value` and
     /// the nodes that depend on it are dirtied, unless the value equals the node's
     /// ([`Key::values_equal`]). Java: `Injectable.inject` on the evaluator's differencer.
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:57 SequencedRecordingDifferencer.inject
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:58 SequencedRecordingDifferencer.inject
     pub fn inject<K: Key>(&self, key: K, value: K::Value) {
         self.inject_dyn(SkyKey::new(key), Arc::new(value));
     }
@@ -2874,6 +2906,9 @@ impl<'e> Run<'e> {
                 // Java hands a stallable root's runnable on with the stall flag, as any key's
                 // (ParallelEvaluator.java:141-147 enqueues each root;
                 // NodeEntryVisitor.java:256-259): its own counted stalled task, not a root queue.
+                // Java's step for each root (ParallelEvaluator.java:145-156: the null reverse
+                // dep, a runnable only for NEEDS_SCHEDULING, a done root reported at once) is
+                // taken on this thread by `submit_stalled_root` (review of 58b, A-15).
                 stalled_roots.push((key.clone(), route, done.is_some()));
                 continue;
             }
@@ -3078,21 +3113,73 @@ impl<'e> Run<'e> {
         stalled.is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
 
-    /// Hands a stallable root to its own counted task, with the stall flag: held until the
-    /// go-ahead, then evaluated as a root of a root queue is ([`Run::evaluate_root`]); dropped
-    /// unrun if the evaluation is quiescent without the go-ahead, the root then not evaluated, as
-    /// Java's runnable that is never launched leaves it.
+    /// A stallable root: Java's handling of a root by the evaluating thread
+    /// (ParallelEvaluator.java:145-156), as for a restartable root
+    /// ([`Run::enqueue_restartable_root`]). It becomes a reverse dep of nothing
+    /// (`addReverseDepAndCheckIfDone(null)`):
+    /// - DONE: no task; it is reported to the progress receiver if it was done before the
+    ///   evaluation.
+    /// - ALREADY_EVALUATING (a dep of an earlier root): no task.
+    /// - NEEDS_SCHEDULING: it is claimed, enqueued (in flight) and marked claimed-not-started
+    ///   under its lock, as the blocking engine schedules a dep it registered
+    ///   (`register_done_deps`), and handed to its own counted task with the stall flag: held
+    ///   until the go-ahead, then it evaluates the root unless a thread took the claim first
+    ///   ([`Run::take_unstarted_claim`]); dropped unrun if the evaluation is quiescent without the
+    ///   go-ahead, the root then in flight and not evaluated, as Java's runnable that is never
+    ///   launched leaves it. When the evaluation already prevents new evaluations, the enqueue
+    ///   records the root with `enqueue_after_error` and no task is handed on (Java's
+    ///   `enqueueEvaluation` returns there, NodeEntryVisitor.java:234-238).
+    ///
+    /// A thread that needs the root before its task runs takes the claim and evaluates it
+    /// (`eval_dep`, `eval_undone_dep`); once the evaluation prevents new evaluations or its
+    /// visitor blocks new actions, that evaluation computes nothing and the root reads as aborted
+    /// (`compute_claimed_now`), as a dep enqueued after an error reads in Java (its runnable never
+    /// starts and the requester sees it not done).
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:145 ParallelEvaluator.doMutatingEvaluation
     // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
     fn submit_stalled_root(&self, key: SkyKey, route: Route, done_before: bool) {
-        // Java makes every root's node before it enqueues any (ParallelEvaluator.java:138,
-        // `createIfAbsentBatch`); the other roots' nodes are made when their task claims them.
-        // A root whose task is dropped still has its node, for the result and the cycle check.
-        self.ev.graph.create_if_absent(&key);
-        self.count_task();
-        self.submit_counted(route, move |run| {
-            run.evaluate_root(&key, done_before);
-            run.ev.unregister_thread();
-        });
+        let (key, node) = self.ev.graph.create_if_absent_canonical(&key);
+        notify_graph_listener!(self.ev.graph, &key, AddReverseDep, Before, Context::Null);
+        let mut state = node.lock();
+        let dependency_state = state.entry.add_reverse_dep_and_check_if_done(None);
+        match dependency_state {
+            DependencyState::Done => {
+                drop(state);
+                notify_graph_listener!(self.ev.graph, &key, AddReverseDep, After, Context::Null);
+                // Scheduling above starts concurrent evaluation, so a key that is a dependency of
+                // an earlier key may have become done while this loop was running. Avoid
+                // reporting it twice.
+                if done_before && let Some(entry) = node.snapshot() {
+                    self.inform_progress_receiver_that_value_is_done(&key, &entry);
+                }
+            }
+            DependencyState::AlreadyEvaluating => {
+                drop(state);
+                notify_graph_listener!(self.ev.graph, &key, AddReverseDep, After, Context::Null);
+            }
+            DependencyState::NeedsScheduling => {
+                // PORT: blocking engine. Claimed under the lock that answered, enqueued (in
+                // flight) before the claim can be taken, and left unstarted, so that a thread
+                // that needs the root before its held task runs evaluates it instead of waiting
+                // on a claim that no thread is evaluating.
+                state.claim();
+                let submit = self.enqueue_progress(&key);
+                state.set_claimed_not_started(true);
+                drop(state);
+                notify_graph_listener!(self.ev.graph, &key, AddReverseDep, After, Context::Null);
+                if !submit {
+                    return;
+                }
+                self.count_task();
+                self.submit_counted(route, move |run| {
+                    let taken = run.take_unstarted_claim(&mut node.lock());
+                    if taken {
+                        run.compute_claimed_dep(&key, &node);
+                    }
+                    run.ev.unregister_thread();
+                });
+            }
+        }
     }
 
     /// Hands the executor a root task (already counted) that takes the roots of the queue at
@@ -4292,8 +4379,9 @@ impl<'e> Run<'e> {
             }
             self.dirty_rewind_graph_and_reset_entry(key, node, reset);
             self.state_cache.invalidate(key);
-            // PORT: Java's `cancelExternalDeps(env)` has nothing to cancel here:
-            // `Environment::depend_on_future` waits for its future within the run.
+            // PORT: Java's `cancelExternalDeps(env)` has nothing to cancel here: every future
+            // of the run is done (`Environment::depend_on_future` waits for it, or records it
+            // only once it is done).
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:578 Evaluate.run
             self.enqueue_node_task(key);
             return;
@@ -4343,8 +4431,9 @@ impl<'e> Run<'e> {
         // dependencies, then at least one of them was in error or there is a bug in the
         // SkyFunction implementation. The environment has collected its errors, so we just order
         // it to be built.
-        // PORT: Java's `externalDeps == null` holds: `Environment::depend_on_future` waits for
-        // its future within the run in normal evaluation.
+        // PORT: Java's `externalDeps == null` holds: in a restartable function
+        // `Environment::depend_on_future` waits for its future within the run, or ends with
+        // `Interrupted` (stage 0b-3 brings external deps to the restartable mode).
         // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:703 Evaluate.run
         if new_deps.is_empty() {
             check_state!(
@@ -5152,8 +5241,9 @@ impl<'e> Run<'e> {
             self.dirty_rewind_graph_and_reset_entry(key, node, reset);
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:576 Evaluate.run
             self.state_cache.invalidate(key);
-            // PORT: Java's `cancelExternalDeps(env)` has nothing to cancel here:
-            // `Environment::depend_on_future` waits for its future within the run.
+            // PORT: Java's `cancelExternalDeps(env)` has nothing to cancel here: every future
+            // of the run is done (`Environment::depend_on_future` waits for it, or records it
+            // only once it is done).
             return None;
         }
 
@@ -6407,6 +6497,7 @@ impl<'e> Run<'e> {
     ) -> Arc<DoneEntry> {
         // Java reads `keepGoing(skyKey)` at each use below.
         let keep_going = self.keep_going(key);
+        let external_deps = env.external_deps();
         let (mut st, values_missing, listener) = env.into_parts();
         // The restartable mode: the run's requests registered nothing (`EnvState::new_deps`).
         let restartable = self.ev.is_restartable(key);
@@ -6733,6 +6824,50 @@ impl<'e> Run<'e> {
             // A dep found undone (rewound) when registered: the node runs again
             // (`evaluate_node`).
             return Arc::new(DoneEntry::undone(DoneKind::Aborted));
+        }
+
+        // If there are external deps, we register that fact on the NodeEntry before we enqueue
+        // child nodes in order to prevent the current node from being re-enqueued between here
+        // and the call to registerExternalDeps below.
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:722 Evaluate.run
+        // PORT: the blocking engine records an external dep only for a future that completed
+        // after the evaluation failed or its visitor blocked new actions
+        // (`Environment::depend_on_future`, step A-4b of the restart plan, erratum 15 section 3):
+        // the node is not run again in this evaluation and stays in flight, awaiting its deps.
+        if let Some(external_deps) = external_deps {
+            let ready = {
+                let mut state = node.lock();
+                state.entry.add_external_dep();
+                // Java: `registerExternalDeps` (:777): when every future is complete the node is
+                // signalled and, if that makes it ready, enqueued; the enqueue is dropped, as the
+                // evaluation prevents new evaluations or its visitor blocks new actions
+                // (NodeEntryVisitor.java:234-238; AbstractQueueVisitor.java:429-433). Only its
+                // progress bookkeeping remains (`enqueue_progress`).
+                // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:152 NodeEntryVisitor.registerExternalDeps
+                if external_deps.iter().all(|future| future.is_done()) {
+                    let version = state.entry.get_version();
+                    state.entry.signal_dep(version, None)
+                } else {
+                    false
+                }
+            };
+            if ready {
+                self.enqueue_progress(key);
+            }
+            // Nothing of the loop Java runs between :722 and :777 (the enqueue of the run's new
+            // deps) is owed here: the run's deps were evaluated by its requests and the last ones
+            // registered just above (`register_pending_deps`; see this function's doc), and no
+            // enqueue starts once new evaluations are prevented (NodeEntryVisitor.java:234-238).
+            // The kind follows the rule below: a dep aborted, else one in a cycle; with neither it
+            // is `Aborted`, the port's own kind (Java has none) for a node the stopped evaluation
+            // left in flight. `InCycle` without a dep in a cycle would send the cycle detector
+            // after a cycle that does not exist (review condition A-10).
+            let kind = if st.in_cycle_dep && !st.aborted_dep {
+                DoneKind::InCycle
+            } else {
+                DoneKind::Aborted
+            };
+            return Arc::new(DoneEntry::awaiting_deps(kind));
         }
 
         // Java enqueues the deps that are not done and returns; the node is restarted when they

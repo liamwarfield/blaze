@@ -5,6 +5,8 @@
 
 use super::prelude::*;
 
+// PORT: skipped, not applicable (docs/not-ported.md, 2026-12-22, GcThrashingDetector and GcChurningDetector): the tracker runs on the JVM's garbage-collection notifications, which a process without a collector does not have; the record at :154: GcThrashingDetector.SingleLimitTracker.overThresholdGc
+
 // Java: com/google/devtools/build/lib/runtime/GcThrashingDetector.java:64 GcThrashingDetector.Limit
 /// A period and the number of full GCs allowed in it.
 #[derive(Clone, Debug, PartialEq, Eq)]

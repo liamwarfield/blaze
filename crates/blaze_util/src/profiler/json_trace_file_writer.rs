@@ -241,9 +241,9 @@ impl JsonTraceFileWriter {
     pub fn enqueue(&self, data: QueuedTraceData) {
         // We assign a virtual lane for virtual thread and the metadata for the virtual lane is
         // posted at creation time.
-        // PORT: Rust threads are never virtual.
-        let first = super::thread_metadata::mark_metadata_posted(self.id);
-        if first {
+        if !super::virtual_thread::is_virtual()
+            && super::thread_metadata::mark_metadata_posted(self.id)
+        {
             self.queue
                 .send(QueuedTraceData::Other(Box::new(ThreadMetadata::current())));
         }

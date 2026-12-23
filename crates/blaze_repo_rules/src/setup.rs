@@ -287,17 +287,15 @@ fn output_user_root_of_default_output_base(
     }
 }
 
-/// The `HttpDownloader` of a command.
+/// The `HttpDownloader` of a command. The warning for a non-positive
+/// `--http_timeout_scaling` is the command environment's (crates/blaze_runtime
+/// `command_environment.rs`, at Java's place); here only the factor falls back to 1.
 // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:302 CommandEnvironment.<init>
 fn http_downloader_from_options(
     command_options: &CommonCommandOptions,
-    reporter: &Arc<dyn ExtendedEventHandler>,
 ) -> Result<HttpDownloader, RepositorySetupError> {
     let mut http_timeout_scaling = command_options.http_timeout_scaling as f32;
     if command_options.http_timeout_scaling <= 0.0 {
-        reporter.handle(&Event::warn(
-            "Ignoring request to scale http timeouts by a non-positive factor",
-        ));
         http_timeout_scaling = 1.0;
     }
     if command_options.http_max_parallel_downloads <= 0 {
@@ -341,7 +339,7 @@ pub fn prepare_repository_functions_with(
             &default_command_options
         }
     };
-    let http_downloader = Arc::new(http_downloader_from_options(command_options, reporter)?);
+    let http_downloader = Arc::new(http_downloader_from_options(command_options)?);
 
     // Java: ProcessWrapper.fromCommandEnvironment(env).
     // Java: com/google/devtools/build/lib/runtime/ProcessWrapper.java:72 ProcessWrapper.fromCommandEnvironment

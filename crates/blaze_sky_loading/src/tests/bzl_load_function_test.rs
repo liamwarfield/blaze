@@ -388,6 +388,90 @@ fn test_loading_scl_requires_experimental_flag() {
     );
 }
 
+/// Blaze-only (survey row 35): a provider made in lib.bzl inside a struct is not exported there;
+/// main.bzl binds it to a global, and the post-assign hook's export fails the provider's owner
+/// check, which crashes the server.
+///
+/// PORT: Blaze-only test. Expected lines from the oracle (Bazel 9.3.2, 2026-12-23, the same three
+/// files, `build //:t`: ~/.cache/blaze/work/sweep-2/probe35/oracle/build.stderr lines 9, 17, 18
+/// and 19; exit code 37). Blaze's crash text names no class before the first line's message, and
+/// writes the cause's simple class name (`IllegalArgumentException`, Java prints
+/// `java.lang.IllegalArgumentException`); Java's JVM frames are not ported.
+// Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:480 StarlarkProvider.export
+#[test]
+fn blaze_only_provider_exported_by_another_file_crashes_with_the_owner_check() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file("lib.bzl", &[r#"s = struct(p = provider(fields = ["x"]))"#]);
+    t.scratch_file(
+        "main.bzl",
+        &[
+            r#"load(":lib.bzl", "s")"#,
+            "",
+            "P = s.p",
+            "",
+            "def _impl(ctx):",
+            "    return [P(x = 1)]",
+            "",
+            "r = rule(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "BUILD",
+        &[r#"load(":main.bzl", "r")"#, "", r#"r(name = "t")"#],
+    );
+
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.evaluate_package("")))
+        .expect_err("the export's owner check crashes the evaluation");
+    let text = crash
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| crash.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .expect("a crash message");
+    let lines: Vec<&str> = text.lines().collect();
+    // build.stderr:9, after Java's `java.lang.RuntimeException: `.
+    assert_eq!(
+        lines.first().copied(),
+        Some(
+            "Unrecoverable error while evaluating node 'KeyForBuild{label=//:main.bzl, \
+             isBuildPrelude=false}' (requested by nodes '')"
+        ),
+        "{text}"
+    );
+    // build.stderr:17
+    assert!(
+        lines.contains(
+            &"Caused by: net.starlark.java.eval.Starlark$UncheckedEvalException: \
+              IllegalArgumentException thrown during Starlark evaluation"
+        ),
+        "{text}"
+    );
+    // build.stderr:18
+    let toplevel = format!(
+        "\tat <starlark>.<toplevel>({}:1)",
+        t.workspace_path("main.bzl")
+    );
+    assert!(lines.contains(&toplevel.as_str()), "{text}");
+    // build.stderr:19, with the simple class name.
+    assert!(
+        lines.contains(
+            &"Caused by: IllegalArgumentException: export extensionLabel=//:main.bzl, but \
+              owner=KeyForBuild{label=//:lib.bzl, isBuildPrelude=false}"
+        ),
+        "{text}"
+    );
+}
+
+/// Blaze-only (survey row 35): a provider bound to a global of the file that made it is exported
+/// by the hook as before (the owner check passes).
+// Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:480 StarlarkProvider.export
+#[test]
+fn blaze_only_provider_exported_by_its_own_file_passes_the_owner_check() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file("pkg/BUILD", &[]);
+    t.scratch_file("pkg/lib.bzl", &["P = provider(fields = ['x'])"]);
+    check_successful_lookup(&t.setup, "//pkg:lib.bzl");
+}
+
 // Java: BzlLoadFunctionTest.testCanLoadScl
 #[test]
 fn test_can_load_scl() {

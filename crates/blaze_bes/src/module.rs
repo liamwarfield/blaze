@@ -252,6 +252,20 @@ pub fn get_bes_client(
     Ok(new_client)
 }
 
+/// `toString()` of the `IOException` `getBesClient` threw, for `e`: a credential helper's
+/// exception keeps its class (blaze_repo_fetch's `IoException`); the other errors of the
+/// credentials and the channel are rendered as the remote module renders its own.
+// Java: java/lang/Throwable.java Throwable.toString
+fn bes_client_exception_to_string(e: &io::Error) -> String {
+    if let Some(exception) = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<blaze_repo_fetch::errors::IoException>())
+    {
+        return exception.to_java_string();
+    }
+    blaze_remote::common::errors::java_to_string(e)
+}
+
 /// `newGrpcChannel(config)`: a channel to `--bes_backend` (through `--bes_proxy`), with the
 /// `--bes_header` interceptor.
 // Java: com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModule.java:154 BazelBuildEventServiceModule.newGrpcChannel
@@ -302,6 +316,9 @@ pub struct BesReportedError {
     /// `msg`.
     pub message: String,
     pub code: BuildProgressCode,
+    /// `toString()` of the exception `reportError` logs with the message (`withCause`); `None`
+    /// for the uploader supplier's failure, which is not logged.
+    pub cause: Option<String>,
 }
 
 impl BesReportedError {
@@ -361,6 +378,9 @@ pub fn create_bes_transport(
         return Err(BesReportedError {
             report_event: true,
             exception_message: msg.clone(),
+            cause: Some(format!(
+                "com.google.devtools.common.options.OptionsParsingException: {msg}"
+            )),
             message: msg,
             code: BuildProgressCode::BesRunsPerTestLimitUnsupported,
         });
@@ -403,6 +423,7 @@ pub fn create_bes_transport(
                 return Err(BesReportedError {
                     report_event: true,
                     exception_message: message.clone(),
+                    cause: Some(bes_client_exception_to_string(&e)),
                     message,
                     code: BuildProgressCode::BesInitializationError,
                 });
@@ -422,6 +443,7 @@ pub fn create_bes_transport(
     let local_file_uploader = uploader().map_err(|e| BesReportedError {
         report_event: false,
         exception_message: e.to_string(),
+        cause: None,
         message: "Could not create BEP transports.".to_string(),
         code: BuildProgressCode::BesInitializationError,
     })?;

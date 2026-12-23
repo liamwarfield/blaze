@@ -4,7 +4,7 @@
 /// Escapes control characters: `\r` becomes `\\r`; 0-31 (except 13) and 127 become `<?>`.
 // Java: com/google/devtools/build/lib/util/StringUtilities.java:35 StringUtilities.CONTROL_CHAR_ESCAPER
 // Java: com/google/devtools/build/lib/util/StringUtilities.java:139 StringUtilities.sanitizeControlChars
-pub(crate) fn sanitize_control_chars(message: &str) -> String {
+pub fn sanitize_control_chars(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     for c in message.chars() {
         match c {

@@ -488,6 +488,11 @@ impl SpawnExecutionContext for RecordingSpawnExecutionContext {
     fn report(&self, progress: ProgressStatus) {
         self.reports.lock().push(progress);
     }
+    fn progress_reporter(&self) -> blaze_exec::exec::spawn_runner::ProgressReporter {
+        // `this::report`: records as `report` does.
+        let reports = Arc::clone(&self.reports);
+        Arc::new(move |progress: ProgressStatus| reports.lock().push(progress))
+    }
     fn get_client_env(&self) -> &IndexMap<String, String> {
         &self.client_env
     }

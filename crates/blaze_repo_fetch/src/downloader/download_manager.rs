@@ -176,6 +176,13 @@ impl DownloadManager {
     ) -> PendingDownload {
         let this = self.clone();
         PendingDownload(std::thread::spawn(move || {
+            // try (SilentCloseable c = Profiler.instance().profile("fetching: " + context)):
+            // `profile(String)` is the INFO task.
+            // Java: com/google/devtools/build/lib/bazel/repository/downloader/DownloadManager.java:144 DownloadManager.startDownload
+            let _c = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                &format!("fetching: {context}"),
+            );
             this.download(
                 &original_urls,
                 &headers,

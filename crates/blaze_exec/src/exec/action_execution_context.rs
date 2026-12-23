@@ -10,6 +10,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use blaze_actions::actions::action::ActionRef;
 use blaze_collect::NestedSet;
 use blaze_events::{Clock, ExtendedEventHandler, Postable};
 use blaze_vfs::{FileSystemRef, Path};
@@ -20,7 +21,7 @@ use crate::actions::{
     Spawn, SpawnResult,
 };
 use crate::exec::spawn_log_context::SpawnLogContext;
-use crate::exec::spawn_runner::{ProgressStatus, SpawnExecutionContext};
+use crate::exec::spawn_runner::{ProgressReporter, ProgressStatus, SpawnExecutionContext};
 use crate::exec::spawn_strategy_registry::SpawnStrategyRegistry;
 use crate::util::FileOutErr;
 
@@ -282,6 +283,25 @@ pub trait ActionExecutionContext: ActionContextRegistry {
     // Java: com/google/devtools/build/lib/exec/SpawnRunner.java:117 SpawnRunner.ProgressStatus.postTo
     fn post_progress(&self, action: &dyn ActionExecutionMetadata, progress: &ProgressStatus);
 
+    /// [`Self::post_progress`] for this context's action, owned: what
+    /// `SpawnExecutionContext::progress_reporter` posts through after the borrow of the
+    /// context has ended (the listener of a remote download).
+    ///
+    /// PORT: Java's listener holds the context (`spawnExecutionContext::report`). `None`, the
+    /// default, is a context that has no owned way to post: the test contexts and the replay
+    /// tools, whose `post_progress` drops the events as well.
+    // Java: com/google/devtools/build/lib/exec/AbstractSpawnStrategy.java:368 SpawnExecutionContextImpl.report
+    fn progress_poster(&self) -> Option<ProgressReporter> {
+        None
+    }
+
+    /// The action this context executes, as the progress events hold it: the action Java
+    /// passes to `ActionInputPrefetcher.prefetchFiles` (see there). `None`, the default: the
+    /// test contexts and the replay tools, which hold no `ActionRef`.
+    fn get_action_ref(&self) -> Option<ActionRef> {
+        None
+    }
+
     /// `getActionInputPrefetcher().prefetchFiles(owner, inputs, metadataProvider, MEDIUM,
     /// INPUTS)`, waited for (`SpawnExecutionContext.prefetchInputsAndWait`). The prefetcher is
     /// the [`ActionInputPrefetcher`] registered as a context (`ExecutorBuilder
@@ -298,7 +318,12 @@ pub trait ActionExecutionContext: ActionContextRegistry {
     ) -> Result<(), ExecException> {
         match get_context::<Arc<dyn ActionInputPrefetcher>>(self) {
             Some(prefetcher) => {
-                match prefetcher.prefetch_files(owner, inputs, input_metadata_provider) {
+                match prefetcher.prefetch_files(
+                    owner,
+                    self.get_action_ref().as_ref(),
+                    inputs,
+                    input_metadata_provider,
+                ) {
                     Ok(()) => Ok(()),
                     // Futures.catchingAsync(..., BulkTransferException.class, ...)
                     // Java: com/google/devtools/build/lib/exec/AbstractSpawnStrategy.java:273 SpawnExecutionContextImpl.prefetchInputs
@@ -500,10 +525,17 @@ impl BulkTransferError {
 // Java: com/google/devtools/build/lib/actions/ActionInputPrefetcher.java:23 ActionInputPrefetcher
 pub trait ActionInputPrefetcher: Send + Sync {
     /// `getFromFuture(prefetchFiles(action, inputs, metadataProvider, MEDIUM, INPUTS))`.
+    ///
+    /// PORT: two arguments stand for Java's one `action`. `action` is Blaze's metadata of the
+    /// action, in the executor a snapshot (`ActionMetadataSnapshot`) that cannot give the
+    /// action back; `action_ref` is the action itself where the caller holds it, which the
+    /// `ActionProgressEvent` of a download needs (`RemoteActionInputFetcher.doDownloadFile`).
+    /// `None` where the caller has no `ActionRef`; such a prefetch posts no progress.
     // Java: com/google/devtools/build/lib/actions/ActionInputPrefetcher.java:69 ActionInputPrefetcher.prefetchFiles
     fn prefetch_files(
         &self,
         action: &dyn ActionExecutionMetadata,
+        action_ref: Option<&ActionRef>,
         inputs: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
     ) -> io::Result<()>;
@@ -571,9 +603,14 @@ pub trait ActionFinalizer: Send + Sync {
     /// InterruptedException`; `outputs` is `action.getOutputs()`. A [`SpawnCacheError::Exec`] is
     /// the `LostInputsExecException` (outputs the remote cache lost before they were
     /// downloaded); an `io::Error` of kind `Interrupted` is an `InterruptedException`.
+    ///
+    /// PORT: `action_ref` is the same action as `action` (two values for Java's one; see
+    /// [`ActionInputPrefetcher::prefetch_files`]): a remote output downloaded here posts its
+    /// progress as an `ActionProgressEvent` of the action.
     fn finalize_action(
         &self,
         action: &dyn crate::actions::ActionExecutionMetadata,
+        action_ref: &ActionRef,
         outputs: &[ActionInputRef],
         output_metadata_store: &dyn crate::actions::cache::output_metadata_store::OutputMetadataStore,
     ) -> Result<(), SpawnCacheError>;

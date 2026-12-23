@@ -801,6 +801,9 @@ pub struct BuildViewTestCase {
     incremental: Arc<SkyframeIncrementalState>,
     /// What the next command's sync checks of the workspace.
     pending_files: Arc<PendingFiles>,
+    /// Whether the graph's diff awareness is the test's own list
+    /// ([`BuildViewTestCase::initialize_skyframe_executor`]) instead of the harness's.
+    own_diff_awareness_factories: bool,
     /// The graph handle of the stored `analysis_result` once its command ended (`None` before,
     /// and for a new result).
     result_graph: Option<Arc<DetachedGraph>>,
@@ -891,7 +894,11 @@ impl BuildViewTestCase {
             .expect("create workspace");
         std::fs::create_dir_all(crate::testing::scratch::os(&output_base))
             .expect("create output base");
-        let scratch = Scratch::new(directory.fs.clone(), root_directory.clone());
+        let scratch = Scratch::new(
+            directory.fs.clone(),
+            root_directory.clone(),
+            directory.root.clone(),
+        );
         scratch.file(
             root_directory.get_child("MODULE.bazel").get_path_string(),
             &[],
@@ -977,6 +984,7 @@ impl BuildViewTestCase {
             ),
             incremental,
             pending_files,
+            own_diff_awareness_factories: false,
             result_graph: None,
             command_token: 1,
             track_incremental_state: true,
@@ -1938,13 +1946,71 @@ impl BuildViewTestCase {
         assert_eq!(actual, expected);
     }
 
-    /// `skyframeExecutor.handleDiffsForTesting(eventHandler)`: Java's tests have no diff
-    /// awareness (`diffAwarenessFactories` is empty), so every file of the workspace is checked.
+    /// `skyframeExecutor.handleDiffsForTesting(eventHandler)`. With the harness's diff awareness
+    /// (Java's tests have none: `diffAwarenessFactories` is empty), every file of the workspace
+    /// is checked, applied by the next command's sync (module documentation). For a test case
+    /// started with its own diff awareness ([`Self::initialize_skyframe_executor`]): a sync
+    /// ([`Self::sync_skyframe_executor`]).
     ///
-    /// PORT: applied by the next command's sync (module documentation).
+    /// PORT: Java's `handleDiffsForTesting` calls `handleDiffs` alone. Blaze's `handle_diffs`
+    /// runs only inside the sync (incremental.rs `build_evaluator`), and a call beside it would
+    /// be a second route, so this seam redoes the whole sync. The rest of the sync adds no diff
+    /// the test reads afterwards: as in Java's `sync`, its precomputed values are recorded
+    /// before `handle_diffs` evaluates the ignored subdirectories, and that evaluation takes the
+    /// differencer's diff, the injections the test made before this call with it.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3721 SkyframeExecutor.handleDiffsForTesting
     pub fn handle_diffs_for_testing(&mut self) {
+        if self.own_diff_awareness_factories {
+            self.sync_skyframe_executor();
+            return;
+        }
         self.invalidate_everything();
+    }
+
+    /// `initializeSkyframeExecutor(doPackageLoadingChecks, diffAwarenessFactories)`: a new graph
+    /// whose diff awareness is `diff_awareness_factories` in place of the harness's (so the
+    /// harness's queued files are no longer seen; Java's test case has no other).
+    ///
+    /// PORT: Java builds a new executor and test environment; here the scratch files, the
+    /// options and the rule class provider stay, and the graph and its diff awareness are new.
+    /// Java's `doPackageLoadingChecks` is true at every caller of this overload, which is the
+    /// harness's package factory (its checks are on); the argument is left out.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:267 BuildViewTestCase.initializeSkyframeExecutor
+    pub fn initialize_skyframe_executor(
+        &mut self,
+        diff_awareness_factories: Vec<Arc<dyn DiffAwarenessFactory>>,
+    ) {
+        self.end_command();
+        self.incremental = Arc::new(SkyframeIncrementalState::new(
+            KeepGraphMode::Keep,
+            diff_awareness_factories,
+        ));
+        self.own_diff_awareness_factories = true;
+    }
+
+    /// The test's `syncSkyframeExecutor()`: `skyframeExecutor.sync(...)` for a "build" command,
+    /// which runs `handleDiffs` and evaluates nothing else. The command ends and the next
+    /// executor is made (its sync is `build_evaluator`'s) without the main repository mapping
+    /// that [`Self::new_executor`] evaluates, and no configuration is created: an evaluation
+    /// after the sync would take the diff it recorded, which the test reads from the
+    /// evaluator's differencer (`SkyframeExecutor::get_recorded_diff_for_testing`).
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2712 SequencedSkyframeExecutorTest.syncSkyframeExecutor
+    pub fn sync_skyframe_executor(&mut self) {
+        self.end_command();
+        let options = Arc::new(self.parse_options());
+        let build_options = Arc::new(blaze_build_config::top_level::create_build_options(
+            &self.configuration_provider(),
+            &options,
+        ));
+        let executor = self.create_executor(&options, &build_options);
+        self.state = Some(ExecutorState {
+            executor,
+            target_config: None,
+            exec_config: None,
+            build_options,
+            options,
+        });
+        self.check_fail_fast();
     }
 
     /// `invalidateFilesUnderPathForTesting(reporter, EVERYTHING_MODIFIED, root)`.
@@ -2127,6 +2193,28 @@ impl BuildViewTestCase {
         options: &Arc<OptionsParser>,
         build_options: &Arc<BuildOptions>,
     ) -> SkyframeExecutor {
+        let executor = self.create_executor(options, build_options);
+        // Java: createBuildOptionsForTesting evaluates the main repository mapping. Java's
+        // SkyframeQueryHelper (loading-only mode) creates its executor and syncs it, and
+        // evaluates nothing before the test's first query: a value read here would outlive the
+        // files the test writes next in the kept graph.
+        // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:319 SkyframeQueryHelper.initTargetPatternEvaluator
+        if !self.loading_only
+            && let Err(e) =
+                executor.get_main_repo_mapping(false, LOADING_PHASE_THREADS, self.event_handler())
+        {
+            panic!("InvalidConfigurationException: Cannot find main repository mapping: {e:?}");
+        }
+        executor
+    }
+
+    /// A new executor whose baseline is `build_options`: the sync of its making and nothing
+    /// evaluated after it ([`Self::sync_skyframe_executor`] reads what the sync recorded).
+    fn create_executor(
+        &self,
+        options: &Arc<OptionsParser>,
+        build_options: &Arc<BuildOptions>,
+    ) -> SkyframeExecutor {
         let inputs = SkyframeExecutorInputs {
             // The test case's graph, as the server's command gives its executor.
             incremental: Some(IncrementalCommand {
@@ -2197,17 +2285,6 @@ impl BuildViewTestCase {
             ));
         }
         *self.rule_context_services.lock() = executor.get_analysis_services().cloned();
-        // Java: createBuildOptionsForTesting evaluates the main repository mapping. Java's
-        // SkyframeQueryHelper (loading-only mode) creates its executor and syncs it, and
-        // evaluates nothing before the test's first query: a value read here would outlive the
-        // files the test writes next in the kept graph.
-        // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:319 SkyframeQueryHelper.initTargetPatternEvaluator
-        if !self.loading_only
-            && let Err(e) =
-                executor.get_main_repo_mapping(false, LOADING_PHASE_THREADS, self.event_handler())
-        {
-            panic!("InvalidConfigurationException: Cannot find main repository mapping: {e:?}");
-        }
         executor
     }
 

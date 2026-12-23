@@ -4,6 +4,11 @@
 //! PORT: Blaze has no `java.util.logging`. The runtime owns the server log (`blaze_runtime`'s
 //! `server_log`); crates below it log through this sink, which the runtime sets when it opens
 //! the log. Without a sink (tests, tools) a record is dropped, as with no handler in Java.
+//!
+//! [`is_loggable`] gives the sink's decision before a record's text is built: Flogger's
+//! `at<Level>()` does nothing for a level the logger does not log, so the arguments are neither
+//! formatted nor evaluated. A call whose text costs something to build is written
+//! `if server_logger::is_loggable(level, CLASS) { ... }`; the level helpers below check it too.
 
 use std::sync::OnceLock;
 
@@ -27,11 +32,47 @@ pub enum Level {
 /// the `toString()` of the throwable Java attaches with `withCause`.
 pub type Sink = fn(Level, &str, &str, &str, Option<&str>);
 
-static SINK: OnceLock<Sink> = OnceLock::new();
+/// `(level, source class name)`: whether the sink would write a record of that level from that
+/// class (the logger's level, then the handler's).
+pub type LoggableQuery = fn(Level, &str) -> bool;
 
-/// Sets the sink of the records (once per process).
+/// The sink and the query that goes with it, set together so that a sink set first (a test's
+/// capture) never gets another sink's query.
+struct Installed {
+    sink: Sink,
+    loggable: Option<LoggableQuery>,
+}
+
+static INSTALLED: OnceLock<Installed> = OnceLock::new();
+
+/// Sets the sink of the records (once per process). Without a query every record reaches it.
 pub fn set_sink(sink: Sink) {
-    let _ = SINK.set(sink);
+    let _ = INSTALLED.set(Installed {
+        sink,
+        loggable: None,
+    });
+}
+
+/// Sets the sink of the records and the query that decides as it does (once per process; a sink
+/// set earlier stays, without this query).
+pub fn set_sink_with_loggable(sink: Sink, loggable: LoggableQuery) {
+    let _ = INSTALLED.set(Installed {
+        sink,
+        loggable: Some(loggable),
+    });
+}
+
+/// Whether a record of `level` from `source_class_name` would be written: the sink's query;
+/// `true` for a sink set without one; `false` without a sink.
+pub fn is_loggable(level: Level, source_class_name: &str) -> bool {
+    match INSTALLED.get() {
+        None => false,
+        Some(Installed { loggable: None, .. }) => true,
+        Some(Installed {
+            loggable: Some(loggable),
+            ..
+        }) => loggable(level, source_class_name),
+    }
 }
 
 /// `logger.at<level>().withCause(cause).log(message)` of class `source_class_name`, method
@@ -43,8 +84,10 @@ pub fn log(
     message: &str,
     cause: Option<&str>,
 ) {
-    if let Some(sink) = SINK.get() {
-        sink(level, source_class_name, source_method_name, message, cause);
+    if let Some(installed) = INSTALLED.get()
+        && is_loggable(level, source_class_name)
+    {
+        (installed.sink)(level, source_class_name, source_method_name, message, cause);
     }
 }
 
@@ -177,6 +220,29 @@ pub fn safe_request_log_string(request_strings: &[String]) -> String {
     }
     buf.push(']');
     buf
+}
+
+#[cfg(test)]
+mod loggable_tests {
+    use super::*;
+
+    // The sink is process-wide and every sink these tests set (here and in bug_report's tests)
+    // has no query, so whichever was set first, every level reaches it. The installed query is
+    // checked against the runtime's sink in blaze_runtime's server_log_loggable_test.
+    #[test]
+    fn a_sink_without_query_takes_every_level() {
+        set_sink(|_, _, _, _, _| {});
+        for level in [
+            Level::Severe,
+            Level::Warning,
+            Level::Info,
+            Level::Fine,
+            Level::Finer,
+            Level::Finest,
+        ] {
+            assert!(is_loggable(level, "C"), "{level:?}");
+        }
+    }
 }
 
 #[cfg(test)]

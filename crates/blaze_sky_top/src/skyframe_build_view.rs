@@ -1472,9 +1472,9 @@ fn evaluate_build_driver_keys(
 /// --keep_going will return a SkyframeAnalysisAndExecutionResult which contains the failure
 /// details.
 ///
-/// PORT: `topLevelArtifactContext` is its output groups; `bugReporter`, `resourceManager` and
-/// `executors` have no port (`resourceManager.resetResourceUsage()`: Blaze's resource manager
-/// holds nothing between evaluations). `shouldClearSyscallCache` is
+/// PORT: `topLevelArtifactContext` is its output groups; `bugReporter` and `executors` have no
+/// port; `resourceManager` is the prepared execution's (`PreparedExecution::resource_manager`,
+/// the command's local resource manager). `shouldClearSyscallCache` is
 /// `remoteAnalysisCachingDependenciesProvider.mode() != UPLOAD` in Java's `BuildView`; Blaze does
 /// not port the remote analysis cache (no upload), so it is true.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:618 SkyframeBuildView.analyzeAndExecuteTargets
@@ -1679,6 +1679,13 @@ pub fn analyze_and_execute_targets(
     // try { ... } finally { clearExecutionStatesSkymeld }
     let executed = (|| -> Result<(EvaluationResult, bool), AnalyzeAndExecuteError> {
         hooks.set_is_building_exclusive_artifacts(false);
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:726 SkyframeBuildView.analyzeAndExecuteTargets
+        skyframe_executor
+            .get_execution()
+            .expect("IllegalStateException: the executor was created without execution")
+            .prepared
+            .resource_manager
+            .reset_resource_usage();
         let main_evaluation_result = {
             let _c = blaze_util::profiler::Profiler::instance()
                 .profile_info("skyframeExecutor.evaluateBuildDriverKeys");
@@ -1762,6 +1769,7 @@ pub fn analyze_and_execute_targets(
                         skyframe_executor.get_evaluator(),
                         &test_completion_key,
                         &execution.config,
+                        &execution.prepared.resource_manager,
                         event_handler.clone(),
                     )?;
                 if test_run_result.has_error() {
@@ -1840,6 +1848,14 @@ pub fn analyze_and_execute_targets(
     skyframe_executor
         .get_progress_receiver()
         .set_execution_progress_receiver(None);
+    // finally: also releases thread locks.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:824 SkyframeBuildView.analyzeAndExecuteTargets
+    skyframe_executor
+        .get_execution()
+        .expect("IllegalStateException: the executor was created without execution")
+        .prepared
+        .resource_manager
+        .reset_resource_usage();
     let (main_evaluation_result, _) = executed?;
 
     let graph = skyframe_executor.get_walkable_graph();

@@ -1,8 +1,5 @@
 //! Invocation policies: `InvocationPolicyParser`, `InvocationPolicyEnforcer`, `CommandNameCache`
 //! and `OptionAndRawValue` (package `com.google.devtools.common.options`).
-//!
-//! PORT: the enforcer's `logger.at(loglevel)` lines go to Bazel's server log (`java.log`) only;
-//! Blaze has no server log, so they are not written and the `Level` argument is not kept.
 
 use std::sync::{Arc, RwLock};
 
@@ -13,6 +10,7 @@ use blaze_protos::blaze::invocation_policy::{
 };
 use blaze_protos::descriptors::pool;
 use blaze_protos::dynamic_message::DynamicMessage;
+use blaze_util::server_logger::{self, Level};
 use indexmap::IndexMap;
 
 use crate::converter::ConversionContext;
@@ -242,8 +240,17 @@ const INVOCATION_POLICY_SOURCE: &str = "Invocation policy";
 // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:51 InvocationPolicyEnforcer
 pub struct InvocationPolicyEnforcer {
     invocation_policy: InvocationPolicy,
+    /// The level of the informational log lines; warnings keep their own level.
+    loglevel: Level,
     conversion_context: Option<Arc<ConversionContext>>,
 }
+
+/// The log site class of the enforcer's records.
+const ENFORCER_CLASS: &str = "com.google.devtools.common.options.InvocationPolicyEnforcer";
+
+/// The log site class of `FilterValueOperation`'s records.
+const FILTER_VALUE_OPERATION_CLASS: &str =
+    "com.google.devtools.common.options.InvocationPolicyEnforcer$FilterValueOperation";
 
 // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:75 InvocationPolicyEnforcer.FlagPolicyWithContext
 #[derive(Clone)]
@@ -261,6 +268,19 @@ enum OperationCase {
     DisallowValues,
     AllowValues,
     OperationNotSet,
+}
+
+impl OperationCase {
+    /// The Java enum constant's `toString()`.
+    fn java_name(self) -> &'static str {
+        match self {
+            OperationCase::SetValue => "SET_VALUE",
+            OperationCase::UseDefault => "USE_DEFAULT",
+            OperationCase::DisallowValues => "DISALLOW_VALUES",
+            OperationCase::AllowValues => "ALLOW_VALUES",
+            OperationCase::OperationNotSet => "OPERATION_NOT_SET",
+        }
+    }
 }
 
 fn operation_case(policy: &FlagPolicy) -> OperationCase {
@@ -289,6 +309,13 @@ fn get_behavior(set_value: &SetValue) -> Behavior {
         .unwrap_or(Behavior::Undefined)
 }
 
+/// `String.valueOf(valueDescription.getSourceString())`.
+fn source_string_of(value_description: &OptionValueDescription) -> String {
+    value_description
+        .get_source_string()
+        .unwrap_or_else(|| "null".to_string())
+}
+
 /// `FlagPolicy.toString()` (`AbstractMessage.toString`).
 fn policy_to_string(policy: &FlagPolicy) -> String {
     blaze_protos::text_format::message_to_string(policy)
@@ -307,10 +334,12 @@ impl InvocationPolicyEnforcer {
     // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:68 InvocationPolicyEnforcer.<init>
     pub fn new(
         invocation_policy: InvocationPolicy,
+        loglevel: Level,
         conversion_context: Option<Arc<ConversionContext>>,
     ) -> InvocationPolicyEnforcer {
         InvocationPolicyEnforcer {
             invocation_policy,
+            loglevel,
             conversion_context,
         }
     }
@@ -333,7 +362,8 @@ impl InvocationPolicyEnforcer {
 
         // The effective policy returned is expanded, filtered for applicable commands, and
         // cleaned of redundancies and conflicts.
-        let effective_policies = get_effective_policies(&self.invocation_policy, parser, command)?;
+        let effective_policies =
+            get_effective_policies(&self.invocation_policy, parser, command, self.loglevel)?;
 
         let conversion_context = self.conversion_context.as_deref();
         for flag_policy in &effective_policies {
@@ -349,6 +379,14 @@ impl InvocationPolicyEnforcer {
                 .get_option_definition_from_name(flag_name)
                 .is_none()
             {
+                // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:124 InvocationPolicyEnforcer.enforce
+                server_logger::log(
+                    self.loglevel,
+                    ENFORCER_CLASS,
+                    "enforce",
+                    &format!("Flag '{flag_name}' specified by invocation policy does not exist"),
+                    None,
+                );
                 continue;
             }
             let value_description = parser.get_option_value_description(flag_name);
@@ -358,6 +396,7 @@ impl InvocationPolicyEnforcer {
                     parser,
                     flag_policy,
                     value_description.as_ref(),
+                    self.loglevel,
                     conversion_context,
                     invocation_policy_flag_list_builder,
                 )?,
@@ -365,6 +404,7 @@ impl InvocationPolicyEnforcer {
                     parser,
                     "UseDefault",
                     flag_policy.description.get_option_definition(),
+                    self.loglevel,
                     conversion_context,
                     invocation_policy_flag_list_builder,
                 )?,
@@ -373,7 +413,7 @@ impl InvocationPolicyEnforcer {
                     else {
                         unreachable!()
                     };
-                    FilterValueOperation::allow(conversion_context).apply(
+                    FilterValueOperation::allow(self.loglevel, conversion_context).apply(
                         parser,
                         &flag_policy.origin,
                         &allow_values.allowed_values,
@@ -396,7 +436,7 @@ impl InvocationPolicyEnforcer {
                     else {
                         unreachable!()
                     };
-                    FilterValueOperation::disallow(conversion_context).apply(
+                    FilterValueOperation::disallow(self.loglevel, conversion_context).apply(
                         parser,
                         &flag_policy.origin,
                         &disallow_values.disallowed_values,
@@ -419,6 +459,7 @@ impl InvocationPolicyEnforcer {
                     return Err(policy_operation_not_set_exception(flag_name));
                 }
             }
+            // PORT: skipped, not reachable at the pin: the switch names all five values of getOperationCase(), as the match above does, so its default branch never runs; the record at :189: InvocationPolicyEnforcer.enforce
         }
         Ok(())
     }
@@ -429,8 +470,10 @@ impl InvocationPolicyEnforcer {
         invocation_policy: &InvocationPolicy,
         parser: &mut OptionsParser,
         command: &str,
+        loglevel: Level,
     ) -> Result<InvocationPolicy, OptionsParsingException> {
-        let effective_policies = get_effective_policies(invocation_policy, parser, command)?;
+        let effective_policies =
+            get_effective_policies(invocation_policy, parser, command, loglevel)?;
         Ok(InvocationPolicy {
             flag_policies: effective_policies.into_iter().map(|p| p.policy).collect(),
             strategy_policy: None,
@@ -459,6 +502,7 @@ fn get_effective_policies(
     invocation_policy: &InvocationPolicy,
     parser: &mut OptionsParser,
     command: &str,
+    loglevel: Level,
 ) -> Result<Vec<FlagPolicyWithContext>, OptionsParsingException> {
     let command_and_parent_commands = CommandNameCacheInstance::get(command);
 
@@ -496,6 +540,17 @@ fn get_effective_policies(
         let Some(option_description) = parser.get_option_description(policy.flag_name()) else {
             // InvocationPolicy ignores policy on non-existing flags by design, for version
             // compatibility.
+            // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:278 InvocationPolicyEnforcer.getEffectivePolicies
+            server_logger::log(
+                loglevel,
+                ENFORCER_CLASS,
+                "getEffectivePolicies",
+                &format!(
+                    "Flag '{}' specified by invocation policy does not exist, and will be ignored",
+                    policy.flag_name()
+                ),
+                None,
+            );
             continue;
         };
         let policy_with_context = FlagPolicyWithContext {
@@ -503,7 +558,7 @@ fn get_effective_policies(
             description: option_description,
             origin,
         };
-        let policies = expand_policy(policy_with_context, parser)?;
+        let policies = expand_policy(policy_with_context, parser, loglevel)?;
         expanded_policies.extend(policies);
     }
 
@@ -548,6 +603,7 @@ fn throw_undefined_behavior_exception(policy: &FlagPolicy) -> OptionsParsingExce
 fn expand_policy(
     original_policy: FlagPolicyWithContext,
     parser: &mut OptionsParser,
+    loglevel: Level,
 ) -> Result<Vec<FlagPolicyWithContext>, OptionsParsingException> {
     let mut expanded_policies: Vec<FlagPolicyWithContext> = Vec::new();
 
@@ -561,6 +617,31 @@ fn expand_policy(
     if subflags.is_empty() {
         return Ok(vec![original_policy]);
     }
+
+    // Log the expansion. This is only really useful for understanding the invocation policy
+    // itself.
+    // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:343 InvocationPolicyEnforcer.expandPolicy
+    server_logger::log(
+        loglevel,
+        ENFORCER_CLASS,
+        "expandPolicy",
+        &format!(
+            "Expanding {} on option {} to its {}: {}.",
+            operation_case(&original_policy.policy).java_name(),
+            original_policy.policy.flag_name(),
+            if is_expansion {
+                "expansions"
+            } else {
+                "implied flags"
+            },
+            subflags
+                .iter()
+                .map(|f| format!("--{}", f.get_option_definition().get_option_name()))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        None,
+    );
 
     // Repeated flags are special, and could set multiple times in an expansion, with the user
     // expecting both values to be valid. Collect these separately.
@@ -609,7 +690,7 @@ fn expand_policy(
             let Some(subflag_as_policy) = subflag_as_policy else {
                 panic!("NullPointerException: expandPolicy(null)");
             };
-            expanded_policies.extend(expand_policy(subflag_as_policy, parser)?);
+            expanded_policies.extend(expand_policy(subflag_as_policy, parser, loglevel)?);
         }
     }
 
@@ -819,7 +900,8 @@ fn apply_set_value_operation(
     parser: &mut OptionsParser,
     flag_policy: &FlagPolicyWithContext,
     value_description: Option<&OptionValueDescription>,
-    _conversion_context: Option<&ConversionContext>,
+    loglevel: Level,
+    conversion_context: Option<&ConversionContext>,
     invocation_policy_flag_list_builder: &mut Vec<OptionAndRawValue>,
 ) -> Result<(), OptionsParsingException> {
     let set_value = get_set_value(&flag_policy.policy);
@@ -851,9 +933,24 @@ fn apply_set_value_operation(
             return Err(throw_undefined_behavior_exception(&flag_policy.policy));
         }
         Behavior::AllowOverrides => {
-            if value_description.is_some() {
+            if let Some(value_description) = value_description {
                 // The user set the value for the flag but the flag policy is overridable, so
                 // keep the user's value.
+                // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:579 InvocationPolicyEnforcer.applySetValueOperation
+                server_logger::log(
+                    loglevel,
+                    ENFORCER_CLASS,
+                    "applySetValueOperation",
+                    &format!(
+                        "Keeping value '{}' from source '{}' for {} because the invocation policy \
+                         specifying the value(s) '{}' is overridable",
+                        java_string_of(value_description.get_value().as_ref()),
+                        source_string_of(value_description),
+                        option_definition,
+                        java_list_to_string(set_value.flag_value.iter().cloned())
+                    ),
+                    None,
+                );
                 // Nothing to do -- the value already has an override.
                 return Ok(());
             }
@@ -879,6 +976,46 @@ fn apply_set_value_operation(
 
     // Set all the flag values from the policy.
     for flag_value in &set_value.flag_value {
+        match value_description {
+            None => {
+                // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:612 InvocationPolicyEnforcer.applySetValueOperation
+                server_logger::log(
+                    loglevel,
+                    ENFORCER_CLASS,
+                    "applySetValueOperation",
+                    &format!(
+                        "Setting value for {} from invocation policy to '{}', overriding the \
+                         default value '{}'",
+                        option_definition,
+                        flag_value,
+                        java_string_of(
+                            option_definition
+                                .get_default_value(conversion_context)
+                                .as_ref()
+                        )
+                    ),
+                    None,
+                );
+            }
+            Some(value_description) => {
+                // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:617 InvocationPolicyEnforcer.applySetValueOperation
+                server_logger::log(
+                    loglevel,
+                    ENFORCER_CLASS,
+                    "applySetValueOperation",
+                    &format!(
+                        "Setting value for {} from invocation policy to '{}', overriding value \
+                         '{}' from '{}'",
+                        option_definition,
+                        flag_value,
+                        java_string_of(value_description.get_value().as_ref()),
+                        source_string_of(value_description)
+                    ),
+                    None,
+                );
+            }
+        }
+
         invocation_policy_flag_list_builder.push(OptionAndRawValue::create(
             option_definition.get_option_name(),
             Some(flag_value.clone()),
@@ -896,8 +1033,9 @@ fn apply_set_value_operation(
 // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:637 InvocationPolicyEnforcer.applyUseDefaultOperation
 fn apply_use_default_operation(
     parser: &mut OptionsParser,
-    _policy_type: &str,
+    policy_type: &str,
     option: OptionDefinitionRef,
+    loglevel: Level,
     conversion_context: Option<&ConversionContext>,
     invocation_policy_flag_list_builder: &mut Vec<OptionAndRawValue>,
 ) -> Result<(), OptionsParsingException> {
@@ -910,6 +1048,22 @@ fn apply_use_default_operation(
         let cleared_flag_default_value = cleared_value_description
             .get_option_definition()
             .get_default_value(conversion_context);
+        // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:647 InvocationPolicyEnforcer.applyUseDefaultOperation
+        server_logger::log(
+            loglevel,
+            ENFORCER_CLASS,
+            "applyUseDefaultOperation",
+            &format!(
+                "Using default value '{}' for flag '{}' as specified by {} invocation policy, \
+                 overriding original value '{}' from '{}'",
+                java_string_of(cleared_flag_default_value.as_ref()),
+                cleared_flag_name,
+                policy_type,
+                java_string_of(cleared_value_description.get_value().as_ref()),
+                source_string_of(&cleared_value_description)
+            ),
+            None,
+        );
         invocation_policy_flag_list_builder.push(OptionAndRawValue::create(
             cleared_flag_name,
             Some(match &cleared_flag_default_value {
@@ -926,22 +1080,25 @@ fn apply_use_default_operation(
 struct FilterValueOperation<'a> {
     /// "Allow" (`AllowValueOperation`) or "Disallow" (`DisallowValueOperation`).
     policy_type: &'static str,
+    loglevel: Level,
     conversion_context: Option<&'a ConversionContext>,
 }
 
 impl<'a> FilterValueOperation<'a> {
     // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:667 FilterValueOperation.AllowValueOperation
-    fn allow(conversion_context: Option<&'a ConversionContext>) -> Self {
+    fn allow(loglevel: Level, conversion_context: Option<&'a ConversionContext>) -> Self {
         FilterValueOperation {
             policy_type: "Allow",
+            loglevel,
             conversion_context,
         }
     }
 
     // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:678 FilterValueOperation.DisallowValueOperation
-    fn disallow(conversion_context: Option<&'a ConversionContext>) -> Self {
+    fn disallow(loglevel: Level, conversion_context: Option<&'a ConversionContext>) -> Self {
         FilterValueOperation {
             policy_type: "Disallow",
+            loglevel,
             conversion_context,
         }
     }
@@ -1097,6 +1254,26 @@ impl<'a> FilterValueOperation<'a> {
             if let Some(new_value) = new_value {
                 // Use the default value from the policy, since the original default is not
                 // allowed
+                // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:812 FilterValueOperation.checkDefaultValue
+                server_logger::log(
+                    self.loglevel,
+                    FILTER_VALUE_OPERATION_CLASS,
+                    "checkDefaultValue",
+                    &format!(
+                        "Overriding default value '{}' for {} with value '{}' specified by \
+                         invocation policy. {}ed values are: {}",
+                        java_string_of(
+                            option_definition
+                                .get_default_value(self.conversion_context)
+                                .as_ref()
+                        ),
+                        option_definition,
+                        new_value,
+                        self.policy_type,
+                        java_list_to_string(policy_values.iter().cloned())
+                    ),
+                    None,
+                );
                 parser.clear_value(option_definition);
                 parser.set_option_value_at_specific_priority_without_expansion(
                     origin.clone(),
@@ -1157,6 +1334,7 @@ impl<'a> FilterValueOperation<'a> {
                             parser,
                             &format!("{}Values", self.policy_type),
                             option,
+                            self.loglevel,
                             self.conversion_context,
                             invocation_policy_flag_list_builder,
                         )?;
@@ -1176,6 +1354,22 @@ impl<'a> FilterValueOperation<'a> {
             let value = value_description.get_value();
             if !self.is_flag_value_allowed(converted_policy_values, value.as_ref()) {
                 if let Some(new_value) = new_value {
+                    // Java: com/google/devtools/common/options/InvocationPolicyEnforcer.java:879 FilterValueOperation.checkUserValue
+                    server_logger::log(
+                        self.loglevel,
+                        FILTER_VALUE_OPERATION_CLASS,
+                        "checkUserValue",
+                        &format!(
+                            "Overriding disallowed value '{}' for {} with value '{}' specified by \
+                             invocation policy. {}ed values are: {}",
+                            java_string_of(value.as_ref()),
+                            option,
+                            new_value,
+                            self.policy_type,
+                            java_list_to_string(policy_values.iter().cloned())
+                        ),
+                        None,
+                    );
                     parser.clear_value(option);
                     parser.set_option_value_at_specific_priority_without_expansion(
                         origin.clone(),
@@ -1191,6 +1385,7 @@ impl<'a> FilterValueOperation<'a> {
                         parser,
                         &format!("{}Values", self.policy_type),
                         option,
+                        self.loglevel,
                         self.conversion_context,
                         invocation_policy_flag_list_builder,
                     )?;

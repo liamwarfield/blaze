@@ -478,6 +478,10 @@ impl SpawnExecutionContext for FakeSpawnExecutionContext<'_> {
     fn report(&self, _progress: ProgressStatus) {
         // Intentionally left empty.
     }
+    fn progress_reporter(&self) -> blaze_exec::exec::spawn_runner::ProgressReporter {
+        // `this::report` of a context whose `report` does nothing.
+        Arc::new(|_progress: ProgressStatus| {})
+    }
     fn get_client_env(&self) -> &IndexMap<String, String> {
         &self.client_env
     }

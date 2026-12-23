@@ -1,0 +1,75 @@
+#!/bin/bash
+# Usage: scripts/remote-logger-probe run [--out DIR]
+#        scripts/remote-logger-probe help
+#
+# Shows, with the oracle's own server jar and the oracle's embedded JDK, what record a logger
+# installed with LoggingUtil.installRemoteLoggerForTesting receives from both forms of
+# LoggingUtil.logToRemote (LoggingUtil.java:69 and :85): the level, the message, the source
+# class and method (read in the handler, as BlazeRuntime's test crash logger reads them at
+# BlazeRuntime.java:1583), the parameters and the thrown cause. Also shows that with no logger
+# installed (installRemoteLoggerForTesting(null)) nothing is published.
+#
+# Writes the probe's Java source, classes and output under DIR (default
+# ~/.cache/blaze/work/sweep-2/probe-remote-logger). Compiles with the compiler module of the
+# system `java` (25; the system `javac` is 11 and cannot read the jar's classes) against the oracle
+# install base's A-server.jar; runs with the install base's embedded java. No network, no Cargo,
+# no server.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "remote-logger-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/sweep-2/probe-remote-logger"
+if [[ "${1:-}" == "--out" ]]; then out="$2"; fi
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+jar="$base/A-server.jar"
+java="$base/embedded_tools/jdk/bin/java"
+mkdir -p "$out/classes"
+cat > "$out/RemoteLoggerProbe.java" <<'JAVA'
+import com.google.common.util.concurrent.Futures;
+import com.google.devtools.build.lib.util.LoggingUtil;
+import java.util.Arrays;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
+public class RemoteLoggerProbe {
+  static int published = 0;
+
+  public static void main(String[] args) {
+    Logger logger = Logger.getAnonymousLogger();
+    logger.setUseParentHandlers(false);
+    logger.addHandler(
+        new Handler() {
+          @Override
+          public void publish(LogRecord r) {
+            published++;
+            System.out.println(
+                "level=" + r.getLevel()
+                    + " source=" + r.getSourceClassName() + "#" + r.getSourceMethodName()
+                    + " message=" + r.getMessage()
+                    + " parameters=" + (r.getParameters() == null ? "null" : Arrays.toString(r.getParameters()))
+                    + " thrown=" + r.getThrown());
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        });
+    LoggingUtil.installRemoteLoggerForTesting(Futures.immediateFuture(logger));
+    LoggingUtil.logToRemote(Level.WARNING, "three-argument form", new IllegalStateException("cause"));
+    LoggingUtil.logToRemote(Level.SEVERE, "varargs form", new RuntimeException("x"), "v1", "v2");
+    LoggingUtil.logToRemote(Level.WARNING, "varargs form, no values", null, new String[0]);
+    LoggingUtil.installRemoteLoggerForTesting(null);
+    LoggingUtil.logToRemote(Level.SEVERE, "none installed", null);
+    LoggingUtil.logToRemote(Level.SEVERE, "none installed", null, "v");
+    System.out.println("published=" + published + " getRemoteLogger()=" + LoggingUtil.getRemoteLogger());
+  }
+}
+JAVA
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/classes" -cp "$jar" "$out/RemoteLoggerProbe.java"
+"$java" -cp "$out/classes:$jar" RemoteLoggerProbe | tee "$out/output.txt"

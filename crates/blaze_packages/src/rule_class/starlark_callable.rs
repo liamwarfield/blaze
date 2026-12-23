@@ -30,11 +30,11 @@ use crate::starlark_defs::value_cell::StarlarkValueCell;
 ///   and actions made from it keep them; a repository rule's `RepoDefinition::owned_heaps`; a
 ///   top-level `--aspects` aspect, `KeptBzlHeaps` of the build arena; a handle made during an
 ///   evaluation, the `BzlLoadValue` or package that evaluation holds;
-/// - a memo that copies a handle out of those holders (the exec transition's `Loaded` memo,
-///   `StarlarkTransitionCache`) is per command
-///   (`ArenaSlot::PER_COMMAND`): emptied after each command, while the command's holders are
-///   still alive. A memo kept across commands would outlive a module reloaded in a later
-///   command (the crash of checkpoints 49-50, 2026-12-03). // PORT: keep-alive
+/// - a memo that copies a handle out of those holders (`StarlarkTransitionCache`; a
+///   transition object's conversion is kept in the object itself and dies with its heap) is per
+///   command (`ArenaSlot::PER_COMMAND`): emptied after each command, while the command's
+///   holders are still alive. A memo kept across commands would outlive a module reloaded in a
+///   later command (the crash of checkpoints 49-50, 2026-12-03). // PORT: keep-alive
 ///
 /// The handle records the arena generation it was made in and checks it at every read, so a
 /// handle that outlived its arena (a holder that broke the rules of `blaze_util::build_arena`)

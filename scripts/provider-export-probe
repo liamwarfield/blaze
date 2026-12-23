@@ -1,0 +1,58 @@
+#!/bin/bash
+# Gaps row 35 (sweep-2): a provider made in another .bzl and never exported there, assigned to a
+# global of a later .bzl (BzlLoadFunction.execAndExport's post-assign hook ->
+# StarlarkProvider.export's owner check, StarlarkProvider.java:475-484).
+# usage: scripts/provider-export-probe <oracle|blaze> <binary>
+#        scripts/provider-export-probe help
+# One workspace and one output root per side under
+# ~/.cache/blaze/work/sweep-2/probe35/<side>/ (reused across runs):
+#   lib.bzl   s = struct(p = provider(fields = ["x"]))
+#   main.bzl  load(":lib.bzl", "s"); P = s.p; a rule whose implementation returns P(x = 1)
+#   BUILD     load(":main.bzl", "r"); r(name = "t")
+# Runs `build //:t`, then `info output_base`, then `shutdown`; prints the build's stdout,
+# stderr and exit code, and on the oracle side the java.log lines that name the owner check.
+# Startup options: --max_idle_secs=60 and the side's output root; --jobs=4 and the shared
+# repository cache. The Blaze side runs in daemon server mode. The commands run under
+# systemd-run with the agents' memory caps. Refuses to run while a root-* user unit is active.
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,18p "$0"; exit 0; fi
+side=$1
+bin=$(readlink -f "$2")
+case $side in oracle|blaze) ;; *) echo "side must be oracle or blaze" >&2; exit 2;; esac
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/sweep-2/probe35/$side
+ws=$dir/ws
+mkdir -p "$ws" "$dir/out"
+: > "$ws/MODULE.bazel"
+: > "$ws/.bazelrc"
+printf '%s\n' 's = struct(p = provider(fields = ["x"]))' > "$ws/lib.bzl"
+printf '%s\n' 'load(":lib.bzl", "s")' '' 'P = s.p' '' 'def _impl(ctx):' \
+  '    return [P(x = 1)]' '' 'r = rule(implementation = _impl)' > "$ws/main.bzl"
+printf '%s\n' 'load(":main.bzl", "r")' '' 'r(name = "t")' > "$ws/BUILD"
+rm -f "$dir/build.stdout" "$dir/build.stderr" "$dir/build.rc" "$dir/output_base.txt" "$dir/shutdown.log"
+runner=$dir/runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/provider-export-probe.'
+  echo 'export BLAZE_SERVER_MODE=daemon'
+  printf 'cd %q\n' "$ws"
+  printf 'b=%q\n' "$bin"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/out"
+  printf 'c=(--jobs=4 %q)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$dir"
+  echo '"$b" "${s[@]}" build "${c[@]}" //:t > "$d/build.stdout" 2> "$d/build.stderr"; echo $? > "$d/build.rc"'
+  echo '"$b" "${s[@]}" info output_base > "$d/output_base.txt" 2> /dev/null'
+  echo '"$b" "${s[@]}" shutdown > "$d/shutdown.log" 2>&1'
+} > "$runner"
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+echo "== build rc=$(cat "$dir/build.rc" 2>/dev/null)"
+echo "== stdout"; cat "$dir/build.stdout" 2>/dev/null
+echo "== stderr"; cat "$dir/build.stderr" 2>/dev/null
+ob=$(cat "$dir/output_base.txt" 2>/dev/null)
+if [ "$side" = oracle ] && [ -n "$ob" ]; then
+  echo "== java.log lines naming the owner check (output base: $ob)"
+  grep -h -B2 -A12 'export extensionLabel\|IllegalArgumentException' "$ob"/java.log* 2>/dev/null | head -80
+fi

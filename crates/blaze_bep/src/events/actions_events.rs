@@ -74,11 +74,20 @@ pub struct ExecutedActionInfo {
     /// `action.getOwner() != null`: the owner's label (may be null) and configuration event
     /// (null means the null configuration) and checksum.
     pub owner: Option<ExecutedActionOwner>,
-    /// `((CommandAction) action).getArguments()` for command actions (`None` otherwise or when
-    /// the command line cannot be expanded).
-    pub arguments: Option<Vec<String>>,
+    /// `((CommandAction) action).getArguments()` for command actions, or what it threw; `None`
+    /// for other actions.
+    pub arguments: Option<Result<Vec<String>, CommandLineFailure>>,
     /// `action instanceof ExtraAction`.
     pub is_extra_action: bool,
+}
+
+/// What `CommandAction.getArguments()` threw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandLineFailure {
+    /// `CommandLineExpansionException`, with its message.
+    Expansion(String),
+    /// `InterruptedException`.
+    Interrupted,
 }
 
 #[derive(Clone, Debug)]
@@ -265,10 +274,29 @@ impl BuildEvent for ActionExecutedEvent {
                 ..Default::default()
             });
         }
-        if let Some(arguments) = &self.action.arguments {
-            action_builder
+        match &self.action.arguments {
+            None => {}
+            Some(Ok(arguments)) => action_builder
                 .command_line
-                .extend(arguments.iter().cloned());
+                .extend(arguments.iter().cloned()),
+            Some(Err(CommandLineFailure::Expansion(message))) => {
+                // Command-line not available, so just not report it
+                // Java: com/google/devtools/build/lib/actions/ActionExecutedEvent.java:238 ActionExecutedEvent.asStreamProto
+                blaze_util::server_logger::info_with_cause(
+                    "com.google.devtools.build.lib.actions.ActionExecutedEvent",
+                    "asStreamProto",
+                    "Could not compute commandline of reported action",
+                    &format!(
+                        "com.google.devtools.build.lib.actions.CommandLineExpansionException: {message}"
+                    ),
+                );
+            }
+            // PORT: Java expands the command line here, in the transport's thread, which nobody
+            // interrupted, so it would have the arguments. The port expands when the event is
+            // posted; an interrupt of the posting thread then (its flag is set again there)
+            // leaves no arguments, so the event goes out without its command line and nothing
+            // is logged (Java logs only the expansion failure).
+            Some(Err(CommandLineFailure::Interrupted)) => {}
         }
         Ok(proto_chaining_with(self, Payload::Action(action_builder)))
     }

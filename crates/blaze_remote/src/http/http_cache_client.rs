@@ -1275,6 +1275,7 @@ impl HttpCacheClient {
                 // `FileInputStream`); the retry then sends the body again from its start (a new
                 // stream of the blob).
                 if self.auth_token_expired(http_exception) && blob.supports_reset() {
+                    // PORT: skipped, Java's catch of a RuntimeException of refreshCredentials (logged as "Unexpected exception"): `refresh_credentials` returns `io::Result`: HttpCacheClient.uploadAsync
                     blocking(|| self.refresh_credentials())?;
                     // uploadAfterCredentialRefresh: its channel is acquired when it runs.
                     // Java: com/google/devtools/build/lib/remote/http/HttpCacheClient.java:696 HttpCacheClient.uploadAfterCredentialRefresh

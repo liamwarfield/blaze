@@ -2,6 +2,8 @@
 
 use blaze_options::options;
 
+// PORT: skipped, not applicable (docs/not-ported.md, 2026-12-04, the JVM listeners): the listener reads the memory pools' usage after a full collection from the JVM's notification, which a process without a collector does not have; the records at :220 and :223: PostGCMemoryUseRecorder.handleNotification
+
 // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:270 PostGCMemoryUseRecorder.GcAfterBuildModule.Options
 options! {
     /// Command options for forcing a GC after a build.

@@ -393,6 +393,7 @@ impl RemoteExternalOverlayFileSystem {
             };
         get_from_future(prefetcher.prefetch_files_interruptibly(
             None,
+            None,
             &inputs,
             &metadata_supplier,
             Priority::CRITICAL,

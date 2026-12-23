@@ -215,6 +215,7 @@ impl BlazeCommand for CanonicalizeCommand {
         let result = (|| -> Result<(), blaze_options::OptionsParsingException> {
             let invocation_policy_enforcer = InvocationPolicyEnforcer::new(
                 policy.clone(),
+                blaze_util::server_logger::Level::Info,
                 parser.get_conversion_context().cloned(),
             );
             invocation_policy_enforcer.enforce(
@@ -230,6 +231,7 @@ impl BlazeCommand for CanonicalizeCommand {
                     &policy,
                     &mut parser,
                     &command_name,
+                    blaze_util::server_logger::Level::Info,
                 )?;
                 out_err.print_out_ln(&blaze_protos::text_format::message_to_string(
                     &effective_policy,

@@ -1846,12 +1846,20 @@ pub struct ExecutionPhaseResult {
 
 /// `SkyframeBuilder.buildArtifacts` / `SkyframeExecutor.evaluateBuildDriverKeys`: evaluates the
 /// build driver keys and the additional artifacts (workspace status) together.
+/// `resource_manager` is the command's local resource manager
+/// ([`PreparedExecution::resource_manager`]), reset before and after the evaluation as
+/// `SkyframeExecutor.buildArtifacts` does. Only the path without merged analysis and execution
+/// (blaze_runtime's `executeBuild`), the replay tool and [`crate::buildtool::build_tool`]'s
+/// `execute_top_level_targets` (which has no caller) call this function; the merged path
+/// evaluates through blaze_sky_top's own `skyframe_build_view::evaluate_build_driver_keys`,
+/// whose caller resets at `SkyframeBuildView.analyzeAndExecuteTargets`' points.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2170 SkyframeExecutor.evaluateBuildDriverKeys
 pub fn evaluate_build_driver_keys(
     evaluator: &Evaluator,
     build_driver_keys: &[BuildDriverKey],
     additional_artifacts: &[Artifact],
     config: &ExecutionToolConfig,
+    resource_manager: &ResourceManager,
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<ExecutionPhaseResult, Interrupted> {
     let start = Instant::now();
@@ -1876,7 +1884,12 @@ pub fn evaluate_build_driver_keys(
         thread_stack_size: 16 << 20,
         ..EvaluationContext::default()
     };
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1946 SkyframeExecutor.buildArtifacts
+    resource_manager.reset_resource_usage();
     let evaluation = evaluator.evaluate(&roots, &ctx);
+    // finally: also releases thread locks.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1968 SkyframeExecutor.buildArtifacts
+    resource_manager.reset_resource_usage();
     // skyframeExecutor.resetBuildDriverFunction(), in the finally block of the evaluation: the
     // function's per-build states (the events posted for each key, the keys checked for
     // conflicts) start over. Required for incremental correctness: a server keeps the build arena
@@ -1939,15 +1952,16 @@ pub fn clean_up_after_single_evaluation_with_action_execution(
 }
 
 /// Asks the Skyframe evaluator to run a single exclusive test (the `TestCompletionKey` of one
-/// exclusive test, `exclusiveTesting = true`).
-///
-/// PORT: `resourceManager.resetResourceUsage()` before and after is not needed: Blaze's resource
-/// manager holds no resources between evaluations.
+/// exclusive test, `exclusiveTesting = true`), resetting `resource_manager` (the command's local
+/// resource manager, [`PreparedExecution::resource_manager`]) before and after the evaluation.
+/// The path without merged analysis and execution calls it too: `runExclusiveTest` resets at
+/// the same two points (SkyframeExecutor.java:2014, :2028).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2033 SkyframeExecutor.runExclusiveTestSkymeld
 pub fn run_exclusive_test_skymeld(
     evaluator: &Evaluator,
     test_completion_key: &TestCompletionKey,
     config: &ExecutionToolConfig,
+    resource_manager: &ResourceManager,
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<EvaluationResult, Interrupted> {
     let ctx = EvaluationContext {
@@ -1958,7 +1972,13 @@ pub fn run_exclusive_test_skymeld(
         thread_stack_size: 16 << 20,
         ..EvaluationContext::default()
     };
-    evaluator.evaluate(&[SkyKey::new(test_completion_key.clone())], &ctx)
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2043 SkyframeExecutor.runExclusiveTestSkymeld
+    resource_manager.reset_resource_usage();
+    let result = evaluator.evaluate(&[SkyKey::new(test_completion_key.clone())], &ctx);
+    // finally
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2047 SkyframeExecutor.runExclusiveTestSkymeld
+    resource_manager.reset_resource_usage();
+    result
 }
 
 /// The `BuildSummaryStatsModule.buildComplete` lines: `Elapsed time: ...` (with
@@ -2119,6 +2139,107 @@ fn group_thousands(n: i64) -> String {
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
+}
+
+#[cfg(test)]
+mod resource_reset_tests {
+    use std::sync::Arc;
+
+    use blaze_exec::actions::resource_manager::{ResourceManager, ResourcePriority};
+    use blaze_exec::actions::{FakeOwner, ResourceSet};
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, UnixFileSystem};
+
+    use super::{ExecutionToolConfig, PersistentActionCacheHolder, evaluate_build_driver_keys};
+
+    fn config(exec_root: &blaze_vfs::Path) -> ExecutionToolConfig {
+        ExecutionToolConfig {
+            persistent_action_cache: Arc::new(PersistentActionCacheHolder::new()),
+            file_system: exec_root.get_file_system().clone(),
+            output_base: exec_root.clone(),
+            exec_root: exec_root.clone(),
+            install_base: exec_root.clone(),
+            bin_tools: Arc::new(blaze_exec::exec::bin_tools::BinTools::empty(exec_root.clone())),
+            client_env: Default::default(),
+            keep_going: false,
+            verbose_failures: false,
+            jobs: 1,
+            command_id: String::new(),
+            execution_options: None,
+            sandbox_options: None,
+            local_execution_options: None,
+            remote_options: None,
+            dynamic_execution_options: None,
+            worker_options: None,
+            package_path_entries: Vec::new(),
+            repo_contents_cache_path: None,
+            test_arguments: Vec::new(),
+            action_temps_directory: exec_root.get_relative_str("bazel-out/_tmp/actions"),
+            writable_outputs: false,
+            archived_artifacts_mnemonics_filter: None,
+            throttle_action_cache_check: true,
+            output_directory_helper: Arc::new(
+                blaze_exec::actions::action_output_directory_helper::CommandOutputDirectoryHelper::new(
+                    None,
+                ),
+            ),
+            output_filter: None,
+            remote: Default::default(),
+            module_spawn_strategy_registrations: Vec::new(),
+            module_action_context_registrations: Vec::new(),
+            module_names: Vec::new(),
+            bug_reporter: None,
+            strategy_policy: Default::default(),
+        }
+    }
+
+    /// The command's resource manager is reset before and after each evaluation with action
+    /// execution (SkyframeExecutor.java:1946, :1968): resources an earlier evaluation left
+    /// claimed (here a handle never closed, on a thread of its own, as an evaluation that ended
+    /// without its action giving them back) do not carry over, and the next evaluation starts
+    /// from zero. Two evaluations on one manager; the second starts and ends with nothing in use.
+    #[test]
+    fn blaze_only_each_execution_evaluation_starts_with_no_resources_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let exec_root = fs.get_path(dir.path().to_str().unwrap());
+        let config = config(&exec_root);
+        let evaluator = blaze_skyframe::EvaluatorBuilder::new().build();
+        let manager = ResourceManager::new();
+        manager.set_available_resources(ResourceSet::create(1000.0, 2.0, 2));
+
+        let evaluate = || {
+            evaluate_build_driver_keys(
+                &evaluator,
+                &[],
+                &[],
+                &config,
+                &manager,
+                Arc::new(blaze_events::StoredEventHandler::default()),
+            )
+            .unwrap()
+        };
+        evaluate();
+        // An evaluation that ends with resources still claimed.
+        let leaking = manager.clone();
+        std::thread::spawn(move || {
+            let handle = leaking
+                .acquire_resources(
+                    &FakeOwner::new("Mnemonic", None, None),
+                    &ResourceSet::create(10.0, 1.0, 1),
+                    ResourcePriority::Local,
+                )
+                .unwrap();
+            std::mem::forget(handle);
+        })
+        .join()
+        .unwrap();
+        assert!(manager.in_use());
+
+        evaluate();
+        assert!(!manager.in_use());
+        assert_eq!(manager.get_used_cpu(), 0.0);
+        assert_eq!(manager.get_used_memory_in_mb(), 0.0);
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use blaze_actions::actions::action::ActionRef;
 use blaze_events::Reporter;
 use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
 use blaze_exec::actions::cache::{
@@ -97,6 +98,7 @@ pub trait ActionInputPrefetcher: Send + Sync {
     async fn prefetch_files(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
+        action_ref: Option<&ActionRef>,
         inputs: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
         priority: Priority,
@@ -115,6 +117,7 @@ impl ActionInputPrefetcher for NoneActionInputPrefetcher {
     async fn prefetch_files(
         &self,
         _action: Option<&dyn ActionExecutionMetadata>,
+        _action_ref: Option<&ActionRef>,
         _inputs: &[ActionInputRef],
         _metadata_provider: &dyn InputMetadataProvider,
         _priority: Priority,
@@ -138,12 +141,20 @@ pub static NONE: NoneActionInputPrefetcher = NoneActionInputPrefetcher;
 pub fn prefetch_files_blocking(
     prefetcher: &dyn ActionInputPrefetcher,
     action: Option<&dyn ActionExecutionMetadata>,
+    action_ref: Option<&ActionRef>,
     inputs: &[ActionInputRef],
     metadata_provider: &dyn InputMetadataProvider,
     priority: Priority,
     reason: Reason,
 ) -> io::Result<()> {
-    get_from_future(prefetcher.prefetch_files(action, inputs, metadata_provider, priority, reason))
+    get_from_future(prefetcher.prefetch_files(
+        action,
+        action_ref,
+        inputs,
+        metadata_provider,
+        priority,
+        reason,
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -532,7 +543,8 @@ pub trait AbstractActionInputPrefetcher: Send + Sync {
     async fn do_download_file(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
-        reporter: &Reporter,
+        action_ref: Option<&ActionRef>,
+        reporter: &Arc<Reporter>,
         input: &ActionInputRef,
         temp_path: &Path,
         metadata: &FileArtifactValue,
@@ -721,6 +733,7 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
     pub async fn prefetch_files(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
+        action_ref: Option<&ActionRef>,
         inputs: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
         priority: Priority,
@@ -728,8 +741,15 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
     ) -> io::Result<()> {
         let metadata_supplier =
             |input: &ActionInputRef| metadata_provider.get_input_metadata(input);
-        self.prefetch_files_interruptibly(action, inputs, &metadata_supplier, priority, reason)
-            .await
+        self.prefetch_files_interruptibly(
+            action,
+            action_ref,
+            inputs,
+            &metadata_supplier,
+            priority,
+            reason,
+        )
+        .await
     }
 
     /// Fetches remotely stored action outputs and stores them under their path in the output
@@ -747,6 +767,7 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
     pub async fn prefetch_files_interruptibly(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
+        action_ref: Option<&ActionRef>,
         inputs: &[ActionInputRef],
         metadata_supplier: &dyn MetadataSupplier,
         priority: Priority,
@@ -790,6 +811,7 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
                     prefetch_file(
                         self,
                         action,
+                        action_ref,
                         &directories_by_tree_root,
                         metadata_supplier,
                         file,
@@ -882,6 +904,7 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
     pub fn finalize_action(
         &self,
         action: &dyn ActionExecutionMetadata,
+        action_ref: Option<&ActionRef>,
         action_outputs: &[ActionInputRef],
         output_metadata_store: &dyn OutputMetadataStore,
     ) -> Result<(), SpawnCacheError> {
@@ -936,6 +959,7 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
                     Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "Download outputs");
                 get_from_future(self.prefetch_files_interruptibly(
                     Some(action),
+                    action_ref,
                     &outputs_to_download,
                     &metadata_supplier,
                     Priority::HIGH,
@@ -1000,6 +1024,7 @@ fn io_or_interrupted(e: IoOrInterruptedException) -> io::Error {
 async fn prefetch_file(
     this: &dyn AbstractActionInputPrefetcher,
     action: Option<&dyn ActionExecutionMetadata>,
+    action_ref: Option<&ActionRef>,
     directories_by_tree_root: &DirectoriesByTreeRoot,
     metadata_supplier: &dyn MetadataSupplier,
     input: &ActionInputRef,
@@ -1083,6 +1108,7 @@ async fn prefetch_file(
     download_file_no_check_rx(
         this,
         action,
+        action_ref,
         input,
         input_path,
         tree_root_path,
@@ -1216,6 +1242,7 @@ fn get_symlinks(
 async fn download_file_no_check_rx(
     this: &dyn AbstractActionInputPrefetcher,
     action: Option<&dyn ActionExecutionMetadata>,
+    action_ref: Option<&ActionRef>,
     input: &ActionInputRef,
     path: Path,
     tree_root: Option<Path>,
@@ -1281,6 +1308,7 @@ async fn download_file_no_check_rx(
     // that starts it: it owns what it uses.
     let prefetcher = base.prefetcher();
     let action = action.map(ActionMetadataSnapshot::of);
+    let action_ref = action_ref.cloned();
     let input = input.clone();
     let metadata = metadata.clone();
     let task_final_path = final_path.clone();
@@ -1302,6 +1330,7 @@ async fn download_file_no_check_rx(
             action
                 .as_ref()
                 .map(|action| action as &dyn ActionExecutionMetadata),
+            action_ref.as_ref(),
             &base.reporter,
             &input,
             &temp_path.temp_path.for_host_file_system(),

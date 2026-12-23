@@ -4482,11 +4482,6 @@ fn remove_reverse_dep_from_rebuilding_node() {
 /// the value is currently clean.
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:3478 MemoizingEvaluatorTest.dirtyAndChangedValueIsChanged
 #[test]
-#[ignore = "invalidation is sequential, on the calling thread (lib.rs `Not ported`: \
-            `InvalidatingNodeVisitor` is not a fork-join pool, invalidation.rs `visit`): the \
-            test needs two invalidation threads marking `parent` at once (its listener blocks \
-            the dirtying thread until the changing thread has marked the node), so one thread \
-            waits for itself until the 60 s timeout"]
 fn dirty_and_changed_value_is_changed() {
     let tester = MemoizingTester::new();
     let parent = nk("parent");
@@ -5210,7 +5205,7 @@ use blaze_util::concurrent::listenable_future::{ListenableFuture as _, SettableF
 
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5702 MemoizingEvaluatorTest.externalDep
 #[test]
-#[ignore = "stage 0b: dependOnFuture's restart (the function returns null with the futures pending and runs again once they are done; the blocking form waits instead)"]
+#[ignore = "stage 0b-3: dependOnFuture's restart (the function returns null with the futures pending and runs again once they are done; the blocking form waits instead)"]
 fn external_dep() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

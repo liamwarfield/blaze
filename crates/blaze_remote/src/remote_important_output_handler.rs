@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_actions::Artifact as BlazeArtifact;
-use blaze_exec::actions::action_adapters::as_blaze_artifact;
+use blaze_actions::actions::action::ActionRef;
+use blaze_exec::actions::action_adapters::{ActionMetadataSnapshot, as_blaze_artifact};
 use blaze_exec::actions::action_execution_metadata::ActionExecutionMetadata;
 use blaze_exec::actions::{
     ActionInputRef, FileArtifactValue, InputMetadataProvider, LostArtifacts, OutputChecker,
@@ -35,10 +36,17 @@ use crate::util::utils::merge_bulk_transfer;
 /// index of the `ActionLookupValue` of its lookup key.
 // Java: com/google/devtools/build/lib/actions/Actions.java:401 Actions.getGeneratingAction
 pub trait GeneratingActionGraph: Send + Sync {
-    /// The generating action of the derived artifact `artifact`, as the execution layer sees it
-    /// (`(ActionExecutionMetadata) action`; Java's `checkState` fails for any other action).
-    fn get_generating_action(&self, artifact: &BlazeArtifact) -> Arc<dyn ActionExecutionMetadata>;
+    /// The generating action of the derived artifact `artifact` (`(ActionExecutionMetadata)
+    /// action`; Java's `checkState` fails for an action template).
+    fn get_generating_action(&self, artifact: &BlazeArtifact) -> ActionRef;
 }
+
+/// `getGeneratingAction`'s `ActionExecutionMetadata`, as the prefetcher takes it: the
+/// execution layer's metadata of the action and the action itself.
+///
+/// PORT: two values for Java's one action (see `ActionInputPrefetcher::prefetch_files` in
+/// blaze_exec); the action is what the `ActionProgressEvent` of a download holds.
+type GeneratingAction = (Arc<dyn ActionExecutionMetadata>, ActionRef);
 
 /// The handler's `graph`: the build sets it once the command's Skyframe executor exists, which
 /// is after the handler is registered.
@@ -102,10 +110,7 @@ impl RemoteImportantOutputHandler {
         runfiles_tree_artifacts: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
     ) -> io::Result<()> {
-        let mut downloads: Vec<(
-            Option<Arc<dyn ActionExecutionMetadata>>,
-            Vec<ActionInputRef>,
-        )> = Vec::new();
+        let mut downloads: Vec<(Option<GeneratingAction>, Vec<ActionInputRef>)> = Vec::new();
         let mut ensured_output_metadata: Vec<FileArtifactValue> = Vec::new();
 
         for artifact in important_artifacts {
@@ -133,7 +138,8 @@ impl RemoteImportantOutputHandler {
             .iter()
             .map(|(action, files)| {
                 Box::pin(prefetcher.prefetch_files(
-                    action.as_deref(),
+                    action.as_ref().map(|(metadata, _)| &**metadata),
+                    action.as_ref().map(|(_, action)| action),
                     files,
                     metadata_provider,
                     Priority::LOW,
@@ -161,10 +167,7 @@ impl RemoteImportantOutputHandler {
         &self,
         metadata_provider: &dyn InputMetadataProvider,
         artifact: &ActionInputRef,
-        downloads: &mut Vec<(
-            Option<Arc<dyn ActionExecutionMetadata>>,
-            Vec<ActionInputRef>,
-        )>,
+        downloads: &mut Vec<(Option<GeneratingAction>, Vec<ActionInputRef>)>,
         ensured_output_metadata: &mut Vec<FileArtifactValue>,
     ) -> io::Result<()> {
         if !RemoteOutputChecker::may_be_remote(&**artifact) {
@@ -220,14 +223,17 @@ impl RemoteImportantOutputHandler {
 
 impl RemoteImportantOutputHandler {
     // Java: com/google/devtools/build/lib/remote/RemoteImportantOutputHandler.java:238 RemoteImportantOutputHandler.getGeneratingAction
-    fn get_generating_action(&self, artifact: &ActionInputRef) -> Arc<dyn ActionExecutionMetadata> {
+    fn get_generating_action(&self, artifact: &ActionInputRef) -> GeneratingAction {
         let artifact = as_blaze_artifact(artifact).expect("ClassCastException: a derived artifact");
         let graph = self
             .graph
             .lock()
             .clone()
             .expect("NullPointerException: the handler's graph is not set");
-        graph.get_generating_action(artifact)
+        let action = graph.get_generating_action(artifact);
+        let metadata: Arc<dyn ActionExecutionMetadata> =
+            ActionMetadataSnapshot::of(action.as_ref());
+        (metadata, action)
     }
 }
 

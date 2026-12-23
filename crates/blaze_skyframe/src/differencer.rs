@@ -21,7 +21,7 @@ pub(crate) struct Delta {
 }
 
 impl Delta {
-    // Java: com/google/devtools/build/skyframe/Differencer.java:67 Delta.justNew
+    // Java: com/google/devtools/build/skyframe/Differencer.java:70 Delta.justNew
     pub(crate) fn just_new(new_value: SkyValue) -> Delta {
         Delta::changed(None, new_value, None)
     }
@@ -41,9 +41,9 @@ impl Delta {
 }
 
 /// Represents a set of changed values.
-// Java: com/google/devtools/build/skyframe/Differencer.java:29 Differencer.Diff
+// Java: com/google/devtools/build/skyframe/Differencer.java:32 Differencer.Diff
 pub(crate) trait Diff {
-    // Java: com/google/devtools/build/skyframe/Differencer.java:30 Diff.isEmpty
+    // Java: com/google/devtools/build/skyframe/Differencer.java:33 Diff.isEmpty
     fn is_empty(&self) -> bool {
         self.changed_keys_without_new_values().is_empty()
             && self.changed_keys_with_new_values().is_empty()
@@ -51,7 +51,7 @@ pub(crate) trait Diff {
 
     /// Returns the value keys whose values have changed, but for which we don't have the new
     /// values.
-    // Java: com/google/devtools/build/skyframe/Differencer.java:37 Diff.changedKeysWithoutNewValues
+    // Java: com/google/devtools/build/skyframe/Differencer.java:40 Diff.changedKeysWithoutNewValues
     fn changed_keys_without_new_values(&self) -> &[SkyKey];
 
     /// Returns the value keys whose values have changed, along with their new values wrapped in a
@@ -59,7 +59,7 @@ pub(crate) trait Diff {
     ///
     /// The values in here cannot have any dependencies. This is required in order to prevent
     /// conflation of injected values and derived values.
-    // Java: com/google/devtools/build/skyframe/Differencer.java:46 Diff.changedKeysWithNewValues
+    // Java: com/google/devtools/build/skyframe/Differencer.java:49 Diff.changedKeysWithNewValues
     fn changed_keys_with_new_values(&self) -> &IndexMap<SkyKey, Delta>;
 }
 
@@ -67,22 +67,22 @@ pub(crate) trait Diff {
 ///
 /// PORT: `getDiff`'s `fromGraph` (a `WalkableGraph`) and versions are not read by the one
 /// implementation ported (`SequencedRecordingDifferencer`), so they are not passed.
-// Java: com/google/devtools/build/skyframe/Differencer.java:24 Differencer
+// Java: com/google/devtools/build/skyframe/Differencer.java:27 Differencer
 pub(crate) trait Differencer: Send {
     /// Returns the value keys that have changed between the two Versions.
-    // Java: com/google/devtools/build/skyframe/Differencer.java:86 Differencer.getDiff
+    // Java: com/google/devtools/build/skyframe/Differencer.java:89 Differencer.getDiff
     fn get_diff(&mut self, from_version: Option<Version>, to_version: Version) -> ImmutableDiff;
 }
 
 /// Immutable implementation of [`Diff`].
-// Java: com/google/devtools/build/skyframe/ImmutableDiff.java:23 ImmutableDiff
+// Java: com/google/devtools/build/skyframe/ImmutableDiff.java:25 ImmutableDiff
 pub(crate) struct ImmutableDiff {
     values_to_invalidate: Vec<SkyKey>,
     values_to_inject: IndexMap<SkyKey, Delta>,
 }
 
 impl ImmutableDiff {
-    // Java: com/google/devtools/build/skyframe/ImmutableDiff.java:28 ImmutableDiff.<init>
+    // Java: com/google/devtools/build/skyframe/ImmutableDiff.java:30 ImmutableDiff.<init>
     pub(crate) fn new(
         values_to_invalidate: Vec<SkyKey>,
         values_to_inject: IndexMap<SkyKey, Delta>,
@@ -95,12 +95,12 @@ impl ImmutableDiff {
 }
 
 impl Diff for ImmutableDiff {
-    // Java: com/google/devtools/build/skyframe/ImmutableDiff.java:34 ImmutableDiff.changedKeysWithoutNewValues
+    // Java: com/google/devtools/build/skyframe/ImmutableDiff.java:36 ImmutableDiff.changedKeysWithoutNewValues
     fn changed_keys_without_new_values(&self) -> &[SkyKey] {
         &self.values_to_invalidate
     }
 
-    // Java: com/google/devtools/build/skyframe/ImmutableDiff.java:39 ImmutableDiff.changedKeysWithNewValues
+    // Java: com/google/devtools/build/skyframe/ImmutableDiff.java:41 ImmutableDiff.changedKeysWithNewValues
     fn changed_keys_with_new_values(&self) -> &IndexMap<SkyKey, Delta> {
         &self.values_to_inject
     }
@@ -141,7 +141,7 @@ pub(crate) trait RecordingDifferencer: Differencer + Injectable {
 ///
 /// PORT: java-hash-order. Java keeps the injections in a `HashMap`; the order in which they are
 /// injected reaches only progress receivers (`injected`, `dirtied`), so insertion order is used.
-// Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:25 SequencedRecordingDifferencer
+// Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:26 SequencedRecordingDifferencer
 #[derive(Default)]
 pub(crate) struct SequencedRecordingDifferencer {
     values_to_invalidate: Vec<SkyKey>,
@@ -149,12 +149,12 @@ pub(crate) struct SequencedRecordingDifferencer {
 }
 
 impl SequencedRecordingDifferencer {
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:30 SequencedRecordingDifferencer.<init>
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:31 SequencedRecordingDifferencer.<init>
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:34 SequencedRecordingDifferencer.clear
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:35 SequencedRecordingDifferencer.clear
     fn clear(&mut self) {
         self.values_to_invalidate = vec![];
         self.values_to_inject = IndexMap::new();
@@ -162,7 +162,7 @@ impl SequencedRecordingDifferencer {
 }
 
 impl Differencer for SequencedRecordingDifferencer {
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:39 SequencedRecordingDifferencer.getDiff
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:41 SequencedRecordingDifferencer.getDiff
     fn get_diff(&mut self, _from_version: Option<Version>, _to_version: Version) -> ImmutableDiff {
         let diff = ImmutableDiff::new(
             std::mem::take(&mut self.values_to_invalidate),
@@ -174,19 +174,19 @@ impl Differencer for SequencedRecordingDifferencer {
 }
 
 impl Injectable for SequencedRecordingDifferencer {
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:57 SequencedRecordingDifferencer.inject
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:58 SequencedRecordingDifferencer.inject
     fn inject(&mut self, key: SkyKey, delta: Delta) {
         self.values_to_inject.insert(key, delta);
     }
 
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:52 SequencedRecordingDifferencer.inject
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:53 SequencedRecordingDifferencer.inject
     fn inject_all(&mut self, deltas: IndexMap<SkyKey, Delta>) {
         self.values_to_inject.extend(deltas);
     }
 }
 
 impl RecordingDifferencer for SequencedRecordingDifferencer {
-    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:47 SequencedRecordingDifferencer.invalidate
+    // Java: com/google/devtools/build/skyframe/SequencedRecordingDifferencer.java:48 SequencedRecordingDifferencer.invalidate
     fn invalidate(&mut self, values: impl IntoIterator<Item = SkyKey>) {
         self.values_to_invalidate.extend(values);
     }

@@ -45,3 +45,8 @@ blaze_options = { path = "../blaze_options" }
 prost.workspace = true
 tokio.workspace = true
 tonic.workspace = true
+# tests/transition_conversion_across_commands_test.rs: the kept `.bzl` value, its `transition()`
+# object and the conversion in the object's slot.
+blaze_config = { path = "../blaze_config" }
+blaze_sky_loading = { path = "../blaze_sky_loading" }
+starlark.workspace = true

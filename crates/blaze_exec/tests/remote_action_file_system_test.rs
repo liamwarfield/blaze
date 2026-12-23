@@ -160,6 +160,7 @@ impl ActionInputPrefetcher for FakeInputFetcher {
     fn prefetch_files(
         &self,
         _action: &dyn ActionExecutionMetadata,
+        _action_ref: Option<&blaze_actions::actions::action::ActionRef>,
         inputs: &[ActionInputRef],
         _metadata_provider: &dyn InputMetadataProvider,
     ) -> io::Result<()> {
@@ -452,7 +453,7 @@ impl Fixture {
             inputs,
             Some(self.fetcher.clone() as Arc<dyn ActionInputPrefetcher>),
         );
-        fs.update_context(dummy_action(&self.dirs));
+        fs.update_context(dummy_action(&self.dirs), None);
         fs.create_directory_and_parents(
             self.dirs
                 .bin_root
@@ -3550,6 +3551,7 @@ mod prefetch_inputs {
         fn prefetch_files(
             &self,
             _action: &dyn ActionExecutionMetadata,
+            _action_ref: Option<&blaze_actions::actions::action::ActionRef>,
             _inputs: &[ActionInputRef],
             _metadata_provider: &dyn InputMetadataProvider,
         ) -> io::Result<()> {

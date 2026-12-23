@@ -370,6 +370,12 @@ impl ActionExecutionContext for DerivedActionExecutionContext<'_> {
     fn post_progress(&self, action: &dyn ActionExecutionMetadata, progress: &ProgressStatus) {
         self.inner.post_progress(action, progress)
     }
+    fn progress_poster(&self) -> Option<crate::exec::spawn_runner::ProgressReporter> {
+        self.inner.progress_poster()
+    }
+    fn get_action_ref(&self) -> Option<blaze_actions::actions::action::ActionRef> {
+        self.inner.get_action_ref()
+    }
     fn prefetch_files(
         &self,
         owner: &dyn ActionExecutionMetadata,

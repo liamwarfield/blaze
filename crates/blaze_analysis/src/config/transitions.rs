@@ -1965,10 +1965,6 @@ mod tests {
             1
         );
     }
-
-    #[test]
-    #[ignore = "needs a BuildOptions fixture with TestOptions (ComposingTransitionFactoryTest)"]
-    fn composing_transition_applies_both() {}
 }
 
 /// Not Java tests: the conversion of a transition object lives in the object (Blaze-only, see

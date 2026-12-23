@@ -180,6 +180,11 @@ struct InputDiscoveryState {
     input_artifact_data: Arc<ActionInputMetadata>,
     token: Option<Token>,
     discovered_inputs: Option<NestedSet<Artifact>>,
+    /// Whether `prepareInputDiscovery` was called for this state. Java keeps it across restarts
+    /// with the state; here the state, and so the flag, lives for one compute call (see the
+    /// type's note), which is where Java drops it too.
+    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:1235 ActionExecutionFunction.InputDiscoveryState.preparedInputDiscovery
+    prepared_input_discovery: bool,
 }
 
 /// Skyframe implementation of `PackageRootResolver`. Should be used only from SkyFunctions,
@@ -554,6 +559,7 @@ impl ActionExecutionFunction {
             ),
             token: None,
             discovered_inputs: None,
+            prepared_input_discovery: false,
         };
 
         // The permit is given back on every way out of the block, after `handleLostInputs` as in
@@ -850,9 +856,17 @@ impl ActionExecutionFunction {
             // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
             let mut discovered_inputs_duration = std::time::Duration::ZERO;
             if state.discovered_inputs.is_none() {
-                // PORT: action.prepareInputDiscovery() is not part of the ported Action protocol;
-                // its only override (CppCompileAction) clears additional inputs left over from an
-                // earlier build, and actions are created fresh for each build here.
+                if !state.prepared_input_discovery {
+                    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:731 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
+                    // An action with no registered ExecutableAction (Java's virtual call cannot
+                    // miss) fails in SkyframeActionExecutor::discover_inputs just below.
+                    if let Some(executable) =
+                        blaze_exec::actions::action_execution::as_executable(action.as_ref())
+                    {
+                        executable.prepare_input_discovery();
+                    }
+                    state.prepared_input_discovery = true;
+                }
                 let discovered_inputs = {
                     // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:664 ActionExecutionFunction.checkCacheAndExecuteIfNeeded
                     let _c = Profiler::instance()
@@ -2388,6 +2402,7 @@ mod timestamp_builder_tests {
         fn prefetch_files(
             &self,
             _action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+            _action_ref: Option<&blaze_actions::actions::action::ActionRef>,
             _inputs: &[blaze_exec::actions::ActionInputRef],
             _metadata_provider: &dyn blaze_exec::actions::InputMetadataProvider,
         ) -> std::io::Result<()> {
@@ -2743,6 +2758,7 @@ mod timestamp_builder_tests {
         fn prefetch_files(
             &self,
             action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+            action_ref: Option<&blaze_actions::actions::action::ActionRef>,
             inputs: &[blaze_exec::actions::ActionInputRef],
             metadata_provider: &dyn blaze_exec::actions::InputMetadataProvider,
         ) -> std::io::Result<()> {
@@ -2751,10 +2767,10 @@ mod timestamp_builder_tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if attempt < self.losses {
                 self.losing
-                    .prefetch_files(action, inputs, metadata_provider)
+                    .prefetch_files(action, action_ref, inputs, metadata_provider)
             } else {
                 self.downloading
-                    .prefetch_files(action, inputs, metadata_provider)
+                    .prefetch_files(action, action_ref, inputs, metadata_provider)
             }
         }
     }
@@ -3018,6 +3034,209 @@ mod timestamp_builder_tests {
         }
     }
 
+    /// An input-discovering action that keeps its discovered set on the action object between
+    /// builds, as `CppCompileAction` keeps `additionalInputs`: discovery computes the set only
+    /// when it is unset (CppCompileAction.java:669), `prepareInputDiscovery` clears it (:651-655)
+    /// and execution clears it once the spawn is made (:1538). Discovery reads `list`, a source
+    /// file naming one header, and discovers that header; `calls` records the calls in order.
+    #[derive(Debug)]
+    struct KeptSetDiscoveryAction {
+        base: blaze_actions::actions::action::AbstractAction,
+        list: Artifact,
+        headers: Vec<Artifact>,
+        out: Artifact,
+        discovered: parking_lot::Mutex<bool>,
+        additional_inputs: parking_lot::Mutex<Option<Artifact>>,
+        calls: Arc<parking_lot::Mutex<Vec<String>>>,
+    }
+
+    impl blaze_actions::Action for KeptSetDiscoveryAction {
+        // PORT: no Java counterpart (a Blaze test fake with no Java class; the name is the Rust
+        // type).
+        fn java_class_name(&self) -> &'static str {
+            "blaze_sky_exec::KeptSetDiscoveryAction"
+        }
+
+        fn abstract_action(&self) -> &blaze_actions::actions::action::AbstractAction {
+            &self.base
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn get_mnemonic(&self) -> String {
+            "KeptSetDiscovery".to_string()
+        }
+        fn compute_key(
+            &self,
+            _action_key_context: &blaze_actions::actions::action_key_context::ActionKeyContext,
+            _input_metadata_provider: Option<
+                &dyn blaze_actions::actions::action::InputMetadataProvider,
+            >,
+            fp: &mut blaze_util::Fingerprint,
+        ) -> Result<(), blaze_actions::actions::action::ComputeKeyError> {
+            fp.add_string("KeptSetDiscoveryAction");
+            Ok(())
+        }
+        fn discovers_inputs(&self) -> bool {
+            true
+        }
+        fn inputs_discovered(&self) -> bool {
+            *self.discovered.lock()
+        }
+        fn set_inputs_discovered(&self, inputs_discovered: bool) {
+            *self.discovered.lock() = inputs_discovered;
+        }
+        fn get_allowed_derived_inputs(&self) -> blaze_collect::NestedSet<Artifact> {
+            self.get_inputs()
+        }
+    }
+
+    impl blaze_exec::actions::action_execution::ExecutableAction for KeptSetDiscoveryAction {
+        fn discover_inputs(
+            &self,
+            ctx: &dyn blaze_exec::exec::action_execution_context::ActionExecutionContext,
+        ) -> Result<
+            Option<blaze_collect::NestedSet<Artifact>>,
+            blaze_exec::actions::ActionExecutionException,
+        > {
+            use std::io::Read as _;
+            let mut kept = self.additional_inputs.lock();
+            let header = match kept.clone() {
+                Some(header) => {
+                    self.calls
+                        .lock()
+                        .push(format!("discover (kept {})", header.get_exec_path_string()));
+                    header
+                }
+                None => {
+                    let mut name = String::new();
+                    blaze_exec::analysis::actions::get_input_path(ctx, &self.list)
+                        .get_input_stream()
+                        .and_then(|mut s| s.read_to_string(&mut name))
+                        .unwrap();
+                    let header = self
+                        .headers
+                        .iter()
+                        .find(|h| h.get_exec_path_string() == name.trim())
+                        .unwrap_or_else(|| panic!("no header {name:?}"))
+                        .clone();
+                    self.calls.lock().push(format!(
+                        "discover (computed {})",
+                        header.get_exec_path_string()
+                    ));
+                    *kept = Some(header.clone());
+                    header
+                }
+            };
+            blaze_actions::Action::set_inputs_discovered(self, true);
+            Ok(Some(
+                blaze_collect::NestedSetBuilder::stable_order()
+                    .add(self.list.clone())
+                    .add(header)
+                    .build(),
+            ))
+        }
+
+        // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:651 CppCompileAction.prepareInputDiscovery
+        fn prepare_input_discovery(&self) {
+            self.calls.lock().push("prepare".to_string());
+            *self.additional_inputs.lock() = None;
+        }
+
+        fn execute(
+            &self,
+            _ctx: &dyn blaze_exec::exec::action_execution_context::ActionExecutionContext,
+        ) -> Result<blaze_exec::actions::ActionResult, blaze_exec::actions::ActionExecutionException>
+        {
+            self.calls.lock().push("execute".to_string());
+            *self.additional_inputs.lock() = None;
+            write_file(&self.out.get_path(), "compiled");
+            Ok(blaze_exec::actions::ActionResult::empty())
+        }
+    }
+
+    /// Row 12: an action object kept between builds (a server keeps the graph, and with it the
+    /// configured targets' actions) prepares its input discovery before the first discovery of
+    /// an execution state (`ActionExecutionFunction.java:729-733`), so a discovered set left by a
+    /// build in which discovery ran and execution did not is dropped
+    /// (`CppCompileAction.java:651-655`) and discovery reads the changed file again. The first
+    /// build fails between the two: the header it discovers is the output of an action that
+    /// fails, so `addDiscoveredInputs` asks for that header's value (:763) and the build ends at
+    /// the failed action before this one executes. (A missing source header would not do: Java
+    /// gives it the missing-file marker, :904, and executes.) The second build runs the same
+    /// action object after the list names another header, a source file that exists.
+    ///
+    /// The first build calls the function twice: once until it asks for the header, and once
+    /// more when the header's error bubbles up, with a new state, since bubbling drops every
+    /// compute state (ParallelEvaluator.java:295). Each state prepares before its discovery, so
+    /// the second call computes the set again. Before this step it read the kept one.
+    ///
+    /// Before (2026-12-23, row 12): with no call of `prepareInputDiscovery`, the second build
+    /// reused the header the first build discovered and failed again at that header's action.
+    #[test]
+    fn blaze_only_kept_action_prepares_input_discovery_before_each_discovery() {
+        let f = Fixture::new();
+        let cache = f.create_cache("cache");
+        let list = f.create_source_artifact("hdrs.list");
+        let gen_h = f.create_derived_artifact("gen.h");
+        let b_h = f.create_source_artifact("b.h");
+        let out = f.create_derived_artifact("x.o");
+        let calls: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+        blaze_exec::actions::action_execution::register_executable_action::<KeptSetDiscoveryAction>(
+        );
+        let discovering: ActionRef = Arc::new(KeptSetDiscoveryAction {
+            base: blaze_actions::actions::action::AbstractAction::new(
+                owner(),
+                blaze_collect::NestedSetBuilder::stable_order()
+                    .add(list.clone())
+                    .build(),
+                [out.clone()],
+            ),
+            list: list.clone(),
+            headers: vec![gen_h.clone(), b_h.clone()],
+            out: out.clone(),
+            discovered: parking_lot::Mutex::new(false),
+            additional_inputs: parking_lot::Mutex::new(None),
+            calls: calls.clone(),
+        });
+        let failing: ActionRef = Arc::new(blaze_actions::actions::fail_action::FailAction::new(
+            owner(),
+            [gen_h.clone()],
+            "gen.h cannot be made",
+            blaze_protos::failure_details::fail_action::Code::FailActionUnknown,
+        ));
+        let actions = f.register_actions(vec![discovering, failing]);
+
+        write_file(&list.get_path(), &gen_h.get_exec_path_string());
+        let (result, _) = f.evaluate(&actions, &cache, &out);
+        assert!(
+            result.has_error(),
+            "the first build discovers gen.h, whose action fails"
+        );
+        let first = std::mem::take(&mut *calls.lock());
+
+        write_file(&list.get_path(), "b.h");
+        write_file(&b_h.get_path(), "");
+        let (result, _) = f.evaluate(&actions, &cache, &out);
+        let second = std::mem::take(&mut *calls.lock());
+        assert!(
+            !result.has_error(),
+            "first build {first:?}, second build {second:?}: {:?}",
+            result.error_map()
+        );
+        let discover_gen_h = format!("discover (computed {})", gen_h.get_exec_path_string());
+        assert_eq!(
+            first,
+            [
+                "prepare".to_string(),
+                discover_gen_h.clone(),
+                "prepare".to_string(),
+                discover_gen_h
+            ]
+        );
+        assert_eq!(second, ["prepare", "discover (computed b.h)", "execute"]);
+    }
+
     /// The remote input fetcher of the action file system: writes the content of a known
     /// input to its local path, or fails with a `BulkTransferException` whose cause is a
     /// missing blob (`CacheNotFoundException`) for the input.
@@ -3031,6 +3250,7 @@ mod timestamp_builder_tests {
         fn prefetch_files(
             &self,
             _action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+            _action_ref: Option<&blaze_actions::actions::action::ActionRef>,
             inputs: &[blaze_exec::actions::ActionInputRef],
             _metadata_provider: &dyn blaze_exec::actions::InputMetadataProvider,
         ) -> std::io::Result<()> {

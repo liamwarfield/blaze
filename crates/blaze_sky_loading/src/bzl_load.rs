@@ -1687,6 +1687,13 @@ impl BzlLoadFunction {
         let events = Arc::new(CollectingEvents::default());
         let thread_context = ThreadContext::new(Phase::BzlLoad, starlark_semantics, events.clone())
             .with_file_label(label.clone())
+            // `BzlLoadThreadOwner.createGenerator(key, module)`: the key's text is Java's
+            // `toString` of the key (BzlLoadKey's Debug).
+            // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1392 BzlLoadFunction.executeBzlFile
+            .with_symbol_owner(blaze_starlark::symbol_generator::SymbolOwner::BzlLoad {
+                label: label.clone(),
+                key: format!("{key:?}"),
+            })
             .with_label_repo_context(LabelRepoContextImpl::of(
                 label.get_repository().clone(),
                 module_context.repo_mapping.clone(),

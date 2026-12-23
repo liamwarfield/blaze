@@ -29,7 +29,18 @@ fn test_create_returns_interned_instances() {
         GlobberOperation::FilesAndDirs,
     );
 
-    // PORT: skipped (rust-idiom): GlobDescriptorTest.java:75 asserts that an equal copy is the same instance; GlobDescriptor keys are not interned (globs.rs:939), so there is no instance identity to check
+    let same_copy = GlobDescriptor::create(
+        original.get_package_id().clone(),
+        original.get_package_root().clone(),
+        original.get_subdir().clone(),
+        original.get_pattern(),
+        original.globber_operation(),
+    );
+    // PORT: GlobDescriptorTest.java:75 asserts `isSameInstanceAs`; GlobDescriptor keys are not
+    // interned (globs.rs:939), so the equal copy is checked for equality only. The identity half
+    // is the category `jvm` of docs/not-ported.md (object identity and interning), as the two
+    // interning rows of InMemoryGraphTest there.
+    assert_eq!(same_copy, original);
 
     let diff_copy = GlobDescriptor::create(
         original.get_package_id().clone(),

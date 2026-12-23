@@ -87,6 +87,7 @@ impl<F: ?Sized + Credentials> CredentialHelperCredentials<F> {
     }
 }
 
+// PORT: skipped, no reader in the pinned sources (src/main/java and third_party) besides its own call on the fallback; the credentials libraries (google-auth-library, grpc-auth) come as jars and are not among those sources: CredentialHelperCredentials.getAuthenticationType
 impl<F: ?Sized + Credentials> Credentials for CredentialHelperCredentials<F> {
     // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperCredentials.java:60 CredentialHelperCredentials.getRequestMetadata
     fn get_request_metadata(&self, uri: &JavaUri) -> Result<Headers, IoException> {

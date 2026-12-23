@@ -912,6 +912,9 @@ mod other_symlink_actions {
         assert_ne!(compute_key(&action2), compute_key(&action3));
     }
 
+    // UnresolvedSymlinkActionTest.testCodec (UnresolvedSymlinkActionTest.java:165) is not ported:
+    // it is serialization, docs/not-ported.md paragraph "Added on 2026-12-23, 06:50".
+
     #[test]
     fn runfiles_tree_action_sets_rich_artifact_data() {
         let dirs = TestDirs::new();

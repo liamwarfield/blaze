@@ -29,6 +29,7 @@ pub fn execute_top_level_targets(
     build_driver_keys: &[BuildDriverKey],
     workspace_status_artifacts: &[Artifact],
     config: &ExecutionToolConfig,
+    resource_manager: &blaze_exec::actions::resource_manager::ResourceManager,
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<ExecutionPhaseResult, Interrupted> {
     evaluate_build_driver_keys(
@@ -36,6 +37,7 @@ pub fn execute_top_level_targets(
         build_driver_keys,
         workspace_status_artifacts,
         config,
+        resource_manager,
         reporter,
     )
 }

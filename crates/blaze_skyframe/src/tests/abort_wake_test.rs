@@ -227,14 +227,15 @@ fn a_dep_done_after_the_visitor_blocks_new_actions_reads_missing() {
 
 /// The parent waits for a future that completes after the evaluation failed (no keep_going): it
 /// is completed when the error is committed, after the evaluation prevents new evaluations.
-/// Java's run returned with the future pending, and its re-run, enqueued when the future
-/// completes (NodeEntryVisitor.java:161-169), is dropped (:234-238). The wait ends with
-/// `Interrupted` and the parent is not committed.
+/// Java's `dependOnFuture` does not wait: the future is an external dep, values are missing, and
+/// the run returns null; its re-run, enqueued when the future completes
+/// (NodeEntryVisitor.java:161-169), is dropped (:234-238). The call returns `Ok` with values
+/// missing and the parent is not committed (step A-4b).
 #[test]
-fn a_future_completed_after_the_abort_ends_the_wait_with_interrupted() {
+fn a_future_completed_after_the_abort_is_an_external_dep_with_values_missing() {
     let future = SettableFuture::create();
     let waiting = Arc::new(CountDownLatch::new(1));
-    let ended: Arc<Mutex<Option<bool>>> = Arc::default();
+    let ended: Arc<Mutex<Option<(bool, bool)>>> = Arc::default();
     let ended_by_test = ended.clone();
     let committed = within_a_minute(move || {
         let (future_for_parent, waiting_for_parent, waiting_for_error) =
@@ -243,8 +244,11 @@ fn a_future_completed_after_the_abort_ends_the_wait_with_interrupted() {
             .typed_function::<WakeParent, _>(move |_, env| {
                 waiting_for_parent.count_down();
                 let r = env.depend_on_future(future_for_parent.clone());
-                *ended.lock() = Some(r.is_ok());
+                *ended.lock() = Some((r.is_ok(), env.values_missing()));
                 r?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
                 Ok(Some("parent".to_owned()))
             })
             .typed_function::<WakeError, _>(move |_, _| {
@@ -278,8 +282,8 @@ fn a_future_completed_after_the_abort_ends_the_wait_with_interrupted() {
     });
     assert_eq!(
         *ended_by_test.lock(),
-        Some(false),
-        "the wait ended normally after the abort"
+        Some((true, true)),
+        "the call did not return Ok with values missing after the abort"
     );
     assert!(!committed, "the parent was committed");
 }
@@ -287,14 +291,15 @@ fn a_future_completed_after_the_abort_ends_the_wait_with_interrupted() {
 /// The parent waits for a future that completes after the visitor blocks new actions (the
 /// evaluation itself has not failed): Java's re-run, enqueued when the future completes
 /// (NodeEntryVisitor.java:161-169), is a task of that visitor and returns unrun
-/// (AbstractQueueVisitor.java:429-433). The wait ends with `Interrupted` and the parent is not
-/// committed.
+/// (AbstractQueueVisitor.java:429-433). As after an abort, the call returns `Ok` with values
+/// missing and the parent is not committed (step A-4b).
 #[test]
-fn a_future_completed_after_the_visitor_blocks_new_actions_ends_the_wait_with_interrupted() {
+fn a_future_completed_after_the_visitor_blocks_new_actions_is_an_external_dep_with_values_missing()
+{
     let future = SettableFuture::create();
     let waiting = Arc::new(CountDownLatch::new(1));
     let block = Arc::new(AtomicBool::new(false));
-    let ended: Arc<Mutex<Option<bool>>> = Arc::default();
+    let ended: Arc<Mutex<Option<(bool, bool)>>> = Arc::default();
     let ended_by_test = ended.clone();
     let committed = within_a_minute(move || {
         let executor: Arc<dyn QuiescingExecutor> = Arc::new(BlockingExecutor {
@@ -312,8 +317,11 @@ fn a_future_completed_after_the_visitor_blocks_new_actions_ends_the_wait_with_in
             .typed_function::<WakeParent, _>(move |_, env| {
                 waiting_for_parent.count_down();
                 let r = env.depend_on_future(future_for_parent.clone());
-                *ended.lock() = Some(r.is_ok());
+                *ended.lock() = Some((r.is_ok(), env.values_missing()));
                 r?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
                 Ok(Some("parent".to_owned()))
             })
             .typed_function::<WakeChild, _>(move |k, _| {
@@ -341,8 +349,8 @@ fn a_future_completed_after_the_visitor_blocks_new_actions_ends_the_wait_with_in
     });
     assert_eq!(
         *ended_by_test.lock(),
-        Some(false),
-        "the wait ended normally after the visitor blocked new actions"
+        Some((true, true)),
+        "the call did not return Ok with values missing after the visitor blocked new actions"
     );
     assert!(!committed, "the parent was committed");
 }
@@ -426,4 +434,65 @@ fn a_request_after_the_wake_under_the_abort_registers_its_dep() {
         rdeps_of_error.contains(&SkyKey::new(WakeParent(0))),
         "{rdeps_of_error:?}"
     );
+}
+
+/// The parent registers the key in error without waiting for it (`lookup_deferring`, Java's
+/// `getValue` returning null for a dep that is not done), then depends on a future that completes
+/// when the error is committed. Java's run returns null with the dep and the future registered
+/// (AbstractParallelEvaluator.java:696, :722-724, :762-771, :777), so the parent is in flight,
+/// awaiting its deps, and error bubbling from the root in error goes up to it
+/// (ParallelEvaluator.java:290-345, the reverse deps the error had at its commit). Before step
+/// A-4b the call ended with `Interrupted`, the parent was abandoned and bubbling stopped at the
+/// root in error.
+#[test]
+fn a_parent_whose_future_completed_after_the_abort_is_a_candidate_of_error_bubbling() {
+    let future = SettableFuture::create();
+    let registered = Arc::new(CountDownLatch::new(1));
+    let reached = within_a_minute(move || {
+        let (future_for_parent, registered_for_parent, registered_for_error) =
+            (future.clone(), registered.clone(), registered.clone());
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<WakeParent, _>(move |_, env| {
+                let _lookup = env.lookup_deferring(&[SkyKey::new(WakeError(1))])?;
+                registered_for_parent.count_down();
+                env.depend_on_future(future_for_parent.clone())?;
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                Ok(Some("parent".to_owned()))
+            })
+            .typed_function::<WakeError, _>(move |_, _| {
+                registered_for_error
+                    .await_()
+                    .expect("the parent counts down");
+                // The parent is in its wait by then.
+                std::thread::sleep(Duration::from_millis(200));
+                Err(SkyFunctionException::persistent(WakeFailure).into())
+            })
+            .build();
+        {
+            let future = future.clone();
+            ev.graph.listeners_for_testing.inject(Arc::new(
+                move |key: &SkyKey, event_type: EventType, order: Order, _: &ListenerContext| {
+                    if *key == SkyKey::new(WakeError(1))
+                        && event_type == EventType::SetValue
+                        && order == Order::After
+                    {
+                        future.set();
+                    }
+                },
+            ));
+        }
+        let r = eval(
+            &ev,
+            false,
+            4,
+            &[SkyKey::new(WakeParent(1)), SkyKey::new(WakeError(1))],
+        );
+        assert!(r.has_error(), "{r:?}");
+        r.get_error(&SkyKey::new(WakeParent(1)))
+            .is_some_and(|e| e.exception_as::<WakeFailure>().is_some())
+    });
+    assert!(reached, "error bubbling did not reach the parent");
 }

@@ -379,9 +379,4 @@ result = ",".join([
 
     // Java: StarlarkTestingModuleTest.testStarlarkRulePropagatesTestEnvironmentProvider runs in blaze_sky_top/src/tests/starlark_testing_module_test.rs
     // Java: StarlarkTestingModuleTest.testStarlarkRulePropagatesTestEnvironmentProviderWithInheritedEnv runs in blaze_sky_top/src/tests/starlark_testing_module_test.rs
-
-    #[test]
-    #[ignore = "needs BUILD loading (a package builder on the thread); covered end to end by \
-                the oracle comparison of testing.analysis_test"]
-    fn analysis_test() {}
 }

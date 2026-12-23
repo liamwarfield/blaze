@@ -45,6 +45,7 @@ pub use repository_mapping::RepositoryMapping;
 pub use repository_name::RepositoryName;
 pub use resolved_targets::{ResolvedTargets, ResolvedTargetsBuilder};
 pub use signed_target_pattern::{SignedTargetPattern, SignedTargetPatternSign};
+pub use string_utilities::sanitize_control_chars;
 pub use target_parsing_exception::{TargetParsingException, TargetPatternsCode};
 pub use target_pattern::{
     TargetPattern, TargetPatternInterpretPathAsTarget, TargetPatternParser,

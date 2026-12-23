@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 use crate::buildeventstream::artifact_uploader::{
     BuildEventArtifactUploader, PathConverterFuture, UploadFailure,
 };
-use crate::buildeventstream::build_event::BuildEvent;
+use crate::buildeventstream::build_event::{BuildEvent, Interrupted};
 use crate::buildeventstream::build_event_context::{
     ArtifactGroupNamer, BuildEventContext, PathConverter,
 };
@@ -160,7 +160,14 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
             output_group_modes: shared.options.get_output_group_file_modes_mapping(),
         };
         // An interrupted conversion yields null, which the writer skips.
-        event.as_stream_proto(&context).ok()
+        match event.as_stream_proto(&context) {
+            Ok(proto) => Some(proto),
+            Err(Interrupted) => {
+                // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:321 FileTransport.asStreamProto
+                blaze_util::thread_interrupt::interrupt_current();
+                None
+            }
+        }
     }
 
     /// Writes one event whose uploads are done; a failed upload ends the writer (`exitFailure`).
@@ -337,6 +344,8 @@ impl<S: SerializeEvent + 'static> BuildEventTransport for FileTransport<S> {
     }
 
     // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:257 FileTransport.sendBuildEvent
+    // PORT: skipped, not reachable at the pin: pendingWrites is a LinkedBlockingDeque with no bound (FileTransport.java:110-111), so put never waits (nothing to interrupt) and add never returns false; the records at :221, :245 and :263: SequentialWriter.closeNow, SequentialWriter.close, FileTransport.sendBuildEvent
+    // PORT: skipped, no timeoutExecutor in the port (remote uploads are resolved values), so nothing rejects a task after shutdown; the record at :267: FileTransport.sendBuildEvent
     fn send_build_event(&self, event: &Arc<dyn BuildEvent>) {
         if self.is_closed.load(Ordering::SeqCst) {
             return;
@@ -457,8 +466,23 @@ impl SerializeEvent for JsonFormatSerializer {
     fn serialize_event(&self, build_event: &bes::BuildEvent) -> Vec<u8> {
         let proto_json_representation = match self.json_printer.print(build_event) {
             Ok(s) => s,
-            // Logged in Java: "Failed to serialize to JSON due to Any type resolution failure".
-            Err(_) => UNKNOWN_ANY_TYPE_ERROR_EVENT.to_string(),
+            Err(e) => {
+                // Java: com/google/devtools/build/lib/buildeventstream/transports/JsonFormatFileTransport.java:71 JsonFormatFileTransport.serializeEvent
+                // The event's argument is its `toString()`, the text format of the proto.
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.buildeventstream.transports.JsonFormatFileTransport",
+                    "serializeEvent",
+                    &format!(
+                        "Failed to serialize to JSON due to Any type resolution failure: {}",
+                        blaze_protos::text_format::printer().print_to_string(build_event)
+                    ),
+                    Some(&format!(
+                        "com.google.protobuf.InvalidProtocolBufferException: {}",
+                        e.get_message()
+                    )),
+                );
+                UNKNOWN_ANY_TYPE_ERROR_EVENT.to_string()
+            }
         };
         // getBytes(UTF_8) of the printed string: proto strings that hold internal strings come
         // out double encoded, as in Bazel.

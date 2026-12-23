@@ -210,7 +210,12 @@ pub struct RemoteActionFileSystem {
     /// `lostInputs`: concurrent access is rare and most builds don't have lost inputs.
     lost_inputs: parking_lot::Mutex<Vec<LostArtifacts>>,
     /// `action` (`updateContext`).
-    action: parking_lot::Mutex<Option<Arc<dyn ActionExecutionMetadata>>>,
+    action: parking_lot::Mutex<
+        Option<(
+            Arc<dyn ActionExecutionMetadata>,
+            Option<blaze_actions::actions::action::ActionRef>,
+        )>,
+    >,
 }
 
 impl std::fmt::Debug for RemoteActionFileSystem {
@@ -301,9 +306,16 @@ impl RemoteActionFileSystem {
 
     /// `updateContext(action)`: the action the downloads of [`Self::download_if_remote`] are
     /// made for.
+    ///
+    /// PORT: `action_ref` is the same action as `action`, for the prefetcher
+    /// (`ActionInputPrefetcher::prefetch_files` says why it takes both).
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:304 RemoteActionFileSystem.updateContext
-    pub fn update_context(&self, action: Arc<dyn ActionExecutionMetadata>) {
-        *self.action.lock() = Some(action);
+    pub fn update_context(
+        &self,
+        action: Arc<dyn ActionExecutionMetadata>,
+        action_ref: Option<blaze_actions::actions::action::ActionRef>,
+    ) {
+        *self.action.lock() = Some((action, action_ref));
     }
 
     /// `isOutput(path)`: whether `path` is under the output base (`<execroot>/bazel-out`).
@@ -386,7 +398,7 @@ impl RemoteActionFileSystem {
             // TODO(tjgq): Also look up the remote output tree.
             return Ok(());
         };
-        let action =
+        let (action, action_ref) =
             self.action.lock().clone().expect(
                 "NullPointerException: RemoteActionFileSystem.updateContext was not called",
             );
@@ -410,6 +422,7 @@ impl RemoteActionFileSystem {
                     let _adopted = caller.adopt();
                     fetcher.prefetch_files(
                         &*action,
+                        action_ref.as_ref(),
                         std::slice::from_ref(&input),
                         input_artifact_data,
                     )

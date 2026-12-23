@@ -4,6 +4,7 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use blaze_actions::actions::action::ActionRef;
 use blaze_events::Reporter;
 use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
 use blaze_exec::actions::cache::OutputPermissions;
@@ -20,7 +21,9 @@ use crate::abstract_action_input_prefetcher::{
 use crate::combined_cache::{CombinedCache, DownloadProgressReporter};
 use crate::common::cache_not_found_exception::CacheNotFoundException;
 use crate::common::errors;
-use crate::common::progress_status_listener::no_action;
+use crate::common::progress_status_listener::{
+    ProgressStatusListener, SpawnProgressEvent, no_action,
+};
 use crate::common::remote_action_execution_context::RemoteActionExecutionContext;
 use crate::remote_output_checker::RemoteOutputChecker;
 use crate::util::digest_util::DigestUtil;
@@ -168,7 +171,8 @@ impl AbstractActionInputPrefetcher for RemoteActionInputFetcher {
     async fn do_download_file(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
-        _reporter: &Reporter,
+        action_ref: Option<&ActionRef>,
+        reporter: &Arc<Reporter>,
         input: &ActionInputRef,
         temp_path: &Path,
         metadata: &FileArtifactValue,
@@ -193,13 +197,22 @@ impl AbstractActionInputPrefetcher for RemoteActionInputFetcher {
             metadata.get_size(),
         );
 
-        // `progress -> { if (action != null) { progress.postTo(reporter, action); } }`
-        // PORT: missing hook. `SpawnProgressEvent.postTo` (an `ActionProgressEvent`) is not
-        // ported in blaze_exec, and the listener of a `DownloadProgressReporter` cannot borrow the
-        // action; as in `RemoteExecutionService.downloadOutputs`, the progress of the download is
-        // not reported. Nothing else depends on it.
+        // `progress -> { if (action != null) { progress.postTo(reporter, action); } }`: the
+        // fetcher's own reporter. PORT: the posted event needs the action itself, `action_ref`
+        // (see `ActionInputPrefetcher::prefetch_files` in blaze_exec); a prefetch without one
+        // posts nothing.
+        let listener: Arc<dyn ProgressStatusListener> = match action_ref {
+            Some(action) => {
+                let reporter = Arc::clone(reporter);
+                let action = action.clone();
+                Arc::new(move |progress: SpawnProgressEvent| {
+                    progress.post_to(&*reporter, action.clone())
+                })
+            }
+            None => no_action(),
+        };
         let reporter = DownloadProgressReporter::new(
-            no_action(),
+            listener,
             &input.get_exec_path_string(),
             digest.size_bytes,
         );
@@ -247,13 +260,21 @@ impl ActionInputPrefetcher for RemoteActionInputFetcher {
     async fn prefetch_files(
         &self,
         action: Option<&dyn ActionExecutionMetadata>,
+        action_ref: Option<&ActionRef>,
         inputs: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
         priority: Priority,
         reason: Reason,
     ) -> io::Result<()> {
         self.as_abstract()
-            .prefetch_files(action, inputs, metadata_provider, priority, reason)
+            .prefetch_files(
+                action,
+                action_ref,
+                inputs,
+                metadata_provider,
+                priority,
+                reason,
+            )
             .await
     }
 }
@@ -268,12 +289,14 @@ impl blaze_exec::exec::action_execution_context::ActionInputPrefetcher
     fn prefetch_files(
         &self,
         action: &dyn ActionExecutionMetadata,
+        action_ref: Option<&ActionRef>,
         inputs: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
     ) -> io::Result<()> {
         crate::abstract_action_input_prefetcher::prefetch_files_blocking(
             self,
             Some(action),
+            action_ref,
             inputs,
             metadata_provider,
             Priority::MEDIUM,
@@ -333,11 +356,13 @@ impl blaze_exec::exec::action_execution_context::ActionFinalizer for RemoteActio
     fn finalize_action(
         &self,
         action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+        action_ref: &ActionRef,
         outputs: &[blaze_exec::actions::ActionInputRef],
         output_metadata_store: &dyn blaze_exec::actions::cache::output_metadata_store::OutputMetadataStore,
     ) -> Result<(), blaze_exec::exec::action_execution_context::SpawnCacheError> {
         (self as &dyn AbstractActionInputPrefetcher).finalize_action(
             action,
+            Some(action_ref),
             outputs,
             output_metadata_store,
         )

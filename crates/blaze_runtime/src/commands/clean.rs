@@ -308,6 +308,20 @@ impl CleanCommand {
             env.get_blaze_workspace().reset_evaluator();
             let execroot = output_base.get_relative_str("execroot");
             if execroot.exists() {
+                // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:279 CleanCommand.actuallyClean
+                if blaze_util::server_logger::is_loggable(
+                    blaze_util::server_logger::Level::Finest,
+                    "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+                ) {
+                    blaze_util::server_logger::finest(
+                        "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+                        "actuallyClean",
+                        &format!(
+                            "Cleaning {execroot}{}",
+                            if r#async { " asynchronously..." } else { "" }
+                        ),
+                    );
+                }
                 if r#async {
                     match Self::async_clean(env, &execroot, "Output tree") {
                         Ok(()) => {}

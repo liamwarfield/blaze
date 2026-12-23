@@ -687,6 +687,7 @@ impl GrpcCacheClient {
                 OutputDigestMismatchException::with_received_size(digest.clone(), count).into(),
             );
         }
+        // PORT: skipped, Java's catch of a RuntimeException here (logged as "Unexpected exception"): every call above returns `io::Result`: GrpcCacheClient.requestRead (onCompleted)
         Ok(count)
     }
 
