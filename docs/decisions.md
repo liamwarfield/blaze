@@ -6751,3 +6751,75 @@ Each entry: date, decision, why, who decided.
   the held-back guard); the landing step is running. Checkpoint 58c and the re-check follow
   its report. Disk: 87 GB free at 08:27 (`target/` 99 GB); a clean was started at 08:28.
   (8) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
+- 2026-12-23, 09:11. **Checkpoint 58c and the re-check; the engine's woken frame is in; log calls
+  as steps; rulings 08:28 to 09:11.**
+  (1) Checkpoint 58c is `5ddb36c9` (check of the whole workspace passed in the clean worktree,
+  the reuse check passed; binary `~/.cache/blaze/work/root-runs/blaze-5ddb36c`). The same
+  reviewer role's re-check of the engine and execution review was started on that commit at
+  09:11 as a new task; its report goes to `docs/reviews/2026-12-23-engine-exec-58c.md`.
+  (2) C-1 landed at 08:54 on the second run. The first run failed at the check (a trait not
+  in scope for one call); the owner wrote that one call fully qualified, root compared the
+  added and removed lines with the approved copy (only that call and the formatter's layout
+  differ) and the yeses stood.
+  (3) The engine's A-4 landed with erratum 15 (`docs/skyframe-restart-r15.md`): four new tests
+  fail on the tree before and pass after, the fifth is a guard; the whole library 764 passed,
+  0 failed, 19 ignored. Two accessor steps for other owners' tests followed (the question
+  "are new evaluations prevented" for the execution owner's shared-action test, which landed
+  at 09:11; the recorded diff for Analysis 2's test). A-4b is recorded as owed in the erratum.
+  A-15 is marked first, as a comment-only step with the Java lines, because its fix comes
+  after A-4b.
+  (4) The census of log calls went to all eight owners as their lists. The utilities owner's
+  47 rows with nothing to port are closed without a row each: 43 are in classes with no crate
+  (serialization and the analysis cache 15, the macOS modules and the Xcode environment 11,
+  the documentation generator 9, the GC churn detector 3, the heap offset helper 2, the object
+  graph traverser 1, the JNI loader 1, the nested set store 1) and 4 are in classes ruled
+  out before (the macOS sandbox runner, the test-only glob function, two file-channel
+  helpers). `CpuProfiler.java:134` is not ported and needs no row: its branch is "this
+  platform cannot profile", which Linux x86-64 never takes.
+  (5) A log call at a level that is off costs nothing in Java (Flogger does not build the
+  text). The port gets the same: `is_loggable(logger, level)` in the server logger, with the
+  level each logger really has. The survey found the port applied `--logging` to every
+  class; in Bazel only the `com.google.devtools.build` logger takes it
+  (DebugLoggerConfigurator.java:33, :54) and the others follow the root level or their own
+  property (row 30). One step by the patch owner, with the utilities owner's text and the
+  server owner's yes; after it, steps guard their costly FINE texts with the query.
+  (6) Survey rows, renumbered after a clash: 27, the profiler's phase marks for "prepare for
+  build" and "build artifacts" are missing (the oracle's profile has them outside Skymeld and
+  not inside); the execution owner, plan approved. 28, the interrupt that `markPhase` can
+  throw (BuildTool.java:1160-1202 and every other caller): one cross-crate step led by the
+  patch owner. 29, the finish mark of `fetch` and `mod`: the server owner, its own step. 31
+  and 32, the crash form of the stop request and the INFO record of `--nobuild`: the server
+  owner, one step before its census rows; no out-of-memory probe of the oracle, the panic
+  comes through a seam only a test installs. 33, the order of a conflict list: listed, not
+  ported; a wrong comment is corrected.
+  (7) `SyntheticAttributeHashCalculator` (:90-111) catches an IllegalArgumentException while
+  it hashes an attribute. The port catches the panic in the calculator and recognises the
+  exception by the house text form (`IllegalArgumentException: ...`). Root first ruled a
+  typed payload and reversed it: four product readers know only the text form, and the catch
+  would have been narrower than Java's. The query owner's test gets a development dependency
+  of `blaze_sky_top` on `blaze_query`.
+  (8) Build event log calls: two are skipped with a line at the site; `BuildToolLogs.java:96`
+  and `:99` cannot be reached in Java itself (the wait has no timeout and no override), so
+  they get a skip line, and root's request to port them is withdrawn; the command-line
+  event's interrupt is ported (the posting thread's flag is set again, the stored failure
+  gives the event without a command line). The invocation policy's log calls are approved
+  (one cause text listed); three in the option definitions are JVM-only.
+  (9) Remote execution: of eight census rows four are ported through helpers and four sit in
+  branches the port does not have; those are recorded as missing branches, not as skipped
+  log lines. The output-service test takes its expectations from the oracle (eight steps,
+  requests and exit codes equal). A regenerated diff whose added and removed lines equal the
+  approved one's keeps its yeses; root's comparison of 08:48 is the record for the execution
+  hunk, whose approved copy the owner overwrote.
+  (10) The shell crate's six log calls are ported; `Command.java:418` is not (row in
+  `docs/not-ported.md`). The JSON reader of the execution crate follows Gson 2.11.0 as a
+  probe of 67 inputs shows it; approved once its comments are in the owner's own words.
+  (11) The development binary for fetching goes at the end of the server owner's queue, after
+  a probe of the product's `fetch` on the three projects; the module-extension placeholder
+  and the development binary for `mod` are gone.
+  (12) A test un-ignored by the test-port owner shows the test harness drops its executor at
+  the end of each command where Java's keeps one for the whole test
+  (BuildViewTestCase.java:603); the fix is in Analysis 2's queue, the ignore stays with the
+  true reason.
+  (13) Disk: 130 GB free after the clean of 08:37, 87 GB at 09:10 after the checkpoint's
+  build; a clean was started at 09:11.
+  (14) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
