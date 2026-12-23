@@ -547,6 +547,30 @@ builds a caller for. This replaces root's earlier word that the five were owed. 
 comment in `crates/blaze_packages/tests/builtins_injection_test.rs` names them, and
 `RuleContext`'s `PORT: skipped` line names both methods.
 
+Added on 2026-12-23, 06:57 (root; bookkeeping asked by the query thread after its map run of
+06:47, no new ruling: each clause repeats a ruling above in the form the method map reads, with
+the class and method names written out).
+`dead at the pin`: `StringUtilitiesTest.emptyLinesYieldsEmptyString` (:30); `dead at the pin`:
+`StringUtilitiesTest.twoLinesGetjoinedNicely` (:35); `dead at the pin`:
+`StringUtilitiesTest.aTrailingNewlineIsAvailableWhenYouNeedIt` (:40) (the `joinLines` paragraph
+of 2026-12-23 above).
+`package-loader`, 18: `AbstractPackageLoaderTest` (16) and `BazelPackageLoaderTest` (2) (the
+category row of the table; their file `crates/blaze_sky_loading/tests/package_loader_test.rs`
+holds one comment per method and no stub).
+`serialization`: `EnvironmentGroupTest.reduceForSerialization_hasConsistentValues` (:117);
+`serialization`: `InputFileTest.testReduceForSerialization` (:93); `serialization`:
+`OutputFileTest.testReduceForSerialization` (:180); `serialization`:
+`PackageGroupTest.testReduceForSerialization` (:522); `serialization`:
+`RuleTest.testReduceForSerialization` (:292) (the five `reduceForSerialization` tests of the
+category row; a comment in each ported test file names the method).
+`dead at the pin`: `StarlarkIntegrationTest.StarlarkIntegrationTestsWithInlineCalls.testRecursiveLoad`
+(`starlark/StarlarkIntegrationTest.java:3764`); `dead at the pin`:
+`StarlarkIntegrationTest.StarlarkIntegrationTestsWithInlineCalls.testRecursiveLoad2` (:3787).
+Both are overrides in the subclass that switches bzl inlining on
+(`usesInliningBzlLoadFunction`, :3758), and bzl inlining has no caller in the product (the
+bzl-inlining row of 2026-12-22 in the table above). The base class's two methods of the same
+names are ported.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
