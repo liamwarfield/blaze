@@ -502,7 +502,7 @@ ported test file names it in the method's place.
 
 Added on 2026-12-23, 06:00 (root; asked by the test-port thread with its first batch of
 `PackageLoadingTest`, the Java read by root). `jvm`, 1 more:
-`PackageLoadingTest.testASTIsNotRetained` (`pkgcache/PackageLoadingTest.java:227`). Its one
+`PackageLoadingTest.testASTIsNotRetained` (`pkgcache/PackageLoadingTest.java:228`). Its one
 assertion is `MoreAsserts.assertInstanceOfNotReachable(pkg1, StarlarkFile.class)`
 (`testutil/MoreAsserts.java:56`), which walks the JVM object graph from the package by reflection
 and fails if it reaches a `StarlarkFile`; it is the helper's only caller. There is no object
