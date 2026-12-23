@@ -418,6 +418,11 @@ Category `jvm`. The method's other assertions are ported in
 ints and a float there, with the same expected texts); the test carries a comment at the
 assertion's place. No count changes: the method is ported.
 
+Added on 2026-12-23, 02:09 (root; named by the sweep thread, the Java read by root).
+`serialization`, 1 more: `FileAccessExceptionTest.testCodec` (`FileAccessExceptionTest.java:28`),
+the class's only method: a `SerializationTester` round trip of a `FileAccessException` that
+compares the message; 78 in that category. No stub.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
