@@ -6984,3 +6984,42 @@ Each entry: date, decision, why, who decided.
   D4 landed; the two-commands test (N-1) waits for its rerun; B-4 is with the user,
   unanswered.
   (11) Disk: the clean of 10:08 ended at 10:15 with 129 GB free.
+- 2026-12-23, 10:38. **A correction on the file-transport row; the survey's comment-only diffs; the cause of the sync test's failure; two rows.**
+  (1) Correction to point (2) of the entry of 10:29. `FileTransport.SequentialWriter.closeNow`
+  is a partial port in the code (the cancel listener of the close future is not ported), but
+  there is no difference in behaviour at the pin, and root was wrong to call it a gap and to
+  ask for a test of lost output. The listener runs once the future is done, and `closeNow`
+  returns at its own `isDone` guard (FileTransport.java:214); its other caller, the
+  interrupted put, cannot happen with an unbounded deque. Sweep showed it with the pin's
+  Guava (`scripts/closefuture-probe`, output in
+  `~/.cache/blaze/work/sweep-2/probe-closenow/output.txt`). The listener is ported as Java
+  has it; the new test guards the guard, passes without the listener too, and says so.
+  Rule: a claim about an effect reads the guard conditions of the called method first.
+  (2) The survey's results become comment-only diffs, one per crate, staged by the surveyor
+  (markers and `PORT: skipped` lines that `scripts/coverage/java-map` reads). Root hashes and
+  reads each; the crate's owner says yes by sum; the surveyor lands it with the crate's lib
+  tests as judge and gives the map's counts before and after from its own runs. Root's yes
+  as owner: blaze_cmdline, blaze_rules, blaze_collect. Asked: server-5 (blaze_bzlmod_model,
+  blaze_server, blaze_repo_rules), remote-9 (the downloader marker in blaze_repo_fetch),
+  config (blaze_build_config), sweep (blaze_options, blaze_vfs, blaze_optdefs, blaze_bep
+  without the file transport, half of blaze_util), the engine owner (the other half of
+  blaze_util; yes at 10:37). A marker cites the line that holds the method's name, not the
+  annotation above it (one diff re-cut for this). Claims that a Java check "cannot fail" in
+  the port, and "no reader" claims for `toString` and `equals`, go to the owner by name.
+  (3) A yes that reaches root only as a turn's summary is not relayed; the owner is asked
+  for its own message (the glob-cause step, the blaze_build_config diff).
+  (4) The four sync tests of `SequencedSkyframeExecutorTest`: two failed in the first
+  staged port because the test harness evaluated the main repository mapping after the
+  sync, and that evaluation took the diff the sync had recorded. Java's helper calls `sync`
+  and nothing else (SequencedSkyframeExecutorTest.java:2712). The harness's `new_executor`
+  is split: making and syncing the executor, and the mapping evaluation that every other
+  caller keeps. Root read the reworked diffs and said yes by sum. The panic of
+  `RepoDefinitionFunctionTest` at the same harness function is a separate item of
+  Analysis 2.
+  (5) `docs/not-ported.md`, two rows: `RunCommandLine.WindowsFormatter` (Windows host), and
+  pooled weak interning in the in-memory graph (a JVM memory measure; Blaze does not intern
+  keys).
+  (6) Landed since 10:29: the `label_test` stub removal (test-port, 31 passed, 1 ignored as
+  serialization; the second binary 8 passed).
+  (7) Disk: 97 GB free at 10:36; a clean started at 10:37.
+  (8) B-4 is with the user, unanswered.
