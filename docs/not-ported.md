@@ -180,9 +180,11 @@ Blaze has no garbage collector to report on. `CompletionContextTest.fileset_noEx
 unreleased fileset rule creates them, and `completion_context.rs` checks that no artifact is one);
 the class's other two tests are ported in `crates/blaze_bep/tests/completion_context_test.rs`.
 The same read found that these six crates (`blaze_vfs`, `blaze_util`, `blaze_events`,
-`blaze_optdefs`, `blaze_options`, `blaze_bep`) owe no test: the Java map of 57p counted 331
-unmatched methods there, all of them macro-generated tests, markers on nested test classes,
-methods ruled out in this file, or classes ported since.
+`blaze_optdefs`, `blaze_options`, `blaze_bep`) owe no test of the sweep thread's: the Java map of
+57p counted 331 unmatched methods there, and all but six are macro-generated tests, markers on
+nested test classes, methods ruled out in this file, or classes ported since. The six are owed by
+other threads: `JavaOptionsTest` (1, the config thread) and `TargetCompleteEventTest` (5, the
+analysis thread).
 
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
