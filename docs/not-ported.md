@@ -200,6 +200,25 @@ own file and its test), `UtilTest.testContainsHyphen` (1; `Util.containsHyphen` 
 this test). The three classes carry skip lines in `crates/blaze_config/src/transition_factories.rs`
 and `crates/blaze_analysis/src/lib.rs`.
 
+Added on 2026-12-22, 22:12 (root; the reads of the sweep thread and of the thread porting
+`blaze_analysis`'s tests). To `jvm`, 3 tests: `AnalysisUtilsTest.checkProviderSucceedsOnClassAnnotatedWithAutoValue`
+and `checkProviderFailsOnClassGeneratedByAutoValue` (`AnalysisUtils.checkProvider`,
+`AnalysisUtils.java:159`, rejects at run time a class that `@AutoValue` generated; a Rust provider
+type is fixed at compile time and no generated class exists), and
+`StarlarkThreadTest.testBindToNullThrowsException` (a `null` argument). Under the starlark-rust
+decision, 13 tests of the Java interpreter's own API, which starlark-rust replaces:
+`StarlarkThreadTest.testLookupAndUpdate` and `testDoubleUpdateSucceeds` (Java's `Module` API), and
+11 of `StarlarkListTest` (`listAfterRemoveHasExpectedEqualsAndHashCode`, `testListAddWithIndex`,
+`testCannotMutateAfterShallowFreeze`, `testWrapTakesOwnershipOfArray`,
+`testOfReturnsListWhoseArrayElementTypeIsObject`, `immutableSingleton`, `immutableMultiElement`,
+`lazyImmutable`, `testStarlarkListToArray`, `testTupleToArray`, `concat_failsCleanlyOnOverflow`).
+NOT ruled out, and owed: the other four of `StarlarkThreadTest` and
+`testVariableIsReferencedBeforeAssignment` (language behaviour seen from outside);
+`StarlarkListTest.testCopyOfTakesCopy` and `testMutatorsCheckMutability` (`copyOf` is ported in
+`crates/blaze_starlark/src/list.rs`); the eight `AnalysisUtilsTest.stampingEnabled_*` methods:
+`AnalysisUtils.isStampingEnabled` has no caller in `src/main/java`, but `CcCommonTest.java:1037`, a
+test that is owed, calls it, so the method is ported and its tests with it.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
