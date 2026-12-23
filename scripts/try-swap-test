@@ -222,6 +222,15 @@ run_group() {
   if [[ $r -ne 0 ]] || grep -qE 'FAILED|^error' <<<"$o" || ! grep -q '^test result' <<<"$o"; then
     [[ $r -ne 0 ]] && rc=$r || rc=1
   fi
+  # A run whose filter matches no test proves nothing: every `test result` line reads
+  # "0 passed; ... N filtered out" and the step would land unjudged (2026-12-23). The passed
+  # counts of the run's result lines are summed; a sum of zero fails the run.
+  local passed
+  passed=$({ grep -E '^test result' <<<"$o" || true; } | sed -E 's/.* ([0-9]+) passed;.*/\1/' | awk '{s+=$1} END{print s+0}')
+  if [[ $rc -eq 0 && $passed -eq 0 ]]; then
+    echo "try-swap-test: test run $runs (${group[*]}) matched zero tests; a judge must run at least one" >&2
+    rc=1
+  fi
 }
 for a in "${test_args[@]}" --then; do
   if [[ "$a" == "--then" ]]; then
