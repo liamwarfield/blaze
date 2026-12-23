@@ -5497,3 +5497,39 @@ Each entry: date, decision, why, who decided.
   classes (ported under another name, not applicable under a ruling, dead, or to port with a size) and then
   ports class by class; a ported test that differs from Java stops the step. Started today with the patch
   owner, the sweep owner, remote-9 and the config owner (`PlatformMappingFunctionTest`, 17 tests).
+- 2026-12-22, 18:15. **First classifications of the unmatched Java tests; what is to be ported; landings of 18:07 to 18:13.**
+  (1) Classified so far, by the owners, against `tests-unmatched.tsv` (the name match of 17:36):
+  - sweep owner, `blaze_util` outside `concurrent/` and `blaze_events`, 11 classes, 76 methods: 33 to port, 20
+    whose production class is dead or replaced, 17 already ruled not applicable, 6 ported under macro-made names.
+  - patch owner, `blaze_actions` 41: 36 to port (two escaper classes, four `UnresolvedSymlinkActionTest`
+    methods, `ArtifactFactoryTest` 27), 3 ported under other names, 2 serialization. `blaze_cc_features` 86:
+    all to port and one more (`CcCommonTest.testCopts` was matched to another class's test), 87 in
+    `CcCommonTest` and `CompileBuildVariablesTest`, both BuildViewTestCase classes, so they go into
+    `blaze_sky_top` (root's grant: one new test file per class; the mock toolchain stays Analysis 2's).
+  - remote-9: of the 28 ignored tests of `blaze_repo_rules` and `blaze_repo_fetch`, 21 can be ported with test
+    bodies only (the 18 `StarlarkRepositoryContextTest` cases run on the existing `Scratch` harness; their
+    ignore reason was stale), 1 is a duplicate stub (to be removed by server-5), 6 stay under rulings (3 are
+    `@Ignore` in Java). Unmatched: `TaskDeduplicatorTest` and `FileSystemLockTest` (13) and
+    `WorkspaceRuleEventTest` (1) to port; four classes were ported under macro or per-parameter names.
+  - config owner: 61 tests in 15 classes of `blaze_sky_loading` and 24 in 3 of `blaze_build_config` have no
+    ported test; six more classes matched on one generic name only.
+  So the name match both overcounts (macro-made and per-parameter names) and undercounts (a same-named test of
+  another class). The owners' tables are the count; the 1,659 stays an upper bound of the first reading.
+  (2) Rulings from these. `EvictableSupplierTest` (12): dead at the pin, row note added. `StringUnsafeTest`
+  `testGetBytes`: the UTF-16 half is `jvm` (a Rust `str` has no UTF-16 coder array); the Latin-1 half is ported.
+  `TaskDeduplicator`: the generic class is ported as Java has it with its 20 tests, and `MerkleTreeComputer` is
+  then moved onto it (dropping the private `InFlightComputations` with its different cancellation model) as a
+  separate step with a reviewer. `MemoizingInterruptibleSupplierTest` (8) and the `concurrent/` classes are
+  classified only and go to the engine owner. Test files of `blaze_repo_rules` and `blaze_repo_fetch` are
+  remote-9's by root's grant; product files stay server-5's.
+  (3) A finding from a ported test: for `def h(x, y, *a, k = 1, **kw)` starlark-rust patch 0065 names the star
+  parameters `args` and `kwargs` where Java keeps `a` and `kw` (Resolver.java:1107-1117). The string is an
+  option value and feeds its checksum when a transition sets an option to a def. The config owner's test is
+  ignored with that reason; the patch owner has a GO to fix the patch.
+  (4) Landed: the config owner's `toString` forms for def functions and builtins 18:07:22 (new tests shown
+  failing on the old tree first; `starlark_transition` 15/0/1, `oracle_configurations_test` 19/0/0) and the
+  un-ignore of the `native.glob` repr test 18:12:35 (`package_function_test` 78/0/0); the patch owner's comment
+  step on the include pool's skip line 18:11:07. The sweep owner's JDK-wording sweep on a `git archive` of
+  `b02f625e`: 951 hits, 0 copied (631 Bazel's own wording, 320 common phrase); re-check 4 waits for 57p.
+  (5) Standing deviation recorded from server-5's report: one `SkyframeExecutor` per command (Java: one per
+  workspace), under D2 and D6; listed in `docs/missing-features.md`.
