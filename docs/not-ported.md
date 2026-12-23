@@ -377,6 +377,12 @@ follows it (2026-12-22, 19:13): every one of those classes has its row. The acco
 class to port and no new row: of the 86 tests of the twelve classes, 56 are `dead at the pin`,
 14 serialization, 6 under the async-execution row, 6 under SQ-3 and 4 `jvm`.
 
+Added on 2026-12-23, 02:03 (root; named by the test-port thread, the Java read by root).
+`java-ignored`, 1 more: `StarlarkIntegrationTest.testNoRuleOutputsParam`
+(`StarlarkIntegrationTest.java:3679`), under `@Ignore("http://b/344577554")` at `:3678`; 30 in that
+category. No stub: the Rust file `crates/blaze_sky_top/src/tests/starlark_integration_test.rs`
+names this paragraph in a comment when the class's batches reach that line.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
