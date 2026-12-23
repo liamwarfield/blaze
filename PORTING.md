@@ -176,13 +176,15 @@ same option names, defaults, converters, tags and help text.
     `values_missing()` turns true. A caller goes on after the call, as after a request; it does
     not return right after it.
   - **Present in the node entry only** until stage 0b: partial reevaluation
-    (`Key::SUPPORTS_PARTIAL_REEVALUATION`, `PartialReevaluationMailbox`) and
-    `Key::SKIPS_BATCH_PREFETCH`. The evaluator ignores both, so do not set them on a product key
-    before then. `GlobsValue`'s `skipsBatchPrefetch` comes with stage 2.
+    (`Key::SUPPORTS_PARTIAL_REEVALUATION`, read by the node entry; the
+    `PartialReevaluationMailbox` class, unused outside tests) and `Key::SKIPS_BATCH_PREFETCH`.
+    The evaluator ignores both, so do not set them on a product key before then. `GlobsValue`'s
+    `skipsBatchPrefetch` comes with stage 2.
   - **Absent, open under the restart model:** `ConcurrentSkyFunctionEnvironment` (stage 2, with
     GLOBS): state machines run one after the other today.
-  - **Absent, with no stage:** max transitive source versions (no Bazel function reads them),
-    key interning.
+  - **Absent, with no stage:** max transitive source versions in the environment's API (no Bazel
+    function reads them; the node entry and the differencer carry them, as Java's interfaces
+    do), key interning.
   - **Not applicable**, with its rows in `docs/not-ported.md` (the two rows of 2026-12-22):
     `env.register_dependencies`. Its one call at the pin is `BzlLoadFunction.java:307`, in bzl
     inlining, which is not ported and is reached at the pin only by tests
