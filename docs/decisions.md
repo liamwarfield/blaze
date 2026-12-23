@@ -7023,3 +7023,42 @@ Each entry: date, decision, why, who decided.
   serialization; the second binary 8 passed).
   (7) Disk: 97 GB free at 10:36; a clean started at 10:37.
   (8) B-4 is with the user, unanswered.
+- 2026-12-23, 10:44. **Bazel's in-test check is a run-time check; the map lists uncited overloads; the survey of rows of 11 lines and more is complete.**
+  (1) `TestType.isInTest()` reads the environment of the running server (TEST_TMPDIR set,
+  TestType.java:38-41). It is true for every Bazel a user starts inside a test, so a branch
+  behind it is product code, not test support. Root read the fourteen uses under
+  `src/main/java`. Ported: BugReport.java:79 and :307, MerkleTreeComputer.java:154,
+  LoadingPhaseThreadsOption.java:65. Out of scope: SerializationConstants.java:35
+  (serialization), SkyKey.java:114 (pooled interning). Missing, and now port items:
+  BlazeRuntime.java:1502-1504 (the crash logger installed as the remote logger; every
+  `LoggingUtil.logToRemote` then prints two lines and halts the server; the port had no
+  remote-logger slot and called it Google-internal) - sweep ports `LoggingUtil` into
+  blaze_util, then server-5 the install, the logger and its callers, exec-6 the caller in
+  the test summary; ExternalFilesHelper.java:85 (0 log lines in a test, 100 otherwise; the
+  port had 100 and a note that reasoned from Blaze's own tests) - config;
+  SkyframeExecutor.java:385 (5 threads in a test, 200 otherwise) - Analysis 2. Asked of
+  the owners: BugReport.java:102, :116, :139 (server-5), InMemoryMemoizingEvaluator.java:191
+  (the engine owner). The surveyor's verdict DEAD for `BlazeRuntime.getTestCrashLogger`
+  was wrong and is MISSING; its IDIOM for `ExternalFilesHelper.createForTesting` is PART.
+  Rule for the surveys: a claim "only in tests" that rests on `isInTest`, TEST_TMPDIR or a
+  `*_IN_TEST` variable is not a dead-code claim.
+  (2) The survey of unmarked methods of 11 lines and more is complete: 241 rows. The
+  test-port thread's 128 rows as recorded at 10:29 with the two changes of (1). Query-6's
+  113 rows: MARKER 30, IDIOM 53, DEAD 20, OUT 8, PART 2 (the two of blaze_sky_top recorded
+  before), MISSING 0. Sixteen comment-only diffs of the test-port thread are staged and
+  with the owners; query-6 stages its own next.
+  (3) `scripts/coverage/java-map` (commit 599a9035, query-6's diff read by root) writes
+  `overloads-uncited.tsv`: of the 2305 methods "marked by name only with overloads", 1793
+  are cited by a line inside them and 512 (264 classes) are not; some of those may be
+  unported. They are the survey after the rows of 4 to 10 lines.
+  (4) A skip line does not name a method whose other overload is ported and marked; the
+  overload gets its own marker by line (GlobCache.cancelBackgroundTasks, :317 and :321).
+  (5) `docs/not-ported.md`, two more rows: `DependencySet.WindowsPath`, and three
+  serialization helpers that sit in ported classes.
+  (6) Yeses relayed on the owners' own messages: server-5 on the glob-cause step, remote-9
+  on sweep's background mark. Root's yes on remote-9's J2 (the "fetching:" task in its
+  test-only download helper) and on the engine owner's A-15 fix (red run 29 passed and 2
+  failed as intended; staged run 769 passed, 0 failed, 18 ignored). Messages to root from
+  some owners arrive only after root's turn ends; root does not take a turn summary for
+  them.
+  (7) B-4 is with the user, unanswered.
