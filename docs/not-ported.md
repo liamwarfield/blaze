@@ -252,6 +252,18 @@ unported methods of `CcCommonTest` are owed (the patch owner), `testClangClParam
 its present Rust test (`crates/blaze_rules/src/cpp/cpp_compile_action.rs:3873`) checks only the
 parsing of the copts and does not stand for the Java method.
 
+Added on 2026-12-22, 22:54 (root; the sweep thread's read of `StarlarkInfoTest`). Not ported, 1
+test: `StarlarkInfoTest.testSortPairs` (`StarlarkInfoTest.java:166`). It checks the hand-written
+in-place quicksort `StarlarkInfoNoSchema.sortPairs` (`StarlarkInfoNoSchema.java:154`; one caller,
+`toTable`, `:103`) against `Collections.sort` on random arrays. Blaze has no such function: the
+pairs are sorted by the library sort with Java's string order
+(`crates/blaze_starlark/src/structs.rs`, `new_interned`, with its `PORT: skipped (rust-idiom)`
+line), so a port would compare a library sort with itself. One difference the read found, listed
+and not a reason for the ruling: the Java test's input has one repeated key at length 987 and
+`sortPairs` keeps both copies, while `new_interned` drops the earlier of two equal names, standing
+in for the map that Java's callers pass (`StarlarkInfo.create` takes a `Map`). The other six
+methods of the class are owed, in `crates/blaze_packages/tests/starlark_info_test.rs`.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
