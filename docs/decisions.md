@@ -5729,3 +5729,42 @@ Each entry: date, decision, why, who decided.
   0106. Not read by it: `third_party/starlark-rust/patches/blaze.diff` against the tree, the tail of the trim
   test's diff, and nine small test ports literal by literal. Rule added from S2-1: an ignore reason is
   re-read the moment the thing it waits for lands.
+- 2026-12-22, 19:18. **Review of execution, remote and util at 57p: PASS at `d8173047`; both guards on 57p equal to 57n; rulings of the pause.**
+  (1) The reviewer (Fable 5.2, read-only, nothing run; `docs/reviews/2026-12-22-exec-remote-57p.md`) returned
+  PASS bound to `d8173047`: S1 0, S2 4 (not blocking), S3 2, S4 8. S2: F-1, `--experimental_throttle_action_cache_check`
+  is fixed at `true` and not read; F-2, `--directory_creation_cache` is not read, so the three specs the oracle
+  crashes on (exit 37) build in Blaze (both are exec-6's site step, which failed its first try at 19:13 on a
+  wrong assumption in its own new test and runs again after the pause); F-3, `set_future` after a cancel leaves
+  the supplied future running (remote-9); F-4, nine stale skip lines about `TaskDeduplicator` in
+  `blaze_util/src/concurrent.rs:163-171` (sweep). S3: `ModuleActionContextRegistry` ported but not used yet
+  (step 5a, exec-6); `notifyUsed` of the registry not called, no effect at the pin. S4, each to be fixed by
+  its owner: markers on the wrong line (F-7), a PORT line for the placement of `TaskDeduplicator` (F-8),
+  `KnownDirectories::insert` evicts the newest entry where first-in-first-out is meant (F-9), a panic text's
+  tail (F-10), the Merkle pool's size taken from `available_parallelism` instead of the ported processor
+  count (F-11), the pool's total not stated (F-12), a ported test that waits by time (F-13), a panic that
+  cancels siblings (F-14). Option B is as declared and no wider, by its reading. Not settled by reading:
+  liveness of the scoped executor under load.
+  (2) Guard on `blaze-d817304` (sha256 `c5ebab029fce178d`), referee4 baseline, the owners paused. One process:
+  145,412 matching, 58 allowed, of 145,505 (19:00 to 19:08). Server mode: 145,418 matching, 56 allowed, of
+  145,507 (to 19:16). Both equal 57n (`62fa38c`) in totals and in the one known `re2/outputs` row. The
+  server-mode suite started 19:16; its result goes in the next entry.
+  (3) Rulings. `GlobDescriptorTest.testCreateReturnsInternedInstances`: the identity assert is `jvm` (interning
+  is skipped as a Rust idiom), the second assert (another operation gives an unequal key) is ported under the
+  Java name with one `PORT: skipped` line for the first; the test is not dropped. S4-2 of the analysis-config
+  review is answered by the config owner with markers: the three `Debug` impls are the ported `toString`
+  methods, so no format change, a comment at the site, and the re-check reads it. The two cgroup helpers of
+  the JDK-skew review get the two-line fix (an empty path means the working directory, UnixFileSystem.java:40
+  of JDK 25.0.1) with a test each, as their own step. `java_formatter.rs` follows JDK 25.0.1 on the one
+  difference the patch owner found (`%5t!`); the expected text comes from the oracle's own Java runtime if it
+  can run a one-class program, else from the cited JDK lines. Grants: the one `ArtifactFactoryTest` test that
+  needs the action graph may be ported in `blaze_sky_top/src/tests` by the patch owner; the dev-dependency on
+  `blaze_cc_features` in `blaze_sky_top/Cargo.toml` for `CompileBuildVariablesTest` (Analysis 2 said yes).
+  (4) On file from the pause. remote-9 reported one `rm -f` with a variable under `~/.cache/blaze` (its own
+  temp files only; the rule stands, it will not repeat it). The sweep owner corrected its ignore count (39,
+  not 41: two of the lines were doc comments) and added a triage rule to its wording comparison (seven words
+  in a row, or a whole clause); read by hand it found the reviewer's lines and four more candidates, all
+  ruled reworded and staged (`recording_input_stream.rs:15`, `server_log.rs:258`, `invalidation.rs:46`,
+  `zstd_compressing_input_stream.rs:200`). server-5's `InstrumentationOutputFactory` step failed at 19:07:23
+  (37 dispatcher tests, restored); the engine's step 0b-1b failed its first try at 19:06:24 (restored, cause
+  found in the staged copy). The config owner found a missing constructor check in its own crate
+  (`RecursivePkgKey.java:44`) while porting the class's tests; it lands with a test that fails first.
