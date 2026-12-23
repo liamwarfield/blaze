@@ -48,6 +48,19 @@ take_tree_lock() {
     flock "$mode" 5
   fi
   exec 4>&-
+  # Steps inside one crate go one at a time: the shared tree lock lets one-crate steps
+  # overlap, which is right for different crates and wrong for the same one, where each
+  # step's check and tests compile the other's unjudged files. (2026-12-23, 00:33: a whole
+  # run of blaze_sky_top's tests picked up another step's held-back probe test and counted
+  # its failure.) Taken after the tree lock and before the Cargo slot, held until the script
+  # exits; a wide step holds the tree lock alone and needs none.
+  if [[ $wide -eq 0 && -n "$first" ]]; then
+    exec 8>"$lockdir/crate-$first"
+    if ! flock -n -x 8; then
+      echo "$(basename -- "$0"): waiting for another step in crate $first" >&2
+      flock -x 8
+    fi
+  fi
   export BLAZE_TREE_LOCK_HELD=1
 }
 [[ "${BLAZE_TREE_LOCK_HELD:-}" == 1 ]] || take_tree_lock
