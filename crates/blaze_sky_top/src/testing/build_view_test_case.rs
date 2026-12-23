@@ -45,9 +45,12 @@
 //!   handler. Here it records the first error event it receives; every harness call that
 //!   evaluates checks it afterwards and panics with the event (so a test that expects errors
 //!   removes it first, `reporter.remove_handler(&fail_fast_handler)`, as in Java).
-//! - **Starlark flags** in `use_configuration` (`--//pkg:flag=value`) are parsed by PARSED_FLAGS
-//!   (Java `createBuildOptionsForTesting`) in an executor with the native options; the
-//!   configurations are then created by a new executor with the parsed options. In
+//! - **Configurations** (`BuildViewTestCase`): `use_configuration` creates them, and they stay
+//!   across the harness's commands until the next `use_configuration`, as Java's `targetConfig`
+//!   and `execConfig` do ([`UseConfigurationState`]). Every argument is parsed by PARSED_FLAGS
+//!   (Java `createBuildOptionsForTesting`, which applies `--flag_alias` and loads the Starlark
+//!   build settings) in an executor with the native options; the configurations are then
+//!   created by a new executor with the parsed options. In
 //!   `AnalysisTestCase.useConfiguration` (Java: `StarlarkOptionsParser` with
 //!   `SkyframeExecutorTargetLoader`, in `blaze_runtime`) and `createConfiguration(args)` they
 //!   still fail with `unported!`.
@@ -691,6 +694,26 @@ struct ExecutorState {
     options: Arc<OptionsParser>,
 }
 
+/// `targetConfig` and `execConfig` of a `BuildViewTestCase`, with the options they were created
+/// from: made by `useConfiguration` (which `initializeSkyframeExecutor` also calls,
+/// BuildViewTestCase.java:365) and kept until the next one. `setBuildLanguageOptions`,
+/// `setPackageOptions` and `setPackageAndBuildLanguageOptions` (:527-548) leave them: they only
+/// prepare package loading (`setUpSkyframe`, :499) and invalidate files
+/// (`invalidatePackages(false)`, :603-608). `invalidatePackages()` (:593, :617;
+/// `rewriteModuleDotBazel`, :1220) and a new executor (`initializeSkyframeExecutor`, :256-366)
+/// make them again.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:229 BuildViewTestCase.targetConfig
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:230 BuildViewTestCase.execConfig
+struct UseConfigurationState {
+    target_config: Arc<BuildConfigurationValue>,
+    exec_config: Arc<BuildConfigurationValue>,
+    build_options: Arc<BuildOptions>,
+    /// The precomputed `BASELINE_CONFIGURATION` and `BASELINE_EXEC_CONFIGURATION` of
+    /// `createBuildView`'s `setBaselineConfiguration`, which Java's executor keeps.
+    baseline: Arc<BuildOptions>,
+    baseline_exec: Arc<BuildOptions>,
+}
+
 /// Java `BuildViewTestCase` / `AnalysisTestCase` (see the module documentation).
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:212 BuildViewTestCase
 pub struct BuildViewTestCase {
@@ -719,6 +742,12 @@ pub struct BuildViewTestCase {
     configuration_args: Vec<String>,
     /// `setBuildLanguageOptions` arguments.
     build_language_options: Vec<String>,
+    /// `getDefaultBuildLanguageOptions()` (overridable with
+    /// [`Self::set_default_build_language_options`]).
+    default_build_language_options: Vec<String>,
+    /// `getDefaultsForConfiguration()` when a test class overrides it
+    /// ([`Self::set_defaults_for_configuration`]); `None` is the base class's.
+    defaults_for_configuration: Option<Vec<String>>,
     /// Starlark options set directly on the parser (Java `OptionsParser.setStarlarkOptions`,
     /// used by `ConfigurationTestCase.parseBuildOptions`).
     starlark_options: std::collections::BTreeMap<String, blaze_options::Value>,
@@ -746,6 +775,12 @@ pub struct BuildViewTestCase {
     /// `AnalysisTestCase.defaultFlags()` (overridable, e.g. `WithKeepGoing`).
     default_flags: FlagBuilder,
     state: Option<ExecutorState>,
+    /// The configurations of the last `useConfiguration` (`BuildView` kind only); `None` before
+    /// it and once the graph that holds their baseline is dropped.
+    configurations: Option<UseConfigurationState>,
+    /// A test class whose `useConfiguration` does nothing (Java: `ProducerTestCase`, see
+    /// [`BuildViewTestCase::new_with_no_op_use_configuration`]).
+    no_op_use_configuration: bool,
     /// See [`Self::use_loading_only_mode`].
     loading_only: bool,
     /// `AnalysisTestCase.analysisResult`.
@@ -784,6 +819,11 @@ pub struct BuildViewTestCase {
     /// The configured target keys that only delegated to another key at the last call.
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:131 BuildViewForTesting.previousProxyNodeKeys
     previous_proxy_node_keys: std::collections::HashSet<SkyKey>,
+    /// This fixture's registration for the harness's quiescent release of the build arena
+    /// ([`super::arena_release`]). Declared last: it drops after the executors and the kept
+    /// evaluator, so an unregistered fixture holds nothing of the arena. Held for its `Drop`
+    /// only.
+    _arena_registration: super::arena_release::FixtureRegistration,
 }
 
 /// A panic that escapes a pool worker's task aborts the test binary with its message instead of
@@ -825,7 +865,21 @@ impl BuildViewTestCase {
         Self::create(TestCaseKind::Analysis)
     }
 
+    /// A `BuildViewTestCase` whose `useConfiguration` does nothing, the one of
+    /// `initializeSkyframeExecutor` included: no configuration is created and no baseline is set
+    /// (a test sets what it needs itself).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/producers/ProducerTestCase.java:27 ProducerTestCase.useConfiguration
+    pub fn new_with_no_op_use_configuration() -> BuildViewTestCase {
+        Self::create_with(TestCaseKind::BuildView, true)
+    }
+
     pub(crate) fn create(kind: TestCaseKind) -> BuildViewTestCase {
+        Self::create_with(kind, false)
+    }
+
+    fn create_with(kind: TestCaseKind, no_op_use_configuration: bool) -> BuildViewTestCase {
+        // First, before the fixture allocates anything: a pending release runs here.
+        let arena_registration = super::arena_release::register();
         install_test_crash_handler();
         // Java: FoundationTestCase.initializeFileSystemAndDirectories
         let directory = TestDirectory::new();
@@ -888,6 +942,11 @@ impl BuildViewTestCase {
             module_root,
             configuration_args: Vec::new(),
             build_language_options: Vec::new(),
+            default_build_language_options: PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            defaults_for_configuration: None,
             starlark_options: Default::default(),
             package_options: Vec::new(),
             loading_options: Vec::new(),
@@ -904,6 +963,8 @@ impl BuildViewTestCase {
                 .with(Flag::CpuK8)
                 .with(Flag::ProductSpecificFlags),
             state: None,
+            configurations: None,
+            no_op_use_configuration,
             loading_only: false,
             analysis_result: None,
             universe_config: None,
@@ -922,6 +983,7 @@ impl BuildViewTestCase {
             tsgm: Arc::new(TimestampGranularityMonitor::new(Arc::new(HarnessClock))),
             current_action_lookup_keys: std::collections::HashMap::new(),
             previous_proxy_node_keys: std::collections::HashSet::new(),
+            _arena_registration: arena_registration,
         };
         // useConfiguration()
         if kind != TestCaseKind::Configuration {
@@ -1037,6 +1099,42 @@ impl BuildViewTestCase {
         panic!("{failure_message}");
     }
 
+    /// `assertContainsSelfEdgeEvent(label)`: an event whose text has `label`, a hexadecimal
+    /// configuration checksum in parentheses, and `[self-edge]`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1832 BuildViewTestCase.assertContainsSelfEdgeEvent
+    pub fn assert_contains_self_edge_event(&self, label: &str) -> Event {
+        let regex = format!("{label} \\([a-f0-9]+\\) \\[self-edge]");
+        let pattern = blaze_util::java_regex::Pattern::compile(&regex, 0)
+            .unwrap_or_else(|e| panic!("PatternSyntaxException: {e}"));
+        self.assert_contains_event_matching(&regex, |event| pattern.find(event).is_some())
+    }
+
+    /// `getErrorMsgMisplacedFiles(attrName, ruleType, ruleName, fileName)`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:2048 BuildViewTestCase.getErrorMsgMisplacedFiles
+    pub fn get_error_msg_misplaced_files(
+        attr_name: &str,
+        rule_type: &str,
+        rule_name: &str,
+        file_name: &str,
+    ) -> String {
+        format!(
+            "in {attr_name} attribute of {rule_type} rule {rule_name}: source file '{file_name}' is misplaced here"
+        )
+    }
+
+    /// `getErrorNonExistingTarget(attrName, ruleType, ruleName, targetName)`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:2055 BuildViewTestCase.getErrorNonExistingTarget
+    pub fn get_error_non_existing_target(
+        attr_name: &str,
+        rule_type: &str,
+        rule_name: &str,
+        target_name: &str,
+    ) -> String {
+        format!(
+            "in {attr_name} attribute of {rule_type} rule {rule_name}: target '{target_name}' does not exist"
+        )
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:353 MoreAsserts.assertDoesNotContainEvent
     pub fn assert_does_not_contain_event(&self, unexpected_event: &str) {
         for event in self.event_collector.iter() {
@@ -1100,6 +1198,9 @@ impl BuildViewTestCase {
     /// or `AnalysisTestCase.defaultFlags()`'s options.
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:632 BuildViewTestCase.getDefaultsForConfiguration
     fn get_defaults_for_configuration(&self) -> Vec<String> {
+        if let Some(overridden) = &self.defaults_for_configuration {
+            return overridden.clone();
+        }
         match self.kind {
             // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:199 ConfigurationTestCase.parseBuildOptionsWithTestOptions
             TestCaseKind::BuildView | TestCaseKind::Configuration => PRODUCT_SPECIFIC_FLAGS
@@ -1139,6 +1240,29 @@ impl BuildViewTestCase {
         self.end_command();
     }
 
+    /// Overrides `getDefaultsForConfiguration()` (Java: a test class overriding the method).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:632 BuildViewTestCase.getDefaultsForConfiguration
+    pub fn set_defaults_for_configuration(&mut self, args: &[&str]) {
+        self.defaults_for_configuration = Some(args.iter().map(|s| s.to_string()).collect());
+        // Java reads it in useConfiguration and update: options of the next command.
+        self.end_command();
+    }
+
+    /// `getDefaultBuildLanguageOptions()`: what [`Self::set_default_build_language_options`]
+    /// extends (Java: an override calling `super`).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:574 BuildViewTestCase.getDefaultBuildLanguageOptions
+    pub fn get_default_build_language_options(&self) -> Vec<String> {
+        self.default_build_language_options.clone()
+    }
+
+    /// Overrides `getDefaultBuildLanguageOptions()` (Java: a test class overriding the method).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:574 BuildViewTestCase.getDefaultBuildLanguageOptions
+    pub fn set_default_build_language_options(&mut self, options: &[&str]) {
+        self.default_build_language_options = options.iter().map(|s| s.to_string()).collect();
+        // Java: parsed before the setBuildLanguageOptions arguments of the next executor.
+        self.invalidate_everything();
+    }
+
     pub fn set_default_flags(&mut self, flags: FlagBuilder) {
         self.default_flags = flags;
         // Java reads defaultFlags() in useConfiguration and update: options of the next command.
@@ -1151,6 +1275,10 @@ impl BuildViewTestCase {
     /// PORT: the configurations are created with the next evaluator (module documentation).
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:646 BuildViewTestCase.useConfiguration
     pub fn use_configuration(&mut self, args: &[&str]) {
+        if self.no_op_use_configuration {
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/producers/ProducerTestCase.java:27 ProducerTestCase.useConfiguration
+            return;
+        }
         self.configuration_args = args.iter().map(|s| s.to_string()).collect();
         if !self.scratch.resolve("platform/BUILD").exists() {
             self.scratch
@@ -1170,7 +1298,9 @@ impl BuildViewTestCase {
             // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:669 BuildViewTestCase.createBuildView
             self.incremental.handle_analysis_invalidating_change();
             self.new_build_view_for_testing();
-            // Java creates the configurations here.
+            // Java creates the configurations here (:650-656), and they stay until the next
+            // useConfiguration ([`UseConfigurationState`]).
+            self.configurations = None;
             self.ensure_executor();
         }
     }
@@ -1193,6 +1323,15 @@ impl BuildViewTestCase {
         parser
     }
 
+    /// The `useConfiguration()` of `initializeSkyframeExecutor` on a new executor: no arguments
+    /// (`BuildView` kind; the other kinds create no configuration there).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:365 BuildViewTestCase.initializeSkyframeExecutor
+    fn use_configuration_of_initialization(&mut self) {
+        if self.kind == TestCaseKind::BuildView && !self.loading_only {
+            self.use_configuration(&[]);
+        }
+    }
+
     /// Registers test SkyFunctions in the executor (Java: a test's `AnalysisMock.Delegate`
     /// overriding `getSkyFunctions`, used by the executor of `initializeSkyframeExecutor`). The
     /// next executor is built with them.
@@ -1205,6 +1344,7 @@ impl BuildViewTestCase {
         // Java passes them to the builder of a new executor only (initializeSkyframeExecutor,
         // AnalysisTestCase.createSkyframeExecutor): a new graph.
         self.reset_graph();
+        self.use_configuration_of_initialization();
     }
 
     /// Replaces the builtin modules of the harness's executor (Java: a test's
@@ -1223,6 +1363,7 @@ impl BuildViewTestCase {
         // Java hands them to the builder of a new executor only (initializeSkyframeExecutor):
         // a new graph.
         self.reset_graph();
+        self.use_configuration_of_initialization();
     }
 
     /// `getRuleContext(target)`: a rule context equivalent to the one that was used to create the
@@ -1514,6 +1655,17 @@ impl BuildViewTestCase {
         self.loading_options = options.iter().map(|s| s.to_string()).collect();
     }
 
+    /// Invalidates all existing packages and, when `also_configs`, the configurations
+    /// ([`Self::invalidate_packages`] is `invalidate_packages_also_configs(true)`).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:603 BuildViewTestCase.invalidatePackages
+    pub fn invalidate_packages_also_configs(&mut self, also_configs: bool) {
+        if also_configs {
+            self.invalidate_packages();
+        } else {
+            self.invalidate_everything();
+        }
+    }
+
     /// Invalidates all existing packages and configurations.
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:593 BuildViewTestCase.invalidatePackages
     pub fn invalidate_packages(&mut self) {
@@ -1669,6 +1821,9 @@ impl BuildViewTestCase {
                 .set((evaluator, blaze_util::build_arena::lease()));
         }
         self.incremental.reset_evaluator();
+        // The baseline of the kept configurations was in the dropped graph; Java's new executor
+        // makes them again (initializeSkyframeExecutor, BuildViewTestCase.java:365).
+        self.configurations = None;
     }
 
     /// `new BuildViewForTesting(...)`: the state of
@@ -1908,9 +2063,16 @@ impl BuildViewTestCase {
 
     /// Parses the options of the current state.
     pub(crate) fn parse_options(&self) -> OptionsParser {
+        // PORT: Java's BuildViewTestCase gives its configuration arguments to
+        // createBuildOptionsForTesting only; the harness also parses them for its executor's
+        // options (module documentation), with the alias flag as the command's options parser
+        // has it, so a name given by `--flag_alias` parses there as its Starlark flag.
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:1021 BlazeCommandDispatcher.createOptionsParser
+        let alias_flag = (self.kind == TestCaseKind::BuildView).then_some("flag_alias");
         let mut parser = OptionsParser::builder()
             .options_classes(&self.options_classes())
             .skip_starlark_option_prefixes()
+            .with_alias_flag(alias_flag)
             .build()
             .unwrap_or_else(|e| panic!("{}", e.get_message()));
         let parse = |parser: &mut OptionsParser, args: &[String]| {
@@ -1948,13 +2110,7 @@ impl BuildViewTestCase {
         parse(&mut parser, &self.package_options);
         parse(&mut parser, &self.precomputed_args);
         // getDefaultBuildLanguageOptions
-        parse(
-            &mut parser,
-            &PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS
-                .iter()
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>(),
-        );
+        parse(&mut parser, &self.default_build_language_options);
         parse(&mut parser, &self.build_language_options);
         parse(&mut parser, &self.get_defaults_for_configuration());
         parse(&mut parser, &self.configuration_args);
@@ -2158,6 +2314,9 @@ impl BuildViewTestCase {
             return Ok(());
         }
         let options = Arc::new(self.parse_options());
+        if self.kind == TestCaseKind::BuildView && !self.loading_only {
+            return self.ensure_build_view_executor(options);
+        }
         // Java: createBuildOptions (createBuildOptionsForTesting).
         let mut build_options = Arc::new(blaze_build_config::top_level::create_build_options(
             &self.configuration_provider(),
@@ -2186,7 +2345,8 @@ impl BuildViewTestCase {
                 builder.add_scope_type_map(starlark.get_scope_type_map().clone());
                 builder.build()
             } else {
-                // BuildViewTestCase.useConfiguration parses every argument with
+                // The Configuration kind and the loading-only mode (the BuildView kind goes
+                // through ensure_build_view_executor): every argument with
                 // createBuildOptionsForTesting (PARSED_FLAGS), which loads the Starlark build
                 // settings.
                 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
@@ -2264,6 +2424,169 @@ impl BuildViewTestCase {
         });
         self.check_fail_fast();
         Ok(())
+    }
+
+    /// The executor of a `BuildView` kind's command, with the configurations of the last
+    /// `useConfiguration` ([`UseConfigurationState`]); when there are none, they are created
+    /// now (`useConfiguration` and `invalidatePackages` call this at once, as Java creates them
+    /// there).
+    ///
+    /// PORT: an executor per command (module documentation). A later command's executor is
+    /// built over the graph, which holds the baseline values `setBaselineConfiguration` injected
+    /// when the configurations were created (the executor reads them at construction), as
+    /// Java's one executor keeps its precomputed values: it does not set the baseline again.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:646 BuildViewTestCase.useConfiguration
+    fn ensure_build_view_executor(
+        &mut self,
+        options: Arc<OptionsParser>,
+    ) -> Result<(), blaze_build_config::fragment::InvalidConfigurationException> {
+        if let Some(configurations) = &self.configurations {
+            let build_options = configurations.build_options.clone();
+            let target_config = configurations.target_config.clone();
+            let exec_config = configurations.exec_config.clone();
+            let baseline = configurations.baseline.clone();
+            let baseline_exec = configurations.baseline_exec.clone();
+            let executor = self.new_executor(&options, &build_options);
+            // Kept configurations always come with the baseline values saved at their creation
+            // (UseConfigurationState); without kept configurations nothing is injected here, as
+            // in Java's order.
+            if executor.get_baseline_configuration().is_none() {
+                // PORT: Blaze only. A change of the loading signature (the Starlark semantics:
+                // `setBuildLanguageOptions`) makes the next command start from a new graph
+                // (incremental.rs `LoadingSignature`), where Java's executor keeps its graph and
+                // its precomputed values. The baseline values of the kept configurations are
+                // injected again as they were: Java computes the exec baseline only in
+                // setBaselineConfiguration (:458, :685), not with the later options.
+                // It goes when the Starlark semantics leave `LoadingSignature` (incremental.rs:109),
+                // that is, when a change of `PrecomputedValue.STARLARK_SEMANTICS` invalidates its
+                // dependents instead of discarding the graph.
+                executor.reinject_baseline_configuration(baseline, baseline_exec);
+            }
+            self.state = Some(ExecutorState {
+                executor,
+                target_config: Some(target_config),
+                exec_config: Some(exec_config),
+                build_options,
+                options,
+            });
+            self.check_fail_fast();
+            return Ok(());
+        }
+        if self.no_op_use_configuration {
+            // No useConfiguration ran: no configuration and no baseline.
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/producers/ProducerTestCase.java:27 ProducerTestCase.useConfiguration
+            let build_options = Arc::new(blaze_build_config::top_level::create_build_options(
+                &self.configuration_provider(),
+                &options,
+            ));
+            let executor = self.new_executor(&options, &build_options);
+            self.state = Some(ExecutorState {
+                executor,
+                target_config: None,
+                exec_config: None,
+                build_options,
+                options,
+            });
+            self.check_fail_fast();
+            return Ok(());
+        }
+        // targetConfig = createConfiguration(defaults + args).
+        let mut args = self.get_defaults_for_configuration();
+        args.extend(self.configuration_args.iter().cloned());
+        let (executor, build_options, target_config) =
+            self.create_configuration_in_new_executor(&options, args)?;
+        // execConfig = getConfiguration(AnalysisTestUtil.execOptions(targetConfig.getOptions())).
+        let exec_options =
+            exec_options(&executor, target_config.get_options(), self.event_handler());
+        // Java's failFastHandler throws at the error event, inside the exec transition.
+        self.check_fail_fast();
+        let exec_config = executor
+            .get_configuration(self.event_handler(), Arc::new(exec_options), false)
+            .unwrap_or_else(|e| panic!("InvalidConfigurationException: {}", e.get_message()));
+        self.check_fail_fast();
+        // createBuildView: its precondition, then setBaselineConfiguration(targetConfig's
+        // options).
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:669 BuildViewTestCase.createBuildView
+        blaze_util::check_state!(
+            Arc::ptr_eq(&exec_config, &target_config) || exec_config.is_exec_configuration(),
+            "Exec configuration is not an exec configuration"
+        );
+        executor
+            .set_baseline_configuration(target_config.get_options(), self.event_handler())
+            .map_err(|e| match e {
+                crate::skyframe_executor::AdjustForExecError::InvalidConfiguration(e) => e,
+                crate::skyframe_executor::AdjustForExecError::Interrupted => {
+                    panic!("InterruptedException")
+                }
+            })?;
+        let baseline = executor
+            .get_baseline_configuration()
+            .expect("the baseline setBaselineConfiguration injected");
+        let baseline_exec = executor
+            .get_baseline_exec_configuration()
+            .expect("the exec baseline setBaselineConfiguration injected");
+        self.configurations = Some(UseConfigurationState {
+            target_config: target_config.clone(),
+            exec_config: exec_config.clone(),
+            build_options: build_options.clone(),
+            baseline,
+            baseline_exec,
+        });
+        self.state = Some(ExecutorState {
+            executor,
+            target_config: Some(target_config),
+            exec_config: Some(exec_config),
+            build_options,
+            options,
+        });
+        self.check_fail_fast();
+        Ok(())
+    }
+
+    /// `createConfiguration(args)` in a new executor: `createBuildOptions`
+    /// (`createBuildOptionsForTesting`: PARSED_FLAGS, which applies `--flag_alias` and loads the
+    /// Starlark build settings), `setBaselineConfiguration`, then `createConfiguration`.
+    ///
+    /// PORT: an executor's options are fixed at construction (module documentation): PARSED_FLAGS
+    /// runs in an executor with the native options, and the configuration is created by a new
+    /// one with the parsed options.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:453 BuildViewTestCase.createConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
+    fn create_configuration_in_new_executor(
+        &self,
+        options: &Arc<OptionsParser>,
+        args: Vec<String>,
+    ) -> Result<
+        (
+            SkyframeExecutor,
+            Arc<BuildOptions>,
+            Arc<BuildConfigurationValue>,
+        ),
+        blaze_build_config::fragment::InvalidConfigurationException,
+    > {
+        let native_options = Arc::new(blaze_build_config::top_level::create_build_options(
+            &self.configuration_provider(),
+            options,
+        ));
+        let executor = self.new_executor(options, &native_options);
+        let parsed = self.create_build_options_for_testing(&executor, args);
+        executor.after_command();
+        // The first executor gives its graph back before the next one takes it (an executor
+        // that still holds the graph would make the next one start from a new graph).
+        drop(executor);
+        let build_options = Arc::new(parsed?);
+        let executor = self.new_executor(options, &build_options);
+        executor
+            .set_baseline_configuration(&build_options, self.event_handler())
+            .map_err(|e| match e {
+                crate::skyframe_executor::AdjustForExecError::InvalidConfiguration(e) => e,
+                crate::skyframe_executor::AdjustForExecError::Interrupted => {
+                    panic!("InterruptedException")
+                }
+            })?;
+        let target_config =
+            executor.create_configuration(self.event_handler(), build_options.clone(), false)?;
+        Ok((executor, build_options, target_config))
     }
 
     fn state(&mut self) -> &ExecutorState {
@@ -2777,7 +3100,157 @@ impl BuildViewTestCase {
             .get_label()
             .get_package_fragment()
             .get_relative(&PathFragment::create(package_relative_path));
-        self.get_derived_artifact(&root_relative_path, &root, owner)
+        // ConfiguredTargetKey.fromConfiguredTarget(owner)
+        self.get_derived_artifact(
+            &root_relative_path,
+            &root,
+            owner.unwrap_if_merged().get_lookup_key(),
+        )
+    }
+
+    /// `getBinArtifactWithNoOwner(rootRelativePath)`: a derived artifact in the target
+    /// configuration's bin directory owned by `ActionsTestUtil.NULL_ARTIFACT_OWNER`. Only for
+    /// tests that do no analysis, so that there is no configured target to own the artifact;
+    /// tests that run the analysis phase use [`BuildViewTestCase::get_bin_artifact`].
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1527 BuildViewTestCase.getBinArtifactWithNoOwner
+    pub fn get_bin_artifact_with_no_owner(&mut self, root_relative_path: &str) -> Artifact {
+        let root = blaze_analysis::rule::artifact_roots::to_actions_root(
+            &self
+                .get_target_configuration()
+                .get_bin_directory(&blaze_cmdline::repository_name::MAIN),
+        );
+        self.get_derived_artifact(
+            &PathFragment::create(root_relative_path),
+            &root,
+            &blaze_actions::ActionLookupKeyRef::new(
+                crate::testing::actions_test_util::NullArtifactOwner,
+            ),
+        )
+    }
+
+    /// `getGenfilesArtifact(packageRelativePath, owner)` for an owner given by its label: the
+    /// derived artifact `<genfiles>/<owner's package>/<packageRelativePath>` owned by the key of
+    /// that label in the owner's configuration.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1615 BuildViewTestCase.getGenfilesArtifact
+    pub fn get_genfiles_artifact_for_label(
+        &mut self,
+        package_relative_path: &str,
+        owner: &str,
+    ) -> Artifact {
+        // Java: getConfiguration(String) is getConfiguration(getConfiguredTarget(label)).
+        let owner_target = self
+            .get_configured_target(owner)
+            .unwrap_or_else(|| panic!("NullPointerException: no configured target {owner}"));
+        let config = self
+            .get_configuration(&owner_target)
+            .expect("NullPointerException: no configuration");
+        let key = ConfiguredTargetKey::builder()
+            .set_label(Label::parse_canonical_unchecked(owner))
+            .set_configuration(Some(&*config))
+            .build();
+        self.get_genfiles_artifact_with_key(package_relative_path, key, &config)
+    }
+
+    /// `getGenfilesArtifact(packageRelativePath, owner)`: the derived artifact
+    /// `<genfiles>/<owner's package>/<packageRelativePath>` owned by `owner`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1632 BuildViewTestCase.getGenfilesArtifact
+    pub fn get_genfiles_artifact(
+        &mut self,
+        package_relative_path: &str,
+        owner: &ConfiguredTarget,
+    ) -> Artifact {
+        // ConfiguredTargetKey.fromConfiguredTarget(owner), a cast in Java.
+        let config_key = owner
+            .unwrap_if_merged()
+            .get_lookup_key()
+            .0
+            .as_any()
+            .downcast_ref::<ConfiguredTargetKey>()
+            .expect("ClassCastException: not a ConfiguredTargetKey")
+            .clone();
+        // skyframeExecutor.getConfiguration(reporter, configKey.getConfigurationKey())
+        let configuration = self
+            .get_configuration(owner)
+            .expect("NullPointerException: no configuration");
+        self.get_genfiles_artifact_with_key(package_relative_path, config_key, &configuration)
+    }
+
+    /// The private `getGenfilesArtifact(packageRelativePath, owner, config)`: the derived artifact
+    /// under the main repository's genfiles directory of `config`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1671 BuildViewTestCase.getGenfilesArtifact
+    fn get_genfiles_artifact_with_key(
+        &mut self,
+        package_relative_path: &str,
+        owner: ConfiguredTargetKey,
+        config: &BuildConfigurationValue,
+    ) -> Artifact {
+        let root = blaze_analysis::rule::artifact_roots::to_actions_root(
+            &config.get_genfiles_directory(&blaze_cmdline::repository_name::MAIN),
+        );
+        // getPackageRelativeDerivedArtifact
+        let root_relative_path = owner
+            .get_label()
+            .get_package_fragment()
+            .get_relative_str(package_relative_path);
+        self.get_derived_artifact(
+            &root_relative_path,
+            &root,
+            &blaze_actions::ActionLookupKeyRef::new(owner),
+        )
+    }
+
+    /// `getSharedArtifact(rootRelativePath, owner)`: the derived artifact at the bin-root
+    /// relative path `rootRelativePath` owned by `owner`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1693 BuildViewTestCase.getSharedArtifact
+    pub fn get_shared_artifact(
+        &mut self,
+        root_relative_path: &str,
+        owner: &ConfiguredTarget,
+    ) -> Artifact {
+        let root = self.get_rule_context(owner).get_bin_directory();
+        // ConfiguredTargetKey.fromConfiguredTarget(owner)
+        self.get_derived_artifact(
+            &PathFragment::create(root_relative_path),
+            &root,
+            owner.unwrap_if_merged().get_lookup_key(),
+        )
+    }
+
+    /// `artifactByPath(artifacts, suffixes...)`: the first artifact ending with the first suffix,
+    /// then the first input of its generating action ending with the next suffix, and so on until
+    /// the suffixes run out.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:2289 BuildViewTestCase.artifactByPath
+    pub fn artifact_by_path(
+        &mut self,
+        artifacts: &[Artifact],
+        suffixes: &[&str],
+    ) -> Option<Artifact> {
+        let mut artifacts = artifacts.to_vec();
+        let mut artifact = get_first_artifact_ending_with(&artifacts, suffixes[0]);
+        let mut action: Option<blaze_actions::ActionRef> = None;
+        for suffix in &suffixes[1..] {
+            let Some(current) = artifact else {
+                let names = base_artifact_names(artifacts.iter()).join(", ");
+                match &action {
+                    None => panic!(
+                        "IllegalStateException: No suffix {} among artifacts: [{names}]",
+                        suffixes[0]
+                    ),
+                    Some(action) => panic!(
+                        "IllegalStateException: No suffix {suffix} among inputs of action {}: \
+                         [{names}]",
+                        action.describe()
+                    ),
+                }
+            };
+            let generating_action = self
+                .get_generating_action(&current)
+                .expect("NullPointerException: no generating action");
+            artifacts = generating_action.get_inputs().to_list().to_vec();
+            action = Some(generating_action);
+            artifact = get_first_artifact_ending_with(&artifacts, suffix);
+        }
+        artifact
     }
 
     /// `getSourceArtifact(rootRelativePath, root)`: the artifact factory's source artifact (owner
@@ -2833,10 +3306,10 @@ impl BuildViewTestCase {
         &mut self,
         root_relative_path: &PathFragment,
         root: &blaze_actions::actions::artifact_root::ArtifactRoot,
-        owner: &ConfiguredTarget,
+        owner: &blaze_actions::ActionLookupKeyRef,
     ) -> Artifact {
         // getExistingValue of a key of no SkyFunction is null: the fallback below.
-        let key = action_lookup_sky_key(owner.unwrap_if_merged().get_lookup_key());
+        let key = action_lookup_sky_key(owner);
         let graph = self.state().executor.get_walkable_graph();
         if let Some(key) = key
             && let Some(value) = graph.get_value(&key)
@@ -2863,9 +3336,7 @@ impl BuildViewTestCase {
         services.artifact_factory.get_derived_artifact(
             root_relative_path,
             root,
-            blaze_actions::actions::action_lookup::ArtifactOwner::ActionLookupKey(
-                owner.unwrap_if_merged().get_lookup_key().clone(),
-            ),
+            blaze_actions::actions::action_lookup::ArtifactOwner::ActionLookupKey(owner.clone()),
         )
     }
 
@@ -3020,9 +3491,10 @@ impl BuildViewTestCase {
             aspects_parameters,
             keep_going,
             LOADING_PHASE_THREADS,
+            /* do_analysis= */ true,
         );
         self.check_fail_fast();
-        let result = result?;
+        let result = result?.expect("an analysis result (doAnalysis is true)");
         if self.kind == TestCaseKind::Analysis {
             // universeConfig = analysisResult.getConfiguration(); execConfig =
             // skyframeExecutor.getConfiguration(reporter, AnalysisTestUtil.execOptions(...)).
@@ -3053,6 +3525,48 @@ impl BuildViewTestCase {
         keep_going: bool,
         loading_phase_threads: usize,
     ) -> Result<&AnalysisResult, UpdateError> {
+        let result = self.update_targets_do_analysis(
+            targets,
+            aspects,
+            keep_going,
+            loading_phase_threads,
+            /* do_analysis= */ true,
+        )?;
+        Ok(result.expect("an analysis result (doAnalysis is true)"))
+    }
+
+    /// `BuildViewTestCase.update(target, loadingPhaseThreads, doAnalysis)`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1948 BuildViewTestCase.update
+    pub fn update_target(
+        &mut self,
+        target: &str,
+        loading_phase_threads: usize,
+        do_analysis: bool,
+    ) -> Result<Option<&AnalysisResult>, UpdateError> {
+        self.update_targets_do_analysis(
+            &[target],
+            &[],
+            // keep_going: value doesn't matter since we have only one target.
+            true,
+            loading_phase_threads,
+            do_analysis,
+        )
+    }
+
+    /// `BuildViewTestCase.update(targets, aspects, keepGoing, loadingPhaseThreads, doAnalysis,
+    /// eventBus)` with its `doAnalysis` parameter.
+    ///
+    /// PORT: where Java returns null (`doAnalysis` false: the patterns are loaded, nothing is
+    /// analyzed), this returns `Ok(None)` and leaves the fixture's last analysis result as it was.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1970 BuildViewTestCase.update
+    pub fn update_targets_do_analysis(
+        &mut self,
+        targets: &[&str],
+        aspects: &[&str],
+        keep_going: bool,
+        loading_phase_threads: usize,
+        do_analysis: bool,
+    ) -> Result<Option<&AnalysisResult>, UpdateError> {
         let result = self.update_internal(
             &targets.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             &[],
@@ -3060,12 +3574,17 @@ impl BuildViewTestCase {
             &IndexMap::new(),
             keep_going,
             loading_phase_threads,
+            do_analysis,
         );
         self.check_fail_fast();
-        let result = result?;
+        let Some(result) = result? else {
+            return Ok(None);
+        };
         self.analysis_result = Some(result);
         self.result_graph = None;
-        Ok(self.analysis_result.as_ref().expect("analysis result"))
+        Ok(Some(
+            self.analysis_result.as_ref().expect("analysis result"),
+        ))
     }
 
     fn update_internal(
@@ -3076,7 +3595,8 @@ impl BuildViewTestCase {
         aspects_parameters: &IndexMap<String, String>,
         keep_going: bool,
         loading_phase_threads: usize,
-    ) -> Result<AnalysisResult, UpdateError> {
+        do_analysis: bool,
+    ) -> Result<Option<AnalysisResult>, UpdateError> {
         let loading_options: LoadingOptions = if self.loading_options.is_empty() {
             Options::<LoadingOptions>::get_defaults()
         } else {
@@ -3120,6 +3640,10 @@ impl BuildViewTestCase {
                 return Err(UpdateError::Interrupted);
             }
         };
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1995 BuildViewTestCase.update
+        if !do_analysis {
+            return Ok(None);
+        }
         // BuildViewForTesting.update scans the graph after loading, before BuildView.update. The
         // executor and the configurations of createBuildView exist from `state()` above, so the
         // scan sees the nodes their creation evaluated (the platforms), as Java's does.
@@ -3174,6 +3698,7 @@ impl BuildViewTestCase {
             &*crate::testing::quiescing_executors_for_testing::for_testing(),
             handler,
         )
+        .map(Some)
         .map_err(UpdateError::from)
     }
 
@@ -3253,6 +3778,66 @@ impl BuildViewTestCase {
             self.skyframe_executor().get_rule_class_provider(),
             include_macro_wrapped_rules,
         )
+    }
+
+    /// `actionKeyContext`: the action key context the test gives its executor (Java
+    /// `.setActionKeyContext(actionKeyContext)`, BuildViewTestCase.java:333).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:223 BuildViewTestCase.actionKeyContext
+    pub fn get_action_key_context(&mut self) -> Arc<blaze_actions::ActionKeyContext> {
+        self.state()
+            .executor
+            .get_analysis_services()
+            .expect("BuildView.getArtifactFactory")
+            .action_key_context
+            .clone()
+    }
+
+    /// `getTestAnalysisEnvironment()`: a `CachingAnalysisEnvironment` over the test's executor
+    /// whose owner has no label and no configuration key.
+    ///
+    /// PORT: Java gives the environment a `SkyFunctionEnvironmentForTesting`, from which it asks
+    /// for the main repository mapping and the workspace status when they are read; Blaze's
+    /// environment takes both as values, read here from the analysis services as
+    /// `RuleContextForTesting` does. Its stand-in for `getSkyframeEnv()`
+    /// (`get_already_loaded_package`, the current target's package) gets no package: the owner
+    /// has no label. Java passes the reporter as the event handler; here a stored handler
+    /// passes every event on to the reporter, as `RuleContextForTesting` does.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:690 BuildViewTestCase.getTestAnalysisEnvironment
+    pub fn get_test_analysis_environment(
+        &mut self,
+    ) -> Arc<blaze_analysis::rule::CachingAnalysisEnvironment> {
+        // new SkyFunctionEnvironmentForTesting(reporter, skyframeExecutor).getValue(key):
+        // skyframeExecutor.evaluateSkyKeys(reporter, [key], keepGoing=true).
+        let key = blaze_sky_loading::starlark_builtins::StarlarkBuiltinsKey::key(false);
+        let result = self.evaluate(&[SkyKey::new(key.clone())], /* keep_going= */ true);
+        // checkNotNull(env.getValue(StarlarkBuiltinsValue.key()))
+        let starlark_builtins_value = result.get(&key).expect("NullPointerException");
+        let reporter = self.event_handler();
+        let services = self
+            .state()
+            .executor
+            .get_analysis_services()
+            .expect("BuildView.getArtifactFactory")
+            .clone();
+        let starlark_defined_builtins: IndexMap<String, starlark::values::OwnedFrozenValue> =
+            starlark_builtins_value
+                .exported_to_java
+                .iter()
+                .map(|(name, entry)| (name.clone(), entry.value.clone()))
+                .collect();
+        Arc::new(blaze_analysis::rule::CachingAnalysisEnvironment::new(
+            services.artifact_factory.clone(),
+            services.action_key_context.clone(),
+            blaze_actions::ActionLookupKeyRef::new(TestAnalysisEnvironmentOwner),
+            /* extended_sanity_checks= */ false,
+            /* allow_analysis_failures= */ false,
+            Arc::new(blaze_events::StoredEventHandler::forwarding_to(reporter)),
+            starlark_builtins_value.starlark_semantics.clone(),
+            Arc::new(starlark_defined_builtins),
+            services.main_repo_mapping.read().clone(),
+            Some(services.get_workspace_status_artifacts().clone()),
+            None,
+        ))
     }
 
     /// Evaluates `keys` in the current evaluator (Java `SkyframeExecutorTestUtils.evaluate`).
@@ -3602,6 +4187,16 @@ pub fn pretty_artifact_names<'a>(artifacts: impl IntoIterator<Item = &'a Artifac
     artifacts.into_iter().map(|a| a.pretty_print()).collect()
 }
 
+/// `ActionsTestUtil.getFirstArtifactEndingWith(artifacts, suffix)`: the first artifact whose exec
+/// path ends with `suffix`.
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:791 ActionsTestUtil.getFirstArtifactEndingWith
+pub fn get_first_artifact_ending_with(artifacts: &[Artifact], suffix: &str) -> Option<Artifact> {
+    artifacts
+        .iter()
+        .find(|a| a.get_exec_path().get_path_string().ends_with(suffix))
+        .cloned()
+}
+
 /// `ActionsTestUtil.baseArtifactNames`: each artifact's exec path base name.
 // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:600 ActionsTestUtil.baseArtifactNames
 pub fn base_artifact_names<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> Vec<String> {
@@ -3620,6 +4215,43 @@ pub fn exec_paths<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> Vec<
         .collect()
 }
 
+/// `ActionsTestUtil.baseNamesOf(artifacts)`: the base names of the artifacts' exec paths joined
+/// by single spaces.
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:563 ActionsTestUtil.baseNamesOf
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:571 ActionsTestUtil.baseNamesOf
+pub fn base_names_of<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> String {
+    base_artifact_names(artifacts).join(" ")
+}
+
+/// `assertContainsSublist(list, sublist)`: `list` contains `sublist` as a contiguous run.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1814 BuildViewTestCase.assertContainsSublist
+pub fn assert_contains_sublist(list: &[String], sublist: &[&str]) {
+    assert_contains_sublist_with_message(None, list, sublist);
+}
+
+/// `assertContainsSublist(message, list, sublist)`; the failure text follows Java's format, with
+/// `List.toString` for both lists.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1822 BuildViewTestCase.assertContainsSublist
+pub fn assert_contains_sublist_with_message(
+    message: Option<&str>,
+    list: &[String],
+    sublist: &[&str],
+) {
+    // Collections.indexOfSubList: an empty sublist is found at 0.
+    let found = sublist.is_empty()
+        || list
+            .windows(sublist.len())
+            .any(|window| window.iter().zip(sublist).all(|(a, b)| a == b));
+    if !found {
+        panic!(
+            "{}expected: <[{}]> to contain sublist: <[{}]>",
+            message.map(|m| format!("{m} ")).unwrap_or_default(),
+            list.join(", "),
+            sublist.join(", ")
+        );
+    }
+}
+
 /// `assertThat(actual).containsExactly(expected...)` (any order, same multiplicity).
 pub fn assert_contains_exactly(actual: &[String], expected: &[&str]) {
     let mut a: Vec<&str> = actual.iter().map(String::as_str).collect();
@@ -3636,6 +4268,18 @@ pub fn assert_contains_exactly(actual: &[String], expected: &[&str]) {
 pub fn assert_contains_exactly_in_order(actual: &[String], expected: &[&str]) {
     let a: Vec<&str> = actual.iter().map(String::as_str).collect();
     assert_eq!(a, expected.to_vec());
+}
+
+/// `assertThat(actual).containsAtLeast(expected...).inOrder()`: each expected element matches a
+/// distinct element of `actual`, in the same relative order; other elements may come between.
+pub fn assert_contains_at_least_in_order(actual: &[String], expected: &[&str]) {
+    let mut rest = actual.iter();
+    for e in expected {
+        assert!(
+            rest.any(|a| a == e),
+            "containsAtLeast(...).inOrder(): actual {actual:?}, expected {expected:?}"
+        );
+    }
 }
 
 /// Java `AnalysisTestCase`: the same harness, created with
@@ -3738,5 +4382,52 @@ simple(name = "dep")
         let target_bin_dir = t.with_rule_context_eval("//test:dep", bin_dir);
         assert_ne!(exec_bin_dir, target_bin_dir);
         assert!(exec_bin_dir.contains("-exec"), "{exec_bin_dir}");
+    }
+}
+
+/// The owner `getTestAnalysisEnvironment` gives its environment: an `ActionLookupKey` with no
+/// label, no configuration key and no function name.
+///
+/// PORT: Java's key is an instance of an anonymous class, equal only to itself and hashed by
+/// identity; the port compares and hashes by address. Java's `functionName()` returns null and
+/// its `toString` is `Object.toString`; the port's `function_name` is a `&'static str` and its
+/// `Display` names the method, because neither has a null.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:698 BuildViewTestCase.getTestAnalysisEnvironment
+#[derive(Debug)]
+pub struct TestAnalysisEnvironmentOwner;
+
+impl std::fmt::Display for TestAnalysisEnvironmentOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("getTestAnalysisEnvironment owner")
+    }
+}
+
+impl blaze_actions::actions::action_lookup::ActionLookupKey for TestAnalysisEnvironmentOwner {
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:701 BuildViewTestCase.getTestAnalysisEnvironment
+    fn get_label(&self) -> Option<Label> {
+        None
+    }
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:707 BuildViewTestCase.getTestAnalysisEnvironment
+    fn get_configuration_checksum(&self) -> Option<String> {
+        None
+    }
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:712 BuildViewTestCase.getTestAnalysisEnvironment
+    fn function_name(&self) -> &'static str {
+        "getTestAnalysisEnvironment owner"
+    }
+    fn key_equals(
+        &self,
+        other: &dyn blaze_actions::actions::action_lookup::ActionLookupKey,
+    ) -> bool {
+        std::ptr::addr_eq(
+            self as *const Self,
+            other as *const dyn blaze_actions::actions::action_lookup::ActionLookupKey,
+        )
+    }
+    fn key_hash(&self) -> u64 {
+        self as *const Self as usize as u64
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }

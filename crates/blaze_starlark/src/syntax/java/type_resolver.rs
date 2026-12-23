@@ -101,7 +101,9 @@ impl TypeResolver<'_> {
                 );
                 TypeOrConstructor::Type(StarlarkType::Any)
             }
-            Expr::TypeApplication { constructor, args } => {
+            Expr::TypeApplication {
+                constructor, args, ..
+            } => {
                 let Some(constructor_object) = type_universe(&constructor.name) else {
                     self.errorf(
                         expr.start(),
@@ -373,7 +375,7 @@ impl TypeResolver<'_> {
                     }
                 }
             }
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 self.visit_expr(func);
                 for a in args {
                     match a {
@@ -385,7 +387,7 @@ impl TypeResolver<'_> {
                 }
             }
             Expr::Dot { obj, .. } => self.visit_expr(obj),
-            Expr::Index { obj, key } => {
+            Expr::Index { obj, key, .. } => {
                 self.visit_expr(obj);
                 self.visit_expr(key);
             }
@@ -394,6 +396,7 @@ impl TypeResolver<'_> {
                 start,
                 stop,
                 step,
+                ..
             } => {
                 self.visit_expr(obj);
                 for x in [start, stop, step].into_iter().flatten() {

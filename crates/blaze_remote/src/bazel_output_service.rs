@@ -7,11 +7,11 @@
 //! requests that stay under the outbound message size), answers stats of the output path from
 //! the server, and cleans the output base's state on the server.
 //!
-//! Integration seam: [`BazelOutputService`] has the methods of Java's `OutputService`
-//! implementation in the forms the callers need; it is not yet wired into the execution layer
-//! (`RemoteModule.setup` keeps its `unported!` until the integration of
-//! `startBuild` / `finalizeAction` / `finalizeBuild` / `clean` / the batch statter / the xattr
-//! provider).
+//! [`BazelOutputService`] has the methods of Java's `OutputService` implementation in the forms
+//! the callers need. The execution layer reaches them through
+//! `blaze_exec::exec::module_output_service::ModuleOutputService` (`startBuild`, `finalizeBuild`,
+//! `clean`, the batch statter, the xattr provider) and `ActionFinalizer` (`finalizeAction`);
+//! `RemoteExecutionService.downloadOutputs` calls `stageArtifacts`.
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:76 BazelOutputService
 
 use std::io;

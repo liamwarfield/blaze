@@ -159,7 +159,7 @@ pub(super) fn to_supplementaries(s: &str) -> Vec<u16> {
                 i += 1;
                 sb.push(c);
                 if c == 'u' as u16 {
-                    // assume no syntax error
+                    // RegExTest.java:184
                     sb.extend_from_slice(&s[i..i + 4]);
                     i += 4;
                 }
@@ -287,7 +287,7 @@ fn hit_end_test() {
         assert!(m.hit_end(), "Slice node test");
     }
 
-    // Test Boyer-Moore node
+    // RegExTest.java:344
     let p3 = p("catattack");
     let mut m = p3.matcher_str("attack");
     m.find();
@@ -418,10 +418,10 @@ fn lookbehind_test() {
         &["foo4", "foo5"],
     );
 
-    // Positive greedy
+    // RegExTest.java:487
     check_all("(?<=%b{1,4})foo", "%bbbbfoo", &["foo"]);
 
-    // Positive reluctant
+    // RegExTest.java:490
     check_all("(?<=%b{1,4}?)foo", "%bbbbfoo", &["foo"]);
 
     // supplementary
@@ -471,7 +471,7 @@ fn bounds_test() {
     matcher.use_transparent_bounds(false);
     assert!(!matcher.find());
 
-    // Negative lookahead/lookbehind
+    // RegExTest.java:536
     let pattern = p("(?<!cat)dog(?!cat)");
     let mut matcher = pattern.matcher_str("dogcat");
     matcher.use_transparent_bounds(true);

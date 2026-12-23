@@ -22,6 +22,7 @@ use blaze_starlark::env::NativeRegistry;
 use blaze_starlark::error::EvalErrorKind;
 use blaze_starlark::eval::{EvalOptions, compile, exec_module};
 use blaze_starlark::loader::LoadMap;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_starlark::thread::CollectingEvents;
 use blaze_starlark::{FileKind, Phase, StarlarkSemantics, ThreadContext};
 use blaze_vfs::{Path, PathFragment, Root, RootedPath};
@@ -218,12 +219,9 @@ impl RepoFileFunction {
         listener: &dyn ExtendedEventHandler,
         starlark_semantics: &StarlarkSemantics,
     ) -> Result<String, ComputeError> {
-        let read = (|| -> std::io::Result<Vec<u8>> {
-            let mut input = path.get_input_stream()?;
-            let mut contents = Vec::new();
-            std::io::Read::read_to_end(&mut input, &mut contents)?;
-            Ok(contents)
-        })();
+        let read = path
+            .get_file_size()
+            .and_then(|size| blaze_vfs::file_system_utils::read_with_known_file_size(path, size));
         let contents = match read {
             Ok(c) => c,
             Err(_e) => {
@@ -289,8 +287,21 @@ impl RepoFileFunction {
             .starlark_env
             .build(FileKind::RepoFile, &starlark_semantics);
         let events = Arc::new(CollectingEvents::default());
+        // Java: com/google/devtools/build/lib/skyframe/RepoFileFunction.java:166 RepoFileFunction.evalRepoFile
+        // SymbolGenerator.create(repoName): the owner is equal to another only for an equal
+        // RepositoryName, whose equals compares its three fields (RepositoryName.java:366-368).
+        let symbol_owner = SymbolOwner::keyed(
+            "RepositoryName",
+            format!(
+                "{}\0{:?}\0{:?}",
+                repo_name.get_name(),
+                repo_name.get_context_repo_if_not_visible(),
+                repo_name.get_did_you_mean_suffix()
+            ),
+        );
         let context = ThreadContext::new(Phase::RepoFile, starlark_semantics, events.clone())
-            .with_payload(RepoThreadContext::new());
+            .with_payload(RepoThreadContext::new())
+            .with_symbol_owner(symbol_owner);
         let result = exec_module(
             compiled,
             &globals,

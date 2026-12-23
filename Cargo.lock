@@ -356,6 +356,7 @@ dependencies = [
  "blaze_bep",
  "blaze_buildtool_testing",
  "blaze_events",
+ "blaze_network",
  "blaze_optdefs",
  "blaze_options",
  "blaze_protos",
@@ -395,6 +396,7 @@ dependencies = [
  "blaze_options",
  "blaze_packages",
  "blaze_protos",
+ "blaze_sky_analysis",
  "blaze_sky_loading",
  "blaze_sky_top",
  "blaze_skyframe",
@@ -681,6 +683,10 @@ dependencies = [
  "uuid",
  "zstd",
 ]
+
+[[package]]
+name = "blaze_network"
+version = "0.1.0"
 
 [[package]]
 name = "blaze_optdefs"
@@ -1026,6 +1032,7 @@ dependencies = [
  "blaze_cquery",
  "blaze_events",
  "blaze_exec",
+ "blaze_network",
  "blaze_optdefs",
  "blaze_options",
  "blaze_packages",

@@ -2,7 +2,6 @@
 //! `analysis/TopLevelArtifactHelper.java` and `analysis/TopLevelArtifactContext.java` it needs and
 //! the target-count messages of `buildtool/AnalysisPhaseRunner.java`.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use blaze_actions::{ActionLookupKeyRef, Artifact};
@@ -11,6 +10,7 @@ use blaze_events::{Event, EventHandler, OutErr};
 use blaze_optdefs::command::build_request_options::BuildRequestOptions;
 use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_sky_exec::events::get_all_artifacts_to_build;
+use blaze_sky_exec::keys::OutputGroupSet;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
@@ -33,8 +33,9 @@ pub const VALIDATION_ASPECT_NAME: &str = "ValidateTarget";
 // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactContext.java:27 TopLevelArtifactContext
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TopLevelArtifactContext {
-    /// `outputGroups()`: an `ImmutableSortedSet<String>`.
-    pub output_groups: BTreeSet<String>,
+    /// `outputGroups()`: an `ImmutableSortedSet<String>`, in `String.compareTo` (UTF-16) order.
+    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactContext.java:30 TopLevelArtifactContext.outputGroups
+    pub output_groups: OutputGroupSet,
 }
 
 /// A configured aspect as `BuildResultPrinter` reads it. Defined with the execution phase's
@@ -618,4 +619,31 @@ fn partition_aspect_keys(
 struct PartitionedAspectKeys {
     aspects_to_print: IndexSet<ActionLookupKeyRef>,
     validation_aspects: Vec<ActionLookupKeyRef>,
+}
+
+#[cfg(test)]
+mod top_level_artifact_context_tests {
+    use super::*;
+
+    /// Blaze test (no Java counterpart): `ImmutableSortedSet<String>` sorts by
+    /// `String.compareTo`, which compares UTF-16 code units, so a group name with a
+    /// supplementary character (a surrogate, 0xD83D) sorts before one with U+FFFD; byte order
+    /// (UTF-8: 0xF0 against 0xEF) would put it after.
+    #[test]
+    fn output_groups_sort_in_utf16_order() {
+        let context = TopLevelArtifactContext {
+            output_groups: ["b\u{FFFD}", "b\u{1F600}", "a", "b\u{FFFD}"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        };
+        assert_eq!(
+            &*context.output_groups,
+            &[
+                "a".to_string(),
+                "b\u{1F600}".to_string(),
+                "b\u{FFFD}".to_string()
+            ]
+        );
+    }
 }

@@ -430,15 +430,21 @@ impl BzlCompileFunction {
                 }
 
                 // Read the file.
-                // PORT: Java reads special files with readContent and others with
-                // readWithKnownFileSize; both read the whole file.
                 let path = rooted_path.as_path();
-                let read = (|| -> std::io::Result<Vec<u8>> {
-                    let mut input = path.get_input_stream()?;
-                    let mut contents = Vec::new();
-                    std::io::Read::read_to_end(&mut input, &mut contents)?;
-                    Ok(contents)
-                })();
+                let read = if file_value.is_special_file() {
+                    // Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:814 FileSystemUtils.readContent
+                    (|| -> std::io::Result<Vec<u8>> {
+                        let mut input = path.get_input_stream()?;
+                        let mut contents = Vec::new();
+                        std::io::Read::read_to_end(&mut input, &mut contents)?;
+                        Ok(contents)
+                    })()
+                } else {
+                    blaze_vfs::file_system_utils::read_with_known_file_size(
+                        &path,
+                        file_value.get_size(),
+                    )
+                };
                 bytes = match read {
                     Ok(b) => b,
                     Err(e) => {

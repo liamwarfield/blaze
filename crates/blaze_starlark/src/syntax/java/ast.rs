@@ -4,6 +4,7 @@
 //! char offsets into the file (Java `Node.getStartOffset`).
 
 use super::lexer::TokenKind;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct Ident {
@@ -17,34 +18,50 @@ pub enum Expr {
     Int {
         start: usize,
         value: String,
+        /// The token's end: Java's `tokenOffset + raw.length()` (IntLiteral.java:50).
+        end: usize,
     },
     Float {
         start: usize,
         value: f64,
+        /// The token's end: Java's `tokenOffset + raw.length()` (FloatLiteral.java:45).
+        end: usize,
     },
     Str {
         start: usize,
-        value: String,
+        /// Java `StringLiteral.getValue`: interned per parse, so equal literals of one
+        /// file share one string (Parser.intern).
+        value: Arc<str>,
+        /// Java `StringLiteral.endOffset`.
+        end: usize,
     },
     /// `start` is None for an unparenthesized tuple (Java lbracketOffset -1).
     List {
         is_tuple: bool,
         start: Option<usize>,
         elems: Vec<Expr>,
+        /// Java `rbracketOffset`; None (Java -1) for an unparenthesized tuple.
+        rbracket: Option<usize>,
     },
     Dict {
         start: usize,
         entries: Vec<(Expr, Expr)>,
+        /// The offset of the closing token (Java `rbraceOffset`).
+        rbrace: usize,
     },
     Comprehension {
         is_dict: bool,
         start: usize,
         body: Box<CompBody>,
         clauses: Vec<Clause>,
+        /// The offset of the closing token (Java `rbracketOffset`).
+        rbracket: usize,
     },
     Call {
         func: Box<Expr>,
         args: Vec<Argument>,
+        /// The offset of the closing token (Java `rparenOffset`).
+        rparen: usize,
     },
     Dot {
         obj: Box<Expr>,
@@ -53,12 +70,16 @@ pub enum Expr {
     Index {
         obj: Box<Expr>,
         key: Box<Expr>,
+        /// The offset of the closing token (Java `rbracketOffset`).
+        rbracket: usize,
     },
     Slice {
         obj: Box<Expr>,
         start: Option<Box<Expr>>,
         stop: Option<Box<Expr>>,
         step: Option<Box<Expr>>,
+        /// The offset of the closing token (Java `rbracketOffset`).
+        rbracket: usize,
     },
     Binary {
         x: Box<Expr>,
@@ -85,11 +106,15 @@ pub enum Expr {
         start: usize,
         ty: Box<Expr>,
         value: Box<Expr>,
+        /// The offset of the closing token (Java `rparenOffset`).
+        rparen: usize,
     },
     IsInstance {
         start: usize,
         value: Box<Expr>,
         ty: Box<Expr>,
+        /// The offset of the closing token (Java `rparenOffset`).
+        rparen: usize,
     },
     Ellipsis {
         start: usize,
@@ -97,6 +122,8 @@ pub enum Expr {
     TypeApplication {
         constructor: Ident,
         args: Vec<Expr>,
+        /// The offset of the closing token (Java `rbracketOffset`).
+        rbracket: usize,
     },
 }
 
@@ -142,6 +169,10 @@ pub enum Stmt {
     Expr(Expr),
     If {
         start: usize,
+        /// Java `IfStatement.isElif`: an `elif` is the sole statement of its parent's
+        /// else block.
+        // Java: net/starlark/java/syntax/IfStatement.java:49 IfStatement.isElif
+        elif: bool,
         cond: Expr,
         then: Vec<Stmt>,
         els: Option<Vec<Stmt>>,
@@ -166,7 +197,12 @@ pub enum Stmt {
     },
     Load {
         start: usize,
+        /// Java `LoadStatement.getImport`: a string literal (`Expr::Str`).
+        // Java: net/starlark/java/syntax/LoadStatement.java:67 LoadStatement.getImport
+        module: Expr,
         bindings: Vec<(Ident, Ident)>,
+        /// Java `rparenOffset` (the token's end on the parser's error paths, as in Java).
+        rparen: usize,
     },
     Flow {
         kind: TokenKind,
@@ -202,7 +238,9 @@ impl Expr {
             | Expr::Ellipsis { start } => *start,
             Expr::List { start, elems, .. } => match start {
                 Some(s) => *s,
-                None => elems.first().map_or(0, Expr::start),
+                // An unparenthesized tuple has at least one element; Java indexes the first
+                // (ListExpression.java:58).
+                None => elems[0].start(),
             },
             Expr::Call { func, .. } => func.start(),
             Expr::Dot { obj, .. } | Expr::Index { obj, .. } | Expr::Slice { obj, .. } => {
@@ -214,6 +252,90 @@ impl Expr {
             Expr::TypeApplication { constructor, .. } => constructor.start,
         }
     }
+}
+
+impl Ident {
+    // Java: net/starlark/java/syntax/Identifier.java:42 Identifier.getEndOffset
+    pub fn end(&self) -> usize {
+        self.start + self.name.chars().count()
+    }
+}
+
+impl Expr {
+    /// Java `Node.getEndOffset`: the offset just past the node. Java's `Node.getEndLocation` is
+    /// `FileLocations::location` of it (Node.java:88).
+    pub fn end(&self) -> usize {
+        match self {
+            Expr::Ident(id) => id.end(),
+            // Java: net/starlark/java/syntax/IntLiteral.java:50 IntLiteral.getEndOffset (the token's
+            // offset plus its raw text, Lexer.getRaw at Lexer.java:169: the token's end)
+            Expr::Int { end, .. } => *end,
+            // Java: net/starlark/java/syntax/FloatLiteral.java:45 FloatLiteral.getEndOffset (as for
+            // IntLiteral)
+            Expr::Float { end, .. } => *end,
+            // Java: net/starlark/java/syntax/StringLiteral.java:49 StringLiteral.getEndOffset
+            Expr::Str { end, .. } => *end,
+            // Java: net/starlark/java/syntax/ListExpression.java:63 ListExpression.getEndOffset
+            Expr::List {
+                rbracket, elems, ..
+            } => match rbracket {
+                Some(r) => r + 1,
+                // An unparenthesized tuple has at least one element; Java indexes the last.
+                None => elems[elems.len() - 1].end(),
+            },
+            // Java: net/starlark/java/syntax/DictExpression.java:81 DictExpression.getEndOffset
+            Expr::Dict { rbrace, .. } => rbrace + 1,
+            // Java: net/starlark/java/syntax/Comprehension.java:157 Comprehension.getEndOffset
+            Expr::Comprehension { rbracket, .. } => rbracket + 1,
+            // Java: net/starlark/java/syntax/CallExpression.java:72 CallExpression.getEndOffset
+            Expr::Call { rparen, .. } => rparen + 1,
+            // Java: net/starlark/java/syntax/DotExpression.java:45 DotExpression.getEndOffset
+            Expr::Dot { field, .. } => field.end(),
+            // Java: net/starlark/java/syntax/IndexExpression.java:55 IndexExpression.getEndOffset
+            Expr::Index { rbracket, .. } => rbracket + 1,
+            // Java: net/starlark/java/syntax/SliceExpression.java:70 SliceExpression.getEndOffset
+            Expr::Slice { rbracket, .. } => rbracket + 1,
+            // Java: net/starlark/java/syntax/BinaryOperatorExpression.java:81 BinaryOperatorExpression.getEndOffset
+            Expr::Binary { y, .. } => y.end(),
+            // Java: net/starlark/java/syntax/UnaryOperatorExpression.java:41 UnaryOperatorExpression.getEndOffset
+            Expr::Unary { x, .. } => x.end(),
+            // Java: net/starlark/java/syntax/ConditionalExpression.java:49 ConditionalExpression.getEndOffset
+            Expr::Conditional { els, .. } => els.end(),
+            // Java: net/starlark/java/syntax/LambdaExpression.java:62 LambdaExpression.getEndOffset
+            Expr::Lambda { body, .. } => body.end(),
+            // Java: net/starlark/java/syntax/CastExpression.java:39 CastExpression.getEndOffset
+            Expr::Cast { rparen, .. } => rparen + 1,
+            // Java: net/starlark/java/syntax/IsInstanceExpression.java:39 IsInstanceExpression.getEndOffset
+            Expr::IsInstance { rparen, .. } => rparen + 1,
+            // Java: net/starlark/java/syntax/Ellipsis.java:33 Ellipsis.getEndOffset
+            Expr::Ellipsis { start } => start + 3,
+            // Java: net/starlark/java/syntax/TypeApplication.java:54 TypeApplication.getEndOffset
+            Expr::TypeApplication { rbracket, .. } => rbracket + 1,
+        }
+    }
+}
+
+impl Clause {
+    pub fn end(&self) -> usize {
+        match self {
+            // Java: net/starlark/java/syntax/Comprehension.java:73 Comprehension.For.getEndOffset
+            Clause::For { iterable, .. } => iterable.end(),
+            // Java: net/starlark/java/syntax/Comprehension.java:104 Comprehension.If.getEndOffset
+            Clause::If { cond } => cond.end(),
+        }
+    }
+}
+
+/// Java `DictExpression.Entry.getStartOffset`: the key's start.
+// Java: net/starlark/java/syntax/DictExpression.java:45 DictExpression.Entry.getStartOffset
+pub fn dict_entry_start(entry: &(Expr, Expr)) -> usize {
+    entry.0.start()
+}
+
+/// Java `DictExpression.Entry.getEndOffset`: the value's end.
+// Java: net/starlark/java/syntax/DictExpression.java:50 DictExpression.Entry.getEndOffset
+pub fn dict_entry_end(entry: &(Expr, Expr)) -> usize {
+    entry.1.end()
 }
 
 impl Argument {
@@ -232,6 +354,11 @@ impl Argument {
             | Argument::Star(_, e)
             | Argument::StarStar(_, e) => e,
         }
+    }
+
+    // Java: net/starlark/java/syntax/Argument.java:39 Argument.getEndOffset
+    pub fn end(&self) -> usize {
+        self.value().end()
     }
 }
 
@@ -259,6 +386,27 @@ impl Parameter {
             | Parameter::StarStar(_, _, t) => t.as_ref(),
         }
     }
+
+    pub fn end(&self) -> usize {
+        match self {
+            // Java: net/starlark/java/syntax/Parameter.java:76 Parameter.Mandatory.getEndOffset
+            Parameter::Mandatory(id, ty) => ty.as_ref().map_or_else(|| id.end(), Expr::end),
+            // Java: net/starlark/java/syntax/Parameter.java:107 Parameter.Optional.getEndOffset
+            Parameter::Optional(_, _, default) => default.end(),
+            // Java: net/starlark/java/syntax/Parameter.java:134 Parameter.Star.getEndOffset
+            Parameter::Star(_, id, ty) => match (ty, id) {
+                (Some(ty), _) => ty.end(),
+                (None, Some(id)) => id.end(),
+                // Java dereferences the null identifier of a bare `*` here and throws.
+                (None, None) => panic!(
+                    "Parameter.Star.getEndOffset of a bare '*': Java's getIdentifier() is null \
+                     (NullPointerException)"
+                ),
+            },
+            // Java: net/starlark/java/syntax/Parameter.java:154 Parameter.StarStar.getEndOffset
+            Parameter::StarStar(_, id, ty) => ty.as_ref().map_or_else(|| id.end(), Expr::end),
+        }
+    }
 }
 
 impl Stmt {
@@ -275,6 +423,42 @@ impl Stmt {
             | Stmt::Flow { start, .. }
             | Stmt::TypeAlias { start, .. } => *start,
             Stmt::Var { name, .. } => name.start,
+        }
+    }
+
+    /// Java `Node.getEndOffset`.
+    pub fn end(&self) -> usize {
+        match self {
+            // Java: net/starlark/java/syntax/AssignmentStatement.java:97 AssignmentStatement.getEndOffset
+            Stmt::Assign { rhs, .. } => rhs.end(),
+            // Java: net/starlark/java/syntax/ExpressionStatement.java:42 ExpressionStatement.getEndOffset
+            Stmt::Expr(e) => e.end(),
+            // Java: net/starlark/java/syntax/IfStatement.java:76 IfStatement.getEndOffset
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                let body = els.as_ref().unwrap_or(then);
+                // Java: the condition's end when the body is empty (an ill-formed tree).
+                body.last().map_or_else(|| cond.end(), Stmt::end)
+            }
+            // Java: net/starlark/java/syntax/ForStatement.java:66 ForStatement.getEndOffset
+            Stmt::For {
+                collection, body, ..
+            } => body.last().map_or_else(|| collection.end(), Stmt::end),
+            // Java: net/starlark/java/syntax/DefStatement.java:96 DefStatement.getEndOffset
+            Stmt::Def { name, body, .. } => body.last().map_or_else(|| name.end(), Stmt::end),
+            // Java: net/starlark/java/syntax/ReturnStatement.java:49 ReturnStatement.getEndOffset
+            Stmt::Return { start, result } => result
+                .as_ref()
+                .map_or_else(|| start + "return".len(), Expr::end),
+            // Java: net/starlark/java/syntax/LoadStatement.java:77 LoadStatement.getEndOffset
+            Stmt::Load { rparen, .. } => rparen + 1,
+            // Java: net/starlark/java/syntax/FlowStatement.java:48 FlowStatement.getEndOffset
+            Stmt::Flow { kind, start } => start + kind.text().len(),
+            // Java: net/starlark/java/syntax/TypeAliasStatement.java:75 TypeAliasStatement.getEndOffset
+            Stmt::TypeAlias { def, .. } => def.end(),
+            // Java: net/starlark/java/syntax/VarStatement.java:52 VarStatement.getEndOffset
+            Stmt::Var { ty, .. } => ty.end(),
         }
     }
 }
@@ -324,7 +508,301 @@ pub fn java_double_to_string(d: f64) -> String {
     }
 }
 
-// PORT: skipped (dead-at-pin): statement printing is reached only from Node.prettyPrint / toString of a statement (Node.java:105, :117) and DefStatement.toString (DefStatement.java:51), which no caller at the pin uses (NodePrinterTest only); printNode's expression branch is expr_to_string below, its statement, file and comment branches are not ported: NodePrinter.printStmt, NodePrinter.printSuite, NodePrinter.printIndent, NodePrinter.printDefSignature, NodePrinter.printNode
+/// Java `NodePrinter`: the pretty printer of syntax nodes. Its expression printing is
+/// `print_expr` below; this struct carries the indent that statement printing needs.
+// Java: net/starlark/java/syntax/NodePrinter.java:19 NodePrinter
+pub struct NodePrinter<'b> {
+    buf: &'b mut String,
+    indent: usize,
+}
+
+impl<'b> NodePrinter<'b> {
+    // Java: net/starlark/java/syntax/NodePrinter.java:24 NodePrinter.<init>
+    pub fn new(buf: &'b mut String) -> Self {
+        NodePrinter { buf, indent: 0 }
+    }
+
+    /// The constructor Java keeps for its tests, with a starting indent.
+    // Java: net/starlark/java/syntax/NodePrinter.java:30 NodePrinter.<init>
+    pub fn with_indent(buf: &'b mut String, indent: usize) -> Self {
+        NodePrinter { buf, indent }
+    }
+
+    /// printNode's expression branch.
+    // Java: net/starlark/java/syntax/NodePrinter.java:37 NodePrinter.printNode
+    pub fn print_expr_node(&mut self, e: &Expr) {
+        print_expr(self.buf, e, false);
+    }
+
+    /// printNode's statement branch.
+    // Java: net/starlark/java/syntax/NodePrinter.java:37 NodePrinter.printNode
+    pub fn print_stmt_node(&mut self, s: &Stmt) {
+        self.print_stmt(s);
+    }
+
+    /// printNode's file branch: the statements only, not the comments.
+    // Java: net/starlark/java/syntax/NodePrinter.java:37 NodePrinter.printNode
+    pub fn print_file_node(&mut self, statements: &[Stmt]) {
+        for s in statements {
+            self.print_stmt(s);
+        }
+    }
+
+    /// printNode's comment branch, on one line.
+    // Java: net/starlark/java/syntax/NodePrinter.java:37 NodePrinter.printNode
+    pub fn print_comment_node(&mut self, c: &Comment) {
+        self.print_indent();
+        self.buf.push_str(&c.text);
+    }
+
+    // Java: net/starlark/java/syntax/NodePrinter.java:72 NodePrinter.printSuite
+    fn print_suite(&mut self, statements: &[Stmt]) {
+        self.indent += 1;
+        for s in statements {
+            self.print_stmt(s);
+        }
+        self.indent -= 1;
+    }
+
+    // Java: net/starlark/java/syntax/NodePrinter.java:81 NodePrinter.printIndent
+    fn print_indent(&mut self) {
+        for _ in 0..self.indent {
+            self.buf.push_str("  ");
+        }
+    }
+
+    /// Appends `def f(a, ..., z):`.
+    // Java: net/starlark/java/syntax/NodePrinter.java:127 NodePrinter.printDefSignature
+    pub fn print_def_signature(
+        &mut self,
+        name: &Ident,
+        type_params: &[Ident],
+        params: &[Parameter],
+        ret: Option<&Expr>,
+    ) {
+        self.buf.push_str("def ");
+        self.buf.push_str(&name.name);
+        if !type_params.is_empty() {
+            self.buf.push('[');
+            let mut sep = "";
+            for t in type_params {
+                self.buf.push_str(sep);
+                self.buf.push_str(&t.name);
+                sep = ", ";
+            }
+            self.buf.push(']');
+        }
+        self.buf.push('(');
+        let mut sep = "";
+        for p in params {
+            self.buf.push_str(sep);
+            print_parameter(self.buf, p);
+            if let Some(ty) = p.ty() {
+                self.buf.push_str(": ");
+                print_expr(self.buf, ty, true);
+            }
+            sep = ", ";
+        }
+        self.buf.push(')');
+        if let Some(ret) = ret {
+            self.buf.push_str(" -> ");
+            print_expr(self.buf, ret, true);
+        }
+        self.buf.push(':');
+    }
+
+    // Java: net/starlark/java/syntax/NodePrinter.java:159 NodePrinter.printStmt
+    fn print_stmt(&mut self, s: &Stmt) {
+        self.print_indent();
+        match s {
+            Stmt::Assign {
+                lhs, ty, op, rhs, ..
+            } => {
+                print_expr(self.buf, lhs, false);
+                if let Some(ty) = ty {
+                    self.buf.push_str(" : ");
+                    print_expr(self.buf, ty, false);
+                }
+                self.buf.push(' ');
+                if let Some(op) = op {
+                    self.buf.push_str(op.text());
+                }
+                self.buf.push_str("= ");
+                print_expr(self.buf, rhs, false);
+                self.buf.push('\n');
+            }
+            Stmt::Expr(e) => {
+                print_expr(self.buf, e, false);
+                self.buf.push('\n');
+            }
+            Stmt::Flow { kind, .. } => {
+                self.buf.push_str(kind.text());
+                self.buf.push('\n');
+            }
+            Stmt::For {
+                vars,
+                collection,
+                body,
+                ..
+            } => {
+                self.buf.push_str("for ");
+                print_expr(self.buf, vars, false);
+                self.buf.push_str(" in ");
+                print_expr(self.buf, collection, false);
+                self.buf.push_str(":\n");
+                self.print_suite(body);
+            }
+            Stmt::Def {
+                name,
+                type_params,
+                params,
+                ret,
+                body,
+                ..
+            } => {
+                self.print_def_signature(name, type_params, params, ret.as_ref());
+                self.buf.push('\n');
+                self.print_suite(body);
+            }
+            Stmt::If {
+                elif,
+                cond,
+                then,
+                els,
+                ..
+            } => {
+                self.buf.push_str(if *elif { "elif " } else { "if " });
+                print_expr(self.buf, cond, false);
+                self.buf.push_str(":\n");
+                self.print_suite(then);
+                if let Some(els) = els {
+                    if let [stmt @ Stmt::If { elif: true, .. }] = els.as_slice() {
+                        self.print_stmt(stmt);
+                    } else {
+                        self.print_indent();
+                        self.buf.push_str("else:\n");
+                        self.print_suite(els);
+                    }
+                }
+            }
+            Stmt::Load {
+                module, bindings, ..
+            } => {
+                self.buf.push_str("load(");
+                print_expr(self.buf, module, false);
+                for (local, original) in bindings {
+                    self.buf.push_str(", ");
+                    if original.name == local.name {
+                        self.buf.push('"');
+                        self.buf.push_str(&local.name);
+                        self.buf.push('"');
+                    } else {
+                        self.buf.push_str(&local.name);
+                        self.buf.push_str("=\"");
+                        self.buf.push_str(&original.name);
+                        self.buf.push('"');
+                    }
+                }
+                self.buf.push_str(")\n");
+            }
+            Stmt::Return { result, .. } => {
+                self.buf.push_str("return");
+                if let Some(result) = result {
+                    self.buf.push(' ');
+                    print_expr(self.buf, result, false);
+                }
+                self.buf.push('\n');
+            }
+            Stmt::TypeAlias {
+                name, params, def, ..
+            } => {
+                self.buf.push_str("type ");
+                self.buf.push_str(&name.name);
+                if !params.is_empty() {
+                    self.buf.push('[');
+                    let mut sep = "";
+                    for p in params {
+                        self.buf.push_str(sep);
+                        self.buf.push_str(&p.name);
+                        sep = ", ";
+                    }
+                    self.buf.push(']');
+                }
+                self.buf.push_str(" = ");
+                print_expr(self.buf, def, true);
+                self.buf.push('\n');
+            }
+            Stmt::Var { name, ty, .. } => {
+                self.buf.push_str(&name.name);
+                self.buf.push_str(" : ");
+                print_expr(self.buf, ty, false);
+                self.buf.push('\n');
+            }
+        }
+    }
+}
+
+/// Java `Node.prettyPrint` of a statement.
+// Java: net/starlark/java/syntax/Node.java:103 Node.prettyPrint
+pub fn stmt_pretty_print(s: &Stmt) -> String {
+    let mut buf = String::new();
+    NodePrinter::new(&mut buf).print_stmt_node(s);
+    buf
+}
+
+/// Java `Statement.toString`: `Node.toString` (the pretty print), overridden by several
+/// statement classes with a one-line form.
+// Java: net/starlark/java/syntax/Node.java:117 Node.toString
+pub fn stmt_to_string(s: &Stmt) -> String {
+    match s {
+        // Java: net/starlark/java/syntax/ForStatement.java:73 ForStatement.toString
+        Stmt::For {
+            vars, collection, ..
+        } => format!(
+            "for {} in {}: ...\n",
+            expr_to_string(vars),
+            expr_to_string(collection)
+        ),
+        // Java: net/starlark/java/syntax/IfStatement.java:84 IfStatement.toString
+        Stmt::If { cond, .. } => format!("if {}: ...\n", expr_to_string(cond)),
+        // Java: net/starlark/java/syntax/FlowStatement.java:38 FlowStatement.toString
+        Stmt::Flow { kind, .. } => format!("{}\n", kind.text()),
+        // Java: net/starlark/java/syntax/TypeAliasStatement.java:39 TypeAliasStatement.toString
+        Stmt::TypeAlias { name, params, .. } => {
+            let mut buf = String::from("type ");
+            buf.push_str(&name.name);
+            if !params.is_empty() {
+                buf.push('[');
+                let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+                append_nodes(&mut buf, &names);
+                buf.push(']');
+            }
+            buf.push_str(" = ...\n");
+            buf
+        }
+        // Java: net/starlark/java/syntax/DefStatement.java:51 DefStatement.toString
+        Stmt::Def {
+            name,
+            type_params,
+            params,
+            ret,
+            ..
+        } => {
+            let mut buf = String::new();
+            NodePrinter::new(&mut buf).print_def_signature(name, type_params, params, ret.as_ref());
+            buf.push_str(" ...\n");
+            buf
+        }
+        _ => stmt_pretty_print(s),
+    }
+}
+
+/// Java `StarlarkFile.toString`.
+// Java: net/starlark/java/syntax/StarlarkFile.java:88 StarlarkFile.toString
+pub fn file_to_string(statements: &[Stmt]) -> String {
+    format!("<StarlarkFile with {} statements>", statements.len())
+}
+
 /// Java `Expression.toString` (Node.prettyPrint, overridden by several node classes).
 // Java: net/starlark/java/syntax/NodePrinter.java:313 NodePrinter.printExpr
 pub fn expr_to_string(e: &Expr) -> String {
@@ -345,7 +823,7 @@ pub fn expr_to_string(e: &Expr) -> String {
             format!("{} {} {}", expr_to_string(x), op, expr_to_string(y))
         }
         // Java: CallExpression.java:86 toString
-        Expr::Call { func, args } => {
+        Expr::Call { func, args, .. } => {
             let mut buf = expr_to_string(func);
             buf.push('(');
             let items: Vec<String> = args.iter().map(argument_to_string).collect();
@@ -502,7 +980,7 @@ fn print_expr(buf: &mut String, e: &Expr, can_skip_parenthesis: bool) {
             buf.push('.');
             buf.push_str(&field.name);
         }
-        Expr::Call { func, args } => {
+        Expr::Call { func, args, .. } => {
             print_expr(buf, func, false);
             buf.push('(');
             let mut sep = "";
@@ -522,7 +1000,7 @@ fn print_expr(buf: &mut String, e: &Expr, can_skip_parenthesis: bool) {
         }
         Expr::Ellipsis { .. } => buf.push_str("..."),
         Expr::Ident(id) => buf.push_str(&id.name),
-        Expr::Index { obj, key } => {
+        Expr::Index { obj, key, .. } => {
             print_expr(buf, obj, false);
             buf.push('[');
             print_expr(buf, key, false);
@@ -568,6 +1046,7 @@ fn print_expr(buf: &mut String, e: &Expr, can_skip_parenthesis: bool) {
             start,
             stop,
             step,
+            ..
         } => {
             print_expr(buf, obj, false);
             buf.push('[');
@@ -613,7 +1092,9 @@ fn print_expr(buf: &mut String, e: &Expr, can_skip_parenthesis: bool) {
                 buf.push(')');
             }
         }
-        Expr::TypeApplication { constructor, args } => {
+        Expr::TypeApplication {
+            constructor, args, ..
+        } => {
             buf.push_str(&constructor.name);
             buf.push('[');
             let mut sep = "";
@@ -644,6 +1125,57 @@ impl DocCommentLine {
             .strip_prefix("#: ")
             .or_else(|| self.text.strip_prefix("#:"))
             .unwrap_or(&self.text)
+    }
+}
+
+/// A comment: its text runs from the `#` to the end of its line, the newline excluded.
+// Java: net/starlark/java/syntax/Comment.java:19 Comment
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub offset: usize,
+    pub text: String,
+}
+
+impl Comment {
+    // Java: net/starlark/java/syntax/Comment.java:31 Comment.getText
+    pub fn get_text(&self) -> &str {
+        &self.text
+    }
+
+    // Java: net/starlark/java/syntax/Comment.java:38 Comment.hasDocCommentPrefix
+    pub fn has_doc_comment_prefix(&self) -> bool {
+        self.text.starts_with("#:")
+    }
+
+    /// The text following the `#: ` or `#:` prefix; None without the prefix.
+    // Java: net/starlark/java/syntax/Comment.java:47 Comment.getDocCommentText
+    pub fn get_doc_comment_text(&self) -> Option<&str> {
+        if self.has_doc_comment_prefix() {
+            return Some(
+                self.text
+                    .strip_prefix("#: ")
+                    .unwrap_or_else(|| &self.text[2..]),
+            );
+        }
+        None
+    }
+
+    // Java: net/starlark/java/syntax/Comment.java:55 Comment.getStartOffset
+    pub fn get_start_offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Offsets count chars (Java's internal strings hold one char per byte of the file).
+    // Java: net/starlark/java/syntax/Comment.java:60 Comment.getEndOffset
+    pub fn get_end_offset(&self) -> usize {
+        self.offset + self.text.chars().count()
+    }
+}
+
+// Java: net/starlark/java/syntax/Comment.java:70 Comment.toString
+impl std::fmt::Display for Comment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
     }
 }
 

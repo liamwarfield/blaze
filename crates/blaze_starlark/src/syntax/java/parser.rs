@@ -10,6 +10,8 @@ use super::lexer::TokenKind;
 use super::lexer::TokenKind as T;
 use super::lexer::TokenValue;
 use blaze_util::java_stack::JavaStack;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 const STATEMENT_TERMINATOR_SET: &[TokenKind] =
     &[T::Eof, T::Newline, T::DocCommentTrailing, T::Semi];
@@ -171,6 +173,10 @@ pub struct Parser<'a> {
     most_recent_doc_comment_block: Option<super::ast::DocComments>,
     /// The stack measure taken at the entry point (see [`PARSER_STACK_BUDGET_BYTES`]).
     stack: JavaStack,
+    /// Java `stringInterner`: the string literal values of this parse, so that a file with
+    /// many literals of one string holds it once.
+    // Java: net/starlark/java/syntax/Parser.java:171 Parser.stringInterner
+    string_interner: HashSet<Arc<str>>,
 }
 
 impl<'a> Parser<'a> {
@@ -184,9 +190,20 @@ impl<'a> Parser<'a> {
             inside_type_expr: false,
             most_recent_doc_comment_block: None,
             stack: JavaStack::enter(PARSER_STACK_BUDGET_BYTES),
+            string_interner: HashSet::new(),
         };
         p.next_token();
         p
+    }
+
+    // Java: net/starlark/java/syntax/Parser.java:182 Parser.intern
+    fn intern(&mut self, s: String) -> Arc<str> {
+        if let Some(prev) = self.string_interner.get(s.as_str()) {
+            return prev.clone();
+        }
+        let s: Arc<str> = Arc::from(s);
+        self.string_interner.insert(s.clone());
+        s
     }
 
     fn kind(&self) -> TokenKind {
@@ -381,10 +398,11 @@ impl<'a> Parser<'a> {
         if self.kind() != T::RParen {
             args = self.parse_arguments();
         }
-        self.expect(T::RParen);
+        let rparen = self.expect(T::RParen);
         Expr::Call {
             func: Box::new(func),
             args,
+            rparen,
         }
     }
 
@@ -413,11 +431,12 @@ impl<'a> Parser<'a> {
         if self.kind() == T::Comma {
             self.expect(T::Comma);
         }
-        self.expect(T::RParen);
+        let rparen = self.expect(T::RParen);
         Expr::Cast {
             start,
             ty: Box::new(ty),
             value: Box::new(value),
+            rparen,
         }
     }
 
@@ -432,11 +451,12 @@ impl<'a> Parser<'a> {
         if self.kind() == T::Comma {
             self.expect(T::Comma);
         }
-        self.expect(T::RParen);
+        let rparen = self.expect(T::RParen);
         Expr::IsInstance {
             start,
             value: Box::new(value),
             ty: Box::new(ty),
+            rparen,
         }
     }
 
@@ -520,6 +540,7 @@ impl<'a> Parser<'a> {
             _ => String::new(),
         };
         let start = self.lexer.start;
+        let end = self.lexer.end;
         self.next_token();
         if self.kind() == T::String {
             let s = self.lexer.start;
@@ -528,7 +549,10 @@ impl<'a> Parser<'a> {
                 "Implicit string concatenation is forbidden, use the + operator".to_owned(),
             );
         }
-        Expr::Str { start, value }
+        // Java: net/starlark/java/syntax/Parser.java:667 Parser.parseStringLiteral (interned at
+        // :670)
+        let value = self.intern(value);
+        Expr::Str { start, value, end }
     }
 
     // Java: net/starlark/java/syntax/Parser.java:690 Parser.parsePrimary
@@ -541,8 +565,9 @@ impl<'a> Parser<'a> {
                     _ => "0".to_owned(),
                 };
                 let start = self.lexer.start;
+                let end = self.lexer.end;
                 self.next_token();
-                Expr::Int { start, value }
+                Expr::Int { start, value, end }
             }
             T::Float => {
                 let value = match &self.lexer.value {
@@ -550,8 +575,9 @@ impl<'a> Parser<'a> {
                     _ => 0.0,
                 };
                 let start = self.lexer.start;
+                let end = self.lexer.end;
                 self.next_token();
-                Expr::Float { start, value }
+                Expr::Float { start, value, end }
             }
             T::String => self.parse_string_literal(),
             T::Identifier => Expr::Ident(self.parse_ident()),
@@ -560,11 +586,12 @@ impl<'a> Parser<'a> {
             T::LParen => {
                 let lparen = self.next_token();
                 if self.kind() == T::RParen {
-                    self.next_token();
+                    let rparen = self.next_token();
                     return Expr::List {
                         is_tuple: true,
                         start: Some(lparen),
                         elems: Vec::new(),
+                        rbracket: Some(rparen),
                     };
                 }
                 let e = self.parse_test();
@@ -575,11 +602,12 @@ impl<'a> Parser<'a> {
                 if self.kind() == T::Comma {
                     let mut elems = vec![e];
                     self.parse_expr_list(&mut elems, true);
-                    self.expect(T::RParen);
+                    let rparen = self.expect(T::RParen);
                     return Expr::List {
                         is_tuple: true,
                         start: Some(lparen),
                         elems,
+                        rbracket: Some(rparen),
                     };
                 }
                 if self.kind() == T::For {
@@ -639,10 +667,11 @@ impl<'a> Parser<'a> {
         if self.kind() != T::Colon {
             let s = self.parse_expr();
             if self.kind() == T::RBracket {
-                self.expect(T::RBracket);
+                let rbracket = self.expect(T::RBracket);
                 return Expr::Index {
                     obj: Box::new(e),
                     key: Box::new(s),
+                    rbracket,
                 };
             }
             start = Some(Box::new(s));
@@ -657,12 +686,13 @@ impl<'a> Parser<'a> {
                 step = Some(Box::new(self.parse_test()));
             }
         }
-        self.expect(T::RBracket);
+        let rbracket = self.expect(T::RBracket);
         Expr::Slice {
             obj: Box::new(e),
             start,
             stop,
             step,
+            rbracket,
         }
     }
 
@@ -683,6 +713,7 @@ impl<'a> Parser<'a> {
             is_tuple: true,
             start: None,
             elems,
+            rbracket: None,
         }
     }
 
@@ -713,33 +744,36 @@ impl<'a> Parser<'a> {
                 return self.make_error_expression(loffset, end);
             }
         }
-        self.expect(closing);
+        let rbracket = self.expect(closing);
         Expr::Comprehension {
             is_dict: closing == T::RBrace,
             start: loffset,
             body: Box::new(body),
             clauses,
+            rbracket,
         }
     }
 
     fn parse_list_maker(&mut self) -> Expr {
         let lbracket = self.expect(T::LBracket);
         if self.kind() == T::RBracket {
-            self.next_token();
+            let rbracket = self.next_token();
             return Expr::List {
                 is_tuple: false,
                 start: Some(lbracket),
                 elems: Vec::new(),
+                rbracket: Some(rbracket),
             };
         }
         let e = self.parse_test();
         match self.kind() {
             T::RBracket => {
-                self.next_token();
+                let rbracket = self.next_token();
                 Expr::List {
                     is_tuple: false,
                     start: Some(lbracket),
                     elems: vec![e],
+                    rbracket: Some(rbracket),
                 }
             }
             T::For => self.parse_comprehension_suffix(lbracket, CompBody::Expr(e), T::RBracket),
@@ -747,11 +781,12 @@ impl<'a> Parser<'a> {
                 let mut elems = vec![e];
                 self.parse_expr_list(&mut elems, true);
                 if self.kind() == T::RBracket {
-                    self.next_token();
+                    let rbracket = self.next_token();
                     return Expr::List {
                         is_tuple: false,
                         start: Some(lbracket),
                         elems,
+                        rbracket: Some(rbracket),
                     };
                 }
                 self.expect(T::RBracket);
@@ -769,10 +804,11 @@ impl<'a> Parser<'a> {
     fn parse_dict_expression(&mut self) -> Expr {
         let lbrace = self.expect(T::LBrace);
         if self.kind() == T::RBrace {
-            self.next_token();
+            let rbrace = self.next_token();
             return Expr::Dict {
                 start: lbrace,
                 entries: Vec::new(),
+                rbrace,
             };
         }
         let (k, v) = self.parse_dict_entry();
@@ -785,10 +821,11 @@ impl<'a> Parser<'a> {
             entries.extend(self.parse_dict_entry_list());
         }
         if self.kind() == T::RBrace {
-            self.next_token();
+            let rbrace = self.next_token();
             return Expr::Dict {
                 start: lbrace,
                 entries,
+                rbrace,
             };
         }
         self.expect(T::RBrace);
@@ -844,9 +881,17 @@ impl<'a> Parser<'a> {
             let y = self.parse_test_prec(prec + 1);
             x = match (op, x, y) {
                 // Java optimizeBinOpExpression: string literal + string literal.
-                (T::Plus, Expr::Str { start, value: a }, Expr::Str { value: b, .. }) => Expr::Str {
+                // Java: net/starlark/java/syntax/Parser.java:1051 (the joined value is interned)
+                (
+                    T::Plus,
+                    Expr::Str {
+                        start, value: a, ..
+                    },
+                    Expr::Str { value: b, end, .. },
+                ) => Expr::Str {
                     start,
-                    value: a + &b,
+                    value: self.intern(format!("{a}{b}")),
+                    end,
                 },
                 (op, x, y) => Expr::Binary {
                     x: Box::new(x),
@@ -920,11 +965,12 @@ impl<'a> Parser<'a> {
             T::LBrace => return self.parse_type_dict(),
             T::LParen => {
                 let l = self.expect(T::LParen);
-                self.expect(T::RParen);
+                let r = self.expect(T::RParen);
                 return Expr::List {
                     is_tuple: true,
                     start: Some(l),
                     elems: Vec::new(),
+                    rbracket: Some(r),
                 };
             }
             T::String => return self.parse_string_literal(),
@@ -953,11 +999,12 @@ impl<'a> Parser<'a> {
             }
             elems.push(self.parse_type_argument());
         }
-        self.next_token();
+        let r = self.next_token();
         Expr::List {
             is_tuple: false,
             start: Some(l),
             elems,
+            rbracket: Some(r),
         }
     }
 
@@ -988,8 +1035,12 @@ impl<'a> Parser<'a> {
             }
             entries.push(self.parse_type_dict_entry());
         }
-        self.next_token();
-        Expr::Dict { start: l, entries }
+        let rbrace = self.next_token();
+        Expr::Dict {
+            start: l,
+            entries,
+            rbrace,
+        }
     }
 
     fn parse_type_application(&mut self, constructor: Ident) -> Expr {
@@ -999,8 +1050,12 @@ impl<'a> Parser<'a> {
             self.expect(T::Comma);
             args.push(self.parse_type_argument());
         }
-        self.expect(T::RBracket);
-        Expr::TypeApplication { constructor, args }
+        let rbracket = self.expect(T::RBracket);
+        Expr::TypeApplication {
+            constructor,
+            args,
+            rbracket,
+        }
     }
 
     fn parse_type_alias_statement_tail(&mut self, type_kw_start: usize) -> Stmt {
@@ -1134,6 +1189,7 @@ impl<'a> Parser<'a> {
             is_tuple: true,
             start: None,
             elems,
+            rbracket: None,
         }
     }
 
@@ -1222,18 +1278,31 @@ impl<'a> Parser<'a> {
         let start = self.expect(T::Load);
         self.expect(T::LParen);
         if self.kind() != T::String {
+            // Java: net/starlark/java/syntax/Parser.java:1398 Parser.parseLoadStatement (the module is
+            // an empty string literal at the offending token)
+            let module = Expr::Str {
+                start: self.lexer.start,
+                value: Arc::from(""),
+                end: self.lexer.end,
+            };
             self.expect(T::String);
             return Stmt::Load {
                 start,
+                module,
                 bindings: Vec::new(),
+                // Java passes the current token's end as the rparen offset.
+                rparen: self.lexer.end,
             };
         }
-        self.parse_string_literal();
+        let module = self.parse_string_literal();
         if self.kind() == T::RParen {
             self.syntax_error("expected at least one symbol to load");
             return Stmt::Load {
                 start,
+                module,
                 bindings: Vec::new(),
+                // Java passes the current token's end as the rparen offset.
+                rparen: self.lexer.end,
             };
         }
         self.expect(T::Comma);
@@ -1246,8 +1315,13 @@ impl<'a> Parser<'a> {
             }
             self.parse_load_symbol(&mut bindings);
         }
-        self.expect(T::RParen);
-        Stmt::Load { start, bindings }
+        let rparen = self.expect(T::RParen);
+        Stmt::Load {
+            start,
+            module,
+            bindings,
+            rparen,
+        }
     }
 
     fn parse_load_symbol(&mut self, symbols: &mut Vec<(Ident, Ident)>) {
@@ -1341,10 +1415,10 @@ impl<'a> Parser<'a> {
             .cloned()
     }
 
-    /// The `#:` comment lines the lexer scanned (Java `StarlarkFile.getComments()` with a doc
-    /// comment prefix).
-    pub fn doc_comment_lines(&self) -> &[super::ast::DocCommentLine] {
-        &self.lexer.doc_comment_lines
+    /// The comments the lexer scanned.
+    // Java: net/starlark/java/syntax/Lexer.java:115 Lexer.getComments
+    pub fn comments(&self) -> &[super::ast::Comment] {
+        &self.lexer.comments
     }
 
     // Java: net/starlark/java/syntax/Parser.java:1482 Parser.parseSmallStatement
@@ -1450,6 +1524,7 @@ impl<'a> Parser<'a> {
         for (o, c, b) in elifs.into_iter().rev() {
             else_block = Some(vec![Stmt::If {
                 start: o,
+                elif: true,
                 cond: c,
                 then: b,
                 els: else_block,
@@ -1457,6 +1532,7 @@ impl<'a> Parser<'a> {
         }
         Stmt::If {
             start,
+            elif: false,
             cond,
             then,
             els: else_block,

@@ -2115,16 +2115,6 @@ fn test_filesystem_inconsistencies_get_fast_digest_and_is_readable_failure() {
     );
 }
 
-macro_rules! ignored {
-    ($($name:ident: $reason:literal,)*) => {
-        $(
-            #[test]
-            #[ignore = $reason]
-            fn $name() {}
-        )*
-    };
-}
-
-ignored! {
-    test_serialization: "not applicable (root, 2026-12-04, serialization): serialization is not ported",
-}
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/FileFunctionTest.java:1092 FileFunctionTest.testSerialization
+// Not ported: Blaze has no Skyframe serialization; row `serialization` of
+// docs/not-ported.md (no stub, 19:11 rule).

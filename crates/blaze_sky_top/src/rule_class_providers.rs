@@ -46,17 +46,23 @@ pub struct RuleClassProviders {
 
 impl RuleClassProviders {
     /// The provider set, with its .bzl environment built once: Bazel's registrations, then the
-    /// provider's `addBzlToplevel` entries, then each Starlark bootstrap's symbols.
+    /// provider's `addBzlToplevel` entries and its `addStarlarkBuiltinsInternal` entries (the
+    /// `_builtins.internal` symbols), then each Starlark bootstrap's symbols.
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:715 ConfiguredRuleClassProvider.<init>
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:814 ConfiguredRuleClassProvider.createRegisteredBzlToplevels
-    // PORT: `ImmutableMap.Builder.buildOrThrow`'s check for a name given twice is not made: the
-    // registrations Blaze starts from already hold Bazel's own toplevels (Java adds those
-    // through the rule sets' bootstraps), so a later entry replaces an earlier one.
+    // PORT: `ImmutableMap.Builder.buildOrThrow`'s check for a name given twice is not made, for
+    // the toplevels nor for the `_builtins.internal` symbols: the registrations Blaze starts from
+    // already hold Bazel's own toplevels (Java adds those through the rule sets' bootstraps) and
+    // Bazel's own internals (Java adds those through `addStarlarkBuiltinsInternal` too:
+    // CcRules.java:70, JavaRules.java:64, ObjcRules.java:45, BazelRuleClassProvider.java:240
+    // and :310; Blaze fills them in blaze_packages builtins/registered.rs), so a name given again
+    // replaces the earlier entry where Java throws. No test at the pin gives a name twice.
     pub fn new(
         loading: Arc<blaze_packages::native_rules::RuleClassProvider>,
         analysis: Arc<ConfiguredRuleClassProvider>,
         configuration: Arc<BazelRuleClassProvider>,
         bzl_toplevels: &[(String, EnvEntry)],
+        starlark_builtins_internals: &[(String, EnvEntry)],
         starlark_bootstraps: &[StarlarkBootstrap],
         symlink_definitions: Vec<Arc<dyn SymlinkDefinition>>,
     ) -> RuleClassProviders {
@@ -68,6 +74,13 @@ impl RuleClassProviders {
                     for (name, entry) in bzl_toplevels {
                         registrations
                             .registered_bzl_toplevels
+                            .insert(name.clone(), entry.clone());
+                    }
+                    // new BazelStarlarkEnvironment(..., builtinsInternals = starlarkBuiltinsInternals)
+                    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:722 ConfiguredRuleClassProvider.<init>
+                    for (name, entry) in starlark_builtins_internals {
+                        registrations
+                            .builtins_internals
                             .insert(name.clone(), entry.clone());
                     }
                     // bootstrap.addBindingsToBuilder(bindings), in order
@@ -188,6 +201,8 @@ pub struct ConfiguredRuleClassProviderBuilder {
     configuration_options: Vec<FragmentOptionsClass>,
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:164 ConfiguredRuleClassProvider.Builder.starlarkAccessibleTopLevels
     bzl_toplevels: Vec<(String, blaze_packages::builtins::EnvEntry)>,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:166 ConfiguredRuleClassProvider.Builder.starlarkBuiltinsInternals
+    starlark_builtins_internals: Vec<(String, blaze_packages::builtins::EnvEntry)>,
     /// Whether `TestRuleClassProvider.addMinimalRules` made this builder: its configuration
     /// part then has exactly the fragments and options added to it, else Bazel's and those.
     // PORT: Java's builder starts empty and `addStandardRules` adds Bazel's fragments; Blaze's
@@ -216,6 +231,7 @@ impl ConfiguredRuleClassProviderBuilder {
             configuration_fragments: Vec::new(),
             configuration_options: Vec::new(),
             bzl_toplevels: Vec::new(),
+            starlark_builtins_internals: Vec::new(),
             minimal_configuration: false,
             runfiles_prefix: None,
             starlark_bootstraps: Vec::new(),
@@ -306,6 +322,19 @@ impl ConfiguredRuleClassProviderBuilder {
         self
     }
 
+    /// Registers a new symbol for `@_builtins` .bzl files, to be made available under the
+    /// `_builtins.internal` object.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:341 ConfiguredRuleClassProvider.Builder.addStarlarkBuiltinsInternal
+    pub fn add_starlark_builtins_internal(
+        &mut self,
+        name: &str,
+        object: blaze_packages::builtins::EnvEntry,
+    ) -> &mut Self {
+        self.starlark_builtins_internals
+            .push((name.to_owned(), object));
+        self
+    }
+
     /// Adds a Starlark bootstrap: its symbols join the .bzl environment.
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:324 ConfiguredRuleClassProvider.Builder.addStarlarkBootstrap
     pub fn add_starlark_bootstrap(&mut self, bootstrap: StarlarkBootstrap) -> &mut Self {
@@ -354,6 +383,7 @@ impl ConfiguredRuleClassProviderBuilder {
                 )
             }),
             &self.bzl_toplevels,
+            &self.starlark_builtins_internals,
             &self.starlark_bootstraps,
             self.symlink_definitions,
         )

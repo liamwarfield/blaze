@@ -25,8 +25,8 @@ use std::sync::{Arc, Weak};
 
 use blaze_vfs::{
     DigestHashFunction, Dirent, DirentType, FileStatus, FileSymlinkLoopException, FileSystem,
-    FileSystemRef, MAX_SYMLINKS, NOW_SENTINEL_TIME, NotASymlinkException, Path, PathFragment,
-    SeekableByteChannel,
+    FileSystemRef, MAX_SYMLINKS, NOW_SENTINEL_TIME, NotASymlinkException, OutputStream, Path,
+    PathFragment, SeekableByteChannel,
 };
 
 use crate::actions::{
@@ -1098,6 +1098,17 @@ impl FileSystem for RemoteActionFileSystem {
         internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
         self.local_fs.get_output_stream(path, append, internal)
+    }
+    // The same stream, closable: the local file system's (its close reports the close's error).
+    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:416 RemoteActionFileSystem.getOutputStream
+    fn get_output_stream_for_close(
+        &self,
+        path: &PathFragment,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<Box<dyn OutputStream>> {
+        self.local_fs
+            .get_output_stream_for_close(path, append, internal)
     }
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:422 RemoteActionFileSystem.createReadWriteByteChannel
     fn create_read_write_byte_channel(

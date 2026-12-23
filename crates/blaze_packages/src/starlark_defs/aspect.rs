@@ -1219,13 +1219,9 @@ pub fn register_aspect(builder: &mut GlobalsBuilder) {
         let mut descriptors: Vec<(String, DescriptorRef<'v>)> =
             attr_object_to_attributes_list(attrs)?;
 
-        let subrule_values = sequence_cast(
-            subrules_unchecked,
-            "Subrule",
-            |s| subrule::is_subrule(s),
-            "subrules",
-        )?;
-        if !subrule_values.is_empty() {
+        // The allowlist is checked on the unchecked list, before its elements are cast.
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1350 StarlarkRuleClassFunctions.aspect
+        if super::util::sequence_elements(subrules_unchecked).is_some_and(|e| !e.is_empty()) {
             let semantics = blaze_starlark::ThreadContext::get(eval)?.semantics.clone();
             if !semantics.experimental_rule_extension_api {
                 super::rule_class_functions::fail_if_called_outside_allowlist(
@@ -1234,6 +1230,13 @@ pub fn register_aspect(builder: &mut GlobalsBuilder) {
                 )?;
             }
         }
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1355 StarlarkRuleClassFunctions.aspect
+        let subrule_values = sequence_cast(
+            subrules_unchecked,
+            "Subrule",
+            |s| subrule::is_subrule(s),
+            "subrules",
+        )?;
         let subrule_attributes = subrule::discover_attributes(&subrule_values)?;
         if !subrule_attributes.is_empty() {
             descriptors.extend(subrule_attributes);

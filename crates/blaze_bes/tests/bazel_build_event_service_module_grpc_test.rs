@@ -17,12 +17,18 @@
 
 mod common;
 
+use std::io::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use blaze_bep::bep_module::{BuildEventFileType, BuildEventOutputStreamFactory};
 use blaze_bep::buildeventstream::transport::BuildEventTransport;
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_events::{Event, EventBus, EventCollector, EventHandler, EventKind, Postable};
+use blaze_runtime::bazel_modules::BazelBuildEventServiceModule;
 use blaze_runtime::commands::bep::AnnounceBuildEventTransportsEvent;
+use blaze_runtime::module::{BlazeModule, OptionsSupplier};
 use common::DelayingPublishBuildEventService;
 use parking_lot::Mutex;
 use tonic::Code;
@@ -116,11 +122,17 @@ impl Fixture {
 
     // Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:186 BazelBuildEventServiceModuleTest.runBuildWithOptions
     fn run_build_with_options(&mut self, options: &[&str]) -> i32 {
+        self.run_build_with_options_for_targets(options, &[])
+    }
+
+    /// [`Self::run_build_with_options`] building `targets` (see
+    /// `test_after_command_build_event_file_wait_for_upload_complete`).
+    fn run_build_with_options_for_targets(&mut self, options: &[&str], targets: &[&str]) -> i32 {
         self.t.add_options(options);
         let logger: Arc<dyn EventBus> = self.logger.clone();
         self.t.register_subscriber(logger);
         self.t
-            .build_target(&[])
+            .build_target(targets)
             .get_exit_code()
             .get_numeric_exit_code()
     }
@@ -180,6 +192,25 @@ impl Fixture {
         }
     }
 
+    /// `events.assertNoWarningsOrErrors()`: no WARNING and no ERROR event.
+    // Java: src/test/java/com/google/devtools/build/lib/events/util/EventCollectionApparatus.java:158 EventCollectionApparatus.assertNoWarningsOrErrors
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:239 MoreAsserts.assertNoEvents
+    fn assert_no_warnings_or_errors(&self) {
+        let events = self.events();
+        let warnings: Vec<Event> = events
+            .iter()
+            .filter(|e| e.get_kind() == EventKind::Warning)
+            .cloned()
+            .collect();
+        assert_eq!(events_to_string(&warnings), "");
+        let errors: Vec<Event> = events
+            .iter()
+            .filter(|e| e.get_kind() == EventKind::Error)
+            .cloned()
+            .collect();
+        assert_eq!(events_to_string(&errors), "");
+    }
+
     /// `events.assertContainsEventsInOrder(expectedMessages)`: each message is contained in an
     /// event's message, in order, with other events between allowed.
     // Java: src/test/java/com/google/devtools/build/lib/events/util/EventCollectionApparatus.java:223 EventCollectionApparatus.assertContainsEventsInOrder
@@ -237,6 +268,48 @@ fn test_retry_count() {
     // afterBuildCommand(): already run by the build.
 
     f.assert_contains_error("The Build Event Protocol upload failed: All 3 retry attempts failed");
+}
+
+/// The test's connectivity module: every service has no credentials.
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:272 BazelBuildEventServiceModuleTest.testConnectivityFailureDisablesBesStreaming
+struct FailingConnectivityStatusProvider;
+
+impl blaze_network::ConnectivityStatusProvider for FailingConnectivityStatusProvider {
+    // Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:275 BazelBuildEventServiceModuleTest.testConnectivityFailureDisablesBesStreaming
+    fn get_status(&self, _service: &str) -> blaze_network::ConnectivityStatus {
+        blaze_network::ConnectivityStatus::new(
+            blaze_network::Status::NoCredentials,
+            "forced connectivity failure",
+        )
+    }
+}
+
+impl OptionsSupplier for FailingConnectivityStatusProvider {}
+
+impl BlazeModule for FailingConnectivityStatusProvider {
+    fn name(&self) -> &'static str {
+        "FailingConnectivityStatusProvider"
+    }
+
+    fn as_connectivity_status_provider(
+        &self,
+    ) -> Option<&dyn blaze_network::ConnectivityStatusProvider> {
+        Some(self)
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:271 BazelBuildEventServiceModuleTest.testConnectivityFailureDisablesBesStreaming
+#[test]
+fn test_connectivity_failure_disables_bes_streaming() {
+    let mut f = Fixture::new();
+    f.t.set_connectivity_module(Arc::new(FailingConnectivityStatusProvider));
+    f.t.reinitialize_and_preserve_options();
+    // PORT: does.not.exist:1234, see `unavailable_backend`.
+    let backend = unavailable_backend();
+    f.t.add_options(&[&backend]);
+    f.t.add_options(&["--spawn_strategy=standalone"]);
+    f.run_build_with_options(&[]);
+    assert!(f.get_bep_transports().is_empty());
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:290 BazelBuildEventServiceModuleTest.testCreatesStreamerForGrpcBesResultsUrl
@@ -434,4 +507,148 @@ fn test_uploader_sharing() {
             transport.name()
         );
     }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:477 BazelBuildEventServiceModuleTest.getBuildEventFileFlag
+fn get_build_event_file_flag(build_event_file_type: BuildEventFileType, file_path: &str) -> String {
+    match build_event_file_type {
+        BuildEventFileType::TEXT => format!("--build_event_text_file={file_path}"),
+        BuildEventFileType::JSON => format!("--build_event_json_file={file_path}"),
+        BuildEventFileType::BINARY => format!("--build_event_binary_file={file_path}"),
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:486 BazelBuildEventServiceModuleTest.getBuildEventFileUploadModeFlag
+fn get_build_event_file_upload_mode_flag(
+    build_event_file_type: BuildEventFileType,
+    mode: &str,
+) -> String {
+    match build_event_file_type {
+        BuildEventFileType::TEXT => format!("--build_event_text_file_upload_mode={mode}"),
+        BuildEventFileType::JSON => format!("--build_event_json_file_upload_mode={mode}"),
+        BuildEventFileType::BINARY => format!("--build_event_binary_file_upload_mode={mode}"),
+    }
+}
+
+/// `DelayingCloseBufferedOutputStream`: a buffered file stream whose close sleeps `delay` before
+/// it closes; `closed` is set when the close is done (`isClosed()`).
+///
+/// PORT: a Rust stream is closed by dropping it, so Java's `close()` is `Drop`.
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:964 BazelBuildEventServiceModuleTest.DelayingCloseBufferedOutputStream
+struct DelayingCloseBufferedOutputStream {
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    delay: Duration,
+    closed: Arc<AtomicBool>,
+}
+
+impl Write for DelayingCloseBufferedOutputStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.as_mut().expect("open").write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.as_mut().expect("open").flush()
+    }
+}
+
+impl Drop for DelayingCloseBufferedOutputStream {
+    // Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:975 BazelBuildEventServiceModuleTest.DelayingCloseBufferedOutputStream.close
+    fn drop(&mut self) {
+        std::thread::sleep(self.delay);
+        if let Some(mut out) = self.out.take() {
+            let _ = out.flush();
+        }
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The test's factory: each file is a [`DelayingCloseBufferedOutputStream`] with a one-second
+/// close; `out_ref` keeps the `closed` flag of the last one (`outRef.set(out)`).
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:499 BazelBuildEventServiceModuleTest.testAfterCommand_buildEventFile_waitForUploadComplete
+struct DelayingCloseOutputStreamFactory {
+    out_ref: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+}
+
+impl BuildEventOutputStreamFactory for DelayingCloseOutputStreamFactory {
+    fn create(
+        &self,
+        _event_file_type: BuildEventFileType,
+        file_path: &str,
+    ) -> std::io::Result<Box<dyn Write + Send>> {
+        let out = DelayingCloseBufferedOutputStream {
+            out: Some(std::io::BufWriter::new(std::fs::File::create(file_path)?)),
+            delay: Duration::from_secs(1),
+            closed: Arc::default(),
+        };
+        *self.out_ref.lock() = Some(out.closed.clone());
+        Ok(Box::new(out))
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModuleTest.java:496 BazelBuildEventServiceModuleTest.testAfterCommand_buildEventFile_waitForUploadComplete
+#[test]
+fn test_after_command_build_event_file_wait_for_upload_complete() {
+    // @TestParameter BuildEventFileType: one case per value, in declaration order, each on a
+    // fixture of its own.
+    for build_event_file_type in [
+        BuildEventFileType::TEXT,
+        BuildEventFileType::JSON,
+        BuildEventFileType::BINARY,
+    ] {
+        after_command_build_event_file_wait_for_upload_complete(build_event_file_type);
+    }
+}
+
+fn after_command_build_event_file_wait_for_upload_complete(
+    build_event_file_type: BuildEventFileType,
+) {
+    let mut f = Fixture::new();
+    let out_ref: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::default();
+    // buildEventOutputStreamFactory = ...; runBuildWithOptions sets it on the module.
+    f.t.get_runtime()
+        .get_blaze_module::<BazelBuildEventServiceModule>()
+        .expect("BazelBuildEventServiceModule")
+        .set_build_event_output_stream_factory(Some(Arc::new(DelayingCloseOutputStreamFactory {
+            out_ref: out_ref.clone(),
+        })));
+    f.build_event_service
+        .set_delay_before_closing_stream(Duration::from_secs(10));
+    let file = f.new_file();
+
+    // PORT: Java's `buildTarget()` runs `BuildTool` directly (BlazeRuntimeWrapper.executeBuild),
+    // so an empty target list gives no warning; the fixture dispatches `build`, whose
+    // `BuildCommand.exec` warns "Usage: ..." for it (BuildCommand.java:80). The build here has
+    // one target so that only the upload's own warnings could show, as
+    // blaze_runtime/tests/bazel_build_event_service_module_test.rs does.
+    f.t.write(
+        "hello/BUILD",
+        &["genrule(name = 'hello', outs = ['hello.out'], cmd = 'touch $@')"],
+    );
+    let inprocess = f.inprocess.clone();
+    f.run_build_with_options_for_targets(
+        &[
+            &inprocess,
+            "--bes_upload_mode=FULLY_ASYNC",
+            "--bes_timeout=1s",
+            &get_build_event_file_flag(build_event_file_type, &file),
+            &get_build_event_file_upload_mode_flag(
+                build_event_file_type,
+                "wait_for_upload_complete",
+            ),
+        ],
+        &["//hello:hello"],
+    );
+    // afterBuildCommand(): already run by the build.
+
+    assert!(
+        out_ref
+            .lock()
+            .as_ref()
+            .expect("the factory opened the build event file")
+            .load(Ordering::SeqCst),
+        "{build_event_file_type:?}: the build event file is not closed"
+    );
+    // Expect Bazel doesn't wait for uploading to bes_backend, otherwise there will be a timeout
+    // error.
+    f.assert_no_warnings_or_errors();
 }

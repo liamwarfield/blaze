@@ -82,11 +82,24 @@ impl Scratch {
         }
     }
 
+    /// The path of `rel`: absolute as given, else under the scratch root. Both forms are
+    /// normalized lexically (`..` removed). In the real-filesystem form a path outside the root
+    /// panics: the helpers write and delete on the host through it, and a test touches only its
+    /// own temporary directory (a symlink inside it that points out is the test's own business).
     pub fn path(&self, rel: &str) -> Path {
-        if rel.starts_with('/') {
-            return self.fs.get_path(rel);
+        let p = if rel.starts_with('/') {
+            self.fs.get_path(rel)
+        } else {
+            self.root.get_relative(&PathFragment::create(rel))
+        };
+        if !self.in_memory && !p.starts_with(&self.root) {
+            panic!(
+                "Scratch: refusing to touch {} outside the test root {}",
+                p.get_path_string(),
+                self.root.get_path_string()
+            );
         }
-        self.root.get_relative(&PathFragment::create(rel))
+        p
     }
 
     /// Writes `contents` (the bytes of its UTF-8 text) to the file `rel`, an internal string.
@@ -397,4 +410,46 @@ pub fn value_of<K: Key + Clone>(evaluator: &Evaluator, key: K) -> Arc<K::Value> 
         result
     );
     result.get(&key).expect("value")
+}
+
+/// Not a Java test: the real-filesystem scratch refuses a path outside its root, given as an
+/// absolute name or as a name that climbs out with `..`; nothing is created.
+#[cfg(test)]
+mod scratch_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn blaze_only_real_scratch_refuses_paths_outside_its_root() {
+        let scratch = Scratch::new();
+        let outside = scratch
+            .root
+            .get_parent_directory()
+            .expect("the root has a parent")
+            .get_relative_str(&format!("blaze_scratch_refusal_{}", std::process::id()));
+        let names = [
+            format!("{}/f", outside.get_path_string()),
+            format!("../{}/f", outside.get_base_name()),
+            format!("sub/../../{}/f", outside.get_base_name()),
+        ];
+        for name in &names {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scratch.file(name, "x");
+            }))
+            .expect_err(name);
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                message.contains("outside the test root")
+                    && message.contains(scratch.root.get_path_string()),
+                "{name}: {message}"
+            );
+            assert!(
+                !platform(&outside).exists(),
+                "{name} created {}",
+                outside.get_path_string()
+            );
+        }
+    }
 }

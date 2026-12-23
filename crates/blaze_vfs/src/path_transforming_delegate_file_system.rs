@@ -383,6 +383,16 @@ impl<T: PathTransformer> FileSystem for PathTransformingDelegateFileSystem<T> {
             .get_output_stream(&self.to_delegate_path(path), append, internal)
     }
 
+    fn get_output_stream_for_close(
+        &self,
+        path: &PathFragment,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<Box<dyn crate::file_system::OutputStream>> {
+        self.delegate()
+            .get_output_stream_for_close(&self.to_delegate_path(path), append, internal)
+    }
+
     // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:243 PathTransformingDelegateFileSystem.getxattr
     fn getxattr(
         &self,

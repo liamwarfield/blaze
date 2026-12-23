@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 
 use crate::dirent::Dirent;
 use crate::file_status::FileStatus;
-use crate::file_system::{FileSystemRef, SeekableByteChannel, fs_addr};
+use crate::file_system::{FileSystemRef, OutputStream, SeekableByteChannel, fs_addr};
 use crate::path_fragment::PathFragment;
 use crate::symlinks::Symlinks;
 
@@ -298,6 +298,29 @@ impl Path {
     ) -> io::Result<Box<dyn Write + Send>> {
         self.file_system
             .get_output_stream(&self.path_fragment, append, internal)
+    }
+
+    /// Opens for writing, truncating, as a stream whose close reports its error.
+    ///
+    /// PORT: Java has one `getOutputStream`, and its stream has `close()`. This second method
+    /// exists because the callers of [`Path::get_output_stream`] (about a hundred) hold a
+    /// `Box<dyn Write + Send>` and drop it; it goes when they are moved to it.
+    // Java: com/google/devtools/build/lib/vfs/Path.java:452 Path.getOutputStream
+    pub fn get_output_stream_for_close(&self) -> io::Result<Box<dyn OutputStream>> {
+        self.file_system
+            .get_output_stream_for_close(&self.path_fragment, false, false)
+    }
+
+    /// Opens for writing, appending or truncating, as a stream whose close reports its error
+    /// (see [`Path::get_output_stream_for_close`]).
+    // Java: com/google/devtools/build/lib/vfs/Path.java:477 Path.getOutputStream
+    pub fn get_output_stream_for_close_with(
+        &self,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<Box<dyn OutputStream>> {
+        self.file_system
+            .get_output_stream_for_close(&self.path_fragment, append, internal)
     }
 
     /// Creates this directory; false if it already existed.

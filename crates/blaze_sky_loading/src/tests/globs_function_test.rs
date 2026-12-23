@@ -490,12 +490,10 @@ fn test_globs_both_two_glob_both_are_symlink_cycles() {
     );
 }
 
-// Java: GlobsValueTest.testSerialization
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, serialization): Blaze has no Skyframe serialization (Java SerializationTester, FsUtils.TEST_FILESYSTEM and the GlobsValue.Key codec are not ported)"]
-fn test_serialization() {
-    unreachable!("ignored: no serialization port");
-}
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/GlobsValueTest.java:35 GlobsValueTest.testSerialization
+// Not ported: Blaze has no Skyframe serialization (Java SerializationTester, FsUtils.TEST_FILESYSTEM
+// and the GlobsValue.Key codec are not ported); row `serialization` of
+// docs/not-ported.md (no stub, 19:11 rule).
 
 // Java: GlobsValueTest.testPrintingDeterministic
 #[test]

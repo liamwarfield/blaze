@@ -699,7 +699,7 @@ fn read_numerical_key_value_success_cases() {
 #[test]
 fn read_number_null() {
     let null_path_controller = test_controller(None);
-    // null subsystem_path() case
+    // test_cgroupSubsystem_linux.cpp:200
     assert_eq!(
         null_path_controller.read_number(&Fs::host(), "/not-used"),
         None,
@@ -792,7 +792,7 @@ fn read_string_tests() {
     };
     assert_eq!(read(Some("foo-bar")).as_deref(), Some("foo-bar"));
     assert_eq!(read(Some("1234")).as_deref(), Some("1234"));
-    // values with a space
+    // test_cgroupSubsystem_linux.cpp:319
     assert_eq!(read(Some("abc def")).as_deref(), Some("abc def"));
     assert_eq!(read(Some("  \na")).as_deref(), Some("  "));
     // line one only
@@ -828,7 +828,7 @@ fn read_number_tuple_test() {
         controller.read_numerical_tuple_value(&fs, &base_with_slash, false),
         Some(10000)
     );
-    // non-max strings
+    // test_cgroupSubsystem_linux.cpp:385
     fill_file(&dir, Some("abc 10000"));
     assert_eq!(
         controller.read_numerical_tuple_value(&fs, &base_with_slash, true),
@@ -861,7 +861,7 @@ fn read_numerical_key_file_not_exist() {
 // Java: test_cgroupSubsystem_linux.cpp cgroupTest.set_cgroupv1_subsystem_path
 #[test]
 fn set_cgroupv1_subsystem_path() {
-    // (mount_path, root_path, cgroup_path, expected_path)
+    // Each row holds the four fields of a test_cgroupSubsystem_linux.cpp:428 case, in order.
     let test_cases = [
         (
             "/sys/fs/cgroup/memory",

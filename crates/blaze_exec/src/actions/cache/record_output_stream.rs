@@ -5,6 +5,8 @@
 
 use std::io::{self, Write};
 
+use blaze_vfs::OutputStream;
+
 /// A buffered output stream that only flushes its buffer at record boundaries.
 ///
 /// The [`RecordOutputStream::finish_record`] method marks the current position as the end of a
@@ -18,7 +20,7 @@ use std::io::{self, Write};
 /// are still possible, but experiments suggest that they're very unlikely for small buffer sizes.
 // Java: com/google/devtools/build/lib/util/io/RecordOutputStream.java:35 RecordOutputStream
 pub struct RecordOutputStream {
-    out: Option<Box<dyn Write + Send>>,
+    out: Option<Box<dyn OutputStream>>,
     buf: Vec<u8>,
     write_off: usize,
     flush_off: usize,
@@ -26,7 +28,7 @@ pub struct RecordOutputStream {
 
 impl RecordOutputStream {
     // Java: com/google/devtools/build/lib/util/io/RecordOutputStream.java:41 RecordOutputStream.<init>
-    pub fn new(out: Box<dyn Write + Send>) -> RecordOutputStream {
+    pub fn new(out: Box<dyn OutputStream>) -> RecordOutputStream {
         RecordOutputStream {
             out: Some(out),
             buf: vec![0u8; 4096],
@@ -77,15 +79,15 @@ impl RecordOutputStream {
         Ok(())
     }
 
-    /// `close()`: flushes the complete records and closes the underlying stream.
+    /// `close()`: flushes the complete records and closes the underlying stream; when the flush
+    /// fails, its error is returned and the underlying stream is not closed.
     // Java: com/google/devtools/build/lib/util/io/RecordOutputStream.java:86 RecordOutputStream.close
     pub fn close(&mut self) -> io::Result<()> {
-        let flushed = self.flush_records();
-        let closed = match self.out.take() {
-            Some(mut out) => out.flush(),
+        self.flush_records()?;
+        match self.out.take() {
+            Some(out) => out.close(),
             None => Ok(()),
-        };
-        flushed.and(closed)
+        }
     }
 }
 
@@ -121,7 +123,9 @@ mod tests {
     #[test]
     fn only_complete_records_are_written() {
         let sink = Sink::default();
-        let mut out = RecordOutputStream::new(Box::new(sink.clone()));
+        let mut out = RecordOutputStream::new(Box::new(crate::exec::io::FlushingOutputStream(
+            sink.clone(),
+        )));
         out.write_bytes(b"abc").unwrap();
         out.finish_record();
         out.write_bytes(b"de").unwrap();
@@ -134,7 +138,9 @@ mod tests {
     #[test]
     fn grows_for_large_records() {
         let sink = Sink::default();
-        let mut out = RecordOutputStream::new(Box::new(sink.clone()));
+        let mut out = RecordOutputStream::new(Box::new(crate::exec::io::FlushingOutputStream(
+            sink.clone(),
+        )));
         let big = vec![7u8; 10000];
         out.write_bytes(&big).unwrap();
         out.finish_record();

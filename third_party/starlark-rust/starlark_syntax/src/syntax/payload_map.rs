@@ -192,6 +192,13 @@ impl<A: AstPayload> ExprP<A> {
                     i1.into_map_payload(f),
                 )))
             }
+            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
+                let (array, is) = *a_is; // BLAZE PATCH 0107
+                ExprP::IndexN(Box::new(( // BLAZE PATCH 0107
+                    array.into_map_payload(f), // BLAZE PATCH 0107
+                    is.into_map(|i| i.into_map_payload(f)), // BLAZE PATCH 0107
+                ))) // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             ExprP::Slice(x, a, b, c) => ExprP::Slice(
                 Box::new(x.into_map_payload(f)),
                 a.map(|e| Box::new(e.into_map_payload(f))),

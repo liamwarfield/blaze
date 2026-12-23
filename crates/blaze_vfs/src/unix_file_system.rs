@@ -26,7 +26,7 @@ use crate::dirent::{Dirent, DirentType};
 use crate::file_status::FileStatus;
 use crate::file_system::{
     ERR_FILE_EXISTS, FileSymlinkLoopException, FileSystem, FileSystemRef, NotASymlinkException,
-    SeekableByteChannel, is_not_found,
+    OutputStream, SeekableByteChannel, is_not_found,
 };
 use crate::java_exception_class::ERR_PERMISSION_DENIED;
 use crate::path::NOW_SENTINEL_TIME;
@@ -176,6 +176,12 @@ fn fix_up_stream_open_error(e: io::Error) -> io::Error {
 pub struct NioFileSystemException {
     class_name: &'static str,
     message: String,
+    /// `FileSystemException.getFile()`; `None` for an exception made by [`Self::new`].
+    file: Option<String>,
+    /// `FileSystemException.getOtherFile()`.
+    other_file: Option<String>,
+    /// `FileSystemException.getReason()`.
+    reason: Option<String>,
 }
 
 impl NioFileSystemException {
@@ -194,6 +200,12 @@ impl NioFileSystemException {
     /// as the message where the JDK checks the attributes itself (`LinuxWatchService` register of
     /// a non-directory).
     pub const NOT_DIRECTORY_EXCEPTION: &'static str = "java.nio.file.NotDirectoryException";
+    /// `java.nio.file.DirectoryNotEmptyException`: not a translation of an errno; thrown with the
+    /// file where the JDK's copy cannot remove a directory at the target (EEXIST or ENOTEMPTY).
+    pub const DIRECTORY_NOT_EMPTY_EXCEPTION: &'static str =
+        "java.nio.file.DirectoryNotEmptyException";
+    /// `java.nio.file.NotLinkException`.
+    pub const NOT_LINK_EXCEPTION: &'static str = "java.nio.file.NotLinkException";
 
     /// An exception of the JDK's file system layer with the given class (one of the constants
     /// above, or `java_exception_class::IO_EXCEPTION`) and `getMessage()`, for a failure the JDK
@@ -205,7 +217,53 @@ impl NioFileSystemException {
             NioFileSystemException {
                 class_name,
                 message,
+                file: None,
+                other_file: None,
+                reason: None,
             },
+        )
+    }
+
+    /// A `FileSystemException` (or subclass) made with `(file, otherFile, reason)`; its
+    /// `getMessage()` is the file, then " -> " and the other file when given, then ": " and the
+    /// reason when given.
+    // Java (JDK): java.base/java/nio/file/FileSystemException.java:118 FileSystemException.getMessage
+    fn with_files(
+        class_name: &'static str,
+        file: &str,
+        other_file: Option<&str>,
+        reason: Option<String>,
+        kind: io::ErrorKind,
+    ) -> io::Error {
+        let mut message = file.to_owned();
+        if let Some(other) = other_file {
+            message.push_str(" -> ");
+            message.push_str(other);
+        }
+        if let Some(reason) = &reason {
+            message.push_str(": ");
+            message.push_str(reason);
+        }
+        io::Error::new(
+            kind,
+            NioFileSystemException {
+                class_name,
+                message,
+                file: Some(file.to_owned()),
+                other_file: other_file.map(str::to_owned),
+                reason,
+            },
+        )
+    }
+
+    /// `new DirectoryNotEmptyException(file)`.
+    pub fn directory_not_empty(file: &str) -> io::Error {
+        Self::with_files(
+            Self::DIRECTORY_NOT_EMPTY_EXCEPTION,
+            file,
+            None,
+            None,
+            io::ErrorKind::DirectoryNotEmpty,
         )
     }
 
@@ -219,30 +277,58 @@ impl NioFileSystemException {
     ///
     /// `UnixException.translateToIOException(file, null)` (`UnixException.asIOException(file)`).
     pub fn from_errno(file: &str, e: &io::Error) -> io::Error {
-        let (class_name, message) = match e.raw_os_error() {
-            Some(libc::EACCES) => (Self::ACCESS_DENIED_EXCEPTION, file.to_owned()),
-            Some(libc::ENOENT) => (Self::NO_SUCH_FILE_EXCEPTION, file.to_owned()),
-            Some(libc::EEXIST) => (Self::FILE_ALREADY_EXISTS_EXCEPTION, file.to_owned()),
+        Self::from_errno_with_other(file, None, e)
+    }
+
+    /// `UnixException.translateToIOException(file, other)`: as [`Self::from_errno`], with the
+    /// other file of a two-file operation (a copy's transfer) in the message after " -> ".
+    // Java (JDK): java.base/sun/nio/fs/UnixException.java:83 UnixException.translateToIOException
+    pub fn from_errno_with_other(file: &str, other: Option<&str>, e: &io::Error) -> io::Error {
+        let (class_name, reason) = match e.raw_os_error() {
+            Some(libc::EACCES) => (Self::ACCESS_DENIED_EXCEPTION, None),
+            Some(libc::ENOENT) => (Self::NO_SUCH_FILE_EXCEPTION, None),
+            Some(libc::EEXIST) => (Self::FILE_ALREADY_EXISTS_EXCEPTION, None),
             Some(libc::ELOOP) => (
                 Self::FILE_SYSTEM_EXCEPTION,
-                format!(
-                    "{file}: {} or unable to access attributes of symbolic link",
+                Some(format!(
+                    "{} or unable to access attributes of symbolic link",
                     strerror(e)
-                ),
+                )),
             ),
-            _ => (
-                Self::FILE_SYSTEM_EXCEPTION,
-                format!("{file}: {}", strerror(e)),
-            ),
+            _ => (Self::FILE_SYSTEM_EXCEPTION, Some(strerror(e))),
         };
-        Self::new(class_name, message, e.kind())
+        Self::with_files(class_name, file, other, reason, e.kind())
+    }
+
+    /// The `java.nio.file` exception carried by `e`, if any.
+    pub fn get(e: &io::Error) -> Option<&NioFileSystemException> {
+        e.get_ref()
+            .and_then(|r| r.downcast_ref::<NioFileSystemException>())
     }
 
     /// The Java class of `e` if it is a `java.nio.file` exception.
     pub fn class_name(e: &io::Error) -> Option<&'static str> {
-        e.get_ref()
-            .and_then(|r| r.downcast_ref::<NioFileSystemException>())
-            .map(|n| n.class_name)
+        Self::get(e).map(|n| n.class_name)
+    }
+
+    /// The Java class of this exception.
+    pub fn java_class_name(&self) -> &'static str {
+        self.class_name
+    }
+
+    /// `getFile()`.
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
+    /// `getOtherFile()`.
+    pub fn other_file(&self) -> Option<&str> {
+        self.other_file.as_deref()
+    }
+
+    /// `getReason()`.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
     }
 }
 
@@ -455,6 +541,42 @@ impl UnixFileSystem {
             old_mode & !permission_bits
         };
         self.chmod(path, new_mode)
+    }
+}
+
+impl UnixFileSystem {
+    /// The body of `getOutputStream`: opens the file as a `PatchedFileOutputStream`, profiled
+    /// unless `internal`.
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:104 DiskBackedFileSystem.getOutputStream
+    fn open_output_stream(
+        &self,
+        path: &PathFragment,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<UnixOutputStream> {
+        let name = path.get_path_string();
+        let profiler = Profiler::instance();
+        let profile_open =
+            !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
+        let profile_write =
+            !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_WRITE);
+        let start_time = Profiler::nano_time_maybe();
+        // new PatchedFileOutputStream(getIoFile(path), append): the open of
+        // `new FileOutputStream(file, append)`.
+        let f = open_file_output_stream(name, append).map_err(fix_up_stream_open_error);
+        // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
+        if profile_open {
+            profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
+        }
+        let f = f?;
+        Ok(if profile_write {
+            UnixOutputStream::Profiled(ProfiledPatchedFileOutputStream {
+                file: f,
+                name: name.to_string(),
+            })
+        } else {
+            UnixOutputStream::Plain(f)
+        })
     }
 }
 
@@ -849,29 +971,20 @@ impl FileSystem for UnixFileSystem {
         append: bool,
         internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
-        let name = path.get_path_string();
-        let profiler = Profiler::instance();
-        let profile_open =
-            !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
-        let profile_write =
-            !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_WRITE);
-        let start_time = Profiler::nano_time_maybe();
-        // new PatchedFileOutputStream(getIoFile(path), append): the open of
-        // `new FileOutputStream(file, append)`.
-        let f = open_file_output_stream(name, append).map_err(fix_up_stream_open_error);
-        // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
-        if profile_open {
-            profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
-        }
-        let f = f?;
-        Ok(if profile_write {
-            Box::new(ProfiledPatchedFileOutputStream {
-                file: f,
-                name: name.to_string(),
-            })
-        } else {
-            Box::new(f)
+        Ok(match self.open_output_stream(path, append, internal)? {
+            UnixOutputStream::Plain(f) => Box::new(f),
+            UnixOutputStream::Profiled(p) => Box::new(p),
         })
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:104 DiskBackedFileSystem.getOutputStream
+    fn get_output_stream_for_close(
+        &self,
+        path: &PathFragment,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<Box<dyn OutputStream>> {
+        Ok(Box::new(self.open_output_stream(path, append, internal)?))
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:436 UnixFileSystem.getIoFile
@@ -1093,5 +1206,57 @@ impl Write for ProfiledPatchedFileOutputStream {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+/// The stream `getOutputStream` returns: a `PatchedFileOutputStream` (here the file itself) or,
+/// when writes are profiled, a `ProfiledPatchedFileOutputStream`.
+enum UnixOutputStream {
+    Plain(fs::File),
+    Profiled(ProfiledPatchedFileOutputStream),
+}
+
+impl Write for UnixOutputStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            UnixOutputStream::Plain(f) => f.write(buf),
+            UnixOutputStream::Profiled(p) => p.write(buf),
+        }
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            UnixOutputStream::Plain(f) => f.write_all(buf),
+            UnixOutputStream::Profiled(p) => p.write_all(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            UnixOutputStream::Plain(f) => f.flush(),
+            UnixOutputStream::Profiled(p) => p.flush(),
+        }
+    }
+}
+
+impl OutputStream for UnixOutputStream {
+    /// `FileOutputStream.close()`: closes the file descriptor; a failed close(2) other than
+    /// `EINTR` is an `IOException` with the OS error text.
+    // Java (JDK): java.base/unix/native/libjava/io_util_md.c fileDescriptorClose
+    fn close(self: Box<Self>) -> io::Result<()> {
+        use std::os::fd::IntoRawFd;
+        let file = match *self {
+            UnixOutputStream::Plain(f) => f,
+            UnixOutputStream::Profiled(p) => p.file,
+        };
+        let fd = file.into_raw_fd();
+        // SAFETY: `fd` was just released by the `File`, which owned it; nothing else closes it.
+        if unsafe { libc::close(fd) } == -1 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EINTR) {
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 }

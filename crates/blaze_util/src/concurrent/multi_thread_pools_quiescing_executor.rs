@@ -38,6 +38,28 @@ pub trait MultiThreadPoolsQuiescingExecutor: QuiescingExecutor {
         should_stall_awaiting_signal: bool,
     );
 
+    /// [`execute_in_pool`](Self::execute_in_pool), calling `on_stall` if it holds `runnable`
+    /// until the go-ahead, before it queues it: under the lock that
+    /// [`launch_queued_up_execution_phase_tasks`](Self::launch_queued_up_execution_phase_tasks)
+    /// and [`take_stalled_runnables_for_drop`](Self::take_stalled_runnables_for_drop) take, so
+    /// before the runnable can be launched or taken. The default reports nothing: an executor
+    /// that holds runnables back overrides it (else the caller counts such a runnable as queued,
+    /// and waits for it).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Skyframe's evaluator
+    /// keeps an account of its tasks and counts one that waits for the go-ahead apart
+    /// (blaze_skyframe evaluator.rs `Run::task_stalled`; review of 58a, P14-3).
+    fn execute_in_pool_noting_stall(
+        &self,
+        runnable: Runnable,
+        thread_pool_type: ThreadPoolType,
+        should_stall_awaiting_signal: bool,
+        on_stall: &mut dyn FnMut(),
+    ) {
+        let _ = on_stall;
+        self.execute_in_pool(runnable, thread_pool_type, should_stall_awaiting_signal);
+    }
+
     /// `execute(runnable, threadPoolType)`: not stalled.
     // Java: com/google/devtools/build/lib/concurrent/MultiThreadPoolsQuiescingExecutor.java:39 MultiThreadPoolsQuiescingExecutor.execute
     fn execute_in(&self, runnable: Runnable, thread_pool_type: ThreadPoolType) {
@@ -60,4 +82,18 @@ pub trait MultiThreadPoolsQuiescingExecutor: QuiescingExecutor {
     /// Only true when in Skymeld mode.
     // Java: com/google/devtools/build/lib/concurrent/MultiThreadPoolsQuiescingExecutor.java:54 MultiThreadPoolsQuiescingExecutor.hasSeparatePoolForExecutionTasks
     fn has_separate_pool_for_execution_tasks(&self) -> bool;
+
+    /// Takes the runnables stalled until the go-ahead out of the executor, without giving the
+    /// go-ahead: later stalled runnables are still held. The caller drops them unrun. Empty once
+    /// the go-ahead was given (the runnables were launched), and for an executor that stalls
+    /// nothing.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan erratum 14).
+    /// Java leaves a runnable that never gets the go-ahead in its list, unrun, when the
+    /// evaluation ends; the engine counts its stalled tasks until they end
+    /// (blaze_skyframe evaluator.rs `CountedTask`), so it drops them at the evaluation's
+    /// quiescence.
+    fn take_stalled_runnables_for_drop(&self) -> Vec<Runnable> {
+        Vec::new()
+    }
 }

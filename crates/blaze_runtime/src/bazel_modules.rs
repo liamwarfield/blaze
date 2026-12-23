@@ -2025,20 +2025,30 @@ impl BlazeModule for BazelStrategyModule {
 }
 
 /// A `ConnectivityStatusProvider` that always reports the network as available.
-///
-/// `getStatus(service)` is `OK` with no service info. Its one reader, the Build Event Service
-/// module (`waitForPreviousInvocation` and `beforeCommand`), acts on any other status only, so the
-/// answer is folded into it (`commands/bep.rs`: "always OK in Bazel").
 // Java: com/google/devtools/build/lib/network/NoOpConnectivityModule.java:23 NoOpConnectivityModule
-// Java: com/google/devtools/build/lib/network/NoOpConnectivityModule.java:26 NoOpConnectivityModule.getStatus
-// PORT: skipped, only the OK status is ever made (NoOpConnectivityModule.getStatus) and its readers test only for OK, so neither a status object nor its warning text is built: ConnectivityStatus.<init>, ConnectivityStatus.toString, ConnectivityStatus.Status.<init>
 pub struct NoOpConnectivityModule;
+
+impl blaze_network::ConnectivityStatusProvider for NoOpConnectivityModule {
+    // Java: com/google/devtools/build/lib/network/NoOpConnectivityModule.java:26 NoOpConnectivityModule.getStatus
+    fn get_status(&self, _service: &str) -> blaze_network::ConnectivityStatus {
+        blaze_network::ConnectivityStatus::new(
+            blaze_network::Status::Ok,
+            /* serviceInfo= */ "",
+        )
+    }
+}
 
 impl OptionsSupplier for NoOpConnectivityModule {}
 
 impl BlazeModule for NoOpConnectivityModule {
     fn name(&self) -> &'static str {
         "NoOpConnectivityModule"
+    }
+
+    fn as_connectivity_status_provider(
+        &self,
+    ) -> Option<&dyn blaze_network::ConnectivityStatusProvider> {
+        Some(self)
     }
 }
 
@@ -2553,6 +2563,27 @@ pub struct BazelBuildEventServiceModule {
     /// `besStreamOptions.keepBackendConnections` of the command (beforeCommand reads the
     /// options for every command, before the allowed-commands check).
     keep_backend_connections: std::sync::atomic::AtomicBool,
+    /// The factory a test set (`setBuildEventOutputStreamFactory`); `None`: the module's own,
+    /// made for each command (`createBuildEventOutputStreamFactory`).
+    build_event_output_stream_factory:
+        parking_lot::Mutex<Option<Arc<dyn blaze_bep::bep_module::BuildEventOutputStreamFactory>>>,
+}
+
+impl BazelBuildEventServiceModule {
+    /// Sets the factory every later command opens its build event files with.
+    ///
+    /// PORT: Java's beforeCommand replaces the field with `createBuildEventOutputStreamFactory`
+    /// (BuildEventServiceModule.java:371), which BazelBuildEventServiceModuleTest's module
+    /// subclass overrides to return the test's factory (BazelBuildEventServiceModuleTest.java:153);
+    /// Blaze's module is not subclassed, so beforeCommand uses the factory set here, when there
+    /// is one, in place of its own.
+    // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:956 BuildEventServiceModule.setBuildEventOutputStreamFactory
+    pub fn set_build_event_output_stream_factory(
+        &self,
+        factory: Option<Arc<dyn blaze_bep::bep_module::BuildEventOutputStreamFactory>>,
+    ) {
+        *self.build_event_output_stream_factory.lock() = factory;
+    }
 }
 
 impl OptionsSupplier for BazelBuildEventServiceModule {
@@ -2588,7 +2619,9 @@ impl BlazeModule for BazelBuildEventServiceModule {
                 .is_some_and(|o| o.keep_backend_connections),
             std::sync::atomic::Ordering::SeqCst,
         );
-        let bep = crate::commands::bep::BepCommandSupport::module_before_command(env);
+        let factory_override = self.build_event_output_stream_factory.lock().clone();
+        let bep =
+            crate::commands::bep::BepCommandSupport::module_before_command(env, factory_override);
         *self.current.lock() = bep.clone();
         env.set_bep(bep);
         Ok(())

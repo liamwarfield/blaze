@@ -1092,6 +1092,18 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
                     // Index2: [a, b]
                     self.advance();
                     let second = self.parse_test()?;
+                    // BLAZE PATCH 0107: Java's parseTypeApplication (Parser.java:1213-1222) takes
+                    // any number of type arguments, one after each comma; three or more make an
+                    // `IndexN` (one and two keep `Index` and `Index2`).
+                    if self.in_type_expr && self.peek() == Some(&Token::Comma) { // BLAZE PATCH 0107
+                        let mut args = vec![first, second]; // BLAZE PATCH 0107
+                        while self.eat(&Token::Comma) { // BLAZE PATCH 0107
+                            args.push(self.parse_test()?); // BLAZE PATCH 0107
+                        } // BLAZE PATCH 0107
+                        self.expect(&Token::ClosingSquare)?; // BLAZE PATCH 0107
+                        let r = self.last_end; // BLAZE PATCH 0107
+                        return Ok(Expr::IndexN(Box::new((expr, args))).ast(l, r)); // BLAZE PATCH 0107
+                    } // BLAZE PATCH 0107
                     self.expect(&Token::ClosingSquare)?;
                     let r = self.last_end;
                     Ok(Expr::Index2(Box::new((expr, first, second))).ast(l, r))

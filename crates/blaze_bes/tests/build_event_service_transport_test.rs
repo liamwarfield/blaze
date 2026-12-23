@@ -1140,8 +1140,21 @@ fn file_system() -> blaze_vfs::FileSystemRef {
     ))
 }
 
-fn write_file(dir: &std::path::Path, name: &str, content: &str) -> Path {
+/// `dir.join(name)`, refused with a panic naming the path and the test root when it resolves
+/// outside `dir` (absolute names and `..`, compared after lexical normalisation; root's ruling of 2026-12-23 05:08 (3), docs/decisions.md).
+fn resolve_under(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let os_path = dir.join(name);
+    let resolved = blaze_vfs::PathFragment::create(os_path.to_str().unwrap());
+    let root = blaze_vfs::PathFragment::create(dir.to_str().unwrap());
+    assert!(
+        resolved.starts_with(&root),
+        "test file helper refuses {resolved}: outside the test root {root}"
+    );
+    os_path
+}
+
+fn write_file(dir: &std::path::Path, name: &str, content: &str) -> Path {
+    let os_path = resolve_under(dir, name);
     std::fs::write(&os_path, content.as_bytes()).unwrap();
     Path::create(
         blaze_vfs::PathFragment::create(os_path.to_str().unwrap()),
@@ -1330,4 +1343,13 @@ fn hex(bytes: &[u8]) -> String {
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes).to_vec()
+}
+
+/// `write_file` refuses a name outside the test's directory (nothing is written: the refusal
+/// comes before any file operation).
+#[test]
+#[should_panic(expected = "outside the test root")]
+fn blaze_only_write_file_refuses_a_name_outside_the_test_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    resolve_under(tmp.path(), "../escaped.txt");
 }

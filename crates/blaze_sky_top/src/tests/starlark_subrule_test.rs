@@ -2451,17 +2451,35 @@ my_rule(name = "foo")
     );
 }
 
-// Java: StarlarkSubruleTest.testSubrulesParamForAspect_isPrivateAPI
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkSubruleTest.java:1931 StarlarkSubruleTest.testSubrulesParamForAspect_isPrivateAPI
 #[test]
-#[ignore = "needs BazelEvaluationTestCase labelled //foo:bar (evOutsideAllowlist): a .bzl file loaded by a package must have a label ending in .bzl, so the expected '//foo:bar' cannot be reproduced"]
 fn test_subrules_param_for_aspect_is_private_api() {
     let mut t = BuildViewTestCase::new();
     // Java: evOutsideAllowlist.setSemantics("--noexperimental_rule_extension_api");
     t.set_build_language_options(&["--noexperimental_rule_extension_api"]);
-    let ev = Ev::new();
-    ev.check_eval_error_contains(
-        &mut t,
-        "'//foo:bar' cannot use private API",
-        &["aspect(implementation = lambda: 0, subrules = [1])"],
+    // PORT: Java's evOutsideAllowlist evaluates the line under the module label `//foo:bar`,
+    // which no loaded .bzl file can have. The line is the .bzl file `//foo:bar.bzl`, in the
+    // same package `//foo` outside ALLOWLIST_RULE_EXTENSION_API, loaded by `//foo:BUILD`. The
+    // message prints the module label (BuiltinRestriction.java:203), so the expected text names
+    // that file.
+    t.scratch.file(
+        "foo/bar.bzl",
+        &[
+            "aspect(implementation = lambda: 0, subrules = [1])",
+            "ev_loaded = True",
+        ],
     );
+    t.scratch.file(
+        "foo/BUILD",
+        &[
+            "load(':bar.bzl', 'ev_loaded')",
+            "filegroup(name = 'ev_loaded_target')",
+        ],
+    );
+    t.remove_fail_fast_handler();
+    assert!(
+        t.get_target("//foo:ev_loaded_target").is_err(),
+        "Expected error containing \"'//foo:bar.bzl' cannot use private API\" but got no error"
+    );
+    t.assert_contains_event_of_kinds("'//foo:bar.bzl' cannot use private API", EventKind::ERRORS);
 }

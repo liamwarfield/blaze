@@ -5,9 +5,11 @@
 //! Compiled for this crate's tests and, with the `testing` feature, for other crates' tests.
 //! See `build_view_test_case.rs` for the differences from the Java test environment.
 
+pub mod action_tester;
 pub mod actions_test_util;
 pub mod analysis_mock;
 pub mod analysis_test_util;
+pub mod arena_release;
 pub mod build_view_test_case;
 pub mod configuration_test_case;
 pub mod cpp;
@@ -34,7 +36,8 @@ pub use fake_registry::{FakeRegistry, create_module_key};
 
 pub use build_view_test_case::{
     AnalysisTestCase, BuildViewTestCase, Flag, FlagBuilder, InjectedPrecomputedValue, UpdateError,
-    assert_contains_exactly, assert_contains_exactly_in_order, base_artifact_names, exec_paths,
-    get_data_runfiles, get_default_runfiles, get_executable, get_files_to_build, get_files_to_run,
-    get_output_group, has_error, pretty_artifact_names,
+    assert_contains_at_least_in_order, assert_contains_exactly, assert_contains_exactly_in_order,
+    assert_contains_sublist, assert_contains_sublist_with_message, base_artifact_names,
+    base_names_of, exec_paths, get_data_runfiles, get_default_runfiles, get_executable,
+    get_files_to_build, get_files_to_run, get_output_group, has_error, pretty_artifact_names,
 };

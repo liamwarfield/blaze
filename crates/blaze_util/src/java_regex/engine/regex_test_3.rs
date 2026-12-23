@@ -92,7 +92,7 @@ fn caret_between_terminators_test() {
     checkj(".....^", flags4, "test\n", "test\n", false);
     checkj(".....^", flags4, "test\r\n", "test\r", false);
 
-    // Supplementary character test
+    // RegExTest.java:700
     let t = to_supplementaries("test");
     checkj("^....", flags1, c(&[&t, &"\n", &t]), t.clone(), true);
     checkj(".....^", flags1, c(&[&t, &"\n", &t]), t.clone(), false);
@@ -159,7 +159,7 @@ fn dollar_at_end_test() {
     checkj("....$blah", flags3, "test\nblah", "!!!!", false);
     checkj(".....$blah", flags3, "test\nblah", "!!!!", false);
 
-    // Supplementary character test
+    // RegExTest.java:700
     let t = to_supplementaries("test");
     let b = to_supplementaries("blah");
     checkj("....$", flags1, c(&[&t, &"\n"]), t.clone(), true);
@@ -231,8 +231,8 @@ fn multiline_dollar_test() {
     matcher.find();
     assert_eq!(matcher.start_of(0).unwrap(), 20);
 
-    // Supplementary character test
-    let mut matcher = find_cr.matcher(to_supplementaries("first  bit\n second  bit")); // double BMP chars
+    // RegExTest.java:700
+    let mut matcher = find_cr.matcher(to_supplementaries("first  bit\n second  bit")); // RegExTest.java:1151
     matcher.find();
     assert_eq!(matcher.start_of(0).unwrap(), 9 * 2);
     matcher.find();
@@ -255,7 +255,7 @@ fn reluctant_repetition_test() {
     let mut m = p2.matcher_str("ababcdefdec");
     check_m(&mut m, "ababc");
 
-    // Supplementary character test
+    // RegExTest.java:700
     let p3 = pu(&to_supplementaries("([a-z])+?c"), 0);
     let mut m = p3.matcher(to_supplementaries("ababcdefdec"));
     m.find();
@@ -360,7 +360,7 @@ fn replace_first_test() {
     let mut matcher = pattern.matcher_str("zzzaaaaaaaaaa");
     assert_eq!(s(&matcher.replace_first(&w("test")).unwrap()), "zzztest");
 
-    // Supplementary character test
+    // RegExTest.java:700
     let ts = to_supplementaries;
     let pattern = pu(&ts("(ab)(c*)"), 0);
     let mut matcher = pattern.matcher(ts("abccczzzabcczzzabccc"));
@@ -407,7 +407,7 @@ fn unix_lines_test() {
     let mut matcher = pattern.matcher_str("aa\u{2028}zz");
     check_mb(&mut matcher, "a\u{2028}", false);
 
-    // Supplementary character test
+    // RegExTest.java:700
     let pattern = p(".*");
     let mut matcher = pattern.matcher(to_supplementaries("aa\u{2028}blah"));
     matcher.find();
@@ -447,7 +447,7 @@ fn comments_test() {
         assert!(matcher.matches(), "{:?} on {input:?}", pattern.pattern());
     }
 
-    // Supplementary character test
+    // RegExTest.java:700
     for (pattern, input) in cases {
         let pattern = pu(&to_supplementaries(pattern), flags);
         let mut matcher = pattern.matcher(to_supplementaries(input));
@@ -458,7 +458,7 @@ fn comments_test() {
 // Java (JDK): RegExTest.caseFoldingTest
 #[test]
 fn case_folding_test() {
-    // bug 4504687
+    // RegExTest.java:1412
     let flags = CASE_INSENSITIVE | UNICODE_CASE;
     let pattern = pf("aa", flags);
     let mut matcher = pattern.matcher_str("ab");
@@ -484,15 +484,15 @@ fn case_folding_test() {
         "ab",
         "\u{00e0}\u{00e1}",
         "\u{0430}\u{0431}",
-        // class single
+        // RegExTest.java:1437
         "[a]",
         "[\u{00e0}]",
         "[\u{0430}]",
-        // class range
+        // RegExTest.java:1439
         "[a-b]",
         "[\u{00e0}-\u{00e5}]",
         "[\u{0430}-\u{0431}]",
-        // back reference
+        // RegExTest.java:1441
         "(a)\\1",
         "(\u{00e0})\\1",
         "(\u{0430})\\1",
@@ -574,7 +574,7 @@ fn append_test() {
         assert_eq!(s(&sb), "Swap one: 123 = first, second = 456");
     }
 
-    // Supplementary character test
+    // RegExTest.java:700
     let ts = to_supplementaries;
     let pattern = pu(&ts("(ab)(cd)"), 0);
     let mut matcher = pattern.matcher(ts("abcd"));

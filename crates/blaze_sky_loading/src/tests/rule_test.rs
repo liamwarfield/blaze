@@ -342,7 +342,7 @@ fn test_public_and_private_visibility() {
     );
 }
 
-// Java: RuleTest.testReduceForSerialization
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, serialization): Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
-fn test_reduce_for_serialization() {}
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleTest.java:292 RuleTest.testReduceForSerialization
+// Not ported: Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages;
+// row `serialization` of
+// docs/not-ported.md (no stub, 19:11 rule).

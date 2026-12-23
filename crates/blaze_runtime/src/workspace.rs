@@ -329,18 +329,10 @@ impl BlazeWorkspace {
             "only Bazel will modify this directory and the files in it,".to_string(),
             "so if you change anything here you may mess up Bazel's cache.".to_string(),
         ];
-        // FileSystemUtils.writeIsoLatin1 writes each line followed by '\n'.
-        let mut content = String::new();
-        for line in &lines {
-            content.push_str(line);
-            content.push('\n');
-        }
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         // Failures are only logged (logger.atWarning) in Java.
-        let _ = output_base_readme_file
-            .get_output_stream()
-            .and_then(|mut out| {
-                out.write_all(&blaze_util::string_encoding::latin1_encode_lossy(&content))
-            });
+        // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:422 BlazeWorkspace.writeOutputBaseReadmeFile
+        let _ = blaze_vfs::file_system_utils::write_iso_latin1(&output_base_readme_file, &lines);
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:185 BlazeWorkspace.writeDoNotBuildHereFile

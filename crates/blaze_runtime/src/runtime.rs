@@ -188,6 +188,17 @@ impl BlazeRuntime {
         })
     }
 
+    /// `getBlazeModule(ConnectivityStatusProvider.class)`: the first module that is a
+    /// `ConnectivityStatusProvider` (`None`: Java's null).
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:591 BlazeRuntime.getBlazeModule
+    pub fn get_connectivity_status_provider(
+        &self,
+    ) -> Option<&dyn blaze_network::ConnectivityStatusProvider> {
+        self.blaze_modules
+            .iter()
+            .find_map(|module| module.as_connectivity_status_provider())
+    }
+
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:862 BlazeRuntime.getStartupOptionsProvider
     pub fn get_startup_options_provider(&self) -> &OptionsParsingResult {
         &self.startup_options_provider

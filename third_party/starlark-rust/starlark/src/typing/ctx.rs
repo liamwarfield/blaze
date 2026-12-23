@@ -422,6 +422,14 @@ impl TypingContext<'_> {
                 self.expression_type(i1)?;
                 Ok(Ty::any())
             }
+            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
+                let (a, is) = &**a_is; // BLAZE PATCH 0107
+                self.expression_type(a)?; // BLAZE PATCH 0107
+                for i in is { // BLAZE PATCH 0107
+                    self.expression_type(i)?; // BLAZE PATCH 0107
+                } // BLAZE PATCH 0107
+                Ok(Ty::any()) // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             ExprP::Slice(x, start, stop, stride) => self.expr_slice(
                 span,
                 x,

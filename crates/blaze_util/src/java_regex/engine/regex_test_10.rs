@@ -120,7 +120,7 @@ fn invalid_flags() {
 // Java (JDK): RegExTest.embeddedFlags
 #[test]
 fn embedded_flags() {
-    // Runs without exception.
+    // RegExTest.java:4138
     for regex in [
         "(?i).(?-i).",
         "(?m).(?-m).",
@@ -169,7 +169,7 @@ fn grapheme_case(line: &str) -> Option<String> {
     let mut off_bk = 0;
     for str in strs {
         if str.is_empty() {
-            // first empty str
+            // RegExTest.java:4167
             continue;
         }
         let cp = u32::from_str_radix(&s(&str), 16).expect("hex");
@@ -186,7 +186,7 @@ fn grapheme_case(line: &str) -> Option<String> {
     let tc = s(&tc);
 
     let p = p("\\X");
-    // (1) test \X directly
+    // RegExTest.java:4179
     let mut m = p.matcher(src.clone());
     for g in &graphemes {
         let found = m.find();
@@ -255,7 +255,7 @@ fn grapheme() {
 // Java (JDK): RegExTest.graphemeSanity
 #[test]
 fn grapheme_sanity() {
-    // some sanity checks
+    // RegExTest.java:4229
     assert!(
         p("\\X{10}").matcher_str("abcdefghij").matches()
             && p("\\b{g}(?:\\X\\b{g}){5}\\b{g}")
@@ -299,13 +299,13 @@ fn expo_backtracking() {
             "hello world this is a test this is a test this is a test A",
             false,
         ),
-        // 4771934 [FIXED] #5013651?
+        // RegExTest.java:4256
         (
             "^(\\w+([\\.-]?\\w+)*@\\w+([\\.-]?\\w+)*(\\.\\w{2,4})+[,;]?)+$",
             "abc@efg.abc,efg@abc.abc,abc@xyz.mno;abc@sdfsd.com",
             true,
         ),
-        // 4866249 [FIXED]
+        // RegExTest.java:4260
         (
             "<\\s*(meta|META)(\\s|[^>])+(CHARSET|charset)=(\\s|[^>])+>",
             "<META http-equiv=\"Content-Type\" content=\"text/html; charset=ISO-8859-5\">",
@@ -484,7 +484,7 @@ fn illegal_repetition_range() {
 // Java (JDK): RegExTest.surrogatePairWithCanonEq
 #[test]
 fn surrogate_pair_with_canon_eq() {
-    // Runs without exception
+    // RegExTest.java:4138
     pf("\u{1d121}", CANON_EQ);
 }
 
@@ -552,10 +552,10 @@ fn line_break_with_quantifier() {
         }
     }
 
-    // exhaustive testing
+    // RegExTest.java:4436
     for &(pat_str, lens) in cases {
         let pats: Vec<Pattern> = if pat_str.ends_with('R') {
-            vec![p(pat_str)] // no quantifiers
+            vec![p(pat_str)] // RegExTest.java:4439
         } else {
             vec![p(pat_str), p(&format!("{pat_str}?"))] // greedy, reluctant
         };
@@ -797,7 +797,7 @@ fn word_boundary_inconsistencies() {
     let unicode_word_char_pattern = pf("\\w", UNICODE_CHARACTER_CLASS);
     let unicode_word_char_boundary_pattern = pf(";\\b.", DOTALL | UNICODE_CHARACTER_CLASS);
 
-    // basic pattern comparison
+    // RegExTest.java:4656
     for cp in 0..=0x10FFFF {
         assert_eq!(
             cp_matches(&basic_word_char_pattern, cp, false),

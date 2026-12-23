@@ -176,14 +176,43 @@ tests) to show the old wait still works.
 ## 3. What the tests judge
 
 New tests in blaze_skyframe (each with its own time limit):
-1. **The parallelism test** (the one shown failing on the tree and passing staged):
-   `batch_slots_run_in_parallel_while_stalled_keys_wait_for_the_go_ahead`. An evaluation with
-   regular, CPU-heavy and execution pools (execution `parallelism` P) and a stall gate, and a
-   `max_threads` cap C. S roots on the regular pool each hand a stallable execution-phase key to
-   the execution pool before the go-ahead (S chosen so that S requesters plus S forced workers pass
-   C, as 30 + 30 > 64). The go-ahead is then given, and each stalled key requests one shared
-   batch of B execution-phase keys that sleep. Judged: the peak number of batch keys running at
-   once is P (on the tree: 1). Stage 7 removes its `max_threads` line, as erratum 12, G4.
+1. **The parallelism tests. Correction (2026-12-23).** This item first said:
+   - `batch_slots_run_in_parallel_while_stalled_keys_wait_for_the_go_ahead` would be the test
+     shown failing on the tree and passing staged;
+   - with S requesters plus S forced workers past the cap C (as 30 + 30 > 64), the batch keys
+     would run "P (on the tree: 1)" at once.
+
+   That was wrong. The test passes on the tree (tree-side run, log
+   try-swap-test/20261223-041200-3818704.log: 1 passed, 0.80 s), for two reasons:
+   - After the go-ahead each completion key holds a thread on the tree and with the step alike,
+     so the thread use the batch meets is the same.
+   - Before the go-ahead, the tree's gate waiters are forced blocks, and a pool with a forced
+     block starts workers whatever the cap (fork_join_pool.rs:60, :918). So an execution-pool
+     batch gets its workers on the tree too.
+
+   I had counted the forced workers against the cap without checking the pool's rule for forced
+   blocks. The test stays as a test of the batch's parallelism after the go-ahead. The test of what the step changes for the cap is
+   `analysis_batches_keep_their_threads_while_stalled_keys_wait_for_the_go_ahead`:
+   - `DRIVERS - 1` drivers hand on completion keys and wait; the last asks for a batch of six
+     regular keys before the go-ahead.
+   - The cap is the drivers plus the regular pool's 3 workers plus 1.
+   - Judged: the batch runs 3 at a time.
+   - On the tree each waiting completion key holds a live thread, counted against the cap, and
+     the batch ran 2 at a time (log try-swap-test/20261223-043202-3969238.log).
+   - Stage 7 removes its `max_threads` line, as erratum 12, G4.
+
+   The tree-side run of the whole stall_gate_test module (that log) gave 19 passed, 6 failed:
+   - the cap test above;
+   - `a_stalled_hand_off_holds_no_thread_before_the_go_ahead`: the execution pool had 4 live
+     workers before the go-ahead, not 0;
+   - `a_stallable_root_waits_for_the_go_ahead_in_the_stall_queue` and
+     `a_stallable_root_without_the_go_ahead_is_not_evaluated`: the `unreachable!` at
+     evaluator.rs:2826;
+   - `a_restartable_stallable_key_waits_for_the_go_ahead`: the `unported!` at :3974;
+   - `a_restartable_stallable_key_without_the_go_ahead_stays_in_flight`: the `unreachable!` at
+     :2897.
+
+   The two drop tests (items 3 and 4) pass on the tree, which releases these keys at the gate.
 2. `a_stalled_hand_off_holds_no_thread_before_the_go_ahead`: before the go-ahead the evaluator's
    live threads are the requesters and the pools' first workers, not twice the requesters; after
    it every key is computed.
@@ -192,9 +221,10 @@ New tests in blaze_skyframe (each with its own time limit):
    release gives. Covers K-2 (slots stalled, no thread parked at the gate).
 4. `stalled_tasks_are_dropped_when_the_evaluation_aborts`: a nokeep_going error while stalled
    tasks are queued; the evaluation returns with the error (no hang in `wait_for_tasks`).
-5. `a_launched_stalled_task_keeps_the_evaluation_from_quiescence`: with a hook between the
-   go-ahead and the launched tasks' start, the evaluation is not seen quiescent (nothing dropped,
-   the keys computed).
+5. `a_stalled_task_launched_by_the_go_ahead_runs` (as written; planned as
+   `a_launched_stalled_task_keeps_the_evaluation_from_quiescence`): the go-ahead's giver ends at
+   once after it, before the tasks it launched have started; the evaluation is not seen quiescent
+   (nothing dropped, the keys computed).
 6. `a_restartable_stallable_key_waits_for_the_go_ahead` and
    `a_restartable_stallable_key_without_the_go_ahead_stays_in_flight` (place 3).
 7. Unchanged and run: the stall-gate tests (`stall_gate_test.rs`, whole), the batch tests,
@@ -228,3 +258,159 @@ step too (root's ruling 2, above).
 - Tests: about 280 lines.
 - Also, since evaluator.rs is touched: erratum 12's G1 note and test, and G8's doc wording of
   `log_measurements`.
+
+## 6. The review of 58a: P14-1 to P14-4
+
+The reviewer's points on this plan (docs/reviews/2026-12-23-engine-exec-58a.md, section 4), each
+answered in the code staged for the landing. Lines are of the staged copies in
+`~/.cache/blaze/work/i3/5s/edit/` (evaluator.rs unless named); they move when it lands.
+
+**P14-1 (what serves the root queues).** Before this step a driver that requested a stalled key
+parked at the gate, and a park at the gate asked for a root task (`wake_if_stuck`, the `gate_park`
+half). After it, nothing parks at the gate for a handed-off key: the driver waits in
+`Parked::Join` on its hand-off, or in `Parked::Batch` for its slots. Left alone, a root task would
+be asked for only when no thread runs, and the roots past the first `parallelism` would be
+analysed one at a time. The fix: a park that waits for a task its executor holds until the
+go-ahead asks for a root task, as a park at the gate does. `park_as(parked, serves_roots)`
+(:3216) gives `wake_if_stuck` its `serves_roots` flag (:3244, :3252). `park` (a gate park serves
+the roots, as before) calls it. The hand-off passes whether its task was held (:4814). A batch
+passes whether any slot's task was held: `Batch::stalled_slots`, :2120, read by the join's park at
+:2230. Test: `roots_past_the_parallelism_are_analysed_beside_threads_that_wait_for_held_tasks`
+(stall_gate_test.rs:1554) has six drivers on two root tasks. Each analyses (a sleep), then waits
+for a held completion key. It asserts that the drivers past the first two are analysed two at a
+time; without the fix, one at a time. It prints its wall time. The product's numbers are in
+section 7.
+
+**P14-2 (the invariant on `ctx.stall_gate`).** Invariant: an evaluation whose executor holds a
+task until the go-ahead has a stall gate. The product sets the two together:
+skyframe_build_view.rs gives the merged evaluation's context `stall_gate: Some(..)` with the
+merged executor, and its go-ahead callback calls `stall_gate.go_ahead()` before
+`launch_queued_up_execution_phase_tasks()`.
+
+The check stands where a task is held (`Run::task_stalled`, :3133), the one place that knows the
+executor held one. It is not at the build site: a three-pool executor without a gate is valid
+while no stallable key is evaluated, and executor_wiring_test.rs evaluates on such executors.
+
+Broken, the invariant is the evaluation's crash, with the text "the executor held a task until
+the go-ahead in an evaluation without a stall gate". `note_crash` records it, and it is not a
+panic, because a panic there could unwind the evaluating thread (a stallable root's hand-on)
+while other tasks still use the run. The quiescence rule then treats "no gate" as "not open"
+(`stall_gate_open`, :3378, and the rule at :3341), so the held tasks are dropped at the next
+quiescence. The evaluation ends and `evaluate` rethrows the crash, where it would otherwise wait
+for the held tasks for ever.
+
+Test: `a_task_held_until_the_go_ahead_without_a_stall_gate_crashes_the_evaluation`
+(stall_gate_test.rs:1614), with a three-pool executor and no gate. The crash text is rethrown and
+the held key never runs. I add no assert in skyframe_build_view.rs. If root wants one there as
+well, it is a two-line diff through root.
+
+**P14-3 (the stalled/queued classification follows the visitor).** A task is now counted as
+stalled only when the executor says it holds it. The trait has a new method
+`execute_in_pool_noting_stall(.., on_stall)` (multi_thread_pools_quiescing_executor.rs:52,
+default: reports nothing). `MultiExecutorQueueVisitor` calls `on_stall` under the lock of its
+stall list, just before it queues the runnable (multi_executor_queue_visitor.rs:277, :293). That
+is the lock its launch and `take_stalled_runnables_for_drop` take, so the classification is done
+before the task can start or be dropped. `execute_in_pool` is that method with a no-op
+`on_stall`.
+
+On the engine side, `submit_counted` (:3023) counts every task as queued. For a stall route it
+passes `on_stall = task_stalled`, which moves the task from `queued` to `stalled` and sets the
+task's shared flag (`CountedTask::stalled: Option<Arc<AtomicBool>>`, :444; `is_stalled`, :455).
+`task_started` and `task_dropped` read the flag. The flag is allocated only for stall routes.
+`NodeEntryVisitor::execute_noting_stall` (node_entry_visitor.rs:101) carries the callback, and
+`execute` is it with a no-op callback.
+
+A visitor without an execution pool has had the go-ahead from the start
+(MultiExecutorQueueVisitor.java:65, :102), so it never calls `on_stall`. A stall-flagged task on
+it is a queued task. Test: `on_stall_is_called_only_for_a_runnable_held_until_the_go_ahead`
+(multi_executor_queue_visitor_test.rs:294) covers three pools before and after the go-ahead, the
+flag off, and two pools. The lock order is the executor's stall list, then the activity; nothing
+takes them the other way round, since `apply` drops held tasks with no lock held.
+
+The engine gate and the visitor flag are still two sources of truth. The quiescence rule reads the
+gate to decide whether held tasks will start. It is exact under the product's order (gate, then
+launch, both on the running thread that gives the go-ahead, so no quiescence lies between them).
+If a launch came while the gate is closed or released, the rule could read quiescence with
+launched tasks not yet started. Step 1 would then drop nothing (the list is gone after the
+launch), and it never reaches the cycle release while `stalled > 0`. The tasks start and the
+evaluation goes on: no wrong outcome, and no hang. The `Activity::stalled` doc says so.
+
+**P14-4 (the pool of a launched task).** A task that its executor held runs, once launched, on
+the execution-phase pool whatever its route (MultiExecutorQueueVisitor.java:150-158, the
+`execute(.., EXECUTION_PHASE, false)` at :154). The counted task now enters
+`PoolScope(ExecutionPhase)` when its flag says it was held (:3053), and its route otherwise.
+
+Test: `a_launched_task_runs_as_the_execution_pools_whatever_its_route` (stall_gate_test.rs:1665)
+uses a stallable key that is not an execution-phase key, as a root. Its task is held and then
+launched. The execution-phase key it asks for is computed on its own thread (`foreign_pool` sees
+an execution-pool thread), not handed to the execution pool as it would be from the regular
+pool's scope.
+
+## 7. The overlap-0 test after the step (root's ruling (a) of 02:30)
+
+Root ruled in advance that the step lands for what it is shown to do, under the full regime,
+even if `skymeld_parallelism_test::many_top_level_targets_keep_the_jobs_parallel_at_overlap_0`
+still fails. That test stays failing and listed, with its cause. Its data:
+
+**Wall times** (blaze_buildtool_testing `skymeld_parallelism_test`, whole, `--nocapture`; one
+target, then 30 targets after `clean`):
+
+| Run | Code | default overlap: 1 / 30 / 120 targets | overlap 0: 1 / 30 targets |
+|---|---|---|---|
+| run 3 (try-swap-test log 20261223-032849-682438) | 5-stall without P14 | 3.127 / 3.165 / 3.293 s, ok | 3.124 / 24.356 s, FAILED |
+| run 4 (log 20261223-035011-1894891) | 5-stall with P14-1 to P14-4 | 3.127 / 3.163 / 3.290 s, ok | 3.124 / 24.301 s, FAILED |
+| sampler run, copied run-4 binary | the same | (not run) | 3.251 / 24.300 s |
+| gdb run, copied run-4 binary | the same | (not run) | 3.129 / 24.724 s |
+
+The bound is the one-target time plus 12 s. The 24 `sleep 1` actions below the shared `L` take
+3 s at 8 at a time and about 24 s one at a time. P14-1 changes nothing here (24.36 s → 24.30 s).
+Its root tasks serve the analysis while drivers wait for held keys, and at overlap 0 the time
+goes after the go-ahead.
+
+**Live threads after the go-ahead.** These come from the copied run-4 binary
+(`~/.cache/blaze/work/i3/5s/bin4/`), sampled every 0.2 s (`5s/sample-overlap0.sh`, output
+`5s/overlap0-samples.txt`):
+- In the one-target build, the evaluator's threads reach 24 (40 in the process), with 8 sleeps at
+  once.
+- Within 0.2 s of the 30-target build's start, the evaluator has 64 threads (73 in the process).
+  That is `MERGED_EVALUATION_MAX_THREADS`, skyframe_build_view.rs:1392. It stays at 64 until the
+  build ends (samples at 5.4 s to 29.3 s of the run).
+- Never more than one `sleep` runs at once in that phase: one in 103 of its 107 samples, none in
+  the other 4 (between two actions).
+
+One gdb dump of all 73 threads at 12 s (`5s/dump-overlap0.sh`, output `5s/overlap0-dump2.gdb`,
+classified in `overlap0-dump2.classes.txt`) shows where the 64 evaluator threads are:
+
+| Threads | Where |
+|---|---|
+| 30 | the 30 `BuildDriverFunction` frames, each in `HandOff::wait` (`compute_in_pool`) on its completion key |
+| 16 | `Run::wait_for` from an `ActionExecutionFunction` (actions waiting for a node another thread computes) |
+| 8 | `Run::wait_for` in a batch slot (`Batch::run_slot` in `eval_batch`) of an `ActionExecutionFunction` |
+| 1 | the one running action, a slot of `L`'s input batch (`Batch::run_slot` → `ActionExecutionFunction`) |
+| 9 | pool workers, idle |
+
+Before the step, exec-6's dump had 30 forced workers parked at the gate among 75 threads. They
+are gone: no thread waits at the gate, and each completion key's hand-off waits in the stall
+queue without a thread until the go-ahead (test
+`a_stalled_hand_off_holds_no_thread_before_the_go_ahead`).
+
+**The cause, restated.** After the go-ahead the 30 drivers still hold their threads in
+`HandOff::wait`, and each launched completion key blocks in `wait_for` on its deps. The cap is
+then reached before `L`'s batch of 24 actions gets workers: a slot gets a worker only through the
+pool's spare-thread budget, and that budget is spent. So `L`'s requester runs the slots itself,
+one at a time. In Java these frames return null and give their threads back. The fix is the
+restartable completion and driver functions of stage 5a (restart plan, section 4). Until then the
+overlap-0 test stays failing and listed with this cause. It is not re-baselined.
+
+**Correction (2026-12-23).** This section first named
+`batch_slots_run_in_parallel_while_stalled_keys_wait_for_the_go_ahead` as the test that shows
+what the step fixes, "on the tree it fails; with the step it passes". That was wrong: the test
+passes on the tree (section 3, item 1, gives the reasons).
+
+What this step does fix for the threads is before the go-ahead. A completion key waiting in
+the stall queue holds no thread (`a_stalled_hand_off_holds_no_thread_before_the_go_ahead`: 4 on
+the tree, 0 with the step). So work in the other pools, such as analysis at an overlap below
+100 %, keeps the threads that the cap allows
+(`analysis_batches_keep_their_threads_while_stalled_keys_wait_for_the_go_ahead`: 2 at a time on
+the tree, the pool's 3 with the step). After the go-ahead the thread use is the same as on the
+tree, which is why the overlap-0 test does not change.

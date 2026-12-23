@@ -721,14 +721,12 @@ fn starlark_flag_with_alias_in_transition(native_flag_name: &str) {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:618 StarlarkTransitionTest.testStarlarkFlagWithAliasInTransition
 #[test]
-#[ignore = "owed: the harness builds BuildViewTestCase's options by its own native parse where Java goes through PARSED_FLAGS (BuildViewTestCase.java:462-466, ParsedFlagsFunction.java:80-89; build_view_test_case.rs BuildViewTestCase::try_ensure_executor)"]
 fn test_starlark_flag_with_alias_in_transition_existing_flag() {
     starlark_flag_with_alias_in_transition("existing_flag");
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:618 StarlarkTransitionTest.testStarlarkFlagWithAliasInTransition
 #[test]
-#[ignore = "owed: the harness builds BuildViewTestCase's options by its own native parse where Java goes through PARSED_FLAGS (BuildViewTestCase.java:462-466, ParsedFlagsFunction.java:80-89; build_view_test_case.rs BuildViewTestCase::try_ensure_executor)"]
 fn test_starlark_flag_with_alias_in_transition_new_alias() {
     starlark_flag_with_alias_in_transition("new_alias");
 }
@@ -767,14 +765,12 @@ fn default_starlark_flag_value_passed_to_alias(native_flag_name: &str) {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:652 StarlarkTransitionTest.testDefaultStarlarkFlagValue_passedToAlias
 #[test]
-#[ignore = "owed: cause not confirmed; NullPointerException at function_transition_util.rs:564, config's run pending"]
 fn test_default_starlark_flag_value_passed_to_alias_existing_flag() {
     default_starlark_flag_value_passed_to_alias("existing_flag");
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:652 StarlarkTransitionTest.testDefaultStarlarkFlagValue_passedToAlias
 #[test]
-#[ignore = "owed: cause not confirmed; NullPointerException at function_transition_util.rs:564, config's run pending"]
 fn test_default_starlark_flag_value_passed_to_alias_new_alias() {
     default_starlark_flag_value_passed_to_alias("new_alias");
 }
@@ -864,7 +860,6 @@ fn test_starlark_flag_and_alias_in_inputs_have_same_value_existing_flag() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:685 StarlarkTransitionTest.testStarlarkFlagAndAliasInInputs_haveSameValue
 #[test]
-#[ignore = "owed: the harness builds BuildViewTestCase's options by its own native parse where Java goes through PARSED_FLAGS (BuildViewTestCase.java:462-466, ParsedFlagsFunction.java:80-89; build_view_test_case.rs BuildViewTestCase::try_ensure_executor)"]
 fn test_starlark_flag_and_alias_in_inputs_have_same_value_new_alias() {
     starlark_flag_and_alias_in_inputs_have_same_value("new_alias");
 }
@@ -938,7 +933,6 @@ fn test_transition_writes_different_value_to_flag_and_alias_not_allowed_existing
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:745 StarlarkTransitionTest.testTransitionWritesDifferentValueToFlagAndAlias_notAllowed
 #[test]
-#[ignore = "owed: the harness builds BuildViewTestCase's options by its own native parse where Java goes through PARSED_FLAGS (BuildViewTestCase.java:462-466, ParsedFlagsFunction.java:80-89; build_view_test_case.rs BuildViewTestCase::try_ensure_executor)"]
 fn test_transition_writes_different_value_to_flag_and_alias_not_allowed_new_alias() {
     transition_writes_different_value_to_flag_and_alias_not_allowed("new_alias");
 }
@@ -1105,7 +1099,6 @@ fn starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:899 StarlarkTransitionTest.testStarlarkFlagAliasNotUsedInExecTransition_nonExistingNativeFlag_fail
 #[test]
-#[ignore = "owed: the harness checks fail-fast after the exec-configuration precondition (build_view_test_case.rs BuildViewTestCase::try_ensure_executor) where Java's failFastHandler throws inside useConfiguration (:654)"]
 fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail_is_alias_false_starlark_flag_has_value_false()
  {
     starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail(false, false);
@@ -1113,7 +1106,6 @@ fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:899 StarlarkTransitionTest.testStarlarkFlagAliasNotUsedInExecTransition_nonExistingNativeFlag_fail
 #[test]
-#[ignore = "owed: the harness checks fail-fast after the exec-configuration precondition (build_view_test_case.rs BuildViewTestCase::try_ensure_executor) where Java's failFastHandler throws inside useConfiguration (:654)"]
 fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail_is_alias_false_starlark_flag_has_value_true()
  {
     starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail(false, true);
@@ -1121,7 +1113,6 @@ fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:899 StarlarkTransitionTest.testStarlarkFlagAliasNotUsedInExecTransition_nonExistingNativeFlag_fail
 #[test]
-#[ignore = "owed: the harness checks fail-fast after the exec-configuration precondition (build_view_test_case.rs BuildViewTestCase::try_ensure_executor) where Java's failFastHandler throws inside useConfiguration (:654)"]
 fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail_is_alias_true_starlark_flag_has_value_false()
  {
     starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail(true, false);
@@ -1129,7 +1120,6 @@ fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:899 StarlarkTransitionTest.testStarlarkFlagAliasNotUsedInExecTransition_nonExistingNativeFlag_fail
 #[test]
-#[ignore = "owed: the harness checks fail-fast after the exec-configuration precondition (build_view_test_case.rs BuildViewTestCase::try_ensure_executor) where Java's failFastHandler throws inside useConfiguration (:654)"]
 fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail_is_alias_true_starlark_flag_has_value_true()
  {
     starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag_fail(true, true);
@@ -1137,7 +1127,6 @@ fn test_starlark_flag_alias_not_used_in_exec_transition_non_existing_native_flag
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionTest.java:922 StarlarkTransitionTest.testTransitionUsesAliasesInExecAndNonExecTransitions
 #[test]
-#[ignore = "owed: the harness builds BuildViewTestCase's options by its own native parse where Java goes through PARSED_FLAGS (BuildViewTestCase.java:462-466, ParsedFlagsFunction.java:80-89; build_view_test_case.rs BuildViewTestCase::try_ensure_executor)"]
 fn test_transition_uses_aliases_in_exec_and_non_exec_transitions() {
     let mut t = set_up();
     write_allowlist_file(&t);

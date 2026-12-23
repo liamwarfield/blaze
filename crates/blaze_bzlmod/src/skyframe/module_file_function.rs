@@ -1339,16 +1339,25 @@ fn apply_patches_to_module_file(
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:964 ModuleFileFunction.readModuleFile
 fn read_module_file(path: &Path) -> Result<Vec<u8>, ComputeError> {
-    std::fs::read(path).map_err(|e| {
-        errorf(
-            ExternalDepsCode::ModuleNotFound,
-            format!(
-                "MODULE.bazel expected but not found at {}: {}",
-                path_string(path),
-                java_io_message(path, &e)
-            ),
-        )
-    })
+    let fs: blaze_vfs::FileSystemRef = Arc::new(blaze_vfs::UnixFileSystem::new(
+        blaze_vfs::DigestHashFunction::Sha256,
+    ));
+    let vfs_path = blaze_vfs::Path::create_from_str(&path_string(path), &fs);
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:966 ModuleFileFunction.readModuleFile
+    vfs_path
+        .get_file_size()
+        .and_then(|size| blaze_vfs::file_system_utils::read_with_known_file_size(&vfs_path, size))
+        .map_err(|e| {
+            // The file system's IOException message is already `<path> (<strerror>)`.
+            errorf(
+                ExternalDepsCode::ModuleNotFound,
+                format!(
+                    "MODULE.bazel expected but not found at {}: {}",
+                    path_string(path),
+                    e
+                ),
+            )
+        })
 }
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:976 ModuleFileFunction.createModuleFile

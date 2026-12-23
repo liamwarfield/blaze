@@ -1898,13 +1898,12 @@ fn create_rule<'v>(
         }
     }
 
-    let subrule_values = sequence_cast(
-        a.subrules_unchecked,
-        "Subrule",
-        |s| subrule::is_subrule(s),
-        "subrules",
-    )?;
-    if !subrule_values.is_empty() && !semantics.experimental_rule_extension_api && !is_builtins {
+    // The unchecked list is tested here; its elements are cast after the attributes (:1024).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:862 StarlarkRuleClassFunctions.createRule
+    if sequence_elements(a.subrules_unchecked).is_some_and(|e| !e.is_empty())
+        && !semantics.experimental_rule_extension_api
+        && !is_builtins
+    {
         builder.add_allowlist_checker(subrules_allowlist_checker());
         if !builder.contains("$allowlist_subrules") {
             // the allowlist already exist if this is an extended rule
@@ -2051,6 +2050,13 @@ fn create_rule<'v>(
 
     // the set of subrules is stored in the rule class, primarily for validating that a rule
     // class declared the subrule when using it.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1024 StarlarkRuleClassFunctions.createRule
+    let subrule_values = sequence_cast(
+        a.subrules_unchecked,
+        "Subrule",
+        |s| subrule::is_subrule(s),
+        "subrules",
+    )?;
     builder.add_toolchain_types(subrule::discover_toolchains(&subrule_values));
     let mut subrule_handles = Vec::new();
     for s in &subrule_values {

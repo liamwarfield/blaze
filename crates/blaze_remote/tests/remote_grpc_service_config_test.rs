@@ -10,7 +10,7 @@ use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_options::Options;
 use blaze_remote::remote_grpc_service_config;
 use blaze_repo_fetch::fs_utils;
-use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
+use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, UnixFileSystem};
 use serde_json::{Value, json};
 
 /// `new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256))`.
@@ -35,16 +35,29 @@ impl Scratch {
         }
     }
 
+    /// Java's absolute name `path` as a path under the test's directory. A name that resolves
+    /// outside it (`..`, compared after lexical normalisation) is refused with a panic naming
+    /// the path and the test root (root's ruling of 2026-12-23 05:08 (3), docs/decisions.md).
+    fn resolve(&self, path: &str) -> Path {
+        let resolved = Path::create_from_str(&format!("{}{}", self.root, path), &self.file_system);
+        assert!(
+            resolved.starts_with_fragment(&PathFragment::create(&self.root)),
+            "test Scratch refuses {resolved}: outside the test root {}",
+            self.root
+        );
+        resolved
+    }
+
     /// `scratch.dir(path)`.
     fn dir(&self, path: &str) -> Path {
-        let dir = Path::create_from_str(&format!("{}{}", self.root, path), &self.file_system);
+        let dir = self.resolve(path);
         dir.create_directory_and_parents().unwrap();
         dir
     }
 
     /// `scratch.file(path, content)`.
     fn file(&self, path: &str, content: &str) {
-        let file = Path::create_from_str(&format!("{}{}", self.root, path), &self.file_system);
+        let file = self.resolve(path);
         file.get_parent_directory()
             .unwrap()
             .create_directory_and_parents()
@@ -159,4 +172,12 @@ fn create_rejects_unsupported_json_fields() {
             .contains("methodConfig[0] contains unsupported field 'retryPolicy'"),
         "{e}"
     );
+}
+
+/// The Scratch refuses a name that resolves outside the test's directory (nothing is written:
+/// the refusal comes before any file operation).
+#[test]
+#[should_panic(expected = "outside the test root")]
+fn blaze_only_scratch_refuses_a_name_outside_the_test_root() {
+    Scratch::new().resolve("/../escaped.json");
 }

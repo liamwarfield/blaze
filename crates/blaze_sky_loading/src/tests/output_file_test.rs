@@ -207,7 +207,7 @@ fn test_output_file_named_build() {
     );
 }
 
-// Java: OutputFileTest.testReduceForSerialization
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, serialization): Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
-fn test_reduce_for_serialization() {}
+// Java: src/test/java/com/google/devtools/build/lib/packages/OutputFileTest.java:180 OutputFileTest.testReduceForSerialization
+// Not ported: Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages;
+// row `serialization` of
+// docs/not-ported.md (no stub, 19:11 rule).

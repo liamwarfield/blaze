@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use blaze_exec::actions::cache::record_output_stream::RecordOutputStream;
+use blaze_exec::exec::io::FlushingOutputStream;
 
 /// `ByteArrayOutputStream`, shared so that the test reads what the stream wrote.
 #[derive(Clone, Default)]
@@ -28,7 +29,7 @@ impl Write for ByteArrayOutputStream {
 
 /// `new RecordOutputStream(baos)`.
 fn record_output_stream(baos: &ByteArrayOutputStream) -> RecordOutputStream {
-    RecordOutputStream::new(Box::new(baos.clone()))
+    RecordOutputStream::new(Box::new(FlushingOutputStream(baos.clone())))
 }
 
 /// `new byte[65536]` holding `(byte) i` at each index.

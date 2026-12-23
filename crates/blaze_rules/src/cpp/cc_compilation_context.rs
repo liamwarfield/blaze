@@ -558,6 +558,16 @@ impl CcCompilationContext {
             Err(e) => panic!("{e}"),
         }
     }
+
+    /// The artifact of the owner's C++ module map; `None` when it has none.
+    // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:546 CcCompilationContext.getCppModuleMap
+    // Java: com/google/devtools/build/lib/rules/cpp/CppModuleMap.java:30 CppModuleMap.getArtifact
+    // PORT: stands for `getCppModuleMap()` followed by `getArtifact()`; Java's `CppModuleMap`
+    // wrapper is not kept because nothing native reads its name (see the free
+    // `get_cpp_module_map`, which reads the field when the context is made).
+    pub fn get_cpp_module_map(&self) -> Option<&Artifact> {
+        self.0.cpp_module_map.as_ref()
+    }
 }
 
 // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:222 IncludeScanningHeaderDataHelper.handleArtifact

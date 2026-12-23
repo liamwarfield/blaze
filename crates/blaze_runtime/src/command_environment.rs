@@ -619,11 +619,8 @@ impl CommandEnvironment {
             }
             workspace.get_relative(client_cwd)
         } else {
-            // FileSystemUtils.getWorkingDirectory: the process's working directory ('user.dir',
-            // a platform string, reencoded to the internal representation).
-            let cwd = std::env::current_dir().expect("getcwd");
-            Path::create_from_str(
-                &blaze_util::string_encoding::platform_to_internal(cwd.as_os_str()),
+            // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:459 CommandEnvironment.computeWorkingDirectory
+            blaze_vfs::file_system_utils::get_working_directory(
                 directories.get_output_base().get_file_system(),
             )
         };

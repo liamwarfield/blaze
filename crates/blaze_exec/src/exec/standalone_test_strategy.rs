@@ -1057,12 +1057,14 @@ fn write_out_file(in_file_path: &Path, out_file_path: &Path) -> io::Result<()> {
             if out_file_path.exists() {
                 out_file_path.set_writable(true)?;
             }
-            let mut out = out_file_path.get_output_stream_with(true, false)?;
+            let mut out = out_file_path.get_output_stream_for_close_with(true, false)?;
             let mut input = in_file_path.get_input_stream()?;
             let mut buf = Vec::new();
             input.read_to_end(&mut buf)?;
             out.write_all(&buf)?;
-            out.flush()?;
+            // The end of the try-with-resources block: `out` is closed.
+            // Java: com/google/devtools/build/lib/exec/StandaloneTestStrategy.java:352 StandaloneTestStrategy.writeOutFile
+            out.close()?;
         }
         Ok(())
     })();

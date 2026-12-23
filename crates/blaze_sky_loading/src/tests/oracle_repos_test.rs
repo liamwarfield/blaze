@@ -234,7 +234,7 @@ fn unfetched_repository_fails_loudly() {
 
 #[test]
 #[ignore = "reads the machine-local recording ~/.cache/blaze/w3/brotli.repos.json (scripts/w3/oracle-repos); the recording of 2026-11-17 names repository directories that are gone (rules_cc+ under repo-cache/contents/2c270b46...), so re-record it before running with --ignored"]
-fn brotli_recording_loads() {
+fn blaze_only_brotli_recording_loads() {
     let home = std::env::var_os("HOME").unwrap();
     let path = std::path::PathBuf::from(home).join(".cache/blaze/w3/brotli.repos.json");
     let setup = TestSetup::new(FakeRepos::default());

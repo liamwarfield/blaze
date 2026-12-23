@@ -136,3 +136,195 @@ impl WorkspaceStatusActionFactory for DummyWorkspaceStatusActionFactory {
         BTreeMap::new()
     }
 }
+
+/// An analysis environment that keeps every action registered through it and passes every call
+/// on to the environment it wraps.
+///
+/// PORT: Java's `AnalysisEnvironment` is an interface; Blaze's is `CachingAnalysisEnvironment`
+/// (`blaze_analysis::rule::AnalysisEnvironment` is an alias of it), so this wrapper is a struct
+/// with the same methods, not a second implementation of a trait. Java's `getSkyframeEnv()`
+/// returns null here; Blaze's stand-in for it (`get_already_loaded_package`) is not offered, so a
+/// caller cannot reach it through this wrapper, as a Java caller would fail on the null.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:92 AnalysisTestUtil.CollectingAnalysisEnvironment
+pub struct CollectingAnalysisEnvironment {
+    actions: parking_lot::Mutex<Vec<blaze_actions::ActionRef>>,
+    original: Arc<blaze_analysis::rule::AnalysisEnvironment>,
+}
+
+impl CollectingAnalysisEnvironment {
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:96 CollectingAnalysisEnvironment.<init>
+    pub fn new(
+        original: Arc<blaze_analysis::rule::AnalysisEnvironment>,
+    ) -> CollectingAnalysisEnvironment {
+        CollectingAnalysisEnvironment {
+            actions: parking_lot::Mutex::new(Vec::new()),
+            original,
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:100 CollectingAnalysisEnvironment.clear
+    pub fn clear(&self) {
+        self.actions.lock().clear();
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:105 CollectingAnalysisEnvironment.registerAction
+    pub fn register_action(&self, action: blaze_actions::ActionRef) {
+        self.actions.lock().push(action.clone());
+        self.original.register_action(action);
+    }
+
+    /// Calls `MutableActionGraph.registerAction` for all collected actions.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:111 CollectingAnalysisEnvironment.registerWith
+    pub fn register_with(
+        &self,
+        action_graph: &mut crate::artifact_conflict_finder::MapBasedActionGraph<'_>,
+    ) {
+        for action in self.actions.lock().iter() {
+            match action_graph.register_action(action) {
+                Ok(()) => {}
+                Err(crate::artifact_conflict_finder::RegisterActionError::ActionConflict(e)) => {
+                    // throw new ActionsTestUtil.UncheckedActionConflictException(e)
+                    panic!("UncheckedActionConflictException: {e}")
+                }
+                Err(crate::artifact_conflict_finder::RegisterActionError::Interrupted) => {
+                    panic!("InterruptedException")
+                }
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:122 CollectingAnalysisEnvironment.getEventHandler
+    pub fn get_event_handler(&self) -> &Arc<blaze_events::StoredEventHandler> {
+        self.original.get_event_handler()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:127 CollectingAnalysisEnvironment.hasErrors
+    pub fn has_errors(&self) -> bool {
+        self.original.has_errors()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:132 CollectingAnalysisEnvironment.getDerivedArtifact
+    pub fn get_derived_artifact(
+        &self,
+        root_relative_path: &blaze_vfs::PathFragment,
+        root: &blaze_actions::ArtifactRoot,
+    ) -> Artifact {
+        self.original.get_derived_artifact(root_relative_path, root)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:138 CollectingAnalysisEnvironment.getConstantMetadataArtifact
+    pub fn get_constant_metadata_artifact(
+        &self,
+        root_relative_path: &blaze_vfs::PathFragment,
+        root: &blaze_actions::ArtifactRoot,
+    ) -> Artifact {
+        self.original
+            .get_constant_metadata_artifact(root_relative_path, root)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:143 CollectingAnalysisEnvironment.getRunfilesArtifact
+    pub fn get_runfiles_artifact(
+        &self,
+        root_relative_path: &blaze_vfs::PathFragment,
+        root: &blaze_actions::ArtifactRoot,
+    ) -> Artifact {
+        self.original
+            .get_runfiles_artifact(root_relative_path, root)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:148 CollectingAnalysisEnvironment.getTreeArtifact
+    pub fn get_tree_artifact(
+        &self,
+        root_relative_path: &blaze_vfs::PathFragment,
+        root: &blaze_actions::ArtifactRoot,
+    ) -> Artifact {
+        self.original.get_tree_artifact(root_relative_path, root)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:153 CollectingAnalysisEnvironment.getSymlinkArtifact
+    pub fn get_symlink_artifact(
+        &self,
+        root_relative_path: &blaze_vfs::PathFragment,
+        root: &blaze_actions::ArtifactRoot,
+    ) -> Artifact {
+        self.original.get_symlink_artifact(root_relative_path, root)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:158 CollectingAnalysisEnvironment.getFilesetArtifact
+    pub fn get_fileset_artifact(
+        &self,
+        root_relative_path: &blaze_vfs::PathFragment,
+        root: &blaze_actions::ArtifactRoot,
+    ) -> Artifact {
+        self.original.get_fileset_artifact(root_relative_path, root)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:163 CollectingAnalysisEnvironment.getLocalGeneratingAction
+    pub fn get_local_generating_action(
+        &self,
+        artifact: &Artifact,
+    ) -> Option<blaze_actions::ActionRef> {
+        self.original.get_local_generating_action(artifact)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:168 CollectingAnalysisEnvironment.getRegisteredActions
+    pub fn get_registered_actions(&self) -> Vec<blaze_actions::ActionRef> {
+        self.original.get_registered_actions()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:178 CollectingAnalysisEnvironment.getStarlarkSemantics
+    pub fn get_starlark_semantics(&self) -> &Arc<blaze_starlark::StarlarkSemantics> {
+        self.original.get_starlark_semantics()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:183 CollectingAnalysisEnvironment.getStarlarkDefinedBuiltins
+    pub fn get_starlark_defined_builtins(
+        &self,
+    ) -> &indexmap::IndexMap<String, starlark::values::OwnedFrozenValue> {
+        self.original.get_starlark_defined_builtins()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:188 CollectingAnalysisEnvironment.getStableWorkspaceStatusArtifact
+    pub fn get_stable_workspace_status_artifact(
+        &self,
+    ) -> Result<Artifact, blaze_analysis::rule::analysis_environment::MissingDepException> {
+        self.original.get_stable_workspace_status_artifact()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:193 CollectingAnalysisEnvironment.getVolatileWorkspaceStatusArtifact
+    pub fn get_volatile_workspace_status_artifact(
+        &self,
+    ) -> Result<Artifact, blaze_analysis::rule::analysis_environment::MissingDepException> {
+        self.original.get_volatile_workspace_status_artifact()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:198 CollectingAnalysisEnvironment.getOwner
+    pub fn get_owner(&self) -> &blaze_actions::ActionLookupKeyRef {
+        self.original.get_owner()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:203 CollectingAnalysisEnvironment.getOrphanArtifacts
+    pub fn get_orphan_artifacts(&self) -> indexmap::IndexSet<Artifact> {
+        self.original.get_orphan_artifacts()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:208 CollectingAnalysisEnvironment.getTreeArtifactsConflictingWithFiles
+    pub fn get_tree_artifacts_conflicting_with_files(&self) -> indexmap::IndexSet<Artifact> {
+        self.original.get_tree_artifacts_conflicting_with_files()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:213 CollectingAnalysisEnvironment.getActionKeyContext
+    pub fn get_action_key_context(&self) -> &Arc<ActionKeyContext> {
+        self.original.get_action_key_context()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:218 CollectingAnalysisEnvironment.getMainRepoMapping
+    pub fn get_main_repo_mapping(
+        &self,
+    ) -> Result<
+        &blaze_cmdline::RepositoryMapping,
+        blaze_analysis::rule::analysis_environment::MissingDepException,
+    > {
+        self.original.get_main_repo_mapping()
+    }
+}

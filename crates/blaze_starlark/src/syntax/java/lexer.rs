@@ -244,9 +244,9 @@ pub struct Lexer<'a> {
     line_only_whitespace_or_comments: bool,
     started: bool,
     line_starts: &'a [usize],
-    /// Every comment with a `#:` prefix, in file order (the doc comment lines of Java's
-    /// `StarlarkFile.getComments()`).
-    pub doc_comment_lines: Vec<super::ast::DocCommentLine>,
+    /// Every comment, in file order.
+    // Java: net/starlark/java/syntax/Lexer.java:64 Lexer.comments
+    pub comments: Vec<super::ast::Comment>,
 }
 
 impl Lexer<'_> {
@@ -374,7 +374,7 @@ impl<'a> Lexer<'a> {
             line_only_whitespace_or_comments: true,
             started: false,
             line_starts,
-            doc_comment_lines: Vec::new(),
+            comments: Vec::new(),
         }
     }
 
@@ -486,7 +486,7 @@ impl<'a> Lexer<'a> {
                 }
                 let comment_start = self.pos;
                 self.scan_to_newline();
-                self.record_doc_comment_line(comment_start);
+                self.add_comment(comment_start);
                 indent_len = 0;
             } else {
                 break;
@@ -736,7 +736,7 @@ impl<'a> Lexer<'a> {
                 prev_line = line;
                 let start_pos = self.pos;
                 self.scan_to_newline();
-                self.record_doc_comment_line(start_pos);
+                self.add_comment(start_pos);
                 texts.push(self.buffer_slice(start_pos, self.pos));
                 lines.push(super::ast::DocCommentLine {
                     line,
@@ -760,16 +760,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Records the comment scanned from `start` to the current position when it has the `#:`
-    /// prefix.
-    fn record_doc_comment_line(&mut self, start: usize) {
-        if self.buffer.get(start + 1) == Some(&':') {
-            let line = super::ast::DocCommentLine {
-                line: self.line_of(start),
-                text: self.buffer_slice(start, self.pos),
-            };
-            self.doc_comment_lines.push(line);
-        }
+    /// Records the comment scanned from `start` to the current position.
+    // Java: net/starlark/java/syntax/Lexer.java:1050 Lexer.addComment
+    fn add_comment(&mut self, start: usize) {
+        let comment = super::ast::Comment {
+            offset: start,
+            text: self.buffer_slice(start, self.pos),
+        };
+        self.comments.push(comment);
     }
 
     fn scan_to_newline(&mut self) {
@@ -781,6 +779,10 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    // PORT: skipped: the identifier interner (Lexer.java:35 identInterner, applied to each
+    // identifier at :613): the Java-port syntax tree does not outlive the compile (BzlCompile
+    // holds it until BzlLoad's resolve takes it), so no redundant identifier strings are
+    // retained through it.
     // Java: net/starlark/java/syntax/Lexer.java:609 Lexer.identifierOrKeyword
     fn identifier_or_keyword(&mut self) {
         let old = self.pos - 1;
@@ -947,7 +949,7 @@ impl<'a> Lexer<'a> {
                 '#' => {
                     let old = p - 1;
                     self.scan_to_newline();
-                    self.record_doc_comment_line(old);
+                    self.add_comment(old);
                     let is_doc = self.buffer.get(old + 1) == Some(&':');
                     if is_doc && self.open_paren_stack_depth == 0 {
                         let block = self.line_only_whitespace_or_comments;

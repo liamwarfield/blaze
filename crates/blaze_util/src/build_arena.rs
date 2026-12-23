@@ -17,11 +17,13 @@
 //! a `.bzl` file owns). The contents are released only
 //!
 //! 1. when no lease is held, and
-//! 2. on an explicit [`release_if_unused`], which only the persistent server makes, once a
-//!    command has completely ended (after `afterCommand`, the graph dropped, the command's
-//!    threads joined), while it still holds the command lock (blaze_runtime
-//!    `BlazeCommandDispatcher::release_build_arena_after_commands`; not after a crash or a
-//!    `shutdown`).
+//! 2. on an explicit [`release_if_unused`]. Two callers make it:
+//!    - the persistent server, once a command has completely ended (after `afterCommand`, the
+//!      graph dropped, the command's threads joined), while it still holds the command lock
+//!      (blaze_runtime `BlazeCommandDispatcher::release_build_arena_after_commands`; not after a
+//!      crash or a `shutdown`);
+//!    - the analysis test harness (blaze_sky_top `testing::arena_release`), once no fixture is
+//!      alive and no lease is held. It ends the per-command slots first ([`end_command`]).
 //!
 //! Per-command state does not depend on a release: counters are reset where Java resets them
 //! (for example the package progress at `syncPackageLoading`); only state that points into the
@@ -33,12 +35,14 @@
 //! `repository_rule` modules found by the review of 2026-11-25); values cached inside a heap hold
 //! its frozen values without owning the heap, as this arena keeps it.
 //!
-//! Batch mode, the in-process mode and test binaries never call [`release_if_unused`]: there
-//! everything still lives until the process ends, as before. Test binaries never call
-//! [`end_command`] either, so a per-command slot there lives as long as the test process, across
-//! the fixtures that share it: a memo keyed by an address must also check that a hit was taken
-//! on the same heap (blaze_analysis `ConvertedTransitions` compares heap stamps). Concurrent executors in one process
-//! (cargo tests) are safe by rule 1.
+//! Batch mode and the in-process mode never call [`release_if_unused`]: there everything lives
+//! until the process ends. A test binary calls it, and [`end_command`] before it, only through
+//! the analysis test harness's quiescent release (blaze_sky_top `testing::arena_release`): when
+//! no fixture is alive and no lease is held. Other test binaries call neither, except this
+//! module's own unit tests, which call [`release_if_unused`] directly. Between two releases a
+//! per-command slot lives across the fixtures that share it, so a memo keyed by an address must
+//! also check that a hit was taken on the same heap (blaze_analysis `ConvertedTransitions`
+//! compares heap stamps). Concurrent executors in one process (cargo tests) are safe by rule 1.
 //!
 //! Release order: the graph is gone first (rule 1 and 2); then the slots in the order of
 //! [`ReleaseOrder`]: per-command state, then memo tables, then the heaps.
@@ -296,9 +300,10 @@ impl ArenaStamp {
 /// Releases the current arena's contents (in [`ReleaseOrder`]) and starts an empty one, if no
 /// lease is held; returns whether it did.
 ///
-/// Only the server calls this, once a command has completely ended (see the module comment);
-/// nothing else may, because outside a server values that point into the arena's heaps are held
-/// without a lease (a test's loaded modules, the single command of a batch process).
+/// Only two callers may call this (see the module comment), besides this module's unit tests:
+/// the server, once a command has completely ended, and the analysis test harness, once no
+/// fixture is alive. Elsewhere, values that point into the arena's heaps are held without a
+/// lease (a test's loaded modules outside the harness, the single command of a batch process).
 pub fn release_if_unused() -> bool {
     let old = {
         let mut current = CURRENT.lock();

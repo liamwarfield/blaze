@@ -42,6 +42,7 @@ fn zstd_compress(data: &[u8]) -> Vec<u8> {
 
 // ZstdCompressingInputStreamTest
 
+// Java: src/test/java/com/google/devtools/build/lib/remote/zstd/ZstdCompressingInputStreamTest.java:31 ZstdCompressingInputStreamTest.compressionWorks
 #[test]
 fn compression_works() {
     let data = random_bytes(50);
@@ -54,6 +55,7 @@ fn compression_works() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/remote/zstd/ZstdCompressingInputStreamTest.java:43 ZstdCompressingInputStreamTest.streamCanBeCompressedWithMinimumBufferSize
 #[test]
 fn stream_can_be_compressed_with_minimum_buffer_size() {
     let data = random_bytes(50);
@@ -72,6 +74,7 @@ fn stream_can_be_compressed_with_minimum_buffer_size() {
 
 // ZstdDecompressingOutputStreamTest
 
+// Java: src/test/java/com/google/devtools/build/lib/remote/zstd/ZstdDecompressingOutputStreamTest.java:32 ZstdDecompressingOutputStreamTest.decompressionWorks
 #[test]
 fn decompression_works() {
     let data = random_bytes(50);
@@ -85,6 +88,7 @@ fn decompression_works() {
     assert_eq!(baos, data);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/remote/zstd/ZstdDecompressingOutputStreamTest.java:48 ZstdDecompressingOutputStreamTest.streamCanBeDecompressedOneByteAtATime
 #[test]
 fn stream_can_be_decompressed_one_byte_at_a_time() {
     let data = random_bytes(50);
@@ -100,6 +104,7 @@ fn stream_can_be_decompressed_one_byte_at_a_time() {
     assert_eq!(baos, data);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/remote/zstd/ZstdDecompressingOutputStreamTest.java:66 ZstdDecompressingOutputStreamTest.bytesWrittenMatchesDecompressedBytes
 #[test]
 fn bytes_written_matches_decompressed_bytes() {
     let data = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".as_bytes();

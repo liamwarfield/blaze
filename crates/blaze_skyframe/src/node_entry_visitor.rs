@@ -88,6 +88,22 @@ impl NodeEntryVisitor {
     /// Hands `runnable` to the pool `route` names.
     // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:255 NodeEntryVisitor.innerEnqueueEvaluation
     pub(crate) fn execute(&self, route: Route, runnable: Runnable) {
+        self.execute_noting_stall(route, runnable, &mut || {});
+    }
+
+    /// [`NodeEntryVisitor::execute`], calling `on_stall` if the executor holds `runnable` until
+    /// the go-ahead, before the runnable can be launched or taken
+    /// (`MultiThreadPoolsQuiescingExecutor::execute_in_pool_noting_stall`).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7; review of 58a, P14-3): the
+    /// engine counts a task as stalled by what the executor did with it.
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:255 NodeEntryVisitor.innerEnqueueEvaluation
+    pub(crate) fn execute_noting_stall(
+        &self,
+        route: Route,
+        runnable: Runnable,
+        on_stall: &mut dyn FnMut(),
+    ) {
         match route {
             Route::Executor => self.quiescing_executor.execute(runnable),
             Route::Pool {
@@ -98,10 +114,11 @@ impl NodeEntryVisitor {
                     .quiescing_executor
                     .as_multi_thread_pools()
                     .expect("a pool route comes from a MultiThreadPoolsQuiescingExecutor");
-                multi_thread_pools_quiescing_executor.execute_in_pool(
+                multi_thread_pools_quiescing_executor.execute_in_pool_noting_stall(
                     runnable,
                     thread_pool_type,
                     should_stall_awaiting_signal,
+                    on_stall,
                 );
             }
         }

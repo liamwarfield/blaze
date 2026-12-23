@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod dot_bazel;
 pub mod lexer;
+pub mod node_visitor;
 pub mod parser;
 pub mod resolver;
 pub mod type_resolver;
@@ -64,6 +65,7 @@ impl JavaOptions {
 pub struct FileLocations {
     file: String,
     line_starts: Vec<usize>,
+    size: usize,
 }
 
 impl FileLocations {
@@ -77,7 +79,14 @@ impl FileLocations {
         FileLocations {
             file: file.to_owned(),
             line_starts,
+            size: chars.len(),
         }
+    }
+
+    /// The number of chars of the file.
+    // Java: net/starlark/java/syntax/FileLocations.java:75 FileLocations.size
+    pub fn size(&self) -> usize {
+        self.size
     }
 
     // Java: net/starlark/java/syntax/FileLocations.java:69 FileLocations.getLocation
@@ -99,11 +108,18 @@ pub struct ParsedFile {
     pub statements: Vec<ast::Stmt>,
     pub errors: Vec<SyntaxError>,
     pub locs: FileLocations,
-    /// The `#:` comment lines of the file (Java `StarlarkFile.getComments()` with a doc comment
-    /// prefix).
-    pub doc_comment_lines: Vec<ast::DocCommentLine>,
+    /// Every comment of the file, in file order.
+    // Java: net/starlark/java/syntax/StarlarkFile.java:83 StarlarkFile.getComments
+    pub comments: Vec<ast::Comment>,
     /// The options the file was parsed with (Java `StarlarkFile.getOptions()`).
     pub options: JavaOptions,
+}
+
+impl ParsedFile {
+    // Java: net/starlark/java/syntax/StarlarkFile.java:47 StarlarkFile.getEndOffset
+    pub fn get_end_offset(&self) -> usize {
+        self.locs.size()
+    }
 }
 
 /// Java `StarlarkFile.parse`: scans and parses `source` (an internal string: one char per byte),
@@ -121,7 +137,7 @@ pub fn parse_file(file: &str, source: &str, options: JavaOptions) -> ParsedFile 
     let lexer = lexer::Lexer::new(&chars, &line_starts, options);
     let mut p = parser::Parser::new(lexer, options);
     let statements = p.parse_file_input(file);
-    let doc_comment_lines = p.doc_comment_lines().to_vec();
+    let comments = p.comments().to_vec();
     let errors = p
         .errors
         .into_iter()
@@ -134,7 +150,7 @@ pub fn parse_file(file: &str, source: &str, options: JavaOptions) -> ParsedFile 
         statements,
         errors,
         locs,
-        doc_comment_lines,
+        comments,
         options,
     }
 }
@@ -143,7 +159,21 @@ pub fn parse_file(file: &str, source: &str, options: JavaOptions) -> ParsedFile 
 /// scanner's and parser's errors (Java throws `SyntaxError.Exception` when there is any).
 // Java: net/starlark/java/syntax/Parser.java:248 Parser.parseExpression
 pub fn parse_expression(file: &str, source: &str, options: JavaOptions) -> Vec<SyntaxError> {
-    parse_value_or_type_expr(file, source, options, /* is_type_expr= */ false)
+    parse_value_or_type_expr(file, source, options, /* is_type_expr= */ false).1
+}
+
+/// Java `Expression.parse(input, options)` with its result: the expression, or the scanner's
+/// and parser's errors when there is any (Java throws `SyntaxError.Exception`).
+// Java: net/starlark/java/syntax/Expression.java:71 Expression.parse
+pub fn parse_expression_node(
+    file: &str,
+    source: &str,
+    options: JavaOptions,
+) -> Result<ast::Expr, Vec<SyntaxError>> {
+    match parse_value_or_type_expr(file, source, options, /* is_type_expr= */ false) {
+        (Some(e), errors) if errors.is_empty() => Ok(e),
+        (_, errors) => Err(errors),
+    }
 }
 
 /// Java `Expression.parseTypeExpression(input, options)`: scans and parses `source` as one type
@@ -154,7 +184,21 @@ pub fn parse_expression(file: &str, source: &str, options: JavaOptions) -> Vec<S
 // Java: net/starlark/java/syntax/Expression.java:93 Expression.parseTypeExpression
 // Java: net/starlark/java/syntax/Parser.java:254 Parser.parseTypeExpression
 pub fn parse_type_expression(file: &str, source: &str, options: JavaOptions) -> Vec<SyntaxError> {
-    parse_value_or_type_expr(file, source, options, /* is_type_expr= */ true)
+    parse_value_or_type_expr(file, source, options, /* is_type_expr= */ true).1
+}
+
+/// Java `Expression.parseTypeExpression(input, options)` with its result: the type
+/// expression, or the scanner's and parser's errors when there is any.
+// Java: net/starlark/java/syntax/Expression.java:87 Expression.parseTypeExpression
+pub fn parse_type_expression_node(
+    file: &str,
+    source: &str,
+    options: JavaOptions,
+) -> Result<ast::Expr, Vec<SyntaxError>> {
+    match parse_value_or_type_expr(file, source, options, /* is_type_expr= */ true) {
+        (Some(e), errors) if errors.is_empty() => Ok(e),
+        (_, errors) => Err(errors),
+    }
 }
 
 // Java: net/starlark/java/syntax/Parser.java:259 Parser.parseValueOrTypeExpr
@@ -163,7 +207,7 @@ fn parse_value_or_type_expr(
     source: &str,
     options: JavaOptions,
     is_type_expr: bool,
-) -> Vec<SyntaxError> {
+) -> (Option<ast::Expr>, Vec<SyntaxError>) {
     let chars: Vec<char> = source.chars().collect();
     let locs = FileLocations::new(file, &chars);
     let mut line_starts = vec![0];
@@ -174,14 +218,16 @@ fn parse_value_or_type_expr(
     }
     let lexer = lexer::Lexer::new(&chars, &line_starts, options);
     let mut p = parser::Parser::new(lexer, options);
-    let _ = p.parse_value_or_type_expr_input(is_type_expr);
-    p.errors
+    let result = p.parse_value_or_type_expr_input(is_type_expr);
+    let errors = p
+        .errors
         .into_iter()
         .map(|e| SyntaxError {
             location: locs.location(e.offset),
             message: e.message,
         })
-        .collect()
+        .collect();
+    (result, errors)
 }
 
 /// Java `Program.compileFile`'s static errors: `parsed`'s errors followed by the resolver's.
@@ -226,11 +272,17 @@ pub fn program_doc_comments(
         .values()
         .flat_map(|doc_comments| doc_comments.lines.iter())
         .collect();
+    // Java: net/starlark/java/syntax/Program.java:133 (the comments with the doc comment
+    // prefix that no doc comment block uses)
     let unused_doc_comment_lines = parsed
-        .doc_comment_lines
+        .comments
         .iter()
+        .filter(|c| c.has_doc_comment_prefix())
+        .map(|c| ast::DocCommentLine {
+            line: parsed.locs.location(c.offset).line,
+            text: c.text.clone(),
+        })
         .filter(|c| !used_doc_comment_lines.contains(c))
-        .cloned()
         .collect();
     ProgramDocComments {
         doc_comments_map,

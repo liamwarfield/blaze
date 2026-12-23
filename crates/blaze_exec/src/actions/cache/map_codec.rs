@@ -378,8 +378,9 @@ pub fn create_writer<'c, K, V>(
     overwrite: bool,
 ) -> io::Result<MapCodecWriter<'c, K, V>> {
     let append = !overwrite && path.exists();
-    let mut record_out =
-        RecordOutputStream::new(path.get_output_stream_with(append, /* internal= */ false)?);
+    let mut record_out = RecordOutputStream::new(
+        path.get_output_stream_for_close_with(append, /* internal= */ false)?,
+    );
     if !append {
         let mut data_out = DataOutput::new(&mut record_out);
         data_out.write_long(MAGIC)?;

@@ -849,3 +849,865 @@ fn parked_roots_leave_the_batch_helpers_their_threads() {
         "the batch's two leaves were not in flight at once: the batch got no helper"
     );
 }
+
+// -------------------------------------------------------------------------------------------
+// Restart plan erratum 14 (5-stall): a stallable key's task handed to the executor waits in the
+// executor's stall queue without a thread (Java: MultiExecutorQueueVisitor.java:100-111, launched
+// on the go-ahead at :149-158), counted as stalled, and is dropped unrun when the evaluation is
+// quiescent without the go-ahead.
+
+/// A stallable execution-phase key (Java's target and aspect completion keys).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Completion(u32);
+impl Key for Completion {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_COMPLETION");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const STALLABLE: bool = true;
+    const EXECUTION_PHASE: bool = true;
+}
+
+/// A regular key that asks for a completion key (Java's `BuildDriverKey`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Driver(u32);
+impl Key for Driver {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_DRIVER");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// An execution-phase key that is not stallable (an action).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Action(u32);
+impl Key for Action {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_ACTION");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const EXECUTION_PHASE: bool = true;
+}
+
+/// A restartable stallable execution-phase key, and a restartable regular key that asks for it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RCompletion(u32);
+impl Key for RCompletion {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_R_COMPLETION");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const STALLABLE: bool = true;
+    const EXECUTION_PHASE: bool = true;
+}
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RDriver(u32);
+impl Key for RDriver {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_R_DRIVER");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// The merged evaluation's executor: a regular pool, a CPU-heavy pool and an execution pool
+/// (QuiescingExecutorsImpl.java:148-165), the execution pool returned for its measurements.
+fn merged_executor(
+    regular: usize,
+    execution: usize,
+) -> (
+    Arc<blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor>,
+    Arc<blaze_util::concurrent::fork_join_pool::ForkJoinPool>,
+) {
+    use blaze_util::concurrent::abstract_queue_visitor::ExceptionHandlingMode;
+    use blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor;
+    use blaze_util::concurrent::named_fork_join_pool::new_named_pool;
+    let execution_pool = new_named_pool("stall5-execution", execution);
+    let executor = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("stall5-regular", regular),
+            new_named_pool("stall5-cpu-heavy", 1),
+            Some(execution_pool.clone()),
+            ExceptionHandlingMode::FailFast,
+            Arc::new(ParallelEvaluatorErrorClassifier::instance()),
+        ),
+    );
+    (executor, execution_pool)
+}
+
+/// The go-ahead as the product gives it (SkyframeBuildView.java:722): the gate, then the launch
+/// of the queued tasks.
+fn give_go_ahead(
+    gate: &StallGate,
+    executor: &blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor,
+) {
+    use blaze_util::concurrent::multi_thread_pools_quiescing_executor::MultiThreadPoolsQuiescingExecutor;
+    gate.go_ahead();
+    executor.launch_queued_up_execution_phase_tasks();
+}
+
+fn context_with(
+    executor: Arc<blaze_util::concurrent::multi_executor_queue_visitor::MultiExecutorQueueVisitor>,
+    gate: &Arc<StallGate>,
+    keep_going: bool,
+    max_threads: usize,
+) -> EvaluationContext {
+    EvaluationContext {
+        keep_going,
+        parallelism: 2,
+        max_threads,
+        executor: Some(executor),
+        stall_gate: Some(gate.clone()),
+        ..EvaluationContext::default()
+    }
+}
+
+/// The library whose actions every completion key needs (exec-6's `L`): an execution-phase key
+/// that asks for its actions in one batch.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Lib;
+impl Key for Lib {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_LIB");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    const EXECUTION_PHASE: bool = true;
+}
+
+/// exec-6's skymeld overlap-0 finding, in small. `DRIVERS` drivers of the regular pool each hand
+/// a stallable completion key to the execution pool (`Run::compute_in_pool`); the last driver to
+/// start gives the go-ahead. Each completion key needs `Lib`, which asks for its `ACTIONS` actions
+/// in one batch (execution pool of `EXECUTION` threads). Under a thread cap that the waiting
+/// drivers, the waiting completion keys and `EXECUTION` workers fit in, the actions run
+/// `EXECUTION` at a time. (The tree before erratum 14 passes it too: after the go-ahead each
+/// completion key holds a thread either way, and before it the gate's forced blocks let the
+/// execution pool start workers whatever the cap. What erratum 14 changes for the cap is judged
+/// by `analysis_batches_keep_their_threads_while_stalled_keys_wait_for_the_go_ahead`.) Judged:
+/// the peak number of actions running at once. Its `max_threads` line goes with the thread cap
+/// in stage 7 (restart plan erratum 12, G4).
+#[test]
+fn batch_slots_run_in_parallel_while_stalled_keys_wait_for_the_go_ahead() {
+    const DRIVERS: u32 = 8;
+    const ACTIONS: u32 = 6;
+    const EXECUTION: usize = 3;
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (values, peak_seen) = within(120, {
+        let running = running.clone();
+        let peak = peak.clone();
+        move || {
+            let gate = StallGate::new();
+            let (executor, _) = merged_executor(2, EXECUTION);
+            let started = Arc::new(AtomicUsize::new(0));
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Driver, _>({
+                    let gate = gate.clone();
+                    let executor = executor.clone();
+                    move |k, env| {
+                        if started.fetch_add(1, Ordering::SeqCst) + 1 == DRIVERS as usize {
+                            // The other drivers have handed their keys on (they wait for them).
+                            std::thread::sleep(Duration::from_millis(200));
+                            give_go_ahead(&gate, &executor);
+                        }
+                        let Some(v) = env.get_value(Completion(k.0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some(format!("d({v})")))
+                    }
+                })
+                .typed_function::<Completion, _>(|k, env| {
+                    let Some(lib) = env.get_value(Lib)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("c{}({lib})", k.0)))
+                })
+                .typed_function::<Lib, _>(|_, env| {
+                    let actions: Vec<SkyKey> =
+                        (0..ACTIONS).map(|i| SkyKey::new(Action(i))).collect();
+                    let _ = env.get_values_and_exceptions(&actions)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    Ok(Some("lib".to_owned()))
+                })
+                .typed_function::<Action, _>({
+                    let running = running.clone();
+                    let peak = peak.clone();
+                    move |k, _| {
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(300));
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Ok(Some(format!("a{}", k.0)))
+                    }
+                })
+                .build();
+            let cap = 2 * DRIVERS as usize + EXECUTION + 2;
+            let ctx = context_with(executor, &gate, true, cap);
+            let roots: Vec<SkyKey> = (0..DRIVERS).map(|i| SkyKey::new(Driver(i))).collect();
+            let r = ev.evaluate(&roots, &ctx).unwrap();
+            let values: Vec<Option<String>> = (0..DRIVERS)
+                .map(|i| r.get(&Driver(i)).map(|v| (*v).clone()))
+                .collect();
+            (values, peak.load(Ordering::SeqCst))
+        }
+    });
+    let expected: Vec<Option<String>> = (0..DRIVERS)
+        .map(|i| Some(format!("d(c{i}(lib))")))
+        .collect();
+    assert_eq!(values, expected);
+    assert_eq!(
+        peak_seen, EXECUTION,
+        "the actions ran {peak_seen} at a time, not on the execution pool's {EXECUTION} threads"
+    );
+}
+
+/// A regular key that a driver asks for in a batch before the go-ahead: the analysis of other
+/// targets that goes on while completion keys wait (an overlap below 100 %).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Analysis(u32);
+impl Key for Analysis {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_ANALYSIS");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// What erratum 14 changes for the thread cap. `DRIVERS - 1` drivers each hand a stallable
+/// completion key to the execution pool and wait for it; the last driver to start then asks for a
+/// batch of `ANALYSES` regular keys, and gives the go-ahead once they are done. Under a thread cap
+/// that the waiting drivers and the regular pool's `REGULAR` workers fit in, the batch runs
+/// `REGULAR` at a time. Before erratum 14 each completion key waiting for the go-ahead held a
+/// thread at the gate, counted against the cap, so the batch's slots got no worker and its
+/// requester ran them one at a time. Judged: the peak number of analysis keys running at once.
+/// Its `max_threads` line goes with the thread cap in stage 7 (restart plan erratum 12, G4).
+#[test]
+fn analysis_batches_keep_their_threads_while_stalled_keys_wait_for_the_go_ahead() {
+    const DRIVERS: usize = 8;
+    const ANALYSES: u32 = 6;
+    const REGULAR: usize = 3;
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (values, peak_seen) = within(120, {
+        let running = running.clone();
+        let peak = peak.clone();
+        move || {
+            let gate = StallGate::new();
+            let (executor, _) = merged_executor(REGULAR, 2);
+            let started = Arc::new(AtomicUsize::new(0));
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Driver, _>({
+                    let gate = gate.clone();
+                    let executor = executor.clone();
+                    move |k, env| {
+                        if started.fetch_add(1, Ordering::SeqCst) + 1 == DRIVERS {
+                            // The other drivers have handed their keys on (they wait for them).
+                            std::thread::sleep(Duration::from_millis(200));
+                            let keys: Vec<SkyKey> =
+                                (0..ANALYSES).map(|i| SkyKey::new(Analysis(i))).collect();
+                            let _ = env.get_values_and_exceptions(&keys)?;
+                            if env.values_missing() {
+                                return Ok(None);
+                            }
+                            give_go_ahead(&gate, &executor);
+                            return Ok(Some("analysed".to_owned()));
+                        }
+                        let Some(v) = env.get_value(Completion(k.0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some(format!("d({v})")))
+                    }
+                })
+                .typed_function::<Completion, _>(|k, _| Ok(Some(format!("c{}", k.0))))
+                .typed_function::<Analysis, _>({
+                    let running = running.clone();
+                    let peak = peak.clone();
+                    move |k, _| {
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(300));
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Ok(Some(format!("a{}", k.0)))
+                    }
+                })
+                .build();
+            let cap = DRIVERS + REGULAR + 1;
+            let ctx = context_with(executor, &gate, true, cap);
+            let roots: Vec<SkyKey> = (0..DRIVERS as u32)
+                .map(|i| SkyKey::new(Driver(i)))
+                .collect();
+            let r = ev.evaluate(&roots, &ctx).unwrap();
+            let values: Vec<Option<String>> = (0..DRIVERS as u32)
+                .map(|i| r.get(&Driver(i)).map(|v| (*v).clone()))
+                .collect();
+            (values, peak.load(Ordering::SeqCst))
+        }
+    });
+    assert_eq!(
+        values
+            .iter()
+            .filter(|v| v.as_deref() == Some("analysed"))
+            .count(),
+        1,
+        "{values:?}"
+    );
+    assert!(
+        values
+            .iter()
+            .filter(|v| v.as_deref() != Some("analysed"))
+            .all(|v| v.as_deref().is_some_and(|v| v.starts_with("d(c"))),
+        "{values:?}"
+    );
+    assert_eq!(
+        peak_seen, REGULAR,
+        "the analysis keys ran {peak_seen} at a time, not on the regular pool's {REGULAR} threads"
+    );
+}
+
+/// Before the go-ahead the handed-off completion keys hold no thread of the execution pool (its
+/// peak of live workers is 0 when the last driver gives the go-ahead); after it each is computed
+/// once.
+#[test]
+fn a_stalled_hand_off_holds_no_thread_before_the_go_ahead() {
+    const DRIVERS: u32 = 4;
+    let (values, live_before, runs) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, execution_pool) = merged_executor(2, 2);
+        let started = Arc::new(AtomicUsize::new(0));
+        let live_before = Arc::new(Mutex::new(None));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                let live_before = live_before.clone();
+                move |k, env| {
+                    if started.fetch_add(1, Ordering::SeqCst) + 1 == DRIVERS as usize {
+                        // The other drivers have handed their keys on (they wait for them).
+                        std::thread::sleep(Duration::from_millis(200));
+                        *live_before.lock() = Some(execution_pool.measurements().peak_live);
+                        give_go_ahead(&gate, &executor);
+                    }
+                    let Some(v) = env.get_value(Completion(k.0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("d({v})")))
+                }
+            })
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .build();
+        let ctx = context_with(executor, &gate, true, 512);
+        let roots: Vec<SkyKey> = (0..DRIVERS).map(|i| SkyKey::new(Driver(i))).collect();
+        let r = ev.evaluate(&roots, &ctx).unwrap();
+        let values: Vec<Option<String>> = (0..DRIVERS)
+            .map(|i| r.get(&Driver(i)).map(|v| (*v).clone()))
+            .collect();
+        let live_before = *live_before.lock();
+        (values, live_before, runs.load(Ordering::SeqCst))
+    });
+    let expected: Vec<Option<String>> = (0..DRIVERS).map(|i| Some(format!("d(c{i})"))).collect();
+    assert_eq!(values, expected);
+    assert_eq!(
+        live_before,
+        Some(0),
+        "a waiting completion key held a thread"
+    );
+    assert_eq!(runs, DRIVERS as usize);
+}
+
+/// The go-ahead's giver ends at once after it: the tasks it launched have not started yet, but
+/// the evaluation is not quiescent (the gate is open), so none is dropped and every driver gets
+/// its completion key's value.
+#[test]
+fn a_stalled_task_launched_by_the_go_ahead_runs() {
+    const DRIVERS: u32 = 4;
+    let values = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let started = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                move |k, env| {
+                    if started.fetch_add(1, Ordering::SeqCst) + 1 == DRIVERS as usize {
+                        std::thread::sleep(Duration::from_millis(100));
+                        give_go_ahead(&gate, &executor);
+                        return Ok(Some("gave the go-ahead".to_owned()));
+                    }
+                    let Some(v) = env.get_value(Completion(k.0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("d({v})")))
+                }
+            })
+            .typed_function::<Completion, _>(|k, _| {
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(Some(format!("c{}", k.0)))
+            })
+            .build();
+        let ctx = context_with(executor, &gate, true, 512);
+        let roots: Vec<SkyKey> = (0..DRIVERS).map(|i| SkyKey::new(Driver(i))).collect();
+        let r = ev.evaluate(&roots, &ctx).unwrap();
+        (0..DRIVERS)
+            .map(|i| r.get(&Driver(i)).map(|v| (*v).clone()))
+            .filter(|v| v.as_deref() != Some("gave the go-ahead"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(values.len(), DRIVERS as usize - 1);
+    assert!(
+        values
+            .iter()
+            .all(|v| v.as_deref().is_some_and(|v| v.starts_with("d(c"))),
+        "{values:?}"
+    );
+}
+
+/// No go-ahead comes: `Driver(0)` hands `Completion(0)` on, and `Driver(1)` asks for the batch
+/// [`Completion(10)`, `Completion(11)`], whose slots wait in the stall queue with no thread parked
+/// at the gate (erratum 13, K-2). At the quiescence the gate is released and the stalled tasks are
+/// dropped: the completion keys never run, the drivers end not done, and the evaluation ends.
+/// (Without keep_going and with a done root `Input("id")`, as `released_stallable_key_evaluation`.)
+#[test]
+fn stalled_tasks_are_dropped_at_quiescence_without_the_go_ahead() {
+    let (drivers, runs, gate_state, releases) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 2);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>(|k, env| {
+                if k.0 == 1 {
+                    let keys = [SkyKey::new(Completion(10)), SkyKey::new(Completion(11))];
+                    let _ = env.get_values_and_exceptions(&keys)?;
+                    if env.values_missing() {
+                        return Ok(None);
+                    }
+                    return Ok(Some("batch".to_owned()));
+                }
+                let Some(v) = env.get_value(Completion(k.0))? else {
+                    return Ok(None);
+                };
+                Ok(Some(format!("d({v})")))
+            })
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .inject(Input("id"), "u".to_owned())
+            .build();
+        let ctx = context_with(executor, &gate, false, 512);
+        let r = ev
+            .evaluate(
+                &[
+                    SkyKey::new(Input("id")),
+                    SkyKey::new(Driver(0)),
+                    SkyKey::new(Driver(1)),
+                ],
+                &ctx,
+            )
+            .unwrap();
+        let drivers = (r.get(&Driver(0)).is_some(), r.get(&Driver(1)).is_some());
+        let releases = ev.releases_for_testing.lock().clone();
+        (drivers, runs.load(Ordering::SeqCst), gate.state(), releases)
+    });
+    assert_eq!(drivers, (false, false));
+    assert_eq!(runs, 0);
+    assert_eq!(gate_state, StallGateState::Released);
+    assert_eq!(releases, ["gate"]);
+}
+
+/// Without keep_going, an error while completion keys wait in the stall queue stops the
+/// evaluation; its quiescence drops them (the abort does not keep them from it), so the
+/// evaluation returns with the error and the keys never run.
+#[test]
+fn stalled_tasks_are_dropped_when_the_evaluation_aborts() {
+    const DRIVERS: u32 = 3;
+    let (has_error, failed, runs) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 2);
+        let started = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>(move |k, env| {
+                if started.fetch_add(1, Ordering::SeqCst) + 1 == DRIVERS as usize {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Err(
+                        SkyFunctionException::persistent(SomeErrorException("bad".into())).into(),
+                    );
+                }
+                let Some(v) = env.get_value(Completion(k.0))? else {
+                    return Ok(None);
+                };
+                Ok(Some(format!("d({v})")))
+            })
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .build();
+        let ctx = context_with(executor, &gate, false, 512);
+        let roots: Vec<SkyKey> = (0..DRIVERS).map(|i| SkyKey::new(Driver(i))).collect();
+        let r = ev.evaluate(&roots, &ctx).unwrap();
+        let failed = (0..DRIVERS)
+            .filter(|&i| r.get_error(&SkyKey::new(Driver(i))).is_some())
+            .count();
+        (r.has_error(), failed, runs.load(Ordering::SeqCst))
+    });
+    assert!(has_error);
+    assert_eq!(failed, 1);
+    assert_eq!(runs, 0);
+}
+
+/// A stallable root (Java enqueues each root, ParallelEvaluator.java:141-147, a stallable one with
+/// the stall flag, NodeEntryVisitor.java:256-259) waits in the stall queue for the go-ahead, which
+/// the regular root `Driver(0)` gives; it then runs.
+#[test]
+fn a_stallable_root_waits_for_the_go_ahead_in_the_stall_queue() {
+    let (completion, driver) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                move |_, _| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    give_go_ahead(&gate, &executor);
+                    Ok(Some("gave the go-ahead".to_owned()))
+                }
+            })
+            .typed_function::<Completion, _>({
+                let gate = gate.clone();
+                move |k, _| Ok(Some(format!("c{} at {:?}", k.0, gate.state())))
+            })
+            .build();
+        let ctx = context_with(executor, &gate, true, 512);
+        let r = ev
+            .evaluate(&[SkyKey::new(Completion(0)), SkyKey::new(Driver(0))], &ctx)
+            .unwrap();
+        (
+            r.get(&Completion(0)).map(|v| (*v).clone()),
+            r.get(&Driver(0)).map(|v| (*v).clone()),
+        )
+    });
+    assert_eq!(completion.as_deref(), Some("c0 at Open"));
+    assert_eq!(driver.as_deref(), Some("gave the go-ahead"));
+}
+
+/// No go-ahead comes: the stallable root's task is dropped at the quiescence, the root not
+/// evaluated, as Java's runnable that is never launched leaves it.
+#[test]
+fn a_stallable_root_without_the_go_ahead_is_not_evaluated() {
+    let (completion, runs, releases) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .inject(Input("id"), "u".to_owned())
+            .build();
+        let ctx = context_with(executor, &gate, false, 512);
+        let r = ev
+            .evaluate(
+                &[SkyKey::new(Input("id")), SkyKey::new(Completion(0))],
+                &ctx,
+            )
+            .unwrap();
+        let releases = ev.releases_for_testing.lock().clone();
+        (
+            r.get(&Completion(0)).is_some(),
+            runs.load(Ordering::SeqCst),
+            releases,
+        )
+    });
+    assert!(!completion);
+    assert_eq!(runs, 0);
+    assert_eq!(releases, ["gate"]);
+}
+
+/// A restartable stallable key's node task (`Run::submit_node_task`) waits in the stall queue for
+/// the go-ahead, which the blocking root `Driver(0)` gives; the restartable `RDriver(0)` that
+/// asked for it then runs again and gets its value.
+#[test]
+fn a_restartable_stallable_key_waits_for_the_go_ahead() {
+    let (rdriver, seen) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<RDriver, _>(|k, env| {
+                let Some(v) = env.get_value(RCompletion(k.0))? else {
+                    return Ok(None);
+                };
+                Ok(Some(format!("r({v})")))
+            })
+            .typed_function::<RCompletion, _>({
+                let gate = gate.clone();
+                move |k, _| Ok(Some(format!("rc{} at {:?}", k.0, gate.state())))
+            })
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                move |_, _| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    give_go_ahead(&gate, &executor);
+                    Ok(Some("gave the go-ahead".to_owned()))
+                }
+            })
+            .restartable(RDriver::FUNCTION)
+            .restartable(RCompletion::FUNCTION)
+            .build();
+        let ctx = context_with(executor, &gate, true, 512);
+        let r = ev
+            .evaluate(&[SkyKey::new(RDriver(0)), SkyKey::new(Driver(0))], &ctx)
+            .unwrap();
+        (
+            r.get(&RDriver(0)).map(|v| (*v).clone()),
+            r.get(&Driver(0)).map(|v| (*v).clone()),
+        )
+    });
+    assert_eq!(rdriver.as_deref(), Some("r(rc0 at Open)"));
+    assert_eq!(seen.as_deref(), Some("gave the go-ahead"));
+}
+
+/// No go-ahead comes: the restartable stallable key's node task is dropped at the quiescence and
+/// never runs; the key and the restartable `RDriver(0)` that asked for it stay not done, as Java's
+/// never-launched runnable leaves them. A stallable blocking root (`Completion(5)`, a root of the
+/// evaluation with a restartable root, one task each) is dropped the same way.
+#[test]
+fn a_restartable_stallable_key_without_the_go_ahead_stays_in_flight() {
+    let (rdriver, rcompletion, runs, releases) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<RDriver, _>(|k, env| {
+                let Some(v) = env.get_value(RCompletion(k.0))? else {
+                    return Ok(None);
+                };
+                Ok(Some(format!("r({v})")))
+            })
+            .typed_function::<RCompletion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("rc{}", k.0)))
+                }
+            })
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .inject(Input("id"), "u".to_owned())
+            .restartable(RDriver::FUNCTION)
+            .restartable(RCompletion::FUNCTION)
+            .build();
+        let ctx = context_with(executor, &gate, false, 512);
+        let r = ev
+            .evaluate(
+                &[
+                    SkyKey::new(Input("id")),
+                    SkyKey::new(RDriver(0)),
+                    SkyKey::new(Completion(5)),
+                ],
+                &ctx,
+            )
+            .unwrap();
+        let releases = ev.releases_for_testing.lock().clone();
+        (
+            r.get(&RDriver(0)).is_some(),
+            r.get(&RCompletion(0)).is_some(),
+            runs.load(Ordering::SeqCst),
+            releases,
+        )
+    });
+    assert!(!rdriver);
+    assert!(!rcompletion);
+    assert_eq!(runs, 0);
+    assert_eq!(releases, ["gate"]);
+}
+
+// Review of 58a, P14-1 to P14-4: the account follows what the executor did with a task handed on
+// with the stall flag, a thread that waits for a held task frees a root task, and a launched task
+// runs as the execution pool's.
+
+/// Review of 58a, P14-1. Six drivers, two root tasks (parallelism 2). Each driver analyses (a
+/// sleep), then hands its completion key to the execution pool, where it is held until the
+/// go-ahead, and waits for it; the last driver to start gives the go-ahead. A driver that waits
+/// for a held task frees a root task, as a driver parked at the gate did before erratum 14, so the
+/// drivers past the first two are analysed two at a time; if a root task were asked for only when
+/// no thread runs, they would be analysed one at a time. Judged: the peak number of those drivers
+/// analysing at once.
+#[test]
+fn roots_past_the_parallelism_are_analysed_beside_threads_that_wait_for_held_tasks() {
+    const DRIVERS: usize = 6;
+    let (values, late_peak, wall) = within(120, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 2);
+        let started = Arc::new(AtomicUsize::new(0));
+        let late_running = Arc::new(AtomicUsize::new(0));
+        let late_peak = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                let late_peak = late_peak.clone();
+                move |k, env| {
+                    let order = started.fetch_add(1, Ordering::SeqCst);
+                    if order >= 2 {
+                        let now = late_running.fetch_add(1, Ordering::SeqCst) + 1;
+                        late_peak.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(400));
+                        late_running.fetch_sub(1, Ordering::SeqCst);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if order + 1 == DRIVERS {
+                        give_go_ahead(&gate, &executor);
+                    }
+                    let Some(v) = env.get_value(Completion(k.0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("d({v})")))
+                }
+            })
+            .typed_function::<Completion, _>(|k, _| Ok(Some(format!("c{}", k.0))))
+            .build();
+        let ctx = context_with(executor, &gate, true, 512);
+        let roots: Vec<SkyKey> = (0..DRIVERS as u32)
+            .map(|i| SkyKey::new(Driver(i)))
+            .collect();
+        let start = std::time::Instant::now();
+        let r = ev.evaluate(&roots, &ctx).unwrap();
+        let wall = start.elapsed();
+        let values: Vec<Option<String>> = (0..DRIVERS as u32)
+            .map(|i| r.get(&Driver(i)).map(|v| (*v).clone()))
+            .collect();
+        (values, late_peak.load(Ordering::SeqCst), wall)
+    });
+    eprintln!("P14-1: {DRIVERS} drivers, late analyses at once {late_peak}, wall time {wall:?}");
+    let expected: Vec<Option<String>> = (0..DRIVERS).map(|i| Some(format!("d(c{i})"))).collect();
+    assert_eq!(values, expected);
+    assert_eq!(
+        late_peak, 2,
+        "the drivers past the first two were analysed {late_peak} at a time, not two"
+    );
+}
+
+/// Review of 58a, P14-2. An executor with an execution pool holds a stallable key's task until
+/// the go-ahead; an evaluation without a stall gate breaks the engine's invariant. It is the
+/// evaluation's crash, and the evaluation ends (the held task is dropped at its quiescence),
+/// where the account would otherwise wait for the held task for ever.
+#[test]
+fn a_task_held_until_the_go_ahead_without_a_stall_gate_crashes_the_evaluation() {
+    let (message, runs) = within(60, || {
+        let (executor, _) = merged_executor(2, 1);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>(|k, env| {
+                let Some(v) = env.get_value(Completion(k.0))? else {
+                    return Ok(None);
+                };
+                Ok(Some(format!("d({v})")))
+            })
+            .typed_function::<Completion, _>({
+                let runs = runs.clone();
+                move |k, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(format!("c{}", k.0)))
+                }
+            })
+            .build();
+        let ctx = EvaluationContext {
+            keep_going: true,
+            parallelism: 2,
+            max_threads: 512,
+            executor: Some(executor),
+            ..EvaluationContext::default()
+        };
+        let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ev.evaluate(&[SkyKey::new(Driver(0))], &ctx)
+        }))
+        .expect_err("the evaluation must rethrow the broken invariant's crash");
+        let message = crash
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "<not a string>".to_owned());
+        (message, runs.load(Ordering::SeqCst))
+    });
+    assert!(
+        message.contains(
+            "the executor held a task until the go-ahead in an evaluation without a stall gate"
+        ),
+        "{message}"
+    );
+    assert_eq!(runs, 0);
+}
+
+/// Review of 58a, P14-4. A stallable key that is not an execution-phase key, as a root: its task
+/// is held until the go-ahead and then launched on the execution pool
+/// (MultiExecutorQueueVisitor.java:150-158), so it runs as one of that pool's: the
+/// execution-phase key it asks for is computed on its own thread, as any execution-phase key's
+/// dep is there, not handed to the execution pool as from a regular pool's thread.
+#[test]
+fn a_launched_task_runs_as_the_execution_pools_whatever_its_route() {
+    let (stalled, action_thread_is_its_requesters) = within(60, || {
+        let gate = StallGate::new();
+        let (executor, _) = merged_executor(2, 2);
+        let requester = Arc::new(Mutex::new(None));
+        let same = Arc::new(Mutex::new(None));
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Driver, _>({
+                let gate = gate.clone();
+                let executor = executor.clone();
+                move |_, _| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    give_go_ahead(&gate, &executor);
+                    Ok(Some("gave the go-ahead".to_owned()))
+                }
+            })
+            .typed_function::<Stalled, _>({
+                let requester = requester.clone();
+                move |k, env| {
+                    *requester.lock() = Some(std::thread::current().id());
+                    let Some(v) = env.get_value(Action(k.0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(format!("s({v})")))
+                }
+            })
+            .typed_function::<Action, _>({
+                let requester = requester.clone();
+                let same = same.clone();
+                move |k, _| {
+                    *same.lock() = Some(*requester.lock() == Some(std::thread::current().id()));
+                    Ok(Some(format!("a{}", k.0)))
+                }
+            })
+            .build();
+        let ctx = context_with(executor, &gate, true, 512);
+        let r = ev
+            .evaluate(&[SkyKey::new(Stalled(0)), SkyKey::new(Driver(0))], &ctx)
+            .unwrap();
+        let same = *same.lock();
+        (r.get(&Stalled(0)).map(|v| (*v).clone()), same)
+    });
+    assert_eq!(stalled.as_deref(), Some("s(a0)"));
+    assert_eq!(
+        action_thread_is_its_requesters,
+        Some(true),
+        "the launched task handed its execution-phase dep to the execution pool"
+    );
+}

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::io::{self, Write};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_cmdline::label_constants::EXPERIMENTAL_EXTERNAL_PATH_PREFIX;
@@ -200,9 +200,11 @@ pub fn move_outputs(
 fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
     fn transfer(source: &Path, target: &Path) -> io::Result<()> {
         let mut input = source.get_input_stream()?;
-        let mut out = target.get_output_stream()?;
+        let mut out = target.get_output_stream_for_close()?;
         io::copy(&mut input, &mut out)?;
-        out.flush()
+        // The end of the try-with-resources block, inside the `catch (FileAccessException)`.
+        // Java: com/google/devtools/build/lib/sandbox/SandboxHelpers.java:241 SandboxHelpers.copyFile
+        out.close()
     }
     match transfer(source, target) {
         Ok(()) => Ok(()),

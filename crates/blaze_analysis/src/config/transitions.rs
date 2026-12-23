@@ -450,12 +450,19 @@ impl ConfigurationTransition {
         matches!(self, ConfigurationTransition::NoTransition)
     }
 
-    /// Whether a part of this transition is compared by object identity (a [`NativeTransition`]):
-    /// a cache keyed by [`Self::cache_key`] keeps such a transition with its entry, as Java's key
-    /// holds the transition, so its address names no other transition while the entry lives.
+    /// Whether a part of this transition is named by an address in [`Self::cache_key`] or
+    /// [`Self::build_settings_cache_key`]: a [`NativeTransition`] (compared by object identity)
+    /// or a Starlark transition (its definition, by the address of its `Arc`). A cache keyed by
+    /// those keeps such a transition with its entry, as Java's key holds the transition, so the
+    /// address names no other transition while the entry lives.
     pub fn holds_object_identity(&self) -> bool {
         let mut found = false;
-        self.visit(&mut |t| found |= matches!(t, ConfigurationTransition::Native(_)));
+        self.visit(&mut |t| {
+            found |= matches!(
+                t,
+                ConfigurationTransition::Native(_) | ConfigurationTransition::Starlark(_)
+            )
+        });
         found
     }
 
@@ -977,7 +984,6 @@ pub fn to_event_location(location: &blaze_starlark::Location) -> blaze_events::L
 /// Java `StarlarkAttributeTransitionProvider` (and `StarlarkExecTransitionProvider`, the
 /// provider of the Starlark exec transition: immutable flag changes allowed, an exec transition
 /// provider).
-// PORT: skipped, a field read in Rust: StarlarkAttributeTransitionProvider.getStarlarkDefinedConfigTransitionForTesting
 // PORT: skipped, no transition caching or deduplication in Blaze (nothing compares transitions): StarlarkAttributeTransitionProvider.hashCode
 // PORT: skipped, no transition caching (as above): StarlarkAttributeTransitionProvider.FunctionSplitTransition.equals, StarlarkAttributeTransitionProvider.FunctionSplitTransition.hashCode
 // PORT: skipped, implied by the type (an attribute transition provider is always a split transition; blaze_packages' TransitionFactory kind): StarlarkAttributeTransitionProvider.transitionType, StarlarkAttributeTransitionProvider.isSplit
@@ -1011,6 +1017,14 @@ impl StarlarkAttributeTransitionProvider {
             // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:130 StarlarkExecTransitionLoader.StarlarkExecTransitionProvider.isExecTransitionProvider
             is_exec_transition_provider: true,
         }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributeTransitionProvider.java:62 StarlarkAttributeTransitionProvider.getStarlarkDefinedConfigTransitionForTesting
+    #[cfg(any(test, feature = "testing"))]
+    pub fn get_starlark_defined_config_transition_for_testing(
+        &self,
+    ) -> &Arc<StarlarkDefinedConfigTransition> {
+        &self.starlark_defined_config_transition
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributeTransitionProvider.java:72 StarlarkAttributeTransitionProvider.create
@@ -1058,9 +1072,16 @@ pub struct StarlarkRuleTransitionProvider {
 }
 
 impl StarlarkRuleTransitionProvider {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:68 StarlarkRuleTransitionProvider.getStarlarkDefinedConfigTransitionForTesting
+    #[cfg(any(test, feature = "testing"))]
+    pub fn get_starlark_defined_config_transition_for_testing(
+        &self,
+    ) -> &Arc<StarlarkDefinedConfigTransition> {
+        &self.starlark_defined_config_transition
+    }
+
     // transitionType() is RULE: the provider is used only as a rule transition (`cfg` of a rule).
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:86 StarlarkRuleTransitionProvider.transitionType
-    // PORT: skipped, test-only accessor: StarlarkRuleTransitionProvider.getStarlarkDefinedConfigTransitionForTesting
     /// Java `create(ruleData)`.
     ///
     /// PORT: `StarlarkDefinedConfigTransition.createRuleTransition` caches the transition per

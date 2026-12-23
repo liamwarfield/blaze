@@ -86,9 +86,11 @@ pub fn virtual_write_to_path<V: VirtualActionInput + ?Sized>(
 ) -> io::Result<Vec<u8>> {
     let bytes = input.get_bytes()?;
     {
-        let mut out = target.get_output_stream()?;
+        let mut out = target.get_output_stream_for_close()?;
         out.write_all(&bytes)?;
-        out.flush()?;
+        // The end of the try-with-resources block: closing the hashing stream closes `out`.
+        // Java: com/google/devtools/build/lib/actions/cache/VirtualActionInput.java:113 VirtualActionInput.writeTo
+        out.close()?;
     }
     target.set_executable(true)?;
     // `HashingOutputStream(fs.getDigestFunction().getHashFunction(), out)`.

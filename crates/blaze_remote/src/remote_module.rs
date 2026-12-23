@@ -518,14 +518,12 @@ impl RemoteModule {
         self.output_service.as_ref()
     }
 
-    /// The remote output tree into which `RemoteExecutionService.downloadOutputs` injects the
-    /// outputs it does not download, when `setup` enabled a cache and the integrator gave no
-    /// `RemoteHooks.remote_output_injector` of its own. Register it as an action context so the
-    /// output metadata stores consult it (`blaze_exec::exec::action_execution_context
-    /// ::RemoteOutputTree`).
-    ///
-    /// PORT: stands for the remote output trees of the `RemoteActionFileSystem`s that
-    /// `RemoteOutputService` creates per action.
+    /// The remote output tree of the build, made when `setup` enabled a cache and the integrator
+    /// gave no `RemoteHooks.remote_output_injector` of its own. Registered as an action context
+    /// (`blaze_exec::exec::action_execution_context::RemoteOutputTree`), it tells the executor
+    /// that the output service is `RemoteOutputService`, so every action gets a
+    /// `RemoteActionFileSystem`, into which `RemoteExecutionService.downloadOutputs` injects the
+    /// outputs it does not download.
     pub fn get_remote_output_tree(&self) -> Option<&Arc<RemoteOutputTree>> {
         self.remote_output_tree.as_ref()
     }
@@ -800,11 +798,12 @@ impl RemoteModule {
         let remote_options_arc_for = |o: &RemoteOptions| Arc::new(o.clone());
 
         // PORT: the remote output tree (see `get_remote_output_tree`) is created for a build
-        // that enables a cache, unless the integrator provides its own injector. It stands for
-        // the action file systems of `RemoteOutputService`; the `BazelOutputService` of
-        // `--experimental_remote_output_service` has none (`actionFileSystemType()` is
-        // `DISABLED`, OutputService.java:197).
-        let mut hooks = hooks;
+        // that enables a cache: registered as an action context, it marks the output service as
+        // `RemoteOutputService`, whose action file systems the executor then creates. The
+        // `BazelOutputService` of `--experimental_remote_output_service` has none
+        // (`actionFileSystemType()` is `DISABLED`, OutputService.java:197). A test or tool that
+        // passes its own `RemoteHooks.remote_output_injector` runs its spawns without action
+        // file systems, so no tree is made for it.
         let skyframe_delete_by_function_name = hooks.skyframe_delete_by_function_name.clone();
         let channel_factory: Arc<dyn crate::hooks::ChannelFactory> = hooks
             .channel_factory
@@ -816,9 +815,7 @@ impl RemoteModule {
             && is_null_or_empty(&remote_options.remote_output_service)
             && hooks.remote_output_injector.is_none()
         {
-            let tree = Arc::new(RemoteOutputTree::new());
-            hooks.remote_output_injector = Some(tree.clone());
-            self.remote_output_tree = Some(tree);
+            self.remote_output_tree = Some(Arc::new(RemoteOutputTree::new()));
         }
 
         let mut provider_env = ProviderEnvironment {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use blaze_bep::buildeventstream::artifact_uploader::BuildEventArtifactUploader;
 use blaze_bep::buildeventstream::build_event_context::ArtifactGroupNamer;
 use blaze_events::{Event, EventBus, EventHandler};
+use blaze_network::{ConnectivityStatusProvider, Status as ConnectivityStatusKind};
 use blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions;
 use blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions;
 use blaze_optdefs::misc::build_event_service_options::BuildEventServiceOptions;
@@ -36,6 +37,10 @@ use crate::uploader::BesClock;
 /// large value can result in BEP events that are too big for BES to handle.
 // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:113 BuildEventServiceModule.RUNS_PER_TEST_LIMIT
 pub const RUNS_PER_TEST_LIMIT: i32 = 100000;
+
+/// The service name the module asks the connectivity provider about.
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:157 BuildEventServiceModule.CONNECTIVITY_CACHE_KEY
+pub const CONNECTIVITY_CACHE_KEY: &str = "BES";
 
 /// The commands that stream build events (`allowedCommands(besOptions)` returns them).
 // Java: com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModule.java:188 BazelBuildEventServiceModule.ALLOWED_COMMANDS
@@ -329,10 +334,13 @@ pub struct BesTransportEnvironment<'a> {
     pub clock: Arc<dyn BesClock>,
     pub event_bus: Arc<dyn EventBus>,
     pub artifact_group_namer: Arc<dyn ArtifactGroupNamer>,
+    /// The module's `connectivityProvider` (the runtime's `ConnectivityStatusProvider` module).
+    pub connectivity_provider: &'a dyn ConnectivityStatusProvider,
 }
 
 /// `createBesTransport(cmdEnv, uploaderSupplier, artifactGroupNamer)`: `Ok(None)` without
-/// `--bes_backend`; `Err` with what `reportError` reports when the transport cannot be created.
+/// `--bes_backend` or, after a warning, when the connectivity status is not OK; `Err` with what
+/// `reportError` reports when the transport cannot be created.
 /// `uploader` is called for the local file uploader only when the transport is created
 /// (`uploaderSupplier.get()`).
 // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:737 BuildEventServiceModule.createBesTransport
@@ -369,7 +377,23 @@ pub fn create_bes_transport(
             env.bes_options.bes_backend, env.build_request_id, env.invocation_id
         ),
     );
-    // The connectivity status (ConnectivityStatusProvider) is always OK in Bazel.
+    // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:764 BuildEventServiceModule.createBesTransport
+    let status = env.connectivity_provider.get_status(CONNECTIVITY_CACHE_KEY);
+    if status.status != ConnectivityStatusKind::Ok {
+        clear_bes_client();
+        let message =
+            format!("Build Event Service uploads disabled due to a connectivity problem: {status}");
+        env.credentials
+            .reporter
+            .handle(&Event::warn(message.clone()));
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule",
+            "createBesTransport",
+            &message,
+            None,
+        );
+        return Ok(None);
+    }
 
     let bes_client: Arc<dyn BuildEventServiceClient> =
         match get_bes_client(&env.credentials, env.bes_options, env.auth_and_tls_options) {

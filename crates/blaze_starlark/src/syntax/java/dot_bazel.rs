@@ -106,7 +106,7 @@ impl Run<'_, '_> {
                 let m = self.fn_msg();
                 self.error(*start, m);
             }
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 for a in args {
                     match a {
                         Argument::StarStar(o, v) => {
@@ -171,7 +171,7 @@ impl Run<'_, '_> {
                 }
             }
             Expr::Dot { obj, .. } => self.expr(obj),
-            Expr::Index { obj, key } => {
+            Expr::Index { obj, key, .. } => {
                 self.expr(obj);
                 self.expr(key);
             }
@@ -180,6 +180,7 @@ impl Run<'_, '_> {
                 start,
                 stop,
                 step,
+                ..
             } => {
                 self.expr(obj);
                 for x in [start, stop, step].into_iter().flatten() {

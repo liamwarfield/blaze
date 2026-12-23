@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{self, BufWriter};
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,7 +14,7 @@ use blaze_protos::tools::protos::{ExecLogEntry, exec_log_entry};
 use blaze_vfs::{DigestHashFunction, DirentType, FileSystemRef, Path, PathFragment, Symlinks};
 use parking_lot::ReentrantMutex;
 
-use super::io::{AsynchronousMessageOutputStream, ZstdOutputStream};
+use super::io::{AsynchronousMessageOutputStream, BufferedOutputStream, ZstdOutputStream};
 use super::spawn_log_context::{
     SpawnLogAction, SpawnLogContext, compute_digest, get_environment_variables, get_platform,
     get_spawn_metrics_proto, is_input_directory, java_string_compare, spawn_log_io_exception,
@@ -128,8 +128,8 @@ impl CompactSpawnLogContext {
         // thread. This ensures concurrent writes don't tear and avoids blocking execution.
         Ok(AsynchronousMessageOutputStream::new(
             path.get_path_string(),
-            Box::new(ZstdOutputStream::new(BufWriter::new(
-                path.get_output_stream()?,
+            Box::new(ZstdOutputStream::new(BufferedOutputStream::new(
+                path.get_output_stream_for_close()?,
             ))?),
         ))
     }

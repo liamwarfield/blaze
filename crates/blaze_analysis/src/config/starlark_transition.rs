@@ -654,8 +654,11 @@ pub struct StarlarkTransitionCache {
     /// (e.g., per-target rule transitions whose cache key includes target attributes, but whose
     /// output `BuildOptions` equals an existing configuration).
     options_by_checksum: RwLock<HashMap<String, Vec<Arc<BuildOptions>>>>,
-    /// Cache of the set of Starlark build settings referenced by a transition.
-    starlark_build_settings_cache: RwLock<HashMap<String, IndexSet<Label>>>,
+    /// Cache of the set of Starlark build settings referenced by a transition, with the
+    /// transition when its key names it by address (Java's key is the transition; see
+    /// `ConfigurationTransition::holds_object_identity`).
+    starlark_build_settings_cache:
+        RwLock<HashMap<String, (IndexSet<Label>, Option<ConfigurationTransition>)>>,
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:198 StarlarkTransitionCache.Key.<init>
@@ -700,9 +703,10 @@ struct CacheValue {
 }
 
 impl blaze_util::build_arena::ArenaSlot for StarlarkTransitionCache {
-    // Its keys name transition definitions by the address of an `Arc` the arena's
-    // `ConvertedTransitions` memo keeps, which lasts one command: so does this cache (an address
-    // of an earlier command may name another transition).
+    // Its keys name transition definitions by the address of their `Arc`, and each entry keeps
+    // that transition (`ConfigurationTransition::holds_object_identity`), so the address names
+    // no other transition while the entry lives. The kept transitions hold unowned handles into
+    // heaps the arena keeps for one command: so the cache lasts one command.
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
         blaze_util::build_arena::ReleaseOrder::State;
     const PER_COMMAND: bool = true;
@@ -724,7 +728,7 @@ impl StarlarkTransitionCache {
         flags_aliases: &IndexMap<String, Label>,
     ) -> IndexSet<Label> {
         let cache_key = root.build_settings_cache_key();
-        if let Some(cached_value) = self.starlark_build_settings_cache.read().get(&cache_key) {
+        if let Some((cached_value, _)) = self.starlark_build_settings_cache.read().get(&cache_key) {
             return cached_value.clone();
         }
 
@@ -737,9 +741,13 @@ impl StarlarkTransitionCache {
             ));
         });
 
-        self.starlark_build_settings_cache
-            .write()
-            .insert(cache_key, key_builder.clone());
+        self.starlark_build_settings_cache.write().insert(
+            cache_key,
+            (
+                key_builder.clone(),
+                root.holds_object_identity().then(|| root.clone()),
+            ),
+        );
         key_builder
     }
 

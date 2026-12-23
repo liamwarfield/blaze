@@ -239,3 +239,53 @@ mod tests {
         assert!(blaze_exec::actions::as_executable(&action).is_some());
     }
 }
+
+/// `new FakeActionInputFileCache()`: an input metadata cache with no entries, so no tree artifact
+/// has metadata.
+// Java: src/test/java/com/google/devtools/build/lib/exec/util/FakeActionInputFileCache.java:45 FakeActionInputFileCache.<init>
+pub struct FakeActionInputFileCache;
+
+impl InputMetadataProvider for FakeActionInputFileCache {
+    // Java: src/test/java/com/google/devtools/build/lib/exec/util/FakeActionInputFileCache.java:98 FakeActionInputFileCache.getTreeMetadata
+    fn get_tree_children(&self, _tree: &Artifact) -> Option<Vec<Artifact>> {
+        None
+    }
+}
+
+/// The context `createContextForFileWriteAction` makes, as a file write action's writer reads it.
+///
+/// PORT: it holds what `FileWriteExecutionContext` exposes: the input metadata provider (Java's
+/// `FakeActionInputFileCache`), the event handler, and `getInputPath` through
+/// `ArtifactPathResolver.IDENTITY` (Java's null action file system). Java's `DummyExecutor`, new
+/// `ActionKeyContext` and empty client environment are not read by a writer.
+pub struct FileWriteActionTestContext {
+    input_metadata_provider: FakeActionInputFileCache,
+    event_handler: Arc<dyn blaze_events::ExtendedEventHandler>,
+}
+
+/// `ActionsTestUtil.createContextForFileWriteAction(eventHandler)`.
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:182 ActionsTestUtil.createContextForFileWriteAction
+pub fn create_context_for_file_write_action(
+    event_handler: Arc<dyn blaze_events::ExtendedEventHandler>,
+) -> FileWriteActionTestContext {
+    FileWriteActionTestContext {
+        input_metadata_provider: FakeActionInputFileCache,
+        event_handler,
+    }
+}
+
+impl blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext
+    for FileWriteActionTestContext
+{
+    fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider {
+        &self.input_metadata_provider
+    }
+
+    fn get_event_handler(&self) -> &dyn blaze_events::ExtendedEventHandler {
+        &*self.event_handler
+    }
+
+    fn get_input_path(&self, input: &Artifact) -> blaze_vfs::Path {
+        input.get_path()
+    }
+}

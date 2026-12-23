@@ -1284,7 +1284,7 @@ fn hierarchy_walk(cg_path: &str) -> Vec<String> {
         if last_slash == 0 {
             break;
         }
-        // strip path
+        // Drop the last component.
         path.truncate(last_slash);
         out.push(path.clone());
     }

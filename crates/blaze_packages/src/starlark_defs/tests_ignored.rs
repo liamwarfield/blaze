@@ -284,10 +284,7 @@ mod struct_mutability {
 
 // Moved: initializer_returning_none_sets_default is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_allowlist
-#[test]
-#[ignore = "loading-time rule(parent = ...) error asserted through getConfiguredTarget; needs the scratchParentRule fixture, not ported yet"]
-fn extend_rule_allowlist() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_allowlist runs in blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
 // Moved: extend_rule_cc_binary is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -323,10 +320,7 @@ fn extend_rule_allowlist() {}
 
 // Moved: extend_rule_attribute_override_default is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.extendRule_attributeCollision
-#[test]
-#[ignore = "loading-time rule(parent = ...) error asserted through getConfiguredTarget; needs the scratchParentRule fixture, not ported yet"]
-fn extend_rule_attribute_collision() {}
+// Java: StarlarkRuleClassFunctionsTest.extendRule_attributeCollision runs in blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
 // Moved: extend_rule_executable_matches is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 

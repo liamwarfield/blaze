@@ -267,7 +267,7 @@ fn unicode_classes_test() {
     let space_u = pf("\\p{Space}", uc);
     let bound_u = pf("\\b", uc);
     let word_u = pf("\\w", uc);
-    // embedded flag (?U)
+    // RegExTest.java:3797
     let lower_eu = pf("(?U)\\p{Lower}", uc);
     let graph_eu = pf("(?U)\\p{Graph}", uc);
     let word_eu = pf("(?U)\\w", uc);
@@ -287,7 +287,7 @@ fn unicode_classes_test() {
     let defined_p = p("\\p{IsAssigned}");
     let non_ccpp = p("\\p{IsNoncharacterCodePoint}");
     let join_crtl = p("\\p{IsJoinControl}");
-    // Emoji properties
+    // RegExTest.java:3817
     let emoji_p = p("\\p{IsEmoji}");
     let emoji_pp = p("\\p{IsEmoji_Presentation}");
     let emoji_mp = p("\\p{IsEmoji_Modifier}");
@@ -299,7 +299,7 @@ fn unicode_classes_test() {
     let upper_j = p("\\p{javaUpperCase}");
     let alpha_j = p("\\p{javaAlphabetic}");
     let ideog_j = p("\\p{javaIdeographic}");
-    // GC/C
+    // RegExTest.java:3829
     let gc_c = p("\\p{C}");
 
     let mut failures = Vec::new();
@@ -378,7 +378,7 @@ fn unicode_classes_test() {
                 &non_ccpp,
             ),
             ("joinCrtl", posix_unicode::is_join_control(cp), &join_crtl),
-            // Emoji properties
+            // RegExTest.java:3817
             ("emojiP", ch::is_emoji(cp), &emoji_p),
             ("emojiPP", ch::is_emoji_presentation(cp), &emoji_pp),
             ("emojiMP", ch::is_emoji_modifier(cp), &emoji_mp),
@@ -410,7 +410,7 @@ fn unicode_classes_test() {
         &failures[..failures.len().min(20)]
     );
 
-    // bounds/word align
+    // RegExTest.java:3913
     let two_find_indexes = |input: &str, a: i32, b: i32| {
         let mut m = bound_u.matcher_str(input);
         m.find();
@@ -452,7 +452,7 @@ fn unicode_character_name_test() {
         // single
         let regex = format!("\\N{{{}}}", name_of(cp));
         assert!(p(&regex).matcher(str.clone()).matches(), "{regex}");
-        // class[c]
+        // RegExTest.java:3934
         let regex = format!("[\\N{{{}}}]", name_of(cp));
         assert!(p(&regex).matcher(str).matches(), "{regex}");
     }
@@ -481,7 +481,7 @@ fn unicode_character_name_test() {
         for _ in 0..n {
             let mut cp = generator.next_int_bound(1000);
             if !named(cp) {
-                cp = 0x4e00; // just use 4e00
+                cp = 0x4e00; // RegExTest.java:3962
             }
             sb.push_str(&format!("\\N{{{}}}", name_of(cp)));
             str.extend(to_chars(cp));

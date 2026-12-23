@@ -99,7 +99,7 @@ fn named_group_capture_test() {
     check_named(&p("x+(?<gname8>y+)z+"), "xxxyyyzzz", "gname8", "yyy");
 
     // backref
-    check_p(&p("(a*)bc\\1"), "zzzaabcazzz", true); // found "abca"
+    check_p(&p("(a*)bc\\1"), "zzzaabcazzz", true); // RegExTest.java:3512
     check_p(&p("(?<gname>a*)bc\\k<gname>"), "zzzaabcaazzz", true);
     check_p(&p("(?<gname>abc)(def)\\k<gname>"), "abcdefabc", true);
     check_p(
@@ -108,7 +108,7 @@ fn named_group_capture_test() {
         true,
     );
 
-    // Supplementary character tests
+    // RegExTest.java:1861
     let ts = to_supplementaries;
     let gname = |middle: &str| cat(&cat(&w("(?<gname>"), &ts(middle)), &w("\\k<gname>"));
     check_pu(&pu(&gname("a*)bc"), 0), &ts("zzzaabcazzz"), true);
@@ -127,7 +127,7 @@ fn named_group_capture_test() {
         "yyy",
     );
 
-    // replaceFirst/All
+    // RegExTest.java:3543
     check_replace_first(
         "(?<gn>ab)(c*)",
         "abccczzzabcczzzabccc",
@@ -165,7 +165,7 @@ fn named_group_capture_test() {
         "zzzccczzzcczzzccczzz",
     );
 
-    // toSupplementaries("(ab)(c*)"));
+    // RegExTest.java:3575
     let r = cat(
         &cat(&w("(?<gn1>"), &ts("ab")),
         &cat(&cat(&w(")(?<gn2>"), &ts("c")), &w("*)")),
@@ -212,7 +212,7 @@ fn named_group_capture_test() {
         "zzzDogzzzDogzzz",
     );
 
-    // backref in Matcher & String
+    // RegExTest.java:3613
     check_replace_first("cd(?<gn>ef)gh", "abcdefghij", "${gn}", "abefij");
     check_replace_all("(?<gn>[a-e])b", "abbbcbdbefgh", "${gn}", "abcdefgh");
 
@@ -248,7 +248,7 @@ fn non_bmp_class_complement_test() {
     let mut m = p1.matcher(code_point_string(0x1d400));
     assert!(!(m.find() && m.start().unwrap() == 1));
 
-    // from a unicode category
+    // RegExTest.java:3645
     let mut m = p1.matcher(code_point_string(0x1d400));
     assert!(!m.find());
     assert!(m.hit_end());
@@ -266,7 +266,7 @@ fn non_bmp_class_complement_test() {
 // Java (JDK): RegExTest.unicodePropertiesTest
 #[test]
 fn unicode_properties_test() {
-    // different forms
+    // RegExTest.java:3663
     for (regex, input) in [
         ("\\p{IsLu}", "A"),
         ("\\p{Lu}", "A"),
@@ -299,7 +299,7 @@ fn unicode_properties_test() {
         if cp >= 0x30000 && (cp & 0x70) == 0 {
             continue; // from U+30000 on, skip some (the values repeat there)
         }
-        // Unicode Script
+        // RegExTest.java:3690
         let script = UnicodeScript::of(cp);
         let str = code_point_string(cp);
         if script != last_script {
@@ -319,7 +319,7 @@ fn unicode_properties_test() {
         assert!(!other.matcher(str.clone()).matches(), "U+{cp:04X}");
         last_script = script;
 
-        // Unicode Block
+        // RegExTest.java:3708
         let Some(block) = UnicodeBlock::of(cp) else {
             continue;
         };
@@ -356,7 +356,7 @@ fn unicode_hex_notation_test() {
     chk("^\\x{D800}\\x{DF3c}+$", &pair, false);
     chk("^\\xF0\\x90\\x8C\\xBC$", &pair, false);
 
-    // in class
+    // RegExTest.java:3744
     chk("^[\\x{D800}\\x{DF3c}]+$", &pair, false);
     chk("^[\\xF0\\x90\\x8C\\xBC]+$", &pair, false);
     chk("^[\\x{D800}\\x{DF3C}]+$", &pair, false);

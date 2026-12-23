@@ -72,6 +72,12 @@ pub enum TypeExprUnpackP<'a, P: AstPayload> {
         Box<Spanned<TypeExprUnpackP<'a, P>>>,
         Box<Spanned<TypeExprUnpackP<'a, P>>>,
     ),
+    /// BLAZE PATCH 0107: `tuple[int, str, bool]`, a type application with three or more
+    /// arguments (Java `TypeApplication`).
+    IndexN( // BLAZE PATCH 0107
+        Spanned<TypePathP<'a, P>>, // BLAZE PATCH 0107
+        Vec<Spanned<TypeExprUnpackP<'a, P>>>, // BLAZE PATCH 0107
+    ), // BLAZE PATCH 0107
     /// List argument in `typing.Callable[[int], str]`.
     List(Vec<Spanned<TypeExprUnpackP<'a, P>>>),
     Union(Vec<Spanned<TypeExprUnpackP<'a, P>>>),
@@ -210,6 +216,15 @@ impl<'a, P: AstPayload> TypeExprUnpackP<'a, P> {
                     node: TypeExprUnpackP::Index2(path, Box::new(i0), Box::new(i1)),
                 })
             }
+            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
+                let (a, is) = &**a_is; // BLAZE PATCH 0107
+                let path = Self::unpack_path(a, codemap)?; // BLAZE PATCH 0107
+                let is = is.try_map(|i| TypeExprUnpackP::unpack_argument(i, codemap))?; // BLAZE PATCH 0107
+                Ok(Spanned { // BLAZE PATCH 0107
+                    span, // BLAZE PATCH 0107
+                    node: TypeExprUnpackP::IndexN(path, is), // BLAZE PATCH 0107
+                }) // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             ExprP::Slice(..) => err("slice"),
             ExprP::Identifier(..) => {
                 let path = Self::unpack_path(expr, codemap)?;

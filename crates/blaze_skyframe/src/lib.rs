@@ -95,9 +95,12 @@
 //! for; erratum 13): at a quiescence with threads parked, a stall gate's waiters are released
 //! first, and otherwise the waits of the parked threads end (the cycle release, state 4): they
 //! answer that the dep is in a cycle, the frames return with their nodes undone, and the cycle
-//! detector reports the cycle as at the end of any evaluation. Not ported yet, failing loudly: a
-//! stallable restartable key (stage 5). `Environment::depend_on_future` still waits for its
-//! future within the run.
+//! detector reports the cycle as at the end of any evaluation. A stallable key's task (a key
+//! handed to the execution pool, a batch's slot, a stallable root, a restartable key's node task)
+//! waits in the executor's stall queue without a thread until the go-ahead, counted as stalled,
+//! and a quiescence without the go-ahead drops it unrun (erratum 14); a stallable key that a
+//! thread claims inline still waits at the stall gate. `Environment::depend_on_future` still
+//! waits for its future within the run.
 
 //! ## Errors
 //!
@@ -153,7 +156,7 @@
 //! while it waits, and the pool may start a worker in its place: at most `parallelism` threads
 //! of a pool compute at once. The workers of all pools count against a cap on live threads
 //! (`EvaluationContext::max_threads`; each pool's first worker, and the workers started while a
-//! stalled key waits, go beyond it). `get_values_and_exceptions` with several unstarted keys
+//! stalled key claimed inline waits, go beyond it). `get_values_and_exceptions` with several unstarted keys
 //! hands each but the first to the executor as a task; the requesting thread evaluates the keys
 //! no task has started itself. A key whose inline computation would be deeper than
 //! `EvaluationContext::max_inline_depth` frames on the current thread is computed on a fresh

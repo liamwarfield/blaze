@@ -17,7 +17,7 @@ use blaze_events::{Event, Postable};
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
 use blaze_shell::util::command_builder::CommandBuilder;
 use blaze_shell::{ByteArrayOutputStream, Command, CommandException, CommandExecutionError};
-use blaze_vfs::{Path, PathFragment};
+use blaze_vfs::{OutputStream, Path, PathFragment};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 
@@ -189,7 +189,7 @@ fn get_additional_workspace_status(
     let err_stream = match action_execution_context
         .get_file_out_err()
         .get_error_path()
-        .get_output_stream()
+        .get_output_stream_for_close()
     {
         Ok(s) => s,
         Err(e) => {
@@ -200,8 +200,17 @@ fn get_additional_workspace_status(
             ));
         }
     };
-    let err_stream: blaze_shell::OutputStream = Arc::new(Mutex::new(err_stream));
-    match get_workspace_status_command.execute_streaming(stdout_stream.clone(), err_stream) {
+    let err_slot = Arc::new(Mutex::new(ErrStreamSlot(Some(err_stream))));
+    let err_stream: blaze_shell::OutputStream = err_slot.clone();
+    let executed =
+        get_workspace_status_command.execute_streaming(stdout_stream.clone(), err_stream);
+    // The end of the try-with-resources block: errStream is closed; its error is the
+    // STDERR_IO_EXCEPTION below.
+    // PORT: when the command failed, Java adds the close's exception to the command's as a
+    // suppressed one; here it is dropped.
+    // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java:117 BazelWorkspaceStatusModule.getAdditionalWorkspaceStatus
+    let closed = err_slot.lock().0.take().map_or(Ok(()), |s| s.close());
+    match executed {
         Ok(_) => {}
         Err(CommandExecutionError::Command(e)) => {
             let code = match &e {
@@ -219,9 +228,36 @@ fn get_additional_workspace_status(
             ));
         }
     }
+    if let Err(e) = closed {
+        return Err(create_execution_exception(
+            action,
+            &e.to_string(),
+            Code::StderrIoException,
+        ));
+    }
     let bytes = stdout_stream.lock().to_byte_array();
     // stdoutStream.toString(UTF_8)
     Ok(blaze_util::string_encoding::java_new_string_utf8(&bytes))
+}
+
+/// The file stream of `errStream`, handed to the command as a shared writer and taken back to
+/// be closed when the command is done (Java's try-with-resources).
+struct ErrStreamSlot(Option<Box<dyn OutputStream>>);
+
+impl std::io::Write for ErrStreamSlot {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match &mut self.0 {
+            Some(out) => out.write(buf),
+            None => Err(std::io::Error::other("Stream Closed")),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.0 {
+            Some(out) => out.flush(),
+            None => Ok(()),
+        }
+    }
 }
 
 impl ExecutableAction for BazelWorkspaceStatusAction {

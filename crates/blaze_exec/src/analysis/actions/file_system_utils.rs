@@ -10,7 +10,7 @@ use blaze_vfs::{Path, PathFragment};
 /// Creates an empty regular file (truncating an existing one).
 // Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:283 FileSystemUtils.createEmptyFile
 pub fn create_empty_file(path: &Path) -> io::Result<()> {
-    path.get_output_stream()?.flush()
+    path.get_output_stream_for_close()?.close()
 }
 
 /// Creates or updates a symbolic link from `link` to `target`. Replaces an existing symbolic link
@@ -43,9 +43,10 @@ pub fn ensure_symbolic_link(link: &Path, target: &PathFragment) -> io::Result<()
 /// exist. If it does exist, it is overwritten.
 // Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:711 FileSystemUtils.writeContent
 pub fn write_content(output_file: &Path, content: &[u8]) -> io::Result<()> {
-    let mut out = output_file.get_output_stream()?;
+    // asByteSink(outputFile).write(content): the sink's stream is closed after the write.
+    let mut out = output_file.get_output_stream_for_close()?;
     out.write_all(content)?;
-    out.flush()
+    out.close()
 }
 
 /// Updates the contents of the output file if they do not match the given array, thus

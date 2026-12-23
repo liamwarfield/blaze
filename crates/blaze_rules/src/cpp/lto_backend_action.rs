@@ -148,7 +148,7 @@ impl CommandLine for LtoBackendCommandLine {
 }
 
 /// Action for LTO that reads the imports file to determine its inputs.
-// Java: com/google/devtools/build/lib/rules/cpp/LtoBackendAction.java:51 LtoBackendAction
+// Java: com/google/devtools/build/lib/rules/cpp/LtoBackendAction.java:73 LtoBackendAction
 pub struct LtoBackendAction {
     spawn: SpawnAction,
     mandatory_inputs: NestedSet<Artifact>,
@@ -235,6 +235,15 @@ impl LtoBackendAction {
             env,
             execution_info,
         )
+    }
+
+    /// The wrapped `SpawnAction` part of this action.
+    // Java: com/google/devtools/build/lib/rules/cpp/LtoBackendAction.java:73 LtoBackendAction
+    // PORT: stands for the inherited `SpawnAction` view of Java's `LtoBackendAction extends
+    // SpawnAction`; tests reach `SpawnAction.getSpawnForTesting()` (SpawnAction.java:324)
+    // through it.
+    pub fn spawn_action(&self) -> &SpawnAction {
+        &self.spawn
     }
 
     fn bitcode_files(&self) -> &BitcodeFiles {

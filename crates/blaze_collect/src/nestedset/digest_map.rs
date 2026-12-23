@@ -142,6 +142,8 @@ mod digest_map_test {
         }
     }
 
+    // PORT: each thread draws its indices from a seeded xorshift sequence instead of an unseeded
+    // `new Random()` (DigestMapTest.java:89); the threads still race on all 128 keys.
     fn concurrency_test(f: DigestHashFunction) {
         let count = 128usize; // Must be smaller than byte for this test or we'll overflow
         let keys: Vec<Arc<i32>> = (0..count as i32).map(Arc::new).collect();
@@ -188,21 +190,25 @@ mod digest_map_test {
         }
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/collect/nestedset/DigestMapTest.java:49 DigestMapTest.simpleTest
     #[test]
     fn simple_test_sha256() {
         simple_test(DigestHashFunction::Sha256);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/collect/nestedset/DigestMapTest.java:49 DigestMapTest.simpleTest
     #[test]
     fn simple_test_sha1() {
         simple_test(DigestHashFunction::Sha1);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/collect/nestedset/DigestMapTest.java:73 DigestMapTest.concurrencyTest
     #[test]
     fn concurrency_test_sha256() {
         concurrency_test(DigestHashFunction::Sha256);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/collect/nestedset/DigestMapTest.java:73 DigestMapTest.concurrencyTest
     #[test]
     fn concurrency_test_sha1() {
         concurrency_test(DigestHashFunction::Sha1);

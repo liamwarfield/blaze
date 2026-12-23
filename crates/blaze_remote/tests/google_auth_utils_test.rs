@@ -26,7 +26,7 @@ use blaze_repo_fetch::authandtls::credentialhelper::{
 use blaze_repo_fetch::authandtls::{Headers, basic_http_authentication_encode};
 use blaze_repo_fetch::fs_utils;
 use blaze_repo_fetch::uri::JavaUri;
-use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
+use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, UnixFileSystem};
 use indexmap::IndexMap;
 
 /// `new InMemoryFileSystem(DigestHashFunction.SHA256)` and the directory Java's `/` is.
@@ -51,9 +51,21 @@ impl Fixture {
         }
     }
 
+    /// Refuses, with a panic naming the path and the test root, a path that resolves outside
+    /// the test's directory (absolute names and `..`, compared after lexical normalisation;
+    /// root's ruling of 2026-12-23 05:08 (3), docs/decisions.md).
+    fn check_under_root(&self, path: &Path) {
+        assert!(
+            path.starts_with_fragment(&PathFragment::create(&self.root)),
+            "test Scratch refuses {path}: outside the test root {}",
+            self.root
+        );
+    }
+
     /// `scratch.file(path, content)`.
     fn scratch_file(&self, path: &str, content: &str) {
         let file = Path::create_from_str(path, &self.file_system);
+        self.check_under_root(&file);
         file.get_parent_directory()
             .unwrap()
             .create_directory_and_parents()
@@ -175,8 +187,9 @@ fn test_netrc_netrc_from_netrc_env_not_exist_should_ignore() {
     );
 }
 
-/// `createExecutable(path)`: an empty executable file.
-fn create_executable(path: &Path) -> Path {
+/// `createExecutable(path)`: an empty executable file, under the test's directory.
+fn create_executable(f: &Fixture, path: &Path) -> Path {
+    f.check_under_root(path);
     path.get_parent_directory()
         .unwrap()
         .create_directory_and_parents()
@@ -220,14 +233,15 @@ fn test_credential_helper_provider() {
     roots.insert("workspace".to_string(), workspace.clone());
     let factory = CommandLinePathFactory::new(fs.clone(), roots);
 
-    let unused_helper = create_executable(&at("/unused/helper"));
+    let unused_helper = create_executable(&f, &at("/unused/helper"));
 
-    let default_helper = create_executable(&at("/default/helper"));
-    let example_com_helper = create_executable(&at("/example/com/helper"));
-    let foo_example_com_helper = create_executable(&at("/foo/example/com/helper"));
-    let example_com_wildcard_helper = create_executable(&at("/example/com/wildcard/helper"));
+    let default_helper = create_executable(&f, &at("/default/helper"));
+    let example_com_helper = create_executable(&f, &at("/example/com/helper"));
+    let foo_example_com_helper = create_executable(&f, &at("/foo/example/com/helper"));
+    let example_com_wildcard_helper = create_executable(&f, &at("/example/com/wildcard/helper"));
 
-    let example_org_helper = create_executable(&workspace.get_relative_str("helpers/example-org"));
+    let example_org_helper =
+        create_executable(&f, &workspace.get_relative_str("helpers/example-org"));
 
     let s = |p: &Path| p.get_path_string().to_string();
     let scoped = |scope: &str, p: &Path| format!("{scope}={}", p.get_path_string());
@@ -634,4 +648,14 @@ fn http_cache_tls_config_checks_the_host_name_stricter_than_netty() {
         e.contains("certificate not valid for name \"example.com\""),
         "{e}"
     );
+}
+
+/// The test's file helpers refuse a path outside the test's directory (nothing is written: the
+/// refusal comes before any file operation).
+#[test]
+#[should_panic(expected = "outside the test root")]
+fn blaze_only_scratch_refuses_a_path_outside_the_test_root() {
+    let f = Fixture::new();
+    let escaped = format!("{}/../escaped.txt", f.root);
+    f.check_under_root(&Path::create_from_str(&escaped, &f.file_system));
 }

@@ -138,6 +138,11 @@ const NOT_RECORDING: &[(&str, &str, &str)] = &[
         "the type check before Dict.immutableCopyOf",
     ),
     (
+        "blaze_rules/src/cpp/cc_toolchain_provider.rs",
+        "get_tool_paths",
+        "the type check of _tool_paths (Java getValue(key, Dict.class)); the read is the hooked cast",
+    ),
+    (
         "blaze_packages/src/build/select.rs",
         "select_impl",
         "takes the DictRef of select(), which records before calling it",

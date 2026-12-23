@@ -590,6 +590,7 @@ mod tests {
         }
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:49 InstallBaseGarbageCollectorTest.onlyOwnInstallBase_notCollected
     #[test]
     fn only_own_install_base_not_collected() {
         let f = set_up();
@@ -597,6 +598,7 @@ mod tests {
         assert_directory_contents(&f, &[OWN_MD5]);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:56 InstallBaseGarbageCollectorTest.otherInstallBase_notStaleAndUnlocked_notCollected
     #[test]
     fn other_install_base_not_stale_and_unlocked_not_collected() {
         let f = set_up();
@@ -607,6 +609,7 @@ mod tests {
         assert_directory_contents(&f, &[OWN_MD5, OTHER_MD5, &lock]);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:66 InstallBaseGarbageCollectorTest.otherInstallBase_notStaleAndLocked_notCollected
     #[test]
     fn other_install_base_not_stale_and_locked_not_collected() {
         let f = set_up();
@@ -620,6 +623,7 @@ mod tests {
         assert_directory_contents(&f, &[OWN_MD5, OTHER_MD5, &lock]);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:78 InstallBaseGarbageCollectorTest.otherInstallBase_staleAndUnlocked_collected
     #[test]
     fn other_install_base_stale_and_unlocked_collected() {
         let f = set_up();
@@ -629,6 +633,7 @@ mod tests {
         assert_directory_contents(&f, &[OWN_MD5]);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:88 InstallBaseGarbageCollectorTest.otherInstallBase_staleAndLocked_notCollected
     #[test]
     fn other_install_base_stale_and_locked_not_collected() {
         let f = set_up();
@@ -642,6 +647,7 @@ mod tests {
         assert_directory_contents(&f, &[OWN_MD5, OTHER_MD5, &lock]);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:100 InstallBaseGarbageCollectorTest.incompleteDeletion_collected
     #[test]
     fn incomplete_deletion_collected() {
         let f = set_up();
@@ -652,6 +658,7 @@ mod tests {
         assert_directory_contents(&f, &[OWN_MD5]);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/server/InstallBaseGarbageCollectorTest.java:110 InstallBaseGarbageCollectorTest.otherFilesAndDirectories_notCollected
     #[test]
     fn other_files_and_directories_not_collected() {
         let f = set_up();

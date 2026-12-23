@@ -1987,6 +1987,7 @@ mod tests {
             .collect()
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:31 RunCommandLineTest.linuxFormatter_formatArgv_requiresShExecutable
     #[test]
     #[should_panic(expected = "IllegalArgumentException")]
     fn linux_formatter_format_argv_requires_sh_executable() {
@@ -1997,10 +1998,12 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:41 RunCommandLineTest.windowsFormatter_formatArgv_runUnderRequiresShExecutable
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_argv_run_under_requires_sh_executable() {}
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:51 RunCommandLineTest.linuxFormatter_formatArgv_returnsEscapedCommandLine
     #[test]
     fn linux_formatter_format_argv_returns_escaped_command_line() {
         let result = LinuxFormatter.format_argv(
@@ -2014,10 +2017,12 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:64 RunCommandLineTest.windowsFormatter_formatArgv_returnsEscapedCommandLine
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_argv_returns_escaped_command_line() {}
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:77 RunCommandLineTest.linuxFormatter_formatArgv_runUnderPrefixPrependedToEscapedCommandLine
     #[test]
     fn linux_formatter_format_argv_run_under_prefix_prepended_to_escaped_command_line() {
         let result = LinuxFormatter.format_argv(
@@ -2035,10 +2040,12 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:91 RunCommandLineTest.windowsFormatter_formatArgv_runUnderPrefixPrependedToEscapedCommandLine
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_argv_run_under_prefix_prepended_to_escaped_command_line() {}
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:107 RunCommandLineTest.linuxFormatter_formatScriptPathCommandLine_returnsConcatenatedEscapedCommand
     #[test]
     fn linux_formatter_format_script_path_command_line_returns_concatenated_escaped_command() {
         let result = LinuxFormatter.get_script_form(
@@ -2062,6 +2069,7 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:132 RunCommandLineTest.linuxFormatter_formatScriptPathCommandLine_runUnderPrefixPrependedToEscapedCommand
     #[test]
     fn linux_formatter_format_script_path_command_line_run_under_prefix_prepended_to_escaped_command()
      {
@@ -2086,12 +2094,14 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:157 RunCommandLineTest.windowsFormatter_formatScriptPathCommandLine_runUnderPrefixPrependedToEscapedCommand
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_script_path_command_line_run_under_prefix_prepended_to_escaped_command()
      {
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/RunCommandLineTest.java:183 RunCommandLineTest.windowsFormatter_formatScriptPathCommandLine_returnsConcatenatedEscapedCommand
     #[test]
     #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_script_path_command_line_returns_concatenated_escaped_command() {}

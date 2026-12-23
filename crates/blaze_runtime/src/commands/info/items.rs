@@ -1474,6 +1474,7 @@ mod tests {
     }
 
     // Ported from src/test/java/com/google/devtools/build/lib/util/StringUtilitiesTest.java.
+    // Java: src/test/java/com/google/devtools/build/lib/util/StringUtilitiesTest.java:53 StringUtilitiesTest.testPrettyPrintBytes
     #[test]
     fn test_pretty_print_bytes() {
         let expected = [

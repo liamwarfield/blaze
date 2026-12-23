@@ -42,8 +42,11 @@ use blaze_remote::remote_module::{RemoteModule, RemoteModuleEnvironment};
 use blaze_remote::remote_output_checker::{
     AnalysisResultView, RunfilesView, TargetUnderTest, TopLevelTarget,
 };
+use blaze_sky_exec::events::{get_all_artifacts_to_build, get_all_artifacts_to_build_for_target};
 use blaze_sky_top::build_view::AnalysisResult;
-use blaze_sky_top::execution_seam::{get_all_artifacts_to_build, is_important_group};
+use blaze_sky_top::execution_seam::{
+    SkyframeConfiguredTargetView, get_all_artifacts_to_build_of_aspect,
+};
 use parking_lot::Mutex;
 
 use crate::command_environment::CommandEnvironment;
@@ -549,9 +552,7 @@ static DISPATCHER_RAN: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// after `tempPathGenerator = getTempPathGenerator(env)` ("Found stale downloads from previous
 /// build, deleting..."); otherwise it sets the module up as for a build (the eager capabilities
 /// check, the caches, the stale-downloads cleanup). `executorInit` and the build hooks are not
-/// called for these commands, as in Java (`crate::unported_options` refuses the remote options
-/// for the commands that execute actions other than build/test). `Err` is its
-/// `AbruptExitException`.
+/// called for these commands, as in Java. `Err` is its `AbruptExitException`.
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:403 RemoteModule.beforeCommand
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:416 RemoteModule.setup
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1341 RemoteModule.getCommonCommandOptions
@@ -918,8 +919,8 @@ impl RemoteSupport {
                         dyn blaze_exec::exec::rewound_action_synchronizer::RewoundActionSynchronizer,
                     >
             }),
-            // RemoteModule.setup created a RemoteOutputService (no --experimental_remote_output_
-            // service: that one is unported) and executorInit gave it the RemoteOutputChecker.
+            // Without --experimental_remote_output_service, RemoteModule.setup created a
+            // RemoteOutputService and executorInit gave it the RemoteOutputChecker.
             // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1241 RemoteModule.executorInit
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:64 RemoteOutputService.<init>
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:69 RemoteOutputService.setRemoteOutputChecker
@@ -1289,18 +1290,12 @@ fn inputs_of<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> Vec<Actio
 }
 
 impl TopLevelTarget for ConfiguredTargetView<'_> {
-    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:97 ArtifactsToBuild.getImportantArtifacts
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:172 RemoteOutputChecker.addTopLevelTarget
     fn get_important_artifacts_to_build(&self) -> Vec<ActionInputRef> {
-        let all = get_all_artifacts_to_build(self.target);
-        let mut important = Vec::new();
-        for output_group in self.output_groups {
-            if let Some(artifacts) = all.get(output_group)
-                && is_important_group(output_group)
-            {
-                important.extend(inputs_of(artifacts.to_list().iter()));
-            }
-        }
-        important
+        let view = SkyframeConfiguredTargetView::new(self.target.clone());
+        let artifacts = get_all_artifacts_to_build_for_target(&view, self.output_groups)
+            .get_important_artifacts();
+        inputs_of(artifacts.to_list().iter())
     }
 
     fn output_groups_contain_hidden_top_level(&self) -> bool {
@@ -1345,18 +1340,15 @@ struct ConfiguredAspectView<'a> {
 }
 
 impl TopLevelTarget for ConfiguredAspectView<'_> {
-    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:97 ArtifactsToBuild.getImportantArtifacts
+    /// PORT: as for a target's view (`get_all_artifacts_to_build_for_target`), the seam's groups
+    /// of the aspect already hold its files to build in `default`, so none are passed apart.
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:172 RemoteOutputChecker.addTopLevelTarget
     fn get_important_artifacts_to_build(&self) -> Vec<ActionInputRef> {
-        let all = blaze_sky_top::execution_seam::get_all_artifacts_to_build_of_aspect(self.aspect);
-        let mut important = Vec::new();
-        for output_group in self.output_groups {
-            if let Some(artifacts) = all.get(output_group)
-                && is_important_group(output_group)
-            {
-                important.extend(inputs_of(artifacts.to_list().iter()));
-            }
-        }
-        important
+        let output_group_info = get_all_artifacts_to_build_of_aspect(self.aspect);
+        let artifacts =
+            get_all_artifacts_to_build(Some(&output_group_info), None, self.output_groups)
+                .get_important_artifacts();
+        inputs_of(artifacts.to_list().iter())
     }
 
     fn output_groups_contain_hidden_top_level(&self) -> bool {

@@ -7,11 +7,14 @@
 //! list instead of being run, and `launchQueuedUpExecutionPhaseTasks` (the
 //! `AnalysisOperationWatcher`'s callback) runs the list.
 //!
-//! PORT: the blocking engine computes a dependency where Java enqueues it, so a stallable key's
-//! computation waits on this gate instead of being queued. The waiting thread holds no compute
-//! permit and has the evaluating thread start a root worker for the remaining roots (see
-//! `Run::stall_until_go_ahead`), so the analysis that decides the go-ahead never waits for a
-//! stalled computation. A queued runnable
+//! PORT: a stallable key's task that the engine hands to the executor (a key handed to the
+//! execution pool, a batch's slot, a stallable root, a restartable key's node task) is queued as
+//! in Java, counted as stalled, and dropped unrun when the evaluation is quiescent without the
+//! go-ahead (restart plan erratum 14). The blocking engine computes some dependencies where Java
+//! enqueues them, so a stallable key that a thread claims inline waits on this gate instead of
+//! being queued. The waiting thread holds no compute permit and has the evaluating thread start a
+//! root worker for the remaining roots (see `Run::stall_until_go_ahead`), so the analysis that
+//! decides the go-ahead never waits for a stalled computation. A queued runnable
 //! that Java never runs (the evaluation stops first, or quiesces without the go-ahead) is a
 //! waiter that is released without computing its node: [`StallGate::release_without_go_ahead`].
 // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:45 MultiExecutorQueueVisitor.executionPhaseTasksGoAhead

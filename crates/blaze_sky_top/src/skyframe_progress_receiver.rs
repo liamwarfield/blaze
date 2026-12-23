@@ -97,11 +97,12 @@ pub struct ActionLookupValueProgressState {
 impl ActionLookupValueProgressState {
     /// `clearInvalidatedActionLookupKeys`: clear the invalidated action lookup nodes detected
     /// during loading and analysis phases.
-    ///
-    /// PORT: `starlarkTransitionCache.clear()` has no counterpart (the cache is per command).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1442 SkyframeBuildView.clearInvalidatedActionLookupKeys
     pub fn clear_invalidated_action_lookup_keys(&self) {
         self.dirtied_action_lookup_keys.lock().clear();
+        // starlarkTransitionCache.clear()
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1444 SkyframeBuildView.clearInvalidatedActionLookupKeys
+        blaze_analysis::config::starlark_transition::StarlarkTransitionCache::get().clear();
     }
 
     /// `progressReceiver.ignoreInvalidations = value`.

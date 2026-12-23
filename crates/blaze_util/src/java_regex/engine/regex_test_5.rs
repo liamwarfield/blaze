@@ -47,7 +47,7 @@ fn back_ref_cases(prefix: &str) {
 
     chk(&r("(a)bcdefghij\\11"), &w("abcdefghija1"), true);
 
-    // Supplementary character tests
+    // RegExTest.java:1861
     let ts = to_supplementaries;
     let r = |regex: &str| cat(&w(prefix), &ts(regex));
     chk(&r("(a*)bc\\1"), &ts("zzzaabcazzz"), true);
@@ -125,11 +125,11 @@ fn matches_test() {
         let mut m = p1.matcher(ts("ulbcccccc"));
         assert!(m.matches());
 
-        // find() but not matches()
+        // RegExTest.java:2202
         m.reset_input(ts("zzzulbcccccc"));
         assert!(!m.matches());
 
-        // lookingAt() but not matches()
+        // RegExTest.java:2206
         m.reset_input(ts("ulbccccccdef"));
         assert!(!m.matches());
 
@@ -153,9 +153,9 @@ fn pattern_matches_test() {
     for _ in 0..2 {
         // matches()
         assert!(pattern_matches(&ts("ulb(c*)"), &ts("ulbcccccc")));
-        // find() but not matches()
+        // RegExTest.java:2202
         assert!(!pattern_matches(&ts("ulb(c*)"), &ts("zzzulbcccccc")));
-        // lookingAt() but not matches()
+        // RegExTest.java:2206
         assert!(!pattern_matches(&ts("ulb(c*)"), &ts("ulbccccccdef")));
     }
 }

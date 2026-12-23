@@ -4,18 +4,14 @@
 //! Every test runs on the class's `createRuleClassProvider` ([`set_up`]):
 //! `TestRuleClassProvider.addStandardRules` plus `TestRuleClassProvider.MakeVariableTesterRule`.
 
-use std::sync::Arc;
-
 use crate::testing::test_rule_class_provider::{
     ConfiguredRuleClassProviderBuilder, MakeVariableTesterRule, TestRuleClassProvider,
 };
 use crate::testing::{BuildViewTestCase, base_artifact_names, get_executable, get_files_to_build};
 use blaze_actions::actions::action::CommandAction;
 use blaze_actions::analysis::actions::spawn_action::SpawnAction;
-use blaze_actions::{ActionRef, Artifact, ArtifactRoot};
+use blaze_actions::{ActionRef, Artifact};
 use blaze_analysis::configured_target::ConfiguredTarget;
-use blaze_analysis::rule::artifact_roots::to_actions_root;
-use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_vfs::PathFragment;
 
 /// `TestConstants.GENRULE_SETUP`.
@@ -222,79 +218,6 @@ fn get_spawn_action(t: &mut BuildViewTestCase, label: &str) -> ActionRef {
     let action = t.get_generating_action(&out).expect("generating action");
     as_spawn_action(&action);
     action
-}
-
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1455 BuildViewTestCase.getDerivedArtifact
-/// The output of `owner`'s actions with the given root-relative path and root.
-///
-/// PORT: Java falls back to `ArtifactFactory.getDerivedArtifact` (a new artifact) when no
-/// action has such an output; that artifact could not equal a file target's artifact in these
-/// tests, so the fallback is `None`.
-fn get_derived_artifact(
-    t: &mut BuildViewTestCase,
-    root_relative_path: &PathFragment,
-    root: &ArtifactRoot,
-    owner: &ConfiguredTarget,
-) -> Option<Artifact> {
-    // Java: ConfiguredTargetKey.fromConfiguredTarget(owner), then getExistingValue.
-    let key = owner
-        .unwrap_if_merged()
-        .get_lookup_key()
-        .0
-        .as_any()
-        .downcast_ref::<blaze_analysis::configured_target_key::ConfiguredTargetKey>()
-        .expect("ClassCastException: not a ConfiguredTargetKey")
-        .clone();
-    let graph = t.skyframe_executor().get_walkable_graph();
-    let value = crate::skyframe_executor::get_configured_target_value(
-        &*graph,
-        &blaze_skyframe::SkyKey::new(key),
-    )?;
-    for action in value.get_actions() {
-        for output in action.get_outputs() {
-            if output.get_root_relative_path() == *root_relative_path && output.get_root() == root {
-                return Some(output);
-            }
-        }
-    }
-    None
-}
-
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1540 BuildViewTestCase.getBinArtifact
-/// PORT: `getRuleContext(owner).getBinDirectory()` is the owner's configuration's bin directory
-/// for the rule's repository (`RuleContext.getBinDirectory`); the harness has no
-/// `getRuleContext`.
-fn get_bin_artifact(
-    t: &mut BuildViewTestCase,
-    package_relative_path: &str,
-    owner: &ConfiguredTarget,
-) -> Option<Artifact> {
-    let config: Arc<BuildConfigurationValue> =
-        t.get_configuration(owner).expect("owner configuration");
-    let label = owner.get_label();
-    let root = to_actions_root(&config.get_bin_directory(label.get_repository()));
-    let path = label
-        .get_package_fragment()
-        .get_relative_str(package_relative_path);
-    get_derived_artifact(t, &path, &root, owner)
-}
-
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1615 BuildViewTestCase.getGenfilesArtifact
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1632 BuildViewTestCase.getGenfilesArtifact
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1671 BuildViewTestCase.getGenfilesArtifact
-fn get_genfiles_artifact(
-    t: &mut BuildViewTestCase,
-    package_relative_path: &str,
-    owner: &ConfiguredTarget,
-) -> Option<Artifact> {
-    let config = t.get_configuration(owner).expect("owner configuration");
-    let root =
-        to_actions_root(&config.get_genfiles_directory(&blaze_cmdline::repository_name::MAIN));
-    let path = owner
-        .get_label()
-        .get_package_fragment()
-        .get_relative_str(package_relative_path);
-    get_derived_artifact(t, &path, &root, owner)
 }
 
 // Java: GenRuleConfiguredTargetTest.testToolchainOverridesJavabase
@@ -742,13 +665,11 @@ genrule(
 
     let bin_out = file_artifact(&t.get_file_configured_target("//x:bin.out"));
     let bin_ct = t.get_configured_target("//x:bin").unwrap();
-    assert_eq!(Some(bin_out), get_bin_artifact(&mut t, "bin.out", &bin_ct));
+    assert_eq!(bin_out, t.get_bin_artifact("bin.out", &bin_ct));
     let genfiles_out = file_artifact(&t.get_file_configured_target("//x:genfiles.out"));
-    // Java: getGenfilesArtifact(String, String owner) configures the owner.
-    let genfiles_ct = t.get_configured_target("//x:genfiles").unwrap();
     assert_eq!(
-        Some(genfiles_out),
-        get_genfiles_artifact(&mut t, "genfiles.out", &genfiles_ct)
+        genfiles_out,
+        t.get_genfiles_artifact_for_label("genfiles.out", "//x:genfiles")
     );
 }
 
@@ -783,18 +704,18 @@ genrule(
     let bin_ct = t.get_configured_target("//x:bin").unwrap();
     let gen_ct = t.get_configured_target("//x:genfiles").unwrap();
     let bin_a = file_artifact(&t.get_file_configured_target("//x:bin_a.out"));
-    assert_eq!(Some(bin_a), get_bin_artifact(&mut t, "bin_a.out", &bin_ct));
+    assert_eq!(bin_a, t.get_bin_artifact("bin_a.out", &bin_ct));
     let bin_b = file_artifact(&t.get_file_configured_target("//x:bin_b.out"));
-    assert_eq!(Some(bin_b), get_bin_artifact(&mut t, "bin_b.out", &bin_ct));
+    assert_eq!(bin_b, t.get_bin_artifact("bin_b.out", &bin_ct));
     let genfiles_a = file_artifact(&t.get_file_configured_target("//x:genfiles_a.out"));
     assert_eq!(
-        Some(genfiles_a),
-        get_genfiles_artifact(&mut t, "genfiles_a.out", &gen_ct)
+        genfiles_a,
+        t.get_genfiles_artifact("genfiles_a.out", &gen_ct)
     );
     let genfiles_b = file_artifact(&t.get_file_configured_target("//x:genfiles_b.out"));
     assert_eq!(
-        Some(genfiles_b),
-        get_genfiles_artifact(&mut t, "genfiles_b.out", &gen_ct)
+        genfiles_b,
+        t.get_genfiles_artifact("genfiles_b.out", &gen_ct)
     );
 }
 

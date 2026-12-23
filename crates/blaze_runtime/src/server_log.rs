@@ -1350,6 +1350,7 @@ mod tests {
         )
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/util/SingleLineFormatterTest.java:34 SingleLineFormatterTest.testFormat
     #[test]
     fn test_format() {
         assert_eq!(
@@ -1362,6 +1363,7 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/util/SingleLineFormatterTest.java:41 SingleLineFormatterTest.testLevel
     #[test]
     fn test_level() {
         let formatted = format_record(
@@ -1373,6 +1375,7 @@ mod tests {
         assert!(!formatted.contains('X'));
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/util/SingleLineFormatterTest.java:49 SingleLineFormatterTest.testTime
     #[test]
     fn test_time() {
         // 1999-11-30T03:04:05.722Z
@@ -1386,6 +1389,7 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/util/SingleLineFormatterTest.java:58 SingleLineFormatterTest.testStackTrace
     /// PORT: Blaze has no Java stack trace; the record carries the throwable's first line.
     #[test]
     fn test_stack_trace() {

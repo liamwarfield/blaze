@@ -6517,3 +6517,123 @@ fn patch_0106_def_parameters_star_names() {
         );
     }
 }
+
+/// Patch 0107: a type application with three or more arguments (Java's parseTypeApplication,
+/// Parser.java:1213-1222) parses inside a type expression as `IndexN`; one and two arguments
+/// keep `Index` and `Index2`, and outside a type expression `x[a, b, c]` stays patch 0080's
+/// tuple key.
+#[test]
+fn patch_0107_type_application_of_three_or_more() {
+    use starlark::syntax::ast::{ExprP, ParameterP, StmtP};
+    let mut d = dialect::bzl_dialect();
+    d.enable_types = starlark::syntax::DialectTypes::ParseOnly;
+    let src = "def f(a: tuple[int, str, bool], b: tuple[int, str, bool, None], \
+               c: dict[str, tuple[int, int, int]], d: dict[str, int], e: list[int]):\n    pass\n";
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &d).unwrap();
+    let def = match &ast.statement().node {
+        StmtP::Def(def) => def,
+        StmtP::Statements(stmts) => match &stmts[0].node {
+            StmtP::Def(def) => def,
+            _ => panic!("def"),
+        },
+        _ => panic!("def"),
+    };
+    let kinds: Vec<String> = def
+        .params
+        .iter()
+        .map(|p| {
+            let ParameterP::Normal(_, Some(ty), _) = &p.node else {
+                panic!("typed parameter")
+            };
+            let kind = match &ty.expr.node {
+                ExprP::Index(..) => "Index",
+                ExprP::Index2(..) => "Index2",
+                ExprP::IndexN(..) => "IndexN",
+                _ => "other",
+            };
+            format!("{kind} {}", ty.expr.node)
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "IndexN tuple[int, str, bool]",
+            "IndexN tuple[int, str, bool, None]",
+            "Index2 dict[str, tuple[int, int, int]]",
+            "Index2 dict[str, int]",
+            "Index list[int]",
+        ]
+    );
+    // Blaze's dialect (ParseOnly): annotations parse and are not evaluated.
+    assert_eq!(
+        eval_with_type_syntax(
+            "def f(a: tuple[int, str, bool], b: dict[str, tuple[int, int, int]]) -> int:\n    return 1\nr = f(None, None)"
+        ),
+        Ok("1".into())
+    );
+    // A type argument must follow each comma (Parser.java:1218-1219). Blaze reports Java's
+    // text from its own first parse, before this one runs.
+    assert!(eval_with_type_syntax("def f(a: tuple[int, str,]):\n    pass\n").is_err());
+    // Outside a type expression: patch 0080's tuple key.
+    assert_eq!(
+        eval("d = {(1, 2, 3): \"a\"}\nr = d[1, 2, 3]"),
+        Ok("\"a\"".into())
+    );
+}
+
+/// starlark-rust's own type checking (`DialectTypes::Enable`, not Blaze's dialect) over the
+/// standard globals.
+fn eval_with_types_enabled(src: &'static str) -> Result<String, String> {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let globals = starlark::environment::Globals::standard();
+            let mut d = dialect::bzl_dialect();
+            d.enable_types = starlark::syntax::DialectTypes::Enable;
+            let ast =
+                AstModule::parse("t.bzl", src.to_owned(), &d).map_err(|e| bare_message(&e))?;
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.eval_module(ast, &globals).map_err(|e| bare_message(&e))?;
+                Ok(module.get("r").map(|v| v.to_repr()).unwrap_or_default())
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Patch 0107 under `DialectTypes::Enable`: `tuple` with N arguments is a tuple type of N
+/// elements (Java's `TypeApplication` of `tuple`); another constructor with three or more
+/// arguments is starlark-rust's TypeIndexOnNonDictOrTuple error.
+#[test]
+fn patch_0107_enable_dialect_tuple_types() {
+    assert_eq!(
+        eval_with_types_enabled(
+            "def f(a: tuple[int, str, bool]):\n    return 1\nr = f((1, 'a', True))"
+        ),
+        Ok("1".into())
+    );
+    assert_eq!(
+        eval_with_types_enabled(
+            "def f(a: tuple[int, str, bool, int]):\n    return 2\nr = f((1, 'a', True, 3))"
+        ),
+        Ok("2".into())
+    );
+    assert!(
+        eval_with_types_enabled(
+            "def f(a: tuple[int, str, bool]):\n    return 1\nr = f((1, 2, True))"
+        )
+        .is_err()
+    );
+    assert!(
+        eval_with_types_enabled("def f(a: tuple[int, str, bool]):\n    return 1\nr = f((1, 'a'))")
+            .is_err()
+    );
+    let e = eval_with_types_enabled("def f(a: dict[int, str, bool]):\n    return 1\nr = 1")
+        .unwrap_err();
+    assert!(
+        e.contains("[,] can only be applied to dict or tuple functions in type expression"),
+        "{e}"
+    );
+}

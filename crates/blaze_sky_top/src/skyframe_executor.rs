@@ -969,9 +969,7 @@ impl SkyframeExecutor {
                 .is_some_and(|o| o.discard_analysis_cache),
             track_incremental_state,
             heuristically_drop_nodes: heuristically_drop_nodes(options, track_incremental_state),
-            rewinding_enabled: execution
-                .as_ref()
-                .is_some_and(|execution| execution.prepared.executor.rewinding_enabled()),
+            rewinding_enabled: rewinding_enabled(options),
         };
         // sync (:273): inconsistencyReceiver.setDelegate(getGraphInconsistencyReceiverForCommand(options)),
         // with the command's Skymeld decision (isMergedSkyframeAnalysisExecution, :1795).
@@ -1412,6 +1410,41 @@ impl SkyframeExecutor {
             .as_ref()
             .filter(|c| c.client.baseline_configuration.is_set())
             .map(|c| c.client.baseline_configuration.get())
+    }
+
+    /// The exec baseline build options the graph holds (the last `setBaselineConfiguration`'s
+    /// `adjustForExec`), if any. For the test harness (Java has no getter for it).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn get_baseline_exec_configuration(&self) -> Option<Arc<BuildOptions>> {
+        self.configuration
+            .as_ref()
+            .filter(|c| c.client.baseline_exec_configuration.is_set())
+            .map(|c| c.client.baseline_exec_configuration.get())
+    }
+
+    /// Injects baseline values a `set_baseline_configuration` computed before, as they are (no
+    /// `adjustForExec`), and sets the client's copies.
+    ///
+    /// PORT: Blaze only, for the test harness: a change of the loading signature makes a
+    /// command start from a new graph (incremental.rs `LoadingSignature`), where Java's executor
+    /// keeps its precomputed values.
+    /// It goes when the Starlark semantics leave `LoadingSignature` (incremental.rs:109), that is,
+    /// when a change of `PrecomputedValue.STARLARK_SEMANTICS` invalidates its dependents instead of
+    /// discarding the graph.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1539 SkyframeExecutor.setBaselineConfiguration
+    #[cfg(any(test, feature = "testing"))]
+    pub fn reinject_baseline_configuration(
+        &self,
+        baseline: Arc<BuildOptions>,
+        baseline_exec: Arc<BuildOptions>,
+    ) {
+        let state = self.configuration_state();
+        blaze_build_config::skyframe::BASELINE_CONFIGURATION
+            .set_on(&self.evaluator, baseline.clone());
+        state.client.baseline_configuration.set(baseline);
+        blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
+            .set_on(&self.evaluator, baseline_exec.clone());
+        state.client.baseline_exec_configuration.set(baseline_exec);
     }
 
     /// The command's top-level build options given at construction (`None`: the executor does
@@ -3004,11 +3037,9 @@ fn get_starlark_exec_transition_with_evaluator(
             blaze_config::transitions::StarlarkDefinedConfigTransition::from_value(
                 frozen.to_value(),
             )?;
-            // The module's heap stays alive with the BZL_LOAD value (PORT: keep-alive), as
-            // StarlarkCallable requires.
             Some(
                 blaze_analysis::config::transitions::starlark_defined_config_transition_of(
-                    &blaze_packages::rule_class::StarlarkCallable::new(frozen),
+                    &exec_transition_callable(frozen, value),
                 ),
             )
         }
@@ -3154,6 +3185,20 @@ impl blaze_actions::actions::artifact_factory::PackageRootLookup for DonePackage
     }
 }
 
+/// The handle of the exec transition object `frozen`, a value of the module `value` came from.
+/// The module's heap stays alive while the module's `BzlLoadValue` does (a root of the evaluation
+/// that loaded it, for the command), as `StarlarkCallable` requires. The handle carries that
+/// heap's stamp (debug builds), as the analysis-side converter's does (blaze_sky_analysis
+/// `EnvironmentBzlFileLoader::convert_transition`): the build arena's `ConvertedTransitions`
+/// memo is keyed by the object's address and that stamp, so an object of a later module at a
+/// freed module's address is converted again instead of taking the freed module's entry.
+fn exec_transition_callable(
+    frozen: starlark::values::FrozenValue,
+    value: &starlark::values::OwnedFrozenValue,
+) -> blaze_packages::rule_class::StarlarkCallable {
+    blaze_packages::rule_class::StarlarkCallable::of_owned(frozen, value)
+}
+
 /// What `getGraphInconsistencyReceiverForCommand` reads, fixed at the command's sync.
 #[derive(Clone, Copy, Debug)]
 struct GraphInconsistencyInputs {
@@ -3179,13 +3224,18 @@ fn heuristically_drop_nodes(options: &OptionsParser, track_incremental_state: bo
         .is_some_and(|o| o.heuristically_drop_nodes)
 }
 
+/// `rewindingEnabled(options)`: the command's `--rewind_lost_inputs` (false for a command without
+/// `BuildRequestOptions`), whether or not the command executes.
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:342 SequencedSkyframeExecutor.rewindingEnabled
+fn rewinding_enabled(options: &OptionsParser) -> bool {
+    options
+        .get_options::<blaze_optdefs::command::build_request_options::BuildRequestOptions>()
+        .is_some_and(|o| o.rewind_lost_inputs)
+}
+
 /// The command's graph inconsistency receiver: a `RewindableGraphInconsistencyReceiver` with
 /// `--rewind_lost_inputs`, a `NodeDroppingInconsistencyReceiver` when nodes are dropped
 /// heuristically or under Skymeld, else `THROWING`.
-///
-/// PORT: `rewinding_enabled` is the executor's `rewindingEnabled()`, true only when the remote
-/// module gave it a lost-inputs policy with rewinding; without one no input can be lost, so no
-/// inconsistency can arise from rewinding, and a command without an execution phase has none.
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:321 SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand
 fn get_graph_inconsistency_receiver_for_command(
     inputs: GraphInconsistencyInputs,
@@ -3196,7 +3246,6 @@ fn get_graph_inconsistency_receiver_for_command(
         || inputs.heuristically_drop_nodes;
     let skymeld_inconsistencies_expected =
         some_node_dropping_expected && merged_skyframe_analysis_execution;
-    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:342 SequencedSkyframeExecutor.rewindingEnabled
     if inputs.rewinding_enabled {
         return Arc::new(
             blaze_sky_exec::rewinding::rewindable_graph_inconsistency_receiver::RewindableGraphInconsistencyReceiver::new(
@@ -3715,4 +3764,73 @@ pub(crate) fn graph_precomputed(
         .downcast_ref::<blaze_skyframe::precomputed::PrecomputedValue>()
         .expect("a PrecomputedValue");
     Some((*variable.downcast(value)).clone())
+}
+
+/// The exec transition's handle carries its module's heap stamp (the builtins_injection_test
+/// SIGSEGV of 2026-12-23: an UNKNOWN stamp let a later fixture's transition at a freed module's
+/// address take that module's memo entry).
+#[cfg(test)]
+mod exec_transition_callable_tests {
+    use starlark::values::{FrozenHeap, OwnedFrozenValue};
+
+    use super::exec_transition_callable;
+
+    #[test]
+    fn blaze_only_the_exec_transition_handle_carries_its_module_heap_stamp() {
+        let heap = FrozenHeap::new();
+        let stamp = blaze_starlark::heap_stamp::mark(&heap);
+        let frozen = heap.alloc("transition");
+        let owner = heap.into_ref();
+        blaze_starlark::heap_stamp::register_owner(&owner, stamp);
+        // SAFETY: `frozen` lives on `owner`'s heap, which `value` holds.
+        let value = unsafe { OwnedFrozenValue::new(owner, frozen) };
+        let handle = exec_transition_callable(frozen, &value);
+        assert_eq!(handle.heap_stamp(), stamp);
+        if cfg!(debug_assertions) {
+            assert!(
+                handle.heap_stamp() != blaze_starlark::heap_stamp::HeapStamp::UNKNOWN,
+                "the module's stamp, not UNKNOWN"
+            );
+        }
+    }
+}
+
+/// Root's B-5: the receiver choice reads `--rewind_lost_inputs` from the command's options, also
+/// for a command that does not execute (SequencedSkyframeExecutor.java:330, :342).
+#[cfg(test)]
+mod rewinding_enabled_tests {
+    use blaze_optdefs::command::build_request_options::BuildRequestOptions;
+    use blaze_optdefs::command::common_command_options::CommonCommandOptions;
+    use blaze_options::{OptionsClass, OptionsParser};
+
+    use super::rewinding_enabled;
+
+    fn parser(with_build_request_options: bool, args: &[&str]) -> OptionsParser {
+        let classes = if with_build_request_options {
+            vec![CommonCommandOptions::class(), BuildRequestOptions::class()]
+        } else {
+            vec![CommonCommandOptions::class()]
+        };
+        let mut parser = OptionsParser::builder()
+            .options_classes(&classes)
+            .build()
+            .unwrap_or_else(|e| e.throw());
+        parser
+            .parse(args)
+            .unwrap_or_else(|e| panic!("{}", e.get_message()));
+        parser
+    }
+
+    #[test]
+    fn rewinding_is_read_from_the_command_options_without_an_execution() {
+        // The default is true (BuildRequestOptions.java:374).
+        assert!(rewinding_enabled(&parser(true, &[])));
+        assert!(rewinding_enabled(&parser(true, &["--rewind_lost_inputs"])));
+        assert!(!rewinding_enabled(&parser(
+            true,
+            &["--norewind_lost_inputs"]
+        )));
+        // A command without BuildRequestOptions (Java: `buildRequestOptions != null && ...`).
+        assert!(!rewinding_enabled(&parser(false, &[])));
+    }
 }

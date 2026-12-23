@@ -62,7 +62,7 @@ fn ce_test() {
     check_p(&p7, "test\u{00e4}\u{0300}\u{0323}", true);
 
     let data: &[(&str, &str, &str, bool)] = &[
-        // JDK-4867170
+        // RegExTest.java:2328
         ("[\u{1f80}-\u{1f82}]", "ab\u{1f80}cd", "f", true),
         ("[\u{1f80}-\u{1f82}]", "ab\u{1f81}cd", "f", true),
         ("[\u{1f80}-\u{1f82}]", "ab\u{1f82}cd", "f", true),
@@ -109,7 +109,7 @@ fn ce_test() {
         ("\u{1f80}", "-\u{1f00}\u{0345}\u{0300}-", "f", true),
         ("\u{1f82}", "\u{1f00}\u{0345}\u{0300}", "m", true),
         ("\u{1f82}", "\u{1f80}\u{0300}", "m", true),
-        // JDK-7080302       # compile failed
+        // RegExTest.java:2361
         (
             "a(\u{0041}\u{0301}\u{0328})",
             "a\u{0041}\u{0301}\u{0328}",
@@ -118,9 +118,9 @@ fn ce_test() {
         ),
         // JDK-6728861
         ("\u{00e9}\u{00e9}n", "e\u{0301}e\u{0301}n", "m", true),
-        // JDK-6995635
+        // RegExTest.java:2367
         ("(\u{00e9})", "e\u{0301}", "m", true),
-        // JDK-6736245
+        // RegExTest.java:2370
         // U+2ADC is a composition exclusion: NFC keeps U+2ADD U+0338 apart
         ("\u{2ADC}", "\u{2ADC}", "m", true),         // NFC
         ("\u{2ADC}", "\u{2ADD}\u{0338}", "m", true), // NFD
@@ -129,10 +129,10 @@ fn ce_test() {
         ("[\u{1100}\u{1161}]", "\u{ac00}", "m", true),
         ("[\u{ac00}]", "\u{1100}\u{1161}", "m", true),
         ("[\u{ac00}]", "\u{ac00}", "m", true),
-        // Decomposed hangul (jamos)
+        // RegExTest.java:2383
         ("\u{1100}\u{1161}", "\u{1100}\u{1161}", "m", true),
         ("\u{1100}\u{1161}", "\u{ac00}", "m", true),
-        // Composed hangul
+        // RegExTest.java:2387
         ("\u{ac00}", "\u{1100}\u{1161}", "m", true),
         ("\u{ac00}", "\u{ac00}", "m", true),
         // supplementary chars with canonical decompositions (U+1D1BC, U+1D1C0)
@@ -181,7 +181,7 @@ fn global_substitute() {
             ts("zzztestzzztestzzztestzzz")
         );
 
-        // Global substitution with groups
+        // RegExTest.java:2434
         m.reset_input(ts("zzzabccczzzabcczzzabccczzz"));
         let result = m.replace_all(&w("$1")).unwrap();
         assert_eq!(result, ts("zzzabzzzabzzzabzzz"));
@@ -200,7 +200,7 @@ fn append_before_match_fails(m: &mut super::matcher::Matcher<'_>, replacement: &
 // Java (JDK): RegExTest.stringBufferSubstituteLiteral
 #[test]
 fn string_buffer_substitute_literal() {
-    // SB substitution with literal
+    // RegExTest.java:2462
     let blah = "zzzblahzzz";
     let p = p("blah");
     let mut m = p.matcher_str(blah);
@@ -217,7 +217,7 @@ fn string_buffer_substitute_literal() {
 // Java (JDK): RegExTest.stringBufferSubtituteWithGroups
 #[test]
 fn string_buffer_subtitute_with_groups() {
-    // SB substitution with groups
+    // RegExTest.java:2481
     let blah = "zzzabcdzzz";
     let p = p("(ab)(cd)*");
     let mut m = p.matcher_str(blah);

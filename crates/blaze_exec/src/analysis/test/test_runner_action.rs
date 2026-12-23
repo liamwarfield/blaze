@@ -202,7 +202,7 @@ pub(crate) fn touch_file(path: &Path) -> io::Result<()> {
         path.set_last_modified_time(-1)
     } else {
         // FileSystemUtils.createEmptyFile
-        path.get_output_stream()?.flush()
+        path.get_output_stream_for_close()?.close()
     }
 }
 
@@ -650,9 +650,11 @@ impl TestRunnerAction {
         let result = (|| {
             let mut out = action_execution_context
                 .get_input_path(&self.cache_status)
-                .get_output_stream()?;
+                .get_output_stream_for_close()?;
             out.write_all(&data.to_byte_array())?;
-            out.flush()
+            // The end of the try-with-resources block: a close error takes the catch below.
+            // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:610 TestRunnerAction.saveCacheStatus
+            out.close()
         })();
         match result {
             Ok(()) => {

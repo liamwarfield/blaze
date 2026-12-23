@@ -185,6 +185,9 @@ pub enum ExprP<P: AstPayload> {
     Call(Box<AstExprP<P>>, CallArgsP<P>),
     Index(Box<(AstExprP<P>, AstExprP<P>)>),
     Index2(Box<(AstExprP<P>, AstExprP<P>, AstExprP<P>)>),
+    /// BLAZE PATCH 0107: a type application with three or more arguments, `tuple[a, b, c]`
+    /// (Java `TypeApplication`, Parser.java:1213); made only inside a type expression.
+    IndexN(Box<(AstExprP<P>, Vec<AstExprP<P>>)>), // BLAZE PATCH 0107
     Slice(
         Box<AstExprP<P>>,
         Option<Box<AstExprP<P>>>,
@@ -573,6 +576,17 @@ impl Display for Expr {
                 let (a, i0, i1) = &**a_i0_i1;
                 write!(f, "{}[{}, {}]", a.node, i0.node, i1.node)
             }
+            Expr::IndexN(a_is) => { // BLAZE PATCH 0107
+                let (a, is) = &**a_is; // BLAZE PATCH 0107
+                write!(f, "{}[", a.node)?; // BLAZE PATCH 0107
+                for (n, i) in is.iter().enumerate() { // BLAZE PATCH 0107
+                    if n > 0 { // BLAZE PATCH 0107
+                        f.write_str(", ")?; // BLAZE PATCH 0107
+                    } // BLAZE PATCH 0107
+                    write!(f, "{}", i.node)?; // BLAZE PATCH 0107
+                } // BLAZE PATCH 0107
+                f.write_str("]") // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             Expr::Slice(e, i1, i2, i3) => {
                 write!(f, "{}[]", e.node)?;
                 if let Some(x) = i1 {

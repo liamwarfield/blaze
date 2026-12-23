@@ -373,8 +373,10 @@ fn get_dict(module: &FrozenModule, dict_name: &str) -> Result<StarlarkEnv, Strin
     let mut out = StarlarkEnv::new();
     for (k, v) in dict.iter() {
         let Some(name) = k.unpack_str() else {
+            // Java: net/starlark/java/eval/Dict.java:671 Dict.cast; the value type is
+            // Starlark.classType(Object.class) (Starlark.java:391).
             return Err(format!(
-                "got dict<{}, {}> for '{}', want dict<string, any>",
+                "got dict<{}, {}> for '{}', want dict<string, unknown>",
                 k.get_type(),
                 v.get_type(),
                 what

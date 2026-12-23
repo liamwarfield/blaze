@@ -32,6 +32,8 @@ serde_json.workspace = true
 # so only integration tests (tests/) use it.
 blaze_sky_top = { path = "../blaze_sky_top", features = ["testing"] }
 blaze_analysis = { path = "../blaze_analysis" }
+# PlatformFunction, produce_platform (tests/build_configuration_key_producer_test.rs, tests/platform_producer_test.rs).
+blaze_sky_analysis = { path = "../blaze_sky_analysis" }
 # InputFile, Packageoid (tests/graph_backed_recursive_package_provider_test.rs).
 blaze_packages = { path = "../blaze_packages" }
 # The other two `PrecomputedValue.STARLARK_SEMANTICS` statics (tests/starlark_semantics_key_test.rs).

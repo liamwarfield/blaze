@@ -632,6 +632,7 @@ impl<'t> Resolver<'_, 't> {
                 cond,
                 then,
                 els,
+                ..
             } => {
                 if self.at_file() {
                     self.errorf(
@@ -891,7 +892,7 @@ impl<'t> Resolver<'_, 't> {
                 self.blocks.pop();
             }
             // Java: Resolver.visit(CallExpression)
-            Expr::Call { func, args } => {
+            Expr::Call { func, args, .. } => {
                 let mut seen_varargs = false;
                 let mut seen_kwargs = false;
                 let mut keywords: Option<HashSet<&str>> = None;
@@ -960,7 +961,7 @@ impl<'t> Resolver<'_, 't> {
                 }
             }
             Expr::Dot { obj, .. } => self.visit_expr(obj),
-            Expr::Index { obj, key } => {
+            Expr::Index { obj, key, .. } => {
                 self.visit_expr(obj);
                 self.visit_expr(key);
             }
@@ -969,6 +970,7 @@ impl<'t> Resolver<'_, 't> {
                 start,
                 stop,
                 step,
+                ..
             } => {
                 self.visit_expr(obj);
                 for x in [start, stop, step].into_iter().flatten() {
@@ -1000,7 +1002,9 @@ impl<'t> Resolver<'_, 't> {
             Expr::IsInstance { start, .. } => {
                 self.errorf(*start, "isinstance() is not yet supported".to_owned());
             }
-            Expr::TypeApplication { constructor, args } => {
+            Expr::TypeApplication {
+                constructor, args, ..
+            } => {
                 self.use_ident(constructor);
                 for a in args {
                     self.visit_expr(a);

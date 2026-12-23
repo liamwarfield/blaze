@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::digest_hash_function::DigestHashFunction;
 use crate::dirent::Dirent;
 use crate::file_status::FileStatus;
-use crate::file_system::{FileSystem, FileSystemRef};
+use crate::file_system::{FileSystem, FileSystemRef, OutputStream};
 use crate::path_fragment::PathFragment;
 
 /// A hook of an operation on a path (its path string): `Some` answers it, `None` delegates.
@@ -22,6 +22,12 @@ pub type PathHook<R> = Box<dyn for<'a> Fn(&'a str) -> Option<R> + Send + Sync>;
 
 /// A hook of an operation on a path that may follow symbolic links.
 pub type PathFollowHook<R> = Box<dyn for<'a> Fn(&'a str, bool) -> Option<R> + Send + Sync>;
+
+/// A hook of `get_output_stream_for_close(path, append, internal)`: `Some` answers it, `None`
+/// delegates.
+pub type OutputStreamHook = Box<
+    dyn for<'a> Fn(&'a str, bool, bool) -> Option<io::Result<Box<dyn OutputStream>>> + Send + Sync,
+>;
 
 /// The operations a test can replace.
 #[derive(Default)]
@@ -33,6 +39,11 @@ pub struct Hooks {
     pub readdir: Option<PathFollowHook<io::Result<Vec<Dirent>>>>,
     /// `get_input_stream(path)`.
     pub get_input_stream: Option<PathHook<io::Result<Box<dyn Read + Send>>>>,
+    /// `get_output_stream_for_close(path, append, internal)`: the role of a Java test file
+    /// system that stubs `getOutputStream` (FileWriteStrategyTest's `SpiedFileSystem` at
+    /// FileWriteStrategyTest.java:86-104: an open that throws, or a stream whose close throws).
+    /// The hook sees `append` and `internal`, on which the Java stubs match.
+    pub get_output_stream_for_close: Option<OutputStreamHook>,
     /// `get_digest(path)`.
     pub get_digest: Option<PathHook<io::Result<Vec<u8>>>>,
     /// `get_fast_digest(path)`: the role of a Java test file system that overrides
@@ -52,7 +63,14 @@ pub struct Hooks {
     /// `delete` at :62 reports the path to the test before deleting). A hook that only observes
     /// the call returns `None`, so the delegate still deletes.
     pub delete: Option<PathHook<io::Result<bool>>>,
+    /// `rename_to(source, target)` (their path strings): the role of a Java test file system
+    /// that overrides `renameTo` (FileSystemUtilsTest's `FileAccessExceptionOnRenameFs` at
+    /// FileSystemUtilsTest.java:1100 and `MultipleDeviceFS` at :1111).
+    pub rename_to: Option<RenameHook>,
 }
+
+/// A hook of `rename_to(source, target)`: `Some` answers it, `None` delegates.
+pub type RenameHook = Box<dyn for<'a> Fn(&'a str, &'a str) -> Option<io::Result<()>> + Send + Sync>;
 
 /// A [`FileSystem`] that delegates to `delegate` except where a [`Hooks`] entry answers.
 pub struct FaultInjectingFileSystem {
@@ -371,6 +389,24 @@ impl FileSystem for FaultInjectingFileSystem {
         self.delegate.get_output_stream(path, append, internal)
     }
 
+    fn get_output_stream_for_close(
+        &self,
+        path: &PathFragment,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<Box<dyn OutputStream>> {
+        if let Some(r) = self
+            .hooks
+            .get_output_stream_for_close
+            .as_ref()
+            .and_then(|h| h(path.get_path_string(), append, internal))
+        {
+            return r;
+        }
+        self.delegate
+            .get_output_stream_for_close(path, append, internal)
+    }
+
     fn create_read_write_byte_channel(
         &self,
         path: &PathFragment,
@@ -396,6 +432,14 @@ impl FileSystem for FaultInjectingFileSystem {
     }
 
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
+        if let Some(result) = self
+            .hooks
+            .rename_to
+            .as_ref()
+            .and_then(|h| h(source_path.get_path_string(), target_path.get_path_string()))
+        {
+            return result;
+        }
         self.delegate.rename_to(source_path, target_path)
     }
 
@@ -499,5 +543,80 @@ impl FakeAttributeFileSystem {
     /// The path strings the fake `getxattr` was asked for so far, in order (from any thread).
     pub fn getxattr_paths(&self) -> Vec<String> {
         self.getxattr_paths.lock().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_system::FileSystemExt;
+    use crate::in_memory_fs::InMemoryFileSystem;
+
+    /// A stream whose close fails: the role of FileWriteStrategyTest's mocked `OutputStream`
+    /// whose `close()` throws (FileWriteStrategyTest.java:100-104).
+    struct FailingClose;
+
+    impl Write for FailingClose {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl OutputStream for FailingClose {
+        fn close(self: Box<Self>) -> io::Result<()> {
+            Err(io::Error::other("injected close"))
+        }
+    }
+
+    /// Not in Java's tests: the `get_output_stream_for_close` hook answers the open (an error,
+    /// or a stream of its own) for the paths it matches, and the delegate opens the rest.
+    #[test]
+    fn get_output_stream_for_close_hook_answers_open_and_close() {
+        let fs: FileSystemRef = FaultInjectingFileSystem::new(
+            Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256)),
+            Hooks {
+                get_output_stream_for_close: Some(Box::new(|path, append, internal| {
+                    match (path, append, internal) {
+                        ("/open-failure", false, false) => {
+                            Some(Err(io::Error::other("injected open")))
+                        }
+                        ("/close-failure", false, false) => Some(Ok(Box::new(FailingClose))),
+                        _ => None,
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+
+        let e = fs
+            .get_path("/open-failure")
+            .get_output_stream_for_close()
+            .err()
+            .expect("the open fails");
+        assert_eq!(e.to_string(), "injected open");
+
+        let mut out = fs
+            .get_path("/close-failure")
+            .get_output_stream_for_close()
+            .expect("open");
+        out.write_all(b"x").unwrap();
+        assert_eq!(out.close().unwrap_err().to_string(), "injected close");
+
+        // Not matched: the in-memory stream, whose close flushes and succeeds.
+        let other = fs.get_path("/other");
+        let mut out = other.get_output_stream_for_close().expect("open");
+        out.write_all(b"y").unwrap();
+        out.close().unwrap();
+        let mut content = String::new();
+        other
+            .get_input_stream()
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert_eq!(content, "y");
     }
 }

@@ -138,12 +138,12 @@ fn literal_pattern_test() {
     check_p(&pattern, "Axxxb", false);
 
     flags |= CANON_EQ;
-    // Note: Possible issue
+    // RegExTest.java:695
     let _p = pf("testa\u{030a}", flags);
     check_p(&pattern, "testa\u{030a}", false);
     check_p(&pattern, "test\u{00e5}", false);
 
-    // Supplementary character test
+    // RegExTest.java:700
     let mut flags = LITERAL;
 
     let pattern = pu(&to_supplementaries("abc\\t$^"), flags);
@@ -186,7 +186,7 @@ fn literal_pattern_test() {
 
     flags |= CANON_EQ;
     let t = to_supplementaries("test");
-    // Note: Possible issue
+    // RegExTest.java:695
     let _p = pu(&cat(&t, &w("a\u{030a}")), flags);
     check_pu(&pattern, &cat(&t, &w("a\u{030a}")), false);
     check_pu(&pattern, &cat(&t, &w("\u{00e5}")), false);
@@ -214,7 +214,7 @@ fn literal_replacement_test() {
     let result = matcher.replace_all(&literal_replacement).unwrap();
     assert_eq!(s(&result), "zzz\\t$\\$zzz");
 
-    // Supplementary character test
+    // RegExTest.java:700
     let pattern = pu(&to_supplementaries("abc"), flags);
     let mut matcher = pattern.matcher(to_supplementaries("zzzabczzz"));
     let replace_test = "$0";
@@ -277,7 +277,7 @@ fn region_test() {
     matcher.use_anchoring_bounds(false);
     assert!(!matcher.find());
 
-    // Supplementary character test
+    // RegExTest.java:700
     let pattern = pu(&to_supplementaries("abc"), 0);
     let mut matcher = pattern.matcher(to_supplementaries("abcdefabc"));
     matcher.region(0, 9 * 2);
@@ -315,7 +315,7 @@ fn region_test() {
     matcher.use_anchoring_bounds(false);
     assert!(!matcher.find());
 
-    // JDK-8230829
+    // RegExTest.java:868
     let pattern = p("\\ud800\\udc61");
     let mut matcher = pattern.matcher(vec![0xD800, 0xDC61]);
     matcher.region(0, 1);
@@ -361,7 +361,7 @@ fn escaped_segment_test() {
     let pattern = p("(\\Qdir1\\dir2\\\\E)");
     check_p(&pattern, "dir1\\dir2\\", true);
 
-    // Supplementary character test
+    // RegExTest.java:700
     let pattern = pu(&to_supplementaries("\\Qdir1\\dir2\\E"), 0);
     check_pu(&pattern, &to_supplementaries("dir1\\dir2"), true);
 
@@ -381,19 +381,19 @@ fn non_capture_repetition_test() {
         "(?:\\w{4})+;",
         "(?:\\w{8})*;",
         "(?:\\w{2}){2,4};",
-        "(?:\\w{4}){2,};", // only matches the
-        ".*?(?:\\w{5})+;", //     specified minimum
-        ".*?(?:\\w{9})*;", //     number of reps - OK
-        "(?:\\w{4})+?;",   // lazy repetition - OK
-        "(?:\\w{4})++;",   // possessive repetition - OK
-        "(?:\\w{2,}?)+;",  // non-deterministic - OK
-        "(\\w{4})+;",      // capturing group - OK
+        "(?:\\w{4}){2,};", // RegExTest.java:926
+        ".*?(?:\\w{5})+;", // RegExTest.java:927
+        ".*?(?:\\w{9})*;", // RegExTest.java:928
+        "(?:\\w{4})+?;",   // RegExTest.java:929
+        "(?:\\w{4})++;",   // RegExTest.java:930
+        "(?:\\w{2,}?)+;",  // RegExTest.java:931
+        "(\\w{4})+;",      // RegExTest.java:932
     ];
 
     for pattern in patterns {
-        // Check find()
+        // RegExTest.java:936
         check_f(pattern, 0, input, input, true);
-        // Check matches()
+        // RegExTest.java:938
         let p = p(pattern);
         let mut m = p.matcher_str(input);
         assert!(m.matches(), "{pattern}");
@@ -463,7 +463,7 @@ fn java_char_class_test() {
         }
     }
 
-    // Supplementary character test
+    // RegExTest.java:700
     for _ in 0..1000 {
         let c = generator.next_int_bound(0x10FFFF - 0x10000) + 0x10000;
         for (prop, f) in checks {

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use blaze_exec::exec::io::{
-    BinaryInputStreamWrapper, JsonInputStreamWrapper, JsonOutputStreamWrapper, MessageInputStream,
-    MessageOutputStream,
+    BinaryInputStreamWrapper, FlushingOutputStream, JsonInputStreamWrapper,
+    JsonOutputStreamWrapper, MessageInputStream, MessageOutputStream,
 };
 use blaze_exec::exec::stable_sort::stable_sort;
 use blaze_protos::JavaMessage;
@@ -65,7 +65,9 @@ fn oracle_execlog_json_round_trips() {
         assert!(!execs.is_empty());
 
         let buffer = SharedBuffer::default();
-        let mut out = JsonOutputStreamWrapper::<SpawnExec>::new(Box::new(buffer.clone()));
+        let mut out = JsonOutputStreamWrapper::<SpawnExec>::new(Box::new(FlushingOutputStream(
+            buffer.clone(),
+        )));
         for ex in &execs {
             out.write(ex).unwrap();
         }

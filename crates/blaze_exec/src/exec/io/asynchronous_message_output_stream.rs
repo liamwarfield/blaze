@@ -1,6 +1,6 @@
 //! Port of `lib/util/io/AsynchronousMessageOutputStream.java`.
 
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use blaze_util::uncaught_exception::panic_message;
 use blaze_vfs::Path;
 use parking_lot::Mutex;
 
-use super::{FlushingOutputStream, MessageOutputStream, OutputStream};
+use super::{BufferedOutputStream, MessageOutputStream, OutputStream};
 
 /// State shared with the writer thread.
 struct Shared {
@@ -60,11 +60,11 @@ impl<T: JavaMessage> AsynchronousMessageOutputStream<T> {
     pub fn new_for_path(path: &Path) -> io::Result<AsynchronousMessageOutputStream<T>> {
         Ok(Self::new(
             path.get_path_string(),
-            Box::new(FlushingOutputStream(BufWriter::with_capacity(
+            Box::new(BufferedOutputStream::with_capacity(
                 // Use a buffer of 100 kByte, scientifically chosen at random.
                 100000,
-                path.get_output_stream()?,
-            ))),
+                path.get_output_stream_for_close()?,
+            )),
         ))
     }
 

@@ -325,14 +325,11 @@ fn install_test_crash_handler() {
 ///
 /// PORT: no Java counterpart (blocking engine, deleted in stage 7). SAFETY of its uses: a
 /// counted task ends, or is dropped unrun, before `Run::evaluate_roots` returns (it waits for
-/// `outstanding` to be 0), and the run outlives `evaluate_roots`. A stalled task is not
-/// counted here (Java's evaluator does not count it either) and waits in the executor's
-/// stall queue; it runs only after the go-ahead hands it to a pool
-/// (`MultiExecutorQueueVisitor::execute_in_pool`), and from then on the visitor's own task
-/// count holds it until its closure returns. `evaluate_roots` waits for that count
-/// (`NodeEntryVisitor::wait_for_completion`) before it returns. A stalled task reads the run
-/// only after taking its batch slot, so one that runs after its requester has taken every
-/// slot (`BatchGuard`) does not touch it.
+/// `outstanding` to be 0), and the run outlives `evaluate_roots`. A stalled task (one handed
+/// on with the stall flag, held in the executor's stall queue until the go-ahead) is counted
+/// too (restart plan erratum 14): it is launched by the go-ahead and runs, or it is dropped
+/// unrun at the evaluation's quiescence ([`Run::release_if_quiescent`]), so it ends before
+/// `evaluate_roots` returns either way.
 #[derive(Clone, Copy)]
 struct RunPtr(*const Run<'static>);
 
@@ -381,8 +378,8 @@ enum Parked {
 /// `running` counts the threads of this evaluation that are not parked: a pool thread running
 /// one of the evaluation's tasks (a root task, a batch key's task), or a fresh thread for a deep
 /// key, from its start to its end, outside the three waits of [`Parked`]. `queued` counts the
-/// evaluation's tasks handed to its executor and not started (a stalled task is not counted, as
-/// Java's executor does not count it); it is counted before the task is handed on, so before
+/// evaluation's tasks handed to its executor and not started (a stalled task is counted under
+/// `stalled` instead, see below); it is counted before the task is handed on, so before
 /// the task that hands it on can end (P3-3 of docs/skyframe-restart.md, section 6, state 4). A
 /// thread that waits for a pool slot after a wait counts as running. Every transition (hand-on,
 /// start, end, park, unpark) is made under this one lock. The evaluation is quiescent when
@@ -398,6 +395,29 @@ struct Activity {
     running: usize,
     /// The evaluation's counted tasks handed to its executor and not started.
     queued: usize,
+    /// The evaluation's counted tasks that its executor holds until the go-ahead and that have
+    /// not started (restart plan erratum 14): held in the stall queue, or launched by the
+    /// go-ahead and not started yet. A task is counted here when the executor says it holds it
+    /// ([`Run::task_stalled`]), not by its key: a task handed on with the stall flag that the
+    /// executor does not hold (an executor without an execution pool,
+    /// lib/concurrent/MultiExecutorQueueVisitor.java:65, :102) is a queued task (review of 58a,
+    /// P14-3). With the gate open, such a task was launched, or is being launched by the running
+    /// thread that gave the go-ahead (the gate first, then the launch, SkyframeBuildView.java:722),
+    /// and will start, so the evaluation is not quiescent. With the gate closed, no launch has
+    /// begun and every such task is still in the stall queue, so the evaluation is quiescent as
+    /// Java's is (its visitor counts a stalled runnable only from the launch,
+    /// lib/concurrent/MultiExecutorQueueVisitor.java:100-111, AbstractQueueVisitor.java:321-341),
+    /// and the quiescence drops them unrun ([`Run::release_if_quiescent`]). With the gate
+    /// released, or with no gate (a broken invariant, see [`Run::task_stalled`]), the same holds
+    /// for the tasks still in the stall queue; one that a later launch handed to its pool starts
+    /// whatever the quiescence read, and nothing is released for it (step 1 drops only what the
+    /// stall queue holds and never reaches the cycle release while a task is stalled).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Java's `remainingTasks`
+    /// does not hold a stalled runnable before its launch; here it is counted from its hand-on,
+    /// under this separate count, which the quiescence rule reads as above, so the evaluation is
+    /// quiescent exactly when Java's is.
+    stalled: usize,
     /// The parked threads by token: the thread and what it waits for.
     parked: HashMap<u64, (ThreadId, Parked)>,
     next_token: u64,
@@ -424,6 +444,19 @@ impl Drop for ThreadExit<'_, '_> {
 struct CountedTask {
     run: RunPtr,
     started: bool,
+    /// For a task handed on with the stall flag: set when its executor holds it until the
+    /// go-ahead ([`Run::task_stalled`]); it is counted under `Activity::stalled` from then on
+    /// until it starts. `None` for every other task.
+    stalled: Option<Arc<AtomicBool>>,
+}
+
+impl CountedTask {
+    /// Whether the executor holds (or held) this task until the go-ahead.
+    fn is_stalled(&self) -> bool {
+        self.stalled
+            .as_ref()
+            .is_some_and(|stalled| stalled.load(Ordering::SeqCst))
+    }
 }
 
 impl Drop for CountedTask {
@@ -433,11 +466,22 @@ impl Drop for CountedTask {
         if self.started {
             run.thread_exited(None);
         } else {
-            run.task_dropped();
+            run.task_dropped(self.is_stalled());
         }
         // Last: the evaluating thread may return once the count is 0.
         run.task_ended();
     }
+}
+
+/// Whether `route` hands a task on with the stall flag (`should_stall_awaiting_signal`).
+fn is_stall_route(route: Route) -> bool {
+    matches!(
+        route,
+        Route::Pool {
+            should_stall_awaiting_signal: true,
+            ..
+        }
+    )
 }
 
 /// What [`Run::wake_if_stuck`] found the evaluation needs, carried out by [`Run::apply`] once
@@ -450,6 +494,9 @@ struct Wake {
     root_task: Option<usize>,
     /// A worker for each pool with queued tasks, whatever the thread cap.
     ensure_workers: bool,
+    /// The stalled tasks are taken from the executor and dropped unrun (the quiescence's step 1,
+    /// [`Run::release_if_quiescent`]; restart plan erratum 14).
+    drop_stalled: bool,
 }
 
 enum WaitKeys {
@@ -1253,8 +1300,8 @@ impl Evaluator {
     }
 
     /// One server-log record of the measurements, at the end of each evaluation. Each value
-    /// is the highest since this evaluator was made, so a gate reads the last record of a
-    /// clean build.
+    /// is the highest since this evaluator was made (an evaluator made again within one build
+    /// starts from 0), so a gate reads the highest of the clean build's records.
     ///
     /// PORT: no Java counterpart (measurement; restart plan erratum 10, E1). The record is not
     /// an output the oracle judges; Java's server log has no such line.
@@ -2068,6 +2115,9 @@ struct Batch {
     /// task, the visitor let it die unrun, or it failed between taking its slot and running
     /// it), each with whether the task had taken it: the requester takes them over.
     dropped: Mutex<Vec<(usize, bool)>>,
+    /// Whether the executor holds the task of a slot until the go-ahead: the requester's park
+    /// then asks for a root task ([`Run::park_as`]).
+    stalled_slots: AtomicBool,
     #[cfg(test)]
     completion_delay: Option<Duration>,
 }
@@ -2173,7 +2223,12 @@ impl BatchGuard<'_, '_> {
             if self.batch.remaining.load(Ordering::SeqCst) == 0 {
                 return;
             }
-            let token = self.run.park(Parked::Batch(self.batch.clone()));
+            // With a slot's task held until the go-ahead, this park asks for a root task, as a
+            // park at the gate does (review of 58a, P14-1).
+            let token = self.run.park_as(
+                Parked::Batch(self.batch.clone()),
+                self.batch.stalled_slots.load(Ordering::SeqCst),
+            );
             managed_block(false, || {
                 let mut g = self.batch.mu.lock();
                 while self.batch.remaining.load(Ordering::SeqCst) > 0 && !self.batch.has_dropped() {
@@ -2811,23 +2866,15 @@ impl<'e> Run<'e> {
             return;
         }
         let mut queues: Vec<(Route, VecDeque<(SkyKey, bool)>)> = vec![];
+        let mut stalled_roots: Vec<(SkyKey, Route, bool)> = vec![];
         for (key, done) in roots.iter().zip(done_before_evaluation) {
             let route = visitor.route(key);
-            if let Route::Pool {
-                should_stall_awaiting_signal: true,
-                ..
-            } = route
-            {
-                // Java queues a stallable root's runnable until the go-ahead
-                // (NodeEntryVisitor.java:256-259). No root of a real evaluation is stallable (the
-                // merged evaluation's roots are BuildDriverKeys); the root queues of the blocking
-                // engine do not serve the stall queue. Served when roots are one task each
-                // (stage 7).
-                unreachable!(
-                    "a stallable key as a root of an evaluation on a \
-                     MultiThreadPoolsQuiescingExecutor (NodeEntryVisitor.java:256-259; stage 7): \
-                     {key:?}"
-                );
+            if is_stall_route(route) {
+                // Java hands a stallable root's runnable on with the stall flag, as any key's
+                // (ParallelEvaluator.java:141-147 enqueues each root;
+                // NodeEntryVisitor.java:256-259): its own counted stalled task, not a root queue.
+                stalled_roots.push((key.clone(), route, done.is_some()));
+                continue;
             }
             match queues.iter_mut().find(|(r, _)| *r == route) {
                 Some((_, queue)) => queue.push_back((key.clone(), done.is_some())),
@@ -2846,11 +2893,25 @@ impl<'e> Run<'e> {
             .map(|(i, (_, queue))| (i, queue.len().min(self.parallelism())))
             .collect();
         *self.root_queues.lock() = queues;
+        // PORT: no Java counterpart (erratum 14, as erratum 13's K-6): with a stalled root, the
+        // evaluating thread is a running thread of the activity account while it hands the roots
+        // on, so that its end is a transition at which a quiescence (every root stalled, no
+        // go-ahead) is seen.
+        let hands_on_stalled = !stalled_roots.is_empty();
+        if hands_on_stalled {
+            self.thread_started();
+        }
         for (route_index, count) in launches {
             for _ in 0..count {
                 self.count_task();
                 self.submit_root_task(route_index);
             }
+        }
+        for (key, route, done_before) in stalled_roots {
+            self.submit_stalled_root(key, route, done_before);
+        }
+        if hands_on_stalled {
+            self.thread_exited(None);
         }
         self.wait_for_tasks();
         // Java: ParallelEvaluator.waitForCompletionAndConstructResult: visitor.waitForCompletion().
@@ -2883,25 +2944,18 @@ impl<'e> Run<'e> {
         enum RootTask {
             Restartable(SkyKey, bool),
             Blocking(usize),
+            Stalled(SkyKey, Route, bool),
         }
         let mut queues: Vec<(Route, VecDeque<(SkyKey, bool)>)> = vec![];
         let mut tasks: Vec<RootTask> = Vec::with_capacity(roots.len());
         for (key, done) in roots.iter().zip(done_before_evaluation) {
             let route = visitor.route(key);
-            if let Route::Pool {
-                should_stall_awaiting_signal: true,
-                ..
-            } = route
-            {
-                // As in `evaluate_roots`.
-                unreachable!(
-                    "a stallable key as a root of an evaluation on a \
-                     MultiThreadPoolsQuiescingExecutor (NodeEntryVisitor.java:256-259; stage 7): \
-                     {key:?}"
-                );
-            }
             if self.ev.is_restartable(key) {
+                // A stallable one is handed on with the stall flag by `submit_node_task`.
                 tasks.push(RootTask::Restartable(key.clone(), done.is_some()));
+            } else if is_stall_route(route) {
+                // As in `evaluate_roots`.
+                tasks.push(RootTask::Stalled(key.clone(), route, done.is_some()));
             } else {
                 queues.push((route, VecDeque::from([(key.clone(), done.is_some())])));
                 tasks.push(RootTask::Blocking(queues.len() - 1));
@@ -2922,6 +2976,9 @@ impl<'e> Run<'e> {
                 RootTask::Blocking(route_index) => {
                     self.count_task();
                     self.submit_root_task(route_index);
+                }
+                RootTask::Stalled(key, route, done_before) => {
+                    self.submit_stalled_root(key, route, done_before)
                 }
             }
         }
@@ -2954,11 +3011,16 @@ impl<'e> Run<'e> {
         *self.outstanding.lock() += 1;
     }
 
-    /// Hands the executor a counted task (see [`Run::count_task`]) that runs `body` on this run.
+    /// Hands the executor a counted task (see [`Run::count_task`]) that runs `body` on this run,
+    /// and returns whether the executor holds it until the go-ahead. A task handed on with the
+    /// stall flag (`route`) is counted as queued until the executor says it holds it
+    /// ([`Run::task_stalled`]), so that the account follows what the executor did with the task
+    /// and not its key (review of 58a, P14-3): an executor without an execution pool runs it at
+    /// once (lib/concurrent/MultiExecutorQueueVisitor.java:65, :102).
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7). A panic of `body` is the
     /// evaluation's crash (rethrown by `evaluate`), as a function's is.
-    fn submit_counted<B: FnOnce(&Run<'_>) + Send + 'static>(&self, route: Route, body: B) {
+    fn submit_counted<B: FnOnce(&Run<'_>) + Send + 'static>(&self, route: Route, body: B) -> bool {
         /// Fields drop in order: a body dropped unrun (its [`SlotTask`] hands its slot back)
         /// is dropped before the task's count ends, so the requester's park condition is met
         /// before the task stops counting as queued.
@@ -2966,11 +3028,13 @@ impl<'e> Run<'e> {
             body: B,
             task: CountedTask,
         }
+        let stalled = is_stall_route(route).then(|| Arc::new(AtomicBool::new(false)));
         let pending = Pending {
             body,
             task: CountedTask {
                 run: RunPtr::new(self),
                 started: false,
+                stalled: stalled.clone(),
             },
         };
         let runnable: Runnable = Box::new(move || {
@@ -2980,18 +3044,54 @@ impl<'e> Run<'e> {
             let Pending { body, mut task } = pending;
             // SAFETY: a counted task; see `RunPtr`.
             let run = unsafe { task.run.get() };
-            run.task_started();
+            let held = task.is_stalled();
+            run.task_started(held);
             task.started = true;
-            let _pool = PoolScope::enter(run, route);
+            // A task its executor held until the go-ahead is launched on the execution-phase
+            // pool, whatever its route (MultiExecutorQueueVisitor.java:150-158, :154; review of
+            // 58a, P14-4).
+            let scope = if held {
+                Route::Pool {
+                    thread_pool_type: ThreadPoolType::ExecutionPhase,
+                    should_stall_awaiting_signal: false,
+                }
+            } else {
+                route
+            };
+            let _pool = PoolScope::enter(run, scope);
             if let Err(payload) = catch_unwind(AssertUnwindSafe(|| body(run))) {
                 run.note_crash(payload);
             }
             drop(task);
         });
-        self.visitor
+        let visitor = self
+            .visitor
             .get()
-            .expect("tasks are handed on once the roots are")
-            .execute(route, runnable);
+            .expect("tasks are handed on once the roots are");
+        match &stalled {
+            Some(flag) => {
+                visitor.execute_noting_stall(route, runnable, &mut || self.task_stalled(flag))
+            }
+            None => visitor.execute(route, runnable),
+        }
+        stalled.is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    /// Hands a stallable root to its own counted task, with the stall flag: held until the
+    /// go-ahead, then evaluated as a root of a root queue is ([`Run::evaluate_root`]); dropped
+    /// unrun if the evaluation is quiescent without the go-ahead, the root then not evaluated, as
+    /// Java's runnable that is never launched leaves it.
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
+    fn submit_stalled_root(&self, key: SkyKey, route: Route, done_before: bool) {
+        // Java makes every root's node before it enqueues any (ParallelEvaluator.java:138,
+        // `createIfAbsentBatch`); the other roots' nodes are made when their task claims them.
+        // A root whose task is dropped still has its node, for the result and the cycle check.
+        self.ev.graph.create_if_absent(&key);
+        self.count_task();
+        self.submit_counted(route, move |run| {
+            run.evaluate_root(&key, done_before);
+            run.ev.unregister_thread();
+        });
     }
 
     /// Hands the executor a root task (already counted) that takes the roots of the queue at
@@ -3005,21 +3105,58 @@ impl<'e> Run<'e> {
     }
 
     /// A counted task starts on a thread of the executor (queued until now).
-    fn task_started(&self) {
+    fn task_started(&self, stalled: bool) {
         let mut activity = self.activity.lock();
-        activity.queued -= 1;
+        if stalled {
+            activity.stalled -= 1;
+        } else {
+            activity.queued -= 1;
+        }
         activity.running += 1;
         #[cfg(test)]
         self.snapshot_activity_for_testing(&activity, "started");
     }
 
-    /// A counted task was dropped without running (its executor refused it).
-    fn task_dropped(&self) {
+    /// The executor holds a counted task handed on with the stall flag until the go-ahead
+    /// (`flag` is the task's): it is counted as stalled from now on. Called by the executor
+    /// before it queues the task, under the lock that its launch and
+    /// `take_stalled_runnables_for_drop` take, so before the task can start or be dropped. Lock
+    /// order: the executor's stall queue, then the activity.
+    ///
+    /// Invariant (review of 58a, P14-2): an evaluation whose executor holds a task until the
+    /// go-ahead has a stall gate. The product sets the two together (blaze_sky_top
+    /// skyframe_build_view.rs, the merged evaluation's context, and its go-ahead callback gives
+    /// the gate's go-ahead before the launch). Broken, it is the evaluation's crash, with the
+    /// text below: the quiescence then drops the held tasks as without the go-ahead
+    /// ([`Run::release_if_quiescent`]), so the evaluation ends and `evaluate` rethrows it, where
+    /// the account would otherwise wait for them for ever.
+    fn task_stalled(&self, flag: &AtomicBool) {
+        if self.ctx.stall_gate.is_none() {
+            self.note_crash(Box::new(
+                "the executor held a task until the go-ahead in an evaluation without a stall gate"
+                    .to_owned(),
+            ));
+        }
+        let mut activity = self.activity.lock();
+        activity.queued -= 1;
+        activity.stalled += 1;
+        flag.store(true, Ordering::SeqCst);
+        #[cfg(test)]
+        self.snapshot_activity_for_testing(&activity, "stalled");
+    }
+
+    /// A counted task was dropped without running (its executor refused it, or the quiescence
+    /// dropped it from the stall queue).
+    fn task_dropped(&self, stalled: bool) {
         let wake = {
             let mut activity = self.activity.lock();
-            activity.queued -= 1;
-            let wake = self.wake_if_stuck(&mut activity, false);
-            self.release_if_quiescent(&activity);
+            if stalled {
+                activity.stalled -= 1;
+            } else {
+                activity.queued -= 1;
+            }
+            let mut wake = self.wake_if_stuck(&mut activity, false);
+            wake.drop_stalled = self.release_if_quiescent(&activity);
             wake
         };
         self.apply(wake);
@@ -3050,8 +3187,8 @@ impl<'e> Run<'e> {
             if let Some(join) = join {
                 join.fetch_sub(1, Ordering::SeqCst);
             }
-            let wake = self.wake_if_stuck(&mut activity, false);
-            self.release_if_quiescent(&activity);
+            let mut wake = self.wake_if_stuck(&mut activity, false);
+            wake.drop_stalled = self.release_if_quiescent(&activity);
             #[cfg(test)]
             self.snapshot_activity_for_testing(&activity, "exited");
             wake
@@ -3060,26 +3197,33 @@ impl<'e> Run<'e> {
     }
 
     /// This thread parks in `parked` (it gives back its pool slot from now on, or passed it on
-    /// to the fresh thread it joins). With roots left that no root task has taken, a stalled
-    /// key's thread has a root task queued for them, so that the analysis of the other roots,
-    /// whose conclusion gives the go-ahead, goes on beside it; any other park does so only when
-    /// it leaves no thread running (Java: a queued root is taken by any free thread; here a
-    /// parked thread frees none, and the roots must not wait for a thread that never comes).
-    /// "Leaves no thread running" is exact: no thread runs and no parked thread's condition is
-    /// met (the rule of the quiescence release, see [`Activity`]), so a thread about to run
-    /// again does not cause a request.
+    /// to the fresh thread it joins). A park at the gate serves the roots ([`Run::park_as`]).
     fn park(&self, parked: Parked) -> u64 {
+        let at_gate = matches!(parked, Parked::Gate);
+        self.park_as(parked, at_gate)
+    }
+
+    /// [`Run::park`]. With roots left that no root task has taken, a park that `serves_roots`
+    /// has a root task queued for them: a stalled key's thread at the gate, and a thread that
+    /// waits for a task its executor holds until the go-ahead (a hand-off or a batch slot,
+    /// restart plan erratum 14; review of 58a, P14-1). So the analysis of the other roots, whose
+    /// conclusion gives the go-ahead, goes on beside it. Any other park does so only when it
+    /// leaves no thread running (Java: a thread whose function asks for a key that is not done
+    /// returns and takes a queued root; here a parked thread frees none, and the roots must not
+    /// wait for a thread that never comes). "Leaves no thread running" is exact: no thread runs
+    /// and no parked thread's condition is met (the rule of the quiescence release, see
+    /// [`Activity`]), so a thread about to run again does not cause a request.
+    fn park_as(&self, parked: Parked, serves_roots: bool) -> u64 {
         let (token, wake) = {
             let mut activity = self.activity.lock();
             activity.running = activity.running.saturating_sub(1);
-            let is_gate = matches!(parked, Parked::Gate);
             let token = activity.next_token;
             activity.next_token += 1;
             activity
                 .parked
                 .insert(token, (std::thread::current().id(), parked));
-            let wake = self.wake_if_stuck(&mut activity, is_gate);
-            self.release_if_quiescent(&activity);
+            let mut wake = self.wake_if_stuck(&mut activity, serves_roots);
+            wake.drop_stalled = self.release_if_quiescent(&activity);
             #[cfg(test)]
             self.snapshot_activity_for_testing(&activity, "parked");
             (token, wake)
@@ -3090,13 +3234,14 @@ impl<'e> Run<'e> {
 
     /// What the evaluation needs when a thread stops running (`activity` is this run's, locked
     /// by the caller): when no thread runs and no parked thread's condition is met (or the
-    /// thread parks at the stall gate), a root task for the roots left, counted here; when no
-    /// thread runs and counted tasks are queued, a worker for them whatever the thread cap.
+    /// thread parks in a park that `serves_roots`, see [`Run::park_as`]), a root task for the
+    /// roots left, counted here; when no thread runs and counted tasks are queued, a worker for
+    /// them whatever the thread cap.
     ///
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7). Invariant it keeps: the
     /// evaluation is never left with every thread parked on conditions only a queued task or a
     /// root no task has taken could meet.
-    fn wake_if_stuck(&self, activity: &mut Activity, gate_park: bool) -> Wake {
+    fn wake_if_stuck(&self, activity: &mut Activity, serves_roots: bool) -> Wake {
         // Only for a stall gate, as before the account was kept in every evaluation (erratum 13,
         // K-1): the root task and the worker serve the stalled roots (N-14).
         if self.ctx.stall_gate.is_none() {
@@ -3104,7 +3249,7 @@ impl<'e> Run<'e> {
         }
         let stuck = activity.running == 0 && !self.some_parked_condition_met(activity);
         let mut wake = Wake::default();
-        if gate_park || stuck {
+        if serves_roots || stuck {
             // Lock order: the activity, then the root queues, then the outstanding count.
             let left = self
                 .root_queues
@@ -3119,7 +3264,9 @@ impl<'e> Run<'e> {
                 wake.root_task = Some(route_index);
             }
         }
-        if stuck && activity.queued > 0 {
+        // A stalled task launched by the go-ahead waits in its pool like a queued one (erratum
+        // 14); one still in the stall queue makes the request a no-op.
+        if stuck && (activity.queued > 0 || activity.stalled > 0) {
             wake.ensure_workers = true;
         }
         wake
@@ -3138,6 +3285,14 @@ impl<'e> Run<'e> {
                     pool.ensure_worker_for_queued_tasks();
                 }
             }
+        }
+        if wake.drop_stalled
+            && let Some(visitor) = self.visitor.get()
+            && let Some(executor) = visitor.executor().as_multi_thread_pools()
+        {
+            // Dropped here, with no lock held: each task's destructors close its account
+            // (`CountedTask::drop`, `HandOffSender::drop`, `SlotTask::drop`).
+            drop(executor.take_stalled_runnables_for_drop());
         }
     }
 
@@ -3162,7 +3317,13 @@ impl<'e> Run<'e> {
     /// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section
     /// 6, state 4, and erratum 13). Java's evaluation at quiescence has no thread waiting: its
     /// functions have returned null, and the cycle detector runs (ParallelEvaluator.java:553-567).
-    fn release_if_quiescent(&self, activity: &Activity) {
+    ///
+    /// Returns whether the stalled tasks are to be dropped: step 1 with stalled tasks (restart
+    /// plan erratum 14). They are taken from the executor and dropped by [`Run::apply`], with no
+    /// lock held, since their destructors take the activity lock. Step 1 does not wait for an
+    /// abort or an interrupt: an evaluation that stops with stalled tasks drops them at its
+    /// quiescence, so that its counted tasks end ([`Run::wait_for_tasks`]).
+    fn release_if_quiescent(&self, activity: &Activity) -> bool {
         #[cfg(test)]
         if self
             .ctx
@@ -3170,32 +3331,55 @@ impl<'e> Run<'e> {
             .as_ref()
             .is_some_and(|gate| gate.release_disabled_for_testing.load(Ordering::SeqCst))
         {
-            return;
+            return false;
         }
         if activity.running != 0 || activity.queued != 0 || self.roots_left() > 0 {
-            return;
+            return false;
+        }
+        // A stalled task with the gate open was launched by the go-ahead, or is being launched
+        // by a running thread, and will start (`Activity::stalled`).
+        if activity.stalled > 0 && self.stall_gate_open() {
+            return false;
         }
         if self.some_parked_condition_met(activity) {
-            return;
+            return false;
         }
-        if let Some(gate) = &self.ctx.stall_gate
-            && activity
-                .parked
-                .values()
-                .any(|(_, parked)| matches!(parked, Parked::Gate))
-        {
-            gate.release_without_go_ahead();
-            #[cfg(test)]
-            self.ev.releases_for_testing.lock().push("gate");
-            return;
+        let gate_park = activity
+            .parked
+            .values()
+            .any(|(_, parked)| matches!(parked, Parked::Gate));
+        if gate_park || activity.stalled > 0 {
+            // Step 1: Java's runnables that wait for a go-ahead that can no longer come are never
+            // run. A thread parked at the gate exists only with a gate, and stalled tasks with
+            // the gate open were ruled out above, so the gate is not open (or there is none: the
+            // crash of `Run::task_stalled`, whose held tasks are dropped here all the same).
+            if let Some(gate) = &self.ctx.stall_gate
+                && gate.state() == crate::stall_gate::StallGateState::Closed
+            {
+                gate.release_without_go_ahead();
+                #[cfg(test)]
+                self.ev.releases_for_testing.lock().push("gate");
+            }
+            return activity.stalled > 0;
         }
         if activity.parked.is_empty()
             || self.aborting.load(Ordering::SeqCst)
             || self.ev.interrupted.load(Ordering::SeqCst)
         {
-            return;
+            return false;
         }
         self.release_cycle(activity);
+        false
+    }
+
+    /// Whether the evaluation's stall gate gave the go-ahead: its stalled tasks were launched,
+    /// or are being launched by the thread that gave it, and will start (`Activity::stalled`).
+    /// False without a gate (see [`Run::task_stalled`]).
+    fn stall_gate_open(&self) -> bool {
+        self.ctx
+            .stall_gate
+            .as_ref()
+            .is_some_and(|gate| gate.state() == crate::stall_gate::StallGateState::Open)
     }
 
     /// The cycle release (restart plan r9 section 6, state 4, step 2; erratum 13): the evaluation
@@ -3359,9 +3543,11 @@ impl<'e> Run<'e> {
             .collect();
         parked.sort();
         format!(
-            "running {}, queued {}, roots left {}, outstanding tasks {:?}, gate {:?}, parked {:?}",
+            "running {}, queued {}, stalled {}, roots left {}, outstanding tasks {:?}, gate {:?}, \
+             parked {:?}",
             activity.running,
             activity.queued,
+            activity.stalled,
             self.roots_left(),
             // `try_lock`: a diagnostic, it must not wait while the activity lock is held.
             self.outstanding.try_lock().map(|o| *o),
@@ -3390,13 +3576,18 @@ impl<'e> Run<'e> {
             let Some((k, done_before)) = self.root_queues.lock()[route_index].1.pop_front() else {
                 break;
             };
-            let r = self.eval_dep(&k, None);
-            // Scheduling above starts concurrent evaluation, so a key that is a dependency of
-            // an earlier key may have become done while this loop was running. Avoid reporting
-            // it twice.
-            if r.was_done && r.entry.is_done() && done_before {
-                self.inform_progress_receiver_that_value_is_done(&k, &r.entry);
-            }
+            self.evaluate_root(&k, done_before);
+        }
+    }
+
+    /// Evaluates the root `k` on this thread; `done_before`: it was done before the evaluation.
+    fn evaluate_root(&self, k: &SkyKey, done_before: bool) {
+        let r = self.eval_dep(k, None);
+        // Scheduling above starts concurrent evaluation, so a key that is a dependency of
+        // an earlier key may have become done while this loop was running. Avoid reporting
+        // it twice.
+        if r.was_done && r.entry.is_done() && done_before {
+            self.inform_progress_receiver_that_value_is_done(k, &r.entry);
         }
     }
 
@@ -3942,7 +4133,10 @@ impl<'e> Run<'e> {
     }
 
     /// Hands `key`'s task to its pool, counted ([`Run::count_task`]) before it is handed on.
-    /// Called once the progress receiver was told ([`Run::enqueue_progress`]).
+    /// Called once the progress receiver was told ([`Run::enqueue_progress`]). A stallable key's
+    /// task is handed on with the stall flag (NodeEntryVisitor.java:256-259): held until the
+    /// go-ahead (MultiExecutorQueueVisitor.java:100-111), or dropped unrun at a quiescence
+    /// without it, the node then left in flight as Java's never-launched runnable leaves it.
     // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
     fn submit_node_task(&self, key: &SkyKey) {
         let route = self
@@ -3950,32 +4144,6 @@ impl<'e> Run<'e> {
             .get()
             .expect("tasks are handed on once the roots are")
             .route(key);
-        if let Route::Pool {
-            should_stall_awaiting_signal: true,
-            ..
-        } = route
-        {
-            // A stalled task is not counted as queued (`Activity`): the counted node tasks of
-            // the restartable mode do not serve the stall queue yet.
-            // PORT: temporary unported site; it goes in restart plan stage 5.
-            // Only the restartable mode reaches it (`Evaluator::is_restartable`), and
-            // in stage 0b only tests name a restartable function
-            // (`EvaluatorBuilder::restartable`).
-            // It stands for Java's hold of a stallable key's runnable until the go-ahead:
-            // NodeEntryVisitor.java:256-259 passes `key instanceof StallableSkykey`, and
-            // MultiExecutorQueueVisitor.java:101-108 queues the runnable while
-            // `executionPhaseTasksGoAhead` is false. It cannot be reached before stage 5:
-            // the only stallable keys are the target and aspect completion keys
-            // (TargetCompletionValue.java:54, AspectCompletionValue.java:42;
-            // `SkyKey::is_stallable` in Rust), and their functions are product functions,
-            // which stay blocking until stage 5 makes the completion keys restartable
-            // (docs/skyframe-restart-r11.md:199). No test key is stallable and also of a
-            // restartable function.
-            blaze_util::unported!(
-                "MultiExecutorQueueVisitor.execute",
-                "a stallable key's task in the restartable mode (restart plan stage 5): {key:?}"
-            );
-        }
         self.count_task();
         let key = key.clone();
         self.submit_counted(route, move |run| {
@@ -4567,14 +4735,12 @@ impl<'e> Run<'e> {
             return None;
         }
         match self.visitor.get()?.route(key) {
-            Route::Pool {
+            // A stallable key's task keeps Java's stall flag: it waits in the stall queue without
+            // a thread until the go-ahead (restart plan erratum 14).
+            route @ Route::Pool {
                 thread_pool_type: ThreadPoolType::ExecutionPhase,
                 ..
-            } => Some(Route::Pool {
-                thread_pool_type: ThreadPoolType::ExecutionPhase,
-                // A stallable key waits for the go-ahead in `compute_claimed`, as it does inline.
-                should_stall_awaiting_signal: false,
-            }),
+            } => Some(route),
             _ => None,
         }
     }
@@ -4606,7 +4772,11 @@ impl<'e> Run<'e> {
     /// the wait-for graph); unlike it, this thread gives back its slot while it waits (a block:
     /// the task holds a slot of its own pool). Liveness: the task's pool starts a worker for it
     /// whatever the thread cap (as a fresh thread is reserved regardless of the cap), unless a
-    /// worker is idle or the pool's slots are taken by threads that run.
+    /// worker is idle or the pool's slots are taken by threads that run. A stallable key's task
+    /// waits in the stall queue until the go-ahead, without a thread (restart plan erratum 14;
+    /// Java: MultiExecutorQueueVisitor.java:100-111); dropped unrun at a quiescence without the
+    /// go-ahead, it gives [`HandedOff::Dropped`] and the key ends aborted, as a stalled key the
+    /// gate lets go does.
     fn compute_in_pool(&self, key: &SkyKey, node: &Arc<Node>, route: Route) -> Arc<DoneEntry> {
         let me = std::thread::current().id();
         {
@@ -4626,7 +4796,7 @@ impl<'e> Run<'e> {
         let task_key = key.clone();
         let task_node = node.clone();
         self.count_task();
-        self.submit_counted(route, move |run| {
+        let stalled = self.submit_counted(route, move |run| {
             let sender = sender;
             let r = catch_unwind(AssertUnwindSafe(|| {
                 run.compute_claimed(&task_key, &task_node)
@@ -4637,8 +4807,11 @@ impl<'e> Run<'e> {
         self.apply(Wake {
             root_task: None,
             ensure_workers: true,
+            drop_stalled: false,
         });
-        let token = self.park(Parked::Join(hand_off.pending.clone()));
+        // A task held until the go-ahead: this park asks for a root task, as a park at the gate
+        // does (review of 58a, P14-1).
+        let token = self.park_as(Parked::Join(hand_off.pending.clone()), stalled);
         let outcome = managed_block(false, || hand_off.wait());
         self.unpark(token);
         if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
@@ -6834,7 +7007,19 @@ impl<'e> Run<'e> {
         // PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9
         // :949-962, N-29, erratum 10 E3): when this thread computes `sky_key` inline, the pushes
         // are kept in order, with the inline parent's place, and made at the end of the loop
-        // (`finish_inline_signals`).
+        // (`finish_inline_signals`). Java pushes each parent as its signal makes it ready
+        // (ParallelEvaluatorContext.java:125-127); this differs at more than one thread in that
+        // no parent is pushed before every parent is signalled, and another thread that makes
+        // the last signal of a later parent can push it before this loop pushes an earlier one.
+        // Neither gives a run order Java cannot give (restart plan erratum 12, G1):
+        // - both pushes on deques of workers of the parent's pool: two deques, each run by its
+        //   own thread, so Java gives both orders by timing;
+        // - a push submitted from a thread outside the parent's pool: Java's pools are JDK
+        //   fork-join pools (QuiescingExecutorsImpl.java:132-165), where a submitting thread's
+        //   queue is chosen by its own probe and a worker scans the queues from a random start
+        //   (JDK 25.0.1 src.zip: ForkJoinPool.java:2569-2626, :1975-1986), so two submissions
+        //   from two threads run in either order, whichever came first;
+        // - one of each: two queues in Java as here, both orders by timing.
         let inline_parent = inline_parent_of(sky_key);
         let mut pushes: Option<Vec<SignalPush>> = inline_parent.as_ref().map(|_| Vec::new());
         for parent in parents {
@@ -7400,8 +7585,8 @@ impl<'e> Run<'e> {
     /// worker's own queue pops last in, first out). An execution-phase key, when this thread
     /// is not of the execution pool, is left to the execution pool, as Java enqueues it there
     /// (NodeEntryVisitor.java:243-260; see [`Run::foreign_pool`] for the keys that are not):
-    /// its task takes it, or, for a stallable key (whose task waits in the stall queue), a
-    /// counted task of its pool that this thread hands the slot to, first to last. Then this
+    /// its task takes it, for a stallable key once the go-ahead launches the task from the stall
+    /// queue. Then this
     /// thread waits for the rest. Invariants: each key of the batch is evaluated (or waited for)
     /// once, by the one thread that took its slot; a task that finds its slot taken does
     /// nothing; this thread waits only for tasks that have started or that wait for a worker of
@@ -7478,6 +7663,7 @@ impl<'e> Run<'e> {
             cv: Condvar::new(),
             panic: Mutex::new(None),
             dropped: Mutex::new(Vec::new()),
+            stalled_slots: AtomicBool::new(false),
             #[cfg(test)]
             completion_delay: *self.ev.batch_completion_delay_for_testing.lock(),
         });
@@ -7490,64 +7676,33 @@ impl<'e> Run<'e> {
         for (slot, &i) in rest.iter().enumerate() {
             let route = visitor.route(&keys[i]);
             let mut task = SlotTask::new(batch.clone(), slot, false);
-            match route {
-                // Java's stall queue holds the task until the go-ahead (NodeEntryVisitor.java:256-259);
-                // it is not counted, as Java's executor does not count it.
-                Route::Pool {
-                    should_stall_awaiting_signal: true,
-                    ..
-                } => {
-                    let run = RunPtr::new(self);
-                    let runnable: Runnable = Box::new(move || {
-                        if task.take() {
-                            // SAFETY: the requester waits for this slot; see `Batch::eval_one`.
-                            let run = unsafe { run.get() };
-                            run.thread_started();
-                            let _exit = ThreadExit { run, join: None };
-                            let _pool = PoolScope::enter(run, route);
-                            task.run();
-                            run.ev.unregister_thread();
-                        }
-                    });
-                    visitor.execute(route, runnable);
+            // Java's stall queue holds a stallable key's task until the go-ahead
+            // (NodeEntryVisitor.java:256-259, MultiExecutorQueueVisitor.java:100-111); it is
+            // counted as stalled once the executor holds it (restart plan erratum 14), launched
+            // in the slots' order (:150-158), or dropped unrun at a quiescence without the
+            // go-ahead, when the requester finishes its slot as aborted ([`BatchGuard::join`]).
+            self.count_task();
+            let stalled = self.submit_counted(route, move |run| {
+                if task.take() {
+                    task.run();
+                    run.ev.unregister_thread();
                 }
-                _ => {
-                    self.count_task();
-                    self.submit_counted(route, move |run| {
-                        if task.take() {
-                            task.run();
-                            run.ev.unregister_thread();
-                        }
-                    });
-                }
+            });
+            if stalled {
+                batch.stalled_slots.store(true, Ordering::SeqCst);
             }
         }
         // Execution-phase keys asked for from another pool run on the execution pool (Java
-        // enqueues them there, NodeEntryVisitor.java:243-260; `foreign_pool`): not here. A stallable one's task waits in the stall
-        // queue; its slot goes to a counted task of its pool, first to last (Java launches the
-        // queued tasks in their order, MultiExecutorQueueVisitor.java:150), which waits for the
-        // go-ahead where the key is claimed, as an inline claim does.
+        // enqueues them there, NodeEntryVisitor.java:243-260; `foreign_pool`): not here. A
+        // stallable one's task waits in the stall queue (above).
         let foreign: Vec<Option<Route>> =
             rest.iter().map(|&i| self.foreign_pool(&keys[i])).collect();
-        let mut left_to_another_pool = false;
-        for (slot, &i) in rest.iter().enumerate() {
-            let Some(route) = foreign[slot] else {
-                continue;
-            };
-            left_to_another_pool = true;
-            if keys[i].is_stallable() && batch.take(slot) {
-                let task = SlotTask::new(batch.clone(), slot, true);
-                self.count_task();
-                self.submit_counted(route, move |run| {
-                    task.run();
-                    run.ev.unregister_thread();
-                });
-            }
-        }
+        let left_to_another_pool = foreign.iter().any(Option::is_some);
         if left_to_another_pool {
             self.apply(Wake {
                 root_task: None,
                 ensure_workers: true,
+                drop_stalled: false,
             });
         }
         // The keys of this thread's pool no task has started, last to first, as the worker's own

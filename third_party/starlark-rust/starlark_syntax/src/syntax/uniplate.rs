@@ -399,6 +399,11 @@ impl<P: AstPayload> ExprP<P> {
                 f(i0);
                 f(i1);
             }
+            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
+                let (a, is) = &**a_is; // BLAZE PATCH 0107
+                f(a); // BLAZE PATCH 0107
+                is.iter().for_each(|x| f(x)); // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             ExprP::Slice(a, b, c, d) => {
                 f(a);
                 b.iter().for_each(|x| f(x));
@@ -499,6 +504,11 @@ impl<P: AstPayload> ExprP<P> {
                 f(i0);
                 f(i1);
             }
+            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
+                let (a, is) = &mut **a_is; // BLAZE PATCH 0107
+                f(a); // BLAZE PATCH 0107
+                is.iter_mut().for_each(|x| f(x)); // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             ExprP::Slice(a, b, c, d) => {
                 f(a);
                 b.iter_mut().for_each(|x| f(x));

@@ -1408,6 +1408,17 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 let index1 = self.expr(index1)?;
                 ExprCompiled::index2(array, index0, index1)
             }
+            // BLAZE PATCH 0107: a type application of three or more arguments is made only inside
+            // a type expression, which is never compiled as a value.
+            ExprP::IndexN(..) => { // BLAZE PATCH 0107
+                return Err(CompilerInternalError::from_eval_exception( // BLAZE PATCH 0107
+                    starlark_syntax::eval_exception::EvalException::new( // BLAZE PATCH 0107
+                        starlark_syntax::internal_error!("type application compiled as a value",), // BLAZE PATCH 0107
+                        expr.span, // BLAZE PATCH 0107
+                        &self.codemap, // BLAZE PATCH 0107
+                    ), // BLAZE PATCH 0107
+                )); // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             ExprP::Slice(collection, start, stop, stride) => {
                 let collection = self.expr(collection)?;
                 let start = start.as_ref().map(|x| self.expr(x)).transpose()?;

@@ -19,6 +19,52 @@ pub const MAX_SYMLINKS: i32 = 32;
 pub(crate) const ERR_FILE_EXISTS: &str = " (File exists)";
 // Java: com/google/devtools/build/lib/vfs/FileSystem.java:62 FileSystem.ERR_NO_SUCH_FILE_OR_DIR
 pub(crate) const ERR_NO_SUCH_FILE_OR_DIR: &str = " (No such file or directory)";
+// Java: com/google/devtools/build/lib/vfs/FileSystem.java:58 FileSystem.ERR_DIRECTORY_NOT_EMPTY
+pub(crate) const ERR_DIRECTORY_NOT_EMPTY: &str = " (Directory not empty)";
+// Java: com/google/devtools/build/lib/vfs/FileSystem.java:60 FileSystem.ERR_IS_DIRECTORY
+pub(crate) const ERR_IS_DIRECTORY: &str = " (Is a directory)";
+// Java: com/google/devtools/build/lib/vfs/FileSystem.java:61 FileSystem.ERR_NOT_A_DIRECTORY
+pub(crate) const ERR_NOT_A_DIRECTORY: &str = " (Not a directory)";
+
+/// A stream for writing a file whose close reports its error: Java's `OutputStream`, whose
+/// `close()` throws. Returned by [`FileSystem::get_output_stream_for_close`].
+// Java: java/io/OutputStream.java OutputStream.close
+pub trait OutputStream: Write + Send {
+    /// Closes the stream and reports what the close reports. Dropping the stream instead closes
+    /// it too, but drops that result.
+    fn close(self: Box<Self>) -> io::Result<()>;
+}
+
+/// The [`OutputStream`] of a file system that has only [`FileSystem::get_output_stream`]: its
+/// close flushes the stream and returns that result, which is all the drop of such a stream
+/// reports.
+pub struct FlushOnCloseOutputStream(Box<dyn Write + Send>);
+
+impl FlushOnCloseOutputStream {
+    pub fn new(stream: Box<dyn Write + Send>) -> FlushOnCloseOutputStream {
+        FlushOnCloseOutputStream(stream)
+    }
+}
+
+impl Write for FlushOnCloseOutputStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.0.write_all(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl OutputStream for FlushOnCloseOutputStream {
+    fn close(mut self: Box<Self>) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 
 /// A shared handle to a file system. Paths compare file systems by identity (the `Arc` data
 /// pointer), as Java compares `FileSystem` references.
@@ -475,6 +521,25 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
         internal: bool,
     ) -> io::Result<Box<dyn Write + Send>>;
 
+    /// [`FileSystem::get_output_stream`], as a stream whose close reports its error.
+    ///
+    /// PORT: Java has one `getOutputStream`, and its stream has `close()`. This second method
+    /// exists because the callers of `get_output_stream` (about a hundred) hold a
+    /// `Box<dyn Write + Send>` and drop it; it goes when they are moved to it. The default wraps
+    /// `get_output_stream` in a [`FlushOnCloseOutputStream`] (what dropping it reports today);
+    /// `UnixFileSystem` closes the file descriptor and reports the close's error.
+    // Java: com/google/devtools/build/lib/vfs/FileSystem.java:740 FileSystem.getOutputStream
+    fn get_output_stream_for_close(
+        &self,
+        path: &PathFragment,
+        append: bool,
+        internal: bool,
+    ) -> io::Result<Box<dyn OutputStream>> {
+        Ok(Box::new(FlushOnCloseOutputStream::new(
+            self.get_output_stream(path, append, internal)?,
+        )))
+    }
+
     /// Creates a [`SeekableByteChannel`] on the file, truncating it if it exists (creating it
     /// otherwise).
     ///
@@ -575,6 +640,68 @@ fn random_u64() -> u64 {
         h.write_u128(d.as_nanos());
     }
     h.finish()
+}
+
+/// The native layer's error text for a `FileSystemException` reason the JDK reports untyped.
+// Java: com/google/devtools/build/lib/vfs/FileSystem.java:826 FileSystem.reasonToUnixError
+fn reason_to_unix_error(reason: &str) -> Option<&'static str> {
+    match reason {
+        // Unix
+        "Is a directory" => Some(ERR_IS_DIRECTORY),
+        "Not a directory" => Some(ERR_NOT_A_DIRECTORY),
+        "Directory not empty" => Some(ERR_DIRECTORY_NOT_EMPTY),
+        // Windows
+        "The directory is not empty." => Some(ERR_DIRECTORY_NOT_EMPTY),
+        _ => None,
+    }
+}
+
+/// Turns the common `java.nio.file` exceptions (a [`NioFileSystemException`]) into the `java.io`
+/// ones Bazel's native file system layer throws, with the same messages: the file (and
+/// " -> " the other file) followed by the native error text. Any other error is returned
+/// unchanged.
+///
+/// `AccessDeniedException` becomes a `FileAccessException` (kind `PermissionDenied`, message
+/// ending in " (Permission denied)"), `NoSuchFileException` a `FileNotFoundException` (kind
+/// `NotFound`); the rest are `IOException`s that keep the error's kind.
+// Java: com/google/devtools/build/lib/vfs/FileSystem.java:845 FileSystem.translateNioToIoException
+pub fn translate_nio_to_io_exception(path: &PathFragment, e: io::Error) -> io::Error {
+    use crate::unix_file_system::NioFileSystemException as Nio;
+    let Some(fse) = Nio::get(&e) else {
+        return e;
+    };
+    // An exception of the JDK layer that is a plain IOException is not a FileSystemException.
+    if fse.java_class_name() == crate::java_exception_class::IO_EXCEPTION {
+        return e;
+    }
+    let mut prefix = String::new();
+    if let Some(file) = fse.file() {
+        prefix.push_str(file);
+    }
+    if let Some(other) = fse.other_file() {
+        prefix.push_str(" -> ");
+        prefix.push_str(other);
+    }
+    match fse.java_class_name() {
+        Nio::ACCESS_DENIED_EXCEPTION => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            prefix + crate::java_exception_class::ERR_PERMISSION_DENIED,
+        ),
+        Nio::DIRECTORY_NOT_EMPTY_EXCEPTION => {
+            io::Error::new(e.kind(), prefix + ERR_DIRECTORY_NOT_EMPTY)
+        }
+        Nio::FILE_ALREADY_EXISTS_EXCEPTION => io::Error::new(e.kind(), prefix + ERR_FILE_EXISTS),
+        Nio::NO_SUCH_FILE_EXCEPTION => {
+            io::Error::new(io::ErrorKind::NotFound, prefix + ERR_NO_SUCH_FILE_OR_DIR)
+        }
+        Nio::NOT_DIRECTORY_EXCEPTION => io::Error::new(e.kind(), prefix + ERR_NOT_A_DIRECTORY),
+        Nio::NOT_LINK_EXCEPTION => NotASymlinkException::new_error(path),
+        // Rewrites the messages of the exceptions above that the JDK can also throw untyped.
+        _ => match fse.reason().and_then(reason_to_unix_error) {
+            Some(unix_error) => io::Error::new(e.kind(), prefix + unix_error),
+            None => e,
+        },
+    }
 }
 
 /// Maps a status to a dirent type.

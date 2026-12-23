@@ -913,6 +913,7 @@ fn create_bes_transport(
     artifact_group_namer: Arc<
         dyn blaze_bep::buildeventstream::build_event_context::ArtifactGroupNamer,
     >,
+    connectivity_provider: &dyn blaze_network::ConnectivityStatusProvider,
 ) -> Option<Arc<dyn blaze_bep::buildeventstream::transport::BuildEventTransport>> {
     let parsing_result = env.get_options();
     let auth_and_tls_options: AuthAndTLSOptions = parsing_result
@@ -967,6 +968,7 @@ fn create_bes_transport(
             clock: Arc::new(blaze_bes::uploader::JavaClock),
             event_bus,
             artifact_group_namer,
+            connectivity_provider,
         },
         || Ok(uploader_supplier()),
     );
@@ -1498,12 +1500,26 @@ static UPLOADER_FACTORY_TO_CLEANUP: parking_lot::Mutex<Option<Arc<DeferredUpload
 /// `getMaxWaitForPreviousInvocation`) for the uploads the previous command left running, and
 /// reports how long it waited or why it gave up.
 // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:237 BuildEventServiceModule.waitForPreviousInvocation
-pub(crate) fn wait_for_previous_invocation(reporter: &dyn EventHandler, is_shutdown: bool) {
+pub(crate) fn wait_for_previous_invocation(
+    reporter: &dyn EventHandler,
+    is_shutdown: bool,
+    connectivity_provider: &dyn blaze_network::ConnectivityStatusProvider,
+) {
     let pending = PENDING_UPLOADS.lock().clone();
     if pending.is_empty() {
         return;
     }
-    // The connectivity status (ConnectivityStatusProvider) is always OK in Bazel.
+
+    // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:242 BuildEventServiceModule.waitForPreviousInvocation
+    let status = connectivity_provider.get_status(blaze_bes::module::CONNECTIVITY_CACHE_KEY);
+    if status.status != blaze_network::Status::Ok {
+        reporter.handle(&Event::info(format!(
+            "The Build Event Protocol encountered a connectivity problem: {status}. Cancelling \
+             previous background uploads"
+        )));
+        cancel_and_reset_pending_uploads();
+        return;
+    }
 
     // A FULLY_ASYNC transport is waited for until it half-closed (fully closed for shutdown).
     let waiting: Vec<TimedCloseFuture> = pending
@@ -1647,14 +1663,31 @@ impl BepCommandSupport {
     /// `--experimental_build_event_upload_strategy`; see [`DeferredUploaderFactory`] for when the
     /// remote module's entry is known.
     // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:337 BuildEventServiceModule.beforeCommand
-    pub fn module_before_command(env: &CommandEnvironment) -> Option<Arc<BepCommandSupport>> {
+    pub fn module_before_command(
+        env: &CommandEnvironment,
+        factory_override: Option<Arc<dyn BuildEventOutputStreamFactory>>,
+    ) -> Option<Arc<BepCommandSupport>> {
+        // this.connectivityProvider = checkNotNull(
+        //     cmdEnv.getRuntime().getBlazeModule(ConnectivityStatusProvider.class), ...)
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:342 BuildEventServiceModule.beforeCommand
+        let connectivity_provider = env
+            .get_runtime()
+            .get_connectivity_status_provider()
+            .unwrap_or_else(|| {
+                panic!("NullPointerException: No ConnectivityStatusProvider found in modules list")
+            });
+
         // We need to wait for the previous invocation before we check the list of allowed
         // commands to allow completing previous runs using BES, for example:
         //   bazel build (..run with async BES..)
         //   bazel info <-- Doesn't run with BES unless we wait before checking allowedCommands.
         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:377 BuildEventServiceModule.beforeCommand
         let command_is_shutdown = env.get_command_name() == "shutdown";
-        wait_for_previous_invocation(env.get_reporter().as_ref(), command_is_shutdown);
+        wait_for_previous_invocation(
+            env.get_reporter().as_ref(),
+            command_is_shutdown,
+            connectivity_provider,
+        );
         if command_is_shutdown && let Some(factory) = &*UPLOADER_FACTORY_TO_CLEANUP.lock() {
             factory.shutdown();
         }
@@ -1687,9 +1720,12 @@ impl BepCommandSupport {
         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1011 BuildEventServiceModule.createBuildEventOutputStreamFactory
         // The impl keeps what create reads of cmdEnv: the runtime's factory, the options and
         // paths, and the reporter.
+        // A factory set on the module (`setBuildEventOutputStreamFactory`, a test's) is used
+        // in place of the module's own (`factory_override`).
         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1024 BuildEventServiceModule.BuildEventOutputStreamFactoryImpl.<init>
-        let output_stream_factory: Arc<dyn BuildEventOutputStreamFactory> =
-            Arc::new(BuildEventOutputStreamFactoryImpl {
+        let output_stream_factory: Arc<dyn BuildEventOutputStreamFactory> = match factory_override {
+            Some(factory) => factory,
+            None => Arc::new(BuildEventOutputStreamFactoryImpl {
                 instrumentation_output_factory: env
                     .get_runtime()
                     .get_instrumentation_output_factory()
@@ -1698,11 +1734,15 @@ impl BepCommandSupport {
                     env,
                 ),
                 reporter: env.get_reporter().clone(),
-            });
-        // The connectivity status (ConnectivityStatusProvider) is always OK in Bazel, so the
-        // strategy is --experimental_build_event_upload_strategy.
-        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:366 BuildEventServiceModule.beforeCommand
-        uploader_factory_map.set_strategy(bep_options.build_event_upload_strategy.clone());
+            }),
+        };
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:365 BuildEventServiceModule.beforeCommand
+        let status = connectivity_provider.get_status(blaze_bes::module::CONNECTIVITY_CACHE_KEY);
+        uploader_factory_map.set_strategy(if status.status == blaze_network::Status::Ok {
+            bep_options.build_event_upload_strategy.clone()
+        } else {
+            Some("local".to_string())
+        });
         let uploader_factory: Arc<dyn BuildEventArtifactUploaderFactory> =
             uploader_factory_map.clone();
         let bes_options: BuildEventServiceOptions = parsing_result
@@ -1726,6 +1766,7 @@ impl BepCommandSupport {
                     Arc::new(bep_options.clone()),
                     uploader_supplier,
                     artifact_group_namer,
+                    connectivity_provider,
                 )?;
                 bes_transport_created = true;
                 blaze_bes::module::construct_and_maybe_report_invocation_id_url(
@@ -3715,7 +3756,11 @@ pub(crate) mod bes_module_tests {
     /// The second command's `beforeCommand`.
     fn before_second_command(events: &StoredEventHandler) {
         MAX_WAIT_FOR_PREVIOUS_INVOCATION.with(|w| w.set(Some(Duration::from_millis(500))));
-        wait_for_previous_invocation(events, /* is_shutdown= */ false);
+        wait_for_previous_invocation(
+            events,
+            /* is_shutdown= */ false,
+            &crate::bazel_modules::NoOpConnectivityModule,
+        );
     }
 
     fn messages(events: &StoredEventHandler, kind: EventKind) -> Vec<String> {
@@ -3896,9 +3941,7 @@ pub(crate) mod bes_module_tests {
         assert_no_warnings_or_errors(&run(Service::Fast, ASYNC, NO_TIMEOUT, false));
     }
 
-    #[test]
-    #[ignore = "needs a build with a file transport whose output stream closes late (BuildIntegrationTestCase); the mode logic is covered by the tests above"]
-    fn test_after_command_build_event_file_wait_for_upload_complete() {}
+    // Java: BazelBuildEventServiceModuleTest.testAfterCommand_buildEventFile_waitForUploadComplete runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
     #[test]
     fn test_after_command_fully_async_slow_half_close_ignored() {
@@ -4000,60 +4043,38 @@ pub(crate) mod bes_module_tests {
     }
 
     // The tests below run builds with BuildIntegrationTestCase (transport creation from the
-    // options, the results URL lines, retries against a server, OOM crashes, flagsets); Blaze
-    // has no in-process build harness. The parts they check are covered as noted.
+    // options, the results URL lines, retries against a server, OOM crashes, flagsets). Those
+    // with a gRPC backend run on blaze_buildtool_testing's in-process build against a fake
+    // service on 127.0.0.1 in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs;
+    // the file-transport ones in tests/bazel_build_event_service_module_test.rs.
 
     // Java: BazelBuildEventServiceModuleTest.testCreatesStreamerForTextFormatFileTransport, testCreatesStreamerForBinaryFormatFileTransport and testCreatesStreamerForJsonFormatFileTransport run in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 
-    #[test]
-    #[ignore = "environment (network): Java's test opens a real gRPC channel to --bes_backend=does.not.exist:1234 (only the backend `inprocess` goes to its fake server), a DNS lookup outside this machine; the rest runs on the fixture as the file transport tests in tests/bazel_build_event_service_module_test.rs"]
-    fn test_creates_streamer_for_bes_transport() {}
+    // Java: BazelBuildEventServiceModuleTest.testCreatesStreamerForBesTransport runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; the retry limit and its message: blaze_bes transport tests and the oracle comparison (unreachable backend)"]
-    fn test_retry_count() {}
+    // Java: BazelBuildEventServiceModuleTest.testRetryCount runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "ConnectivityStatusProvider is not ported: Bazel's status is always OK"]
-    fn test_connectivity_failure_disables_bes_streaming() {}
+    // Java: BazelBuildEventServiceModuleTest.testConnectivityFailureDisablesBesStreaming runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build (BuildIntegrationTestCase)"]
-    fn test_creates_streamer_for_grpc_bes_results_url() {}
+    // Java: BazelBuildEventServiceModuleTest.testCreatesStreamerForGrpcBesResultsUrl runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; the check itself is blaze_bes::module::create_bes_transport"]
-    fn test_creates_streamer_for_grpc_runs_per_test_too_high_disables_streaming() {}
+    // Java: BazelBuildEventServiceModuleTest.testCreatesStreamerForGrpcRunsPerTestTooHighDisablesStreaming runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; the line is compared with the oracle (BES runs)"]
-    fn test_before_command_grpc_reports_bes_results_url() {}
+    // Java: BazelBuildEventServiceModuleTest.testBeforeCommandGrpcReportsBesResultsUrl runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; the line is compared with the oracle (BES runs)"]
-    fn test_after_command_grpc_reports_bes_results_url() {}
+    // Java: BazelBuildEventServiceModuleTest.testAfterCommandGrpcReportsBesResultsUrl runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
     // Java: BazelBuildEventServiceModuleTest.testAfterCommandStreamerIsClosedNoWarning runs in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; retries and codes: blaze_bes transport tests"]
-    fn test_after_command_wait_for_upload_complete_retryable_error_early_in_stream() {}
+    // Java: BazelBuildEventServiceModuleTest.testAfterCommand_waitForUploadComplete_retryableErrorEarlyInStream runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; retries and codes: blaze_bes transport tests"]
-    fn test_after_command_wait_for_upload_complete_permission_denied_error_early_in_stream() {}
+    // Java: BazelBuildEventServiceModuleTest.testAfterCommand_waitForUploadComplete_permissionDeniedErrorEarlyInStream runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; retries and codes: blaze_bes transport tests"]
-    fn test_after_command_wait_for_upload_complete_invalid_argument_error_early_in_stream() {}
+    // Java: BazelBuildEventServiceModuleTest.testAfterCommand_waitForUploadComplete_invalidArgumentErrorEarlyInStream runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "environment (network): Java's test opens a real gRPC channel to --bes_backend=does.not.exist:1234 (only the backend `inprocess` goes to its fake server), a DNS lookup outside this machine; the rest runs on the fixture as the file transport tests in tests/bazel_build_event_service_module_test.rs"]
-    fn test_creates_streamer_for_all_transports() {}
+    // Java: BazelBuildEventServiceModuleTest.testCreatesStreamerForAllTransports runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
-    #[test]
-    #[ignore = "needs an in-process build; the supplier is blaze_bep::bep_module's ThrowingBuildEventArtifactUploaderSupplier"]
-    fn test_uploader_sharing() {}
+    // Java: BazelBuildEventServiceModuleTest.testUploaderSharing runs in blaze_bes/tests/bazel_build_event_service_module_grpc_test.rs
 
     // Java: BazelBuildEventServiceModuleTest.testDoesNotCreatesStreamerWithoutTransports runs in blaze_runtime/tests/bazel_build_event_service_module_test.rs
 

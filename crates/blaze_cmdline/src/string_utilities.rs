@@ -107,7 +107,19 @@ mod tests {
 
     #[test]
     fn sanitize() {
-        assert_eq!(sanitize_control_chars("a\rb\u{0}c\u{7f}"), "a\\rb<?>c<?>");
+        assert_eq!(
+            super::sanitize_control_chars("a\rb\u{0}c\u{7f}"),
+            "a\\rb<?>c<?>"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/StringUtilitiesTest.java:92 StringUtilitiesTest.sanitizeControlChars
+    #[test]
+    fn sanitize_control_chars() {
+        assert_eq!(super::sanitize_control_chars("\u{0}"), "<?>");
+        assert_eq!(super::sanitize_control_chars("\u{1}"), "<?>");
+        assert_eq!(super::sanitize_control_chars("\r"), "\\r");
+        assert_eq!(super::sanitize_control_chars(" abc123"), " abc123");
     }
 
     #[test]

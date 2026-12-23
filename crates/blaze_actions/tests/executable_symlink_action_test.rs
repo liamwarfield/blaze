@@ -173,7 +173,7 @@ fn create_artifact(root: &ArtifactRoot, name: &str) -> Artifact {
 // crates/blaze_exec/tests/analysis_actions_execute_test.rs `executable_symlink_action_test::test_fail_if_input_is_not_a_file`.
 
 // Moved: `test_fail_if_input_is_not_executable` runs in blaze_exec (it executes the action; blaze_exec is above this crate):
-// crates/blaze_exec/tests/analysis_actions_execute_test.rs `symlink_action_test::executable_symlink_to_non_executable_file_fails`.
+// crates/blaze_exec/tests/analysis_actions_execute_test.rs `executable_symlink_action_test::test_fail_if_input_is_not_executable`.
 
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, serialization): ExecutableSymlinkActionTest.testCodec (ExecutableSymlinkActionTest.java:145) needs the Skyframe serialization framework (SerializationTester)"]

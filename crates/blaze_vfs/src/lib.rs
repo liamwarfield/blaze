@@ -36,8 +36,8 @@ pub use digest_hash_function::{DigestHashFunction, DigestHasher};
 pub use dirent::{Dirent, DirentType};
 pub use file_status::{FileStatus, StatMetadata};
 pub use file_system::{
-    FileSymlinkLoopException, FileSystem, FileSystemExt, FileSystemRef, MAX_SYMLINKS,
-    NotASymlinkException, SeekableByteChannel,
+    FileSymlinkLoopException, FileSystem, FileSystemExt, FileSystemRef, FlushOnCloseOutputStream,
+    MAX_SYMLINKS, NotASymlinkException, OutputStream, SeekableByteChannel,
 };
 pub use in_memory_fs::InMemoryFileSystem;
 pub use modified_file_set::ModifiedFileSet;

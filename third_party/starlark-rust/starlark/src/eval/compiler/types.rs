@@ -190,6 +190,23 @@ impl<'v> Compiler<'v, '_, '_, '_> {
                     ));
                 }
             }
+            // BLAZE PATCH 0107: `tuple[a, b, c, ...]`, Java's tuple type of that many elements
+            // (a `TypeApplication` of `tuple`); another constructor is an error.
+            TypeExprUnpackP::IndexN(a, xs) => { // BLAZE PATCH 0107
+                let a = self.eval_path(a.node)?; // BLAZE PATCH 0107
+                if a.ptr_eq(Constants::get().fn_tuple.0.to_value()) { // BLAZE PATCH 0107
+                    let xs = xs.into_try_map(|x| { // BLAZE PATCH 0107
+                        Ok::<_, EvalException>(self.eval_expr_as_type(x)?.as_ty().clone()) // BLAZE PATCH 0107
+                    })?; // BLAZE PATCH 0107
+                    Ok(TypeCompiled::from_ty(&Ty::tuple(xs), self.eval.heap()).to_inner()) // BLAZE PATCH 0107
+                } else { // BLAZE PATCH 0107
+                    Err(EvalException::new_anyhow( // BLAZE PATCH 0107
+                        TypesError::TypeIndexOnNonDictOrTuple.into(), // BLAZE PATCH 0107
+                        expr.span, // BLAZE PATCH 0107
+                        &self.codemap, // BLAZE PATCH 0107
+                    )) // BLAZE PATCH 0107
+                } // BLAZE PATCH 0107
+            } // BLAZE PATCH 0107
             TypeExprUnpackP::Union(xs) => {
                 let xs = xs.into_try_map(|x| self.eval_expr_as_type(x))?;
                 Ok(TypeCompiled::type_any_of(xs, self.eval.heap()).to_inner())

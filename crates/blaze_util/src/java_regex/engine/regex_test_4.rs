@@ -17,7 +17,7 @@ fn split_test() {
     let result = strs(&pattern.split(&w("foo:and:boo"), 2));
     assert_eq!(result[0], "foo");
     assert_eq!(result[1], "and:boo");
-    // Supplementary character test
+    // RegExTest.java:700
     let pattern_x = pu(&to_supplementaries("X"), 0);
     let result = pattern_x.split(&to_supplementaries("fooXandXboo"), 2);
     assert_eq!(result[0], to_supplementaries("foo"));
@@ -29,7 +29,7 @@ fn split_test() {
     assert_eq!(result[1], "and");
     assert_eq!(result[2], "boo");
 
-    // Supplementary character test
+    // RegExTest.java:700
     let result = pattern_x.split(&to_supplementaries("fooXandXboo"), 0);
     assert_eq!(result[0], to_supplementaries("foo"));
     assert_eq!(result[1], to_supplementaries("and"));
@@ -43,7 +43,7 @@ fn split_test() {
             let expected_length = if limit < 1 { 2 } else { limit as usize };
 
             if limit == 0 && x == 9 {
-                // expected dropping of ""
+                // RegExTest.java:1576
                 assert_eq!(result.len(), 1);
                 assert_eq!(result[0], "012345678");
             } else {
@@ -53,7 +53,7 @@ fn split_test() {
                     assert_eq!(result[0], &source[0..10]);
                 }
                 if expected_length > 1 {
-                    // Check segment 2
+                    // RegExTest.java:1586
                     assert_eq!(result[1], &source[x + 1..10]);
                 }
             }
@@ -98,7 +98,7 @@ fn split_test() {
             "1\u{56da}23\u{9f9c}\u{672c}\u{672c}\u{56da}456\u{56da}\u{9f9c}\u{672c}7890",
         ],
         ["\u{56da}", ""],
-        ["[ \t,:.]", "This is,testing: with\tdifferent separators."], // multiple septs
+        ["[ \t,:.]", "This is,testing: with\tdifferent separators."], // RegExTest.java:1625
         ["o", "boo:and:foo"],
         ["o", "booooo:and:fooooo"],
         ["o", "fooooo:"],
@@ -207,7 +207,7 @@ fn long_pattern_test() {
     let pattern_to_be: String = (0..100).map(|i| (97 + i % 26) as u8 as char).collect();
     p(&pattern_to_be);
 
-    // Supplementary character test
+    // RegExTest.java:700
     pu(&to_supplementaries("a 32-character-long pattern xxxx"), 0);
     pu(&to_supplementaries("a 33-character-long pattern xxxxx"), 0);
     pu(&to_supplementaries("a thirty four character long regex"), 0);
@@ -242,7 +242,7 @@ fn group0_test() {
     assert!(matcher.matches());
     assert_eq!(group(&matcher), "testing");
 
-    // Supplementary character test
+    // RegExTest.java:700
     let ts = to_supplementaries;
     let pattern = pu(&ts("(tes)ting"), 0);
     let mut matcher = pattern.matcher(ts("testing"));
@@ -281,7 +281,7 @@ fn find_int_test() {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m2.find_from(11)));
     assert!(r.is_err(), "find(11) throws IndexOutOfBoundsException");
 
-    // Supplementary character test
+    // RegExTest.java:700
     let p3 = pu(&to_supplementaries("blah"), 0);
     let mut m = p3.matcher(to_supplementaries("zzzzblahzzzzzblah"));
     assert!(m.find_from(2));
@@ -316,18 +316,18 @@ fn char_class_test() {
     check_p(&p("blah[ab]]blech"), "blahb]blech", true);
     check_p(&p("[abc[def]]"), "b", true);
 
-    // Supplementary character tests
+    // RegExTest.java:1861
     let pattern = pu(&to_supplementaries("blah[ab]]blech"), 0);
     assert!(pattern.matcher(to_supplementaries("blahb]blech")).find());
     let pattern = pu(&to_supplementaries("[abc[def]]"), 0);
     assert!(pattern.matcher(to_supplementaries("b")).find());
 
-    // u00ff when UNICODE_CASE
+    // RegExTest.java:1868
     let pattern = pf("[ab\u{00ff}cd]", CASE_INSENSITIVE | UNICODE_CASE);
     check_p(&pattern, "ab\u{00ff}cd", true);
     check_p(&pattern, "Ab\u{0178}Cd", true);
 
-    // u00b5 when UNICODE_CASE
+    // RegExTest.java:1875
     let pattern = pf("[ab\u{00b5}cd]", CASE_INSENSITIVE | UNICODE_CASE);
     check_p(&pattern, "ab\u{00b5}cd", true);
     check_p(&pattern, "Ab\u{039c}Cd", true);
@@ -408,18 +408,18 @@ fn group_capture_test() {
             Err(MatcherError::IndexOutOfBounds(_))
         ));
     };
-    // Independent group
+    // RegExTest.java:1957
     ioobe(w("x+(?>y+)z+"), w("xxxyyyzzz"));
-    // Pure group
+    // RegExTest.java:1965
     ioobe(w("x+(?:y+)z+"), w("xxxyyyzzz"));
 
-    // Supplementary character tests
-    // Independent group
+    // RegExTest.java:1861
+    // RegExTest.java:1957
     ioobe(
         to_supplementaries("x+(?>y+)z+"),
         to_supplementaries("xxxyyyzzz"),
     );
-    // Pure group
+    // RegExTest.java:1965
     ioobe(
         to_supplementaries("x+(?:y+)z+"),
         to_supplementaries("xxxyyyzzz"),

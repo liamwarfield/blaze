@@ -731,11 +731,14 @@ impl SkyframeIncrementalState {
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:672 SequencedSkyframeExecutor.handleAnalysisInvalidatingChange
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1218 SkyframeExecutor.handleAnalysisInvalidatingChange
     pub fn handle_analysis_invalidating_change(&self) {
-        // PORT: skipped (rust-idiom): analysisCacheInvalidated = true and
-        // skyframeBuildView.clearLegacyData(): Blaze's executor is made per command and starts
-        // without them.
+        // PORT: skipped: analysisCacheInvalidated = true: dead-at-pin (its readers feed
+        // AnalysisPhaseCompleteEvent.wasAnalysisCacheDropped, skipped, buildevent.rs:81);
+        // artifactFactory.clear(): the factory is made per executor (skyframe_executor.rs:794).
         self.action_lookup_progress_state
             .clear_invalidated_action_lookup_keys();
+        // skyframeBuildView.clearLegacyData(): starlarkTransitionCache.clear()
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1419 SkyframeBuildView.clearLegacyData
+        blaze_analysis::config::starlark_transition::StarlarkTransitionCache::get().clear();
         let inner = self.inner.lock();
         let current = inner.last_top_level_build_options.clone();
         let evaluator = match inner.handed_out.as_ref().and_then(|w| w.upgrade()) {

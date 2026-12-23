@@ -79,7 +79,7 @@ fn test_equivalence_relation() {
     assert!(pkg.target("subdir/y") != pkg.target("x"));
 }
 
-// Java: InputFileTest.testReduceForSerialization
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, serialization): Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
-fn test_reduce_for_serialization() {}
+// Java: src/test/java/com/google/devtools/build/lib/packages/InputFileTest.java:93 InputFileTest.testReduceForSerialization
+// Not ported: Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages;
+// row `serialization` of
+// docs/not-ported.md (no stub, 19:11 rule).

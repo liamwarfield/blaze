@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use blaze_protos::JavaMessage;
 use blaze_protos::json::{JsonFormat, Printer};
 
-use super::MessageOutputStream;
+use super::{MessageOutputStream, OutputStream};
 
 fn stream_closed() -> io::Error {
     io::Error::other("Stream Closed")
@@ -15,13 +15,13 @@ fn stream_closed() -> io::Error {
 /// Writes the messages in length-delimited protobuf wire format.
 // Java: com/google/devtools/build/lib/util/io/MessageOutputStreamWrapper.java:31 MessageOutputStreamWrapper.BinaryOutputStreamWrapper
 pub struct BinaryOutputStreamWrapper<T> {
-    stream: Option<Box<dyn Write + Send>>,
+    stream: Option<Box<dyn OutputStream>>,
     _marker: PhantomData<fn(&T)>,
 }
 
 impl<T> BinaryOutputStreamWrapper<T> {
     // Java: com/google/devtools/build/lib/util/io/MessageOutputStreamWrapper.java:35 BinaryOutputStreamWrapper.<init>
-    pub fn new(stream: Box<dyn Write + Send>) -> BinaryOutputStreamWrapper<T> {
+    pub fn new(stream: Box<dyn OutputStream>) -> BinaryOutputStreamWrapper<T> {
         BinaryOutputStreamWrapper {
             stream: Some(stream),
             _marker: PhantomData,
@@ -42,7 +42,7 @@ impl<T: JavaMessage> MessageOutputStream<T> for BinaryOutputStreamWrapper<T> {
     fn close(&mut self) -> io::Result<()> {
         match self.stream.take() {
             None => Ok(()),
-            Some(mut stream) => stream.flush(),
+            Some(stream) => stream.close(),
         }
     }
 }
@@ -50,14 +50,14 @@ impl<T: JavaMessage> MessageOutputStream<T> for BinaryOutputStreamWrapper<T> {
 /// Writes the messages in concatenated JSON text format.
 // Java: com/google/devtools/build/lib/util/io/MessageOutputStreamWrapper.java:53 MessageOutputStreamWrapper.JsonOutputStreamWrapper
 pub struct JsonOutputStreamWrapper<T> {
-    stream: Option<Box<dyn Write + Send>>,
+    stream: Option<Box<dyn OutputStream>>,
     printer: Printer,
     _marker: PhantomData<fn(&T)>,
 }
 
 impl<T> JsonOutputStreamWrapper<T> {
     // Java: com/google/devtools/build/lib/util/io/MessageOutputStreamWrapper.java:59 JsonOutputStreamWrapper.<init>
-    pub fn new(stream: Box<dyn Write + Send>) -> JsonOutputStreamWrapper<T> {
+    pub fn new(stream: Box<dyn OutputStream>) -> JsonOutputStreamWrapper<T> {
         JsonOutputStreamWrapper {
             stream: Some(stream),
             // Java: com/google/devtools/build/lib/util/io/MessageOutputStreamWrapper.java:54 JsonOutputStreamWrapper.PRINTER
@@ -84,7 +84,7 @@ impl<T: JavaMessage> MessageOutputStream<T> for JsonOutputStreamWrapper<T> {
     fn close(&mut self) -> io::Result<()> {
         match self.stream.take() {
             None => Ok(()),
-            Some(mut stream) => stream.flush(),
+            Some(stream) => stream.close(),
         }
     }
 }

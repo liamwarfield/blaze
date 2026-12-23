@@ -264,6 +264,23 @@ impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {
         thread_pool_type: ThreadPoolType,
         should_stall_awaiting_signal: bool,
     ) {
+        self.execute_in_pool_noting_stall(
+            runnable,
+            thread_pool_type,
+            should_stall_awaiting_signal,
+            &mut || {},
+        );
+    }
+
+    // PORT: `on_stall` has no Java counterpart (see the trait); the rest is `execute`.
+    // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:100 MultiExecutorQueueVisitor.execute
+    fn execute_in_pool_noting_stall(
+        &self,
+        runnable: Runnable,
+        thread_pool_type: ThreadPoolType,
+        should_stall_awaiting_signal: bool,
+        on_stall: &mut dyn FnMut(),
+    ) {
         let pools = &self.pools;
         if should_stall_awaiting_signal
             && !pools.execution_phase_tasks_go_ahead.load(Ordering::SeqCst)
@@ -272,7 +289,10 @@ impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {
             if !pools.execution_phase_tasks_go_ahead.load(Ordering::SeqCst) {
                 // Preconditions.checkNotNull(queuedPendingGoAhead).add(runnable)
                 match queued.as_mut() {
-                    Some(queued) => queued.push(runnable),
+                    Some(queued) => {
+                        on_stall();
+                        queued.push(runnable);
+                    }
                     None => panic!("NullPointerException"),
                 }
                 return;
@@ -310,5 +330,16 @@ impl MultiThreadPoolsQuiescingExecutor for MultiExecutorQueueVisitor {
     // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:161 MultiExecutorQueueVisitor.hasSeparatePoolForExecutionTasks
     fn has_separate_pool_for_execution_tasks(&self) -> bool {
         self.pools.execution_phase_executor_service.is_some()
+    }
+
+    // PORT: no Java counterpart (blocking engine, deleted in stage 7; see the trait). Under the
+    // list's lock, so a launch (`launch_queued_up_execution_phase_tasks`) comes wholly before
+    // (nothing is left to take) or after (the list kept for later runnables is empty).
+    fn take_stalled_runnables_for_drop(&self) -> Vec<Runnable> {
+        let mut queued = self.pools.queued_pending_go_ahead.lock();
+        match queued.as_mut() {
+            Some(queued) => std::mem::take(queued),
+            None => Vec::new(),
+        }
     }
 }

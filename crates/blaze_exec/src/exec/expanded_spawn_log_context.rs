@@ -1,6 +1,6 @@
 //! Port of `lib/exec/ExpandedSpawnLogContext.java`.
 
-use std::io::{self, BufWriter};
+use std::io;
 use std::sync::Arc;
 
 use blaze_optdefs::misc::remote_options::RemoteOptions;
@@ -10,7 +10,7 @@ use indexmap::IndexSet;
 
 use super::io::{
     AsynchronousMessageOutputStream, BinaryInputStreamWrapper, BinaryOutputStreamWrapper,
-    JsonOutputStreamWrapper, MessageInputStream, MessageOutputStream,
+    BufferedOutputStream, JsonOutputStreamWrapper, MessageInputStream, MessageOutputStream,
 };
 use super::spawn_log_context::{
     SpawnLogAction, SpawnLogContext, compute_digest, get_environment_variables, get_platform,
@@ -108,7 +108,9 @@ impl ExpandedSpawnLogContext {
         path: &Path,
     ) -> io::Result<Box<dyn MessageOutputStream<SpawnExec>>> {
         // PORT: buffered; Java writes through the file system's output stream directly.
-        let stream = Box::new(BufWriter::new(path.get_output_stream()?));
+        let stream = Box::new(BufferedOutputStream::new(
+            path.get_output_stream_for_close()?,
+        ));
         let out: Box<dyn MessageOutputStream<SpawnExec>> = match self.encoding {
             Encoding::Binary => Box::new(BinaryOutputStreamWrapper::<SpawnExec>::new(stream)),
             Encoding::Json => Box::new(JsonOutputStreamWrapper::<SpawnExec>::new(stream)),

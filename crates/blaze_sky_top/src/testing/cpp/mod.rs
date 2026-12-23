@@ -143,3 +143,39 @@ fn depset_cast_starlark_info(
         })
         .collect())
 }
+
+/// `info.getValue(key, Depset.class).toList(Artifact.class)`: the artifacts of a depset field of a
+/// provider struct (for example the `files` of `CcInfo.getCcDebugInfoContext()`). An unset field
+/// is Java's `null`, which `toList` dereferences; the cast's `EvalException` and the element
+/// check's `TypeException` fail the test.
+///
+/// PORT: Java checks the depset's element type once (`ElementType.canBeCastTo`); a depset's
+/// elements share one type, so checking each element gives the same answer.
+// Java: com/google/devtools/build/lib/packages/StructImpl.java:49 StructImpl.getValue
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:237 Depset.toList
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
+pub fn get_depset_artifacts(info: &OwnedFrozenValue, key: &str) -> Vec<Artifact> {
+    let value = get_value(info, key).unwrap_or_else(|| panic!("java.lang.NullPointerException"));
+    let v = frozen(&value).to_value();
+    let Some(depset) = Depset::from_value(v) else {
+        // Starlark.classType(Depset.class) is "depset".
+        panic!(
+            "net.starlark.java.eval.EvalException: for {key} field, got {}, want depset",
+            v.get_type()
+        );
+    };
+    let elements = depset
+        .to_list()
+        .unwrap_or_else(|e| panic!("net.starlark.java.eval.EvalException: {e}"));
+    // Starlark.classType(Artifact.class) is "File".
+    if elements.iter().any(|e| artifact_from_value(*e).is_none()) {
+        panic!(
+            "TypeException: got a depset of '{}', expected a depset of 'File'",
+            depset.element_type()
+        );
+    }
+    elements
+        .into_iter()
+        .map(|e| artifact_from_value(e).expect("checked above"))
+        .collect()
+}

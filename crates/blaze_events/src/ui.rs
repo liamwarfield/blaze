@@ -1605,23 +1605,21 @@ mod tests {
     }
 
     /// One `#[test]` per value of the `outputKind` test parameter of `StdoutAndStderrTest`.
+    /// Runs the test body `fn $name(kind: EventKind)` once per parameter of
+    /// `StdoutAndStderrTest`, as the tests `$name::stdout` and `$name::stderr`.
     macro_rules! stdout_and_stderr_test {
-        ($(#[$attr:meta])* $name:ident, $body:expr) => {
+        ($(#[$attr:meta])* $name:ident) => {
             mod $name {
-                use super::*;
-
                 $(#[$attr])*
                 #[test]
                 fn stdout() {
-                    let body: fn(EventKind) = $body;
-                    body(EventKind::Stdout);
+                    super::$name(super::EventKind::Stdout);
                 }
 
                 $(#[$attr])*
                 #[test]
                 fn stderr() {
-                    let body: fn(EventKind) = $body;
-                    body(EventKind::Stderr);
+                    super::$name(super::EventKind::Stderr);
                 }
             }
         };
@@ -1639,57 +1637,57 @@ mod tests {
     // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.buildComplete_emptyBuffer_outputsBuildFailedOnStderr
     // Moved to blaze_buildtool/tests/ui_event_handler_test.rs (needs the state tracker).
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_buffersWithoutNewline
-    stdout_and_stderr_test!(handle_output_event_buffers_without_newline, |kind| {
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:186 StdoutAndStderrTest.handleOutputEvent_buffersWithoutNewline
+    fn handle_output_event_buffers_without_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello"));
         output.assert_flushed(&[]);
-    });
+    }
+    stdout_and_stderr_test!(handle_output_event_buffers_without_newline);
 
     // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_concatenatesInBuffer
     // Moved to blaze_buildtool/tests/ui_event_handler_test.rs (needs the state tracker).
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_flushesOnNewline
-    stdout_and_stderr_test!(handle_output_event_flushes_on_newline, |kind| {
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:206 StdoutAndStderrTest.handleOutputEvent_flushesOnNewline
+    fn handle_output_event_flushes_on_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\n"));
         output.assert_flushed(&["hello\n"]);
-    });
+    }
+    stdout_and_stderr_test!(handle_output_event_flushes_on_newline);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_flushesOnlyUntilNewline
-    stdout_and_stderr_test!(handle_output_event_flushes_only_until_newline, |kind| {
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:212 StdoutAndStderrTest.handleOutputEvent_flushesOnlyUntilNewline
+    fn handle_output_event_flushes_only_until_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\nworld"));
         output.assert_flushed(&["hello\n"]);
-    });
+    }
+    stdout_and_stderr_test!(handle_output_event_flushes_only_until_newline);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_flushesUntilLastNewline
-    stdout_and_stderr_test!(handle_output_event_flushes_until_last_newline, |kind| {
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:218 StdoutAndStderrTest.handleOutputEvent_flushesUntilLastNewline
+    fn handle_output_event_flushes_until_last_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\nto\neveryone"));
         output.assert_flushed(&["hello\nto\n"]);
-    });
+    }
+    stdout_and_stderr_test!(handle_output_event_flushes_until_last_newline);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_flushesMultiLineMessageAtOnce
-    stdout_and_stderr_test!(
-        handle_output_event_flushes_multi_line_message_at_once,
-        |kind| {
-            let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
-            h.handle(&Event::of(kind, "hello\neveryone\n"));
-            output.assert_flushed(&["hello\neveryone\n"]);
-        }
-    );
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:224 StdoutAndStderrTest.handleOutputEvent_flushesMultiLineMessageAtOnce
+    fn handle_output_event_flushes_multi_line_message_at_once(kind: EventKind) {
+        let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
+        h.handle(&Event::of(kind, "hello\neveryone\n"));
+        output.assert_flushed(&["hello\neveryone\n"]);
+    }
+    stdout_and_stderr_test!(handle_output_event_flushes_multi_line_message_at_once);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_concatenatesBufferBeforeFlushingOnNewline
-    stdout_and_stderr_test!(
-        handle_output_event_concatenates_buffer_before_flushing_on_newline,
-        |kind| {
-            let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
-            h.handle(&Event::of(kind, "hello"));
-            h.handle(&Event::of(kind, " there!\nmore text"));
-            output.assert_flushed(&["hello there!\n"]);
-        }
-    );
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:230 StdoutAndStderrTest.handleOutputEvent_concatenatesBufferBeforeFlushingOnNewline
+    fn handle_output_event_concatenates_buffer_before_flushing_on_newline(kind: EventKind) {
+        let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
+        h.handle(&Event::of(kind, "hello"));
+        h.handle(&Event::of(kind, " there!\nmore text"));
+        output.assert_flushed(&["hello there!\n"]);
+    }
+    stdout_and_stderr_test!(handle_output_event_concatenates_buffer_before_flushing_on_newline);
 
     // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.noChangeOnUnflushedWrite
     // Moved to blaze_buildtool/tests/ui_event_handler_test.rs (needs the state tracker).

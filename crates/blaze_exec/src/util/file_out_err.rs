@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use blaze_vfs::{Path, PathFragment};
+use blaze_vfs::{OutputStream, Path, PathFragment};
 use parking_lot::Mutex;
 
 /// Stdout and stderr of a spawn, recorded in files.
@@ -260,7 +260,7 @@ pub struct FileRecordingOutputStream {
 }
 
 struct StreamState {
-    output_stream: Option<Box<dyn Write + Send>>,
+    output_stream: Option<Box<dyn OutputStream>>,
     error: Option<String>,
     /// `cachedSize`; `None` when the file may have changed.
     cached_size: Option<i64>,
@@ -320,9 +320,9 @@ impl FileRecordingOutputStream {
     fn get_output_stream<'a>(
         file: &Path,
         state: &'a mut StreamState,
-    ) -> io::Result<&'a mut Box<dyn Write + Send>> {
+    ) -> io::Result<&'a mut Box<dyn OutputStream>> {
         if state.output_stream.is_none() {
-            state.output_stream = Some(file.get_output_stream()?);
+            state.output_stream = Some(file.get_output_stream_for_close()?);
         }
         Ok(state.output_stream.as_mut().unwrap())
     }
@@ -519,14 +519,15 @@ impl FileRecordingOutputStream {
         Self::close_locked(&mut self.state.lock())
     }
 
-    /// `close()` under the stream's lock: the file stream is flushed and closed; a later write
-    /// fails, as on a closed `FileOutputStream`.
+    /// `close()` under the stream's lock: the file stream is closed and its close's error
+    /// returned; a later write fails and a later close does nothing, as on a closed
+    /// `FileOutputStream`.
+    // Java: com/google/devtools/build/lib/util/io/FileOutErr.java:538 FileOutErr.FileRecordingOutputStream.close
     fn close_locked(state: &mut StreamState) -> io::Result<()> {
         if Self::has_output_stream(state)
-            && let Some(stream) = state.output_stream.as_mut()
+            && let Some(stream) = state.output_stream.replace(Box::new(ClosedStream))
         {
-            stream.flush()?;
-            state.output_stream = Some(Box::new(ClosedStream));
+            stream.close()?;
         }
         Ok(())
     }
@@ -540,6 +541,13 @@ impl Write for ClosedStream {
         Err(io::Error::other("Stream Closed"))
     }
     fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl OutputStream for ClosedStream {
+    /// Closing a closed `FileOutputStream` again has no effect.
+    fn close(self: Box<Self>) -> io::Result<()> {
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 //! Port of `lib/exec/FileWriteStrategy.java`.
 
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 
 use blaze_actions::actions::action::Action;
 use blaze_actions::actions::artifact::Artifact;
@@ -40,9 +40,12 @@ impl FileWriteActionContext for FileWriteStrategy {
         let output_path = get_input_path(action_execution_context, output);
         let write = || -> std::io::Result<()> {
             {
-                let mut out = BufWriter::new(output_path.get_output_stream()?);
+                let mut out = BufWriter::new(output_path.get_output_stream_for_close()?);
                 deterministic_writer.write_to(&mut out)?;
-                out.flush()?;
+                // The end of the try-with-resources block: BufferedOutputStream.close() flushes,
+                // then closes the file's stream; a flush error comes first.
+                // Java: com/google/devtools/build/lib/exec/FileWriteStrategy.java:59 FileWriteStrategy.writeOutputToFile
+                out.into_inner().map_err(|e| e.into_error())?.close()?;
             }
             if make_executable {
                 output_path.set_executable(true)?;

@@ -298,6 +298,49 @@ demo_rule(name = "my_target")
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:4975 StarlarkRuleClassFunctionsTest.extendRule_allowlist
+#[test]
+fn extend_rule_allowlist() {
+    let mut t = BuildViewTestCase::new();
+    scratch_parent_rule(&t, "parent_library", &[]);
+    t.scratch.file(
+        "bar/child.bzl",
+        &[
+            r#"load("//extend_rule_testing/parent:parent.bzl", "parent_library")
+
+def _impl(ctx):
+    return ctx.super()
+
+my_library = rule(
+    implementation = _impl,
+    parent = parent_library,
+)
+"#,
+        ],
+    );
+    t.scratch.file("bar/a.parent", &[]);
+    t.scratch.file(
+        "bar/BUILD",
+        &[r#"load(":child.bzl", "my_library")
+
+my_library(
+    name = "my_target",
+    srcs = ["a.parent"],
+)
+"#],
+    );
+    t.set_build_language_options(&["--noexperimental_rule_extension_api"]);
+
+    t.remove_fail_fast_handler();
+    // reporter.addHandler(ev.getEventCollector()): the harness collects the reporter's events.
+    t.get_configured_target("//bar:my_target");
+
+    t.assert_contains_event_of_kinds(
+        "Non-allowlisted attempt to use extend rule APIs.",
+        EventKindSet::of(&[EventKind::Error]),
+    );
+}
+
 // Java: StarlarkRuleClassFunctionsTest.extendRule_ccBinary
 #[test]
 fn extend_rule_cc_binary() {
@@ -2157,6 +2200,45 @@ filegroup(name = "dep")
             .expect("configured target")
             .get(&parent_info_key)
             .is_some()
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:5876 StarlarkRuleClassFunctionsTest.extendRule_attributeCollision
+#[test]
+fn extend_rule_attribute_collision() {
+    let mut t = BuildViewTestCase::new();
+    // TODO b/300201845 - encapsulate parents and childs private attributes
+    scratch_parent_rule(&t, "parent_library", &[]);
+    t.scratch.file(
+        "extend_rule_testing/child.bzl",
+        &[
+            r#"load("//extend_rule_testing/parent:parent.bzl", "parent_library")
+
+def _impl(ctx):
+    pass
+
+my_library = rule(
+    implementation = _impl,
+    parent = parent_library,
+    attrs = {
+        "srcs": attr.string(),  # srcs already defined as label_list in parent
+    },
+)
+"#,
+        ],
+    );
+    t.scratch.file(
+        "extend_rule_testing/BUILD",
+        &["load(':child.bzl', 'my_library')"],
+    );
+
+    t.remove_fail_fast_handler();
+    // reporter.addHandler(ev.getEventCollector()): the harness collects the reporter's events.
+    t.get_configured_target("//extend_rule_testing:BUILD");
+
+    t.assert_contains_event_of_kinds(
+        "Error in rule: attribute `srcs`: Types of parent and child's attributes mismatch.",
+        EventKindSet::of(&[EventKind::Error]),
     );
 }
 

@@ -72,8 +72,17 @@ struct Ev {
 
 impl Ev {
     fn new() -> Ev {
+        let mut t = PackageLoadingTestCase::new();
+        // Java's `ev` evaluates under StarlarkSemantics.DEFAULT until `setSemantics`, which this
+        // class reaches only through `setBuildLanguageOptions` (StarlarkRuleClassFunctionsTest
+        // .java:139-142); no test of an `Ev` calls it. The harness's builtins path is kept.
+        // Java: src/test/java/com/google/devtools/build/lib/starlark/util/BazelEvaluationTestCase.java:79 BazelEvaluationTestCase.semantics
+        let mut semantics = blaze_starlark::StarlarkSemantics::java_default();
+        semantics.experimental_builtins_bzl_path =
+            t.setup.semantics.experimental_builtins_bzl_path.clone();
+        t.setup.semantics = semantics;
         Ev {
-            t: PackageLoadingTestCase::new(),
+            t,
             lines: RefCell::new(Vec::new()),
         }
     }

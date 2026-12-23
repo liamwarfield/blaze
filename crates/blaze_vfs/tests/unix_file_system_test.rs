@@ -257,3 +257,37 @@ fn non_ascii_names_are_bytes_at_the_system_call() {
     write(&bad, "z");
     assert_eq!(std::fs::read(os_dir.join("a???")).unwrap(), b"z");
 }
+
+/// The open descriptors of this process that refer to `file` (`/proc/self/fd`).
+fn open_descriptors_of(file: &std::path::Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter(|e| std::fs::read_link(e.path()).is_ok_and(|target| target == file))
+        .count()
+}
+
+/// Not in Java's tests: the stream of `get_output_stream_for_close` writes the file, and its
+/// close releases the file descriptor (close(2)) and reports success.
+#[test]
+fn output_stream_for_close_closes_the_file_descriptor() {
+    let f = Fixture::new("close");
+    let p = f.work.get_child("closed.txt");
+    let local = std::path::PathBuf::from(p.get_path_string());
+
+    let mut out = p.get_output_stream_for_close().expect("open");
+    out.write_all(b"abc").expect("write");
+    assert_eq!(open_descriptors_of(&local), 1);
+    out.close().expect("close");
+    assert_eq!(open_descriptors_of(&local), 0);
+    assert_eq!(read(&p), "abc");
+
+    // Appending through the same method.
+    let mut out = p
+        .get_output_stream_for_close_with(/* append= */ true, /* internal= */ false)
+        .expect("open");
+    out.write_all(b"def").expect("write");
+    out.close().expect("close");
+    assert_eq!(open_descriptors_of(&local), 0);
+    assert_eq!(read(&p), "abcdef");
+}

@@ -1,9 +1,8 @@
-//! Integration seams: what `lib/remote` reads from classes that live in crates this one cannot
-//! change or depend on. Each field is `None` until the integrator (the execution phase's setup,
-//! or a test harness) provides it; a `None` hook that is needed fails loudly with `unported!`.
-//!
-//! These are the additive changes requested from the owners of `blaze_exec` /
-//! `blaze_sky_exec` (docs/remote.md, "Hooks"); once they exist the hook becomes a direct call.
+//! Integration and test seams of `lib/remote`: what the command's setup passes in (the
+//! Skyframe graph's delete) and what tests and the replay tool put in place of Java's mocks and
+//! of a spawn's action file system. A `None` field is Java's own behaviour; for
+//! `remote_output_injector` that is the `checkState` of `RemoteExecutionService.downloadOutputs`
+//! (see [`RemoteHooks::inject_remote_file`]).
 
 use std::io;
 use std::sync::Arc;
@@ -28,51 +27,12 @@ pub trait RemoteOutputInjector: Send + Sync {
     ) -> io::Result<()>;
 }
 
-/// The build's remote output tree receives the injected metadata
-/// (`RemoteActionFileSystem.injectRemoteFile`).
-// Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:308 RemoteActionFileSystem.injectRemoteFile
-impl RemoteOutputInjector for blaze_exec::exec::action_execution_context::RemoteOutputTree {
-    fn inject_remote_file(
-        &self,
-        path: &PathFragment,
-        digest: Vec<u8>,
-        size: i64,
-        expiration_time: SystemTime,
-        in_memory_output: bool,
-    ) -> io::Result<()> {
-        if !self.is_attached() {
-            // No output metadata store consults the tree (`blaze_sky_exec`'s
-            // `ActionOutputMetadataStore` stands for Java's stat through the
-            // RemoteActionFileSystem), so the output would be reported as not created. This is
-            // an IOException of the download: a cache hit becomes a miss with the warning
-            // "Remote Cache: ...", a remote execution fails.
-            return Err(io::Error::other(
-                "not ported yet: RemoteActionFileSystem.injectRemoteFile (missing hook: ActionOutputMetadataStore does not consult the RemoteOutputTree of the build)",
-            ));
-        }
-        // `Instant` as `RemoteFileArtifactValue` keeps it: epoch milliseconds.
-        let expiration_time_millis = match expiration_time.duration_since(SystemTime::UNIX_EPOCH) {
-            Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-            Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-        };
-        let metadata =
-            blaze_exec::actions::FileArtifactValue::create_for_remote_file_with_materialization_data(
-                digest,
-                size,
-                /* location_index= */ 1,
-                Some(expiration_time_millis),
-                in_memory_output,
-            );
-        self.inject_file(path.clone(), metadata);
-        Ok(())
-    }
-}
-
 /// The hooks of one build.
 #[derive(Clone, Default)]
 pub struct RemoteHooks {
-    /// Missing hook: `SpawnExecutionContext.getActionFileSystem()` as a
-    /// `RemoteActionFileSystem`.
+    /// Test seam: where `downloadOutputs` injects the outputs it does not download when the
+    /// spawn's context has no `RemoteActionFileSystem` (unit tests, the replay tool). `None`:
+    /// Java's `checkState` (every spawn of a command has its action's file system).
     pub remote_output_injector: Option<Arc<dyn RemoteOutputInjector>>,
     /// `env.getSkyframeExecutor().getEvaluator()` as `RemoteOutputChecker
     /// .maybeInvalidateSkyframeValues` uses it: `memoizingEvaluator.delete(predicate)` over the

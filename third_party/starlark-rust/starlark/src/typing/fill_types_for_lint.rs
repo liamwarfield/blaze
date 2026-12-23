@@ -267,6 +267,9 @@ impl<'a, 'v> GlobalTypesBuilder<'a, 'v> {
                 let (a, i0, i1) = &**a_i0_i1;
                 self.index2(span, a, i0, i1)
             }
+            // BLAZE PATCH 0107: a type application of three or more arguments has no global
+            // value here (its type is `from_type_expr_impl`'s).
+            ExprP::IndexN(..) => Ok(GlobalValue::any()), // BLAZE PATCH 0107
             ExprP::Identifier(ident) => self.expr_ident(ident),
             ExprP::Literal(lit) => self.expr_literal(lit),
             ExprP::Op(lhs, op, rhs) => self.bin_op(span, lhs, *op, rhs),
@@ -586,6 +589,19 @@ impl<'a, 'v> GlobalTypesBuilder<'a, 'v> {
             TypeExprUnpackP::Tuple(xs) => {
                 Ok(Ty::tuple(xs.try_map(|x| self.from_type_expr_impl(x))?))
             }
+            TypeExprUnpackP::IndexN(a, xs) => match self.eval_path(a)? { // BLAZE PATCH 0107
+                Some(a) if a.ptr_eq(Constants::get().fn_tuple.0.to_value()) => { // BLAZE PATCH 0107
+                    Ok(Ty::tuple(xs.try_map(|x| self.from_type_expr_impl(x))?)) // BLAZE PATCH 0107
+                } // BLAZE PATCH 0107
+                Some(_) => { // BLAZE PATCH 0107
+                    self.approximations.push(Approximation::new("Not tuple", x)); // BLAZE PATCH 0107
+                    Ok(Ty::any()) // BLAZE PATCH 0107
+                } // BLAZE PATCH 0107
+                None => { // BLAZE PATCH 0107
+                    self.approximations.push(Approximation::new("Not global", x)); // BLAZE PATCH 0107
+                    Ok(Ty::any()) // BLAZE PATCH 0107
+                } // BLAZE PATCH 0107
+            }, // BLAZE PATCH 0107
             TypeExprUnpackP::Union(xs) => {
                 Ok(Ty::unions(xs.try_map(|x| self.from_type_expr_impl(x))?))
             }

@@ -3,7 +3,7 @@
 //! PORT: `FileSystemUtils` belongs to `blaze_vfs`, which this crate does not own; these are local
 //! ports of the individual methods, operating on [`blaze_vfs::Path`].
 
-use std::io::{self, Write};
+use std::io;
 
 use blaze_vfs::{FileStatus, NOW_SENTINEL_TIME, Path};
 
@@ -20,7 +20,7 @@ pub fn touch_file(path: &Path) -> io::Result<()> {
 /// Creates an empty regular file.
 // Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:283 FileSystemUtils.createEmptyFile
 pub fn create_empty_file(path: &Path) -> io::Result<()> {
-    path.get_output_stream()?.flush()
+    path.get_output_stream_for_close()?.close()
 }
 
 /// Copies a regular file (following symlinks), preserving mtime and permissions.
@@ -41,9 +41,11 @@ fn copy_file_with_stat(from: &Path, to: &Path, stat: &FileStatus) -> io::Result<
     to.delete()?;
     {
         let mut input = from.get_input_stream()?;
-        let mut out = to.get_output_stream()?;
+        let mut out = to.get_output_stream_for_close()?;
         io::copy(&mut input, &mut out)?;
-        out.flush()?;
+        // The end of the try-with-resources block: `out` is closed.
+        // Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:410 FileSystemUtils.copyFile
+        out.close()?;
     }
     to.set_last_modified_time(stat.get_last_modified_time())?;
     to.chmod(stat.get_permissions())?;

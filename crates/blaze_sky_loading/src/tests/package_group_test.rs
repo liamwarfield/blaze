@@ -567,14 +567,15 @@ fn test_duplicate_package() {
     assert!(grp.contains(&pkg_id("one/two")));
 }
 
-// Java: PackageGroupTest.testReduceForSerialization
+// Java: src/test/java/com/google/devtools/build/lib/packages/PackageGroupTest.java:522 PackageGroupTest.testReduceForSerialization
 //   setBuildLanguageOptions("--incompatible_package_group_has_public_syntax=true");
 //   fruits/BUILD: package_group(name = "apple", packages = ["//vegetables"]) and
 //   package_group(name = "mango", packages = ["public"]);
 //   for each: assertThat(grp).hasSamePropertiesAs(grp.reduceForSerialization());
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, serialization): needs PackageGroup.reduceForSerialization (PackageGroup.java:175, the PackageGroupData TargetData; not ported) and the TargetData properties TargetDataSubject.hasSamePropertiesAs compares"]
-fn test_reduce_for_serialization() {}
+// Not ported: needs PackageGroup.reduceForSerialization (PackageGroup.java:175, the PackageGroupData
+// TargetData; not ported) and the TargetData properties TargetDataSubject.hasSamePropertiesAs
+// compares; row `serialization` of
+// docs/not-ported.md (no stub, 19:11 rule).
 
 // Java: PackageGroupStaticInitializationTest.testNoDeadlockOnPackageGroupCreation
 // Java checks against a class-initialization deadlock between PackageGroup and

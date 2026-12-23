@@ -381,16 +381,16 @@ fn substitution_basher_runs(seed: i64) {
             group_index2 + 1
         );
 
-        // Do the replacement
+        // RegExTest.java:3067
         let result = m.replace_all(&w(&replacement)).unwrap();
 
-        // Construct expected result
+        // RegExTest.java:3070
         let expected_result = format!(
             "{leading_string}{}{random_mid_string}{}{trailing_string}",
             groups[group_index1 as usize], groups[group_index2 as usize]
         );
 
-        // Check results
+        // RegExTest.java:3077
         assert_eq!(s(&result), expected_result);
     }
 }

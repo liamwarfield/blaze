@@ -1,0 +1,9 @@
+[package]
+name = "blaze_network"
+description = "Port of Bazel's lib/network connectivity_status target: ConnectivityStatus and ConnectivityStatusProvider (no dependencies)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

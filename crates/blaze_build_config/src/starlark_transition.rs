@@ -1258,6 +1258,79 @@ impl fmt::Debug for StarlarkDefinedConfigTransition {
     }
 }
 
+/// Java's two equals: a `RegularTransition` (an `ExecTransition` is one, :757) equals another
+/// with equal inputs and outputs and the same implementation function (a `StarlarkFunction`
+/// compares by identity); an `AnalysisTestTransition` equals another with equal inputs, outputs
+/// and changed settings. `getOutputs()` is `ImmutableMap.values()` (:210-212), which compares by
+/// content in order, so both compare the given names as lists.
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:738 RegularTransition.equals
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:360 AnalysisTestTransition.equals
+impl PartialEq for StarlarkDefinedConfigTransition {
+    fn eq(&self, other: &StarlarkDefinedConfigTransition) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        let regular = |kind| matches!(kind, TransitionKind::Regular | TransitionKind::Exec);
+        match (self.data.kind, other.data.kind) {
+            (a, b) if regular(a) && regular(b) => {
+                other.get_inputs() == self.get_inputs()
+                    && other.get_outputs() == self.get_outputs()
+                    && other
+                        .implementation()
+                        .value()
+                        .to_value()
+                        .ptr_eq(self.implementation().value().to_value())
+            }
+            (TransitionKind::AnalysisTest, TransitionKind::AnalysisTest) => {
+                other.get_inputs() == self.get_inputs()
+                    && other.get_outputs() == self.get_outputs()
+                    && changed_settings_equal(
+                        &other.data.changed_settings,
+                        &self.data.changed_settings,
+                    )
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for StarlarkDefinedConfigTransition {}
+
+/// The hash over what equals compares (Java stores `HashCodes.hashObjects(inputs, outputs, impl)`
+/// or `(inputs, outputs, changedSettings)`); the kind is left out so that a regular and an exec
+/// transition that are equal hash alike. Changed settings contribute their names only.
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:751 RegularTransition.hashCode
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:373 AnalysisTestTransition.hashCode
+impl std::hash::Hash for StarlarkDefinedConfigTransition {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.get_inputs().hash(state);
+        self.get_outputs().hash(state);
+        match self.data.kind {
+            TransitionKind::Regular | TransitionKind::Exec => {
+                self.implementation()
+                    .value()
+                    .to_value()
+                    .identity()
+                    .hash(state);
+            }
+            TransitionKind::AnalysisTest => {
+                let mut names: Vec<&String> =
+                    self.data.changed_settings.iter().map(|(k, _)| k).collect();
+                names.sort();
+                names.hash(state);
+            }
+        }
+    }
+}
+
+/// `Map.equals` of two changed-settings maps: the same names, each with an equal value, in any
+/// order.
+fn changed_settings_equal(a: &[(String, JavaObject)], b: &[(String, JavaObject)]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(k, v)| b.iter().any(|(k2, v2)| k2 == k && v2 == v))
+}
+
 /// `StarlarkDefinedConfigTransition.ValidationException`.
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:780 ValidationException.<init>
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:785 ValidationException.format
@@ -2695,5 +2768,152 @@ mod tests {
             assert_eq!(java.starlark_repr(), repr, "{name}");
             assert_eq!(java.java_to_string(), text, "{name}");
         }
+    }
+}
+
+/// Not Java tests (Java tests these equals only through
+/// StarlarkIntegrationTest.testTransitionEquality): one test per arm of
+/// `StarlarkDefinedConfigTransition`'s equals and hash.
+#[cfg(test)]
+mod transition_equality_tests {
+    use super::*;
+    use starlark::values::FrozenHeap;
+    use std::hash::{Hash, Hasher};
+
+    /// Two frozen values on one heap, standing for two implementation functions.
+    fn two_values() -> (OwnedFrozenValue, OwnedFrozenValue) {
+        let heap = FrozenHeap::new();
+        let a = heap.alloc("impl_a");
+        let b = heap.alloc("impl_b");
+        let heap = heap.into_ref();
+        // SAFETY: both values live on the heap each handle owns.
+        unsafe {
+            (
+                OwnedFrozenValue::new(heap.clone(), a),
+                OwnedFrozenValue::new(heap, b),
+            )
+        }
+    }
+
+    fn transition(
+        kind: TransitionKind,
+        implementation: &OwnedFrozenValue,
+        inputs: &[&str],
+        outputs: &[&str],
+        changed_settings: Vec<(String, JavaObject)>,
+    ) -> StarlarkDefinedConfigTransition {
+        let main = blaze_cmdline::repository_mapping::EMPTY.clone();
+        let given = |names: &[&str]| -> Vec<(Label, String)> {
+            names
+                .iter()
+                .map(|n| (Label::parse_canonical_unchecked(n), (*n).to_owned()))
+                .collect()
+        };
+        StarlarkDefinedConfigTransition::from_parts(
+            implementation.clone(),
+            implementation.clone(),
+            TransitionData {
+                kind,
+                inputs_canonicalized_to_given: given(inputs),
+                outputs_canonicalized_to_given: given(outputs),
+                parent_label: Label::parse_canonical_unchecked("//a:b"),
+                location: None,
+                package_context: LabelPackageContext::of(
+                    &blaze_cmdline::PackageIdentifier::create(
+                        blaze_cmdline::repository_name::MAIN.clone(),
+                        blaze_vfs::PathFragment::empty_fragment(),
+                    ),
+                    main.clone(),
+                ),
+                repo_mapping: main,
+                changed_settings,
+                semantics: None,
+            },
+            blaze_starlark::heap_stamp::HeapStamp::UNKNOWN,
+        )
+    }
+
+    fn hash_of(t: &StarlarkDefinedConfigTransition) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        t.hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn regular_transitions_compare_inputs_outputs_and_implementation_identity() {
+        let (f, g) = two_values();
+        let t = transition(TransitionKind::Regular, &f, &["//x:i"], &["//x:o"], vec![]);
+        let same = transition(TransitionKind::Regular, &f, &["//x:i"], &["//x:o"], vec![]);
+        assert!(t == same && same == t);
+        assert_eq!(hash_of(&t), hash_of(&same));
+        let other_impl = transition(TransitionKind::Regular, &g, &["//x:i"], &["//x:o"], vec![]);
+        assert!(t != other_impl);
+        let other_inputs = transition(TransitionKind::Regular, &f, &["//x:j"], &["//x:o"], vec![]);
+        assert!(t != other_inputs);
+        let other_outputs = transition(TransitionKind::Regular, &f, &["//x:i"], &["//x:p"], vec![]);
+        assert!(t != other_outputs);
+        let two = transition(
+            TransitionKind::Regular,
+            &f,
+            &[],
+            &["//x:o", "//x:p"],
+            vec![],
+        );
+        let two_swapped = transition(
+            TransitionKind::Regular,
+            &f,
+            &[],
+            &["//x:p", "//x:o"],
+            vec![],
+        );
+        assert!(two != two_swapped, "outputs compare in order");
+    }
+
+    #[test]
+    fn exec_transition_equals_a_regular_transition_with_the_same_parts() {
+        let (f, _) = two_values();
+        let regular = transition(TransitionKind::Regular, &f, &["//x:i"], &["//x:o"], vec![]);
+        let exec = transition(TransitionKind::Exec, &f, &["//x:i"], &["//x:o"], vec![]);
+        assert!(regular == exec && exec == regular);
+        assert_eq!(hash_of(&regular), hash_of(&exec));
+    }
+
+    #[test]
+    fn analysis_test_transitions_compare_changed_settings_as_a_map() {
+        let (f, g) = two_values();
+        let s = |k: &str, v: &str| (k.to_owned(), JavaObject::Str(v.to_owned()));
+        let t = transition(
+            TransitionKind::AnalysisTest,
+            &f,
+            &[],
+            &["//x:o", "//x:p"],
+            vec![s("//x:o", "1"), s("//x:p", "2")],
+        );
+        // Another stand-in object and the settings in another order: still equal.
+        let same = transition(
+            TransitionKind::AnalysisTest,
+            &g,
+            &[],
+            &["//x:o", "//x:p"],
+            vec![s("//x:p", "2"), s("//x:o", "1")],
+        );
+        assert!(t == same && same == t);
+        assert_eq!(hash_of(&t), hash_of(&same));
+        let other_value = transition(
+            TransitionKind::AnalysisTest,
+            &f,
+            &[],
+            &["//x:o", "//x:p"],
+            vec![s("//x:o", "1"), s("//x:p", "3")],
+        );
+        assert!(t != other_value);
+        let regular = transition(
+            TransitionKind::Regular,
+            &f,
+            &[],
+            &["//x:o", "//x:p"],
+            vec![],
+        );
+        assert!(t != regular && regular != t);
     }
 }

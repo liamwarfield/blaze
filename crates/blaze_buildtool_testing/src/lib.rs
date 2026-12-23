@@ -195,6 +195,12 @@ pub struct BuildIntegrationTestCase {
     /// `createFileSystem()`: a test's file system for the runtime (`None`: the runtime's own),
     /// kept for [`BuildIntegrationTestCase::create_runtime_wrapper`].
     file_system: Option<blaze_vfs::FileSystemRef>,
+    /// `getConnectivityModule()`: a test's module in place of `NoOpConnectivityModule`
+    /// (`None`: Bazel's), kept for [`BuildIntegrationTestCase::create_runtime_wrapper`].
+    connectivity_module: Option<Arc<dyn BlazeModule>>,
+    /// `bugReporter`: a test's reporter (`None`: `BugReporter.defaultInstance()`, the runtime's
+    /// own), kept for [`BuildIntegrationTestCase::create_runtime_wrapper`].
+    bug_reporter: Option<Arc<dyn blaze_util::bug_report::BugReporter>>,
     _dir: tempfile::TempDir,
     _serial: MutexGuard<'static, ()>,
 }
@@ -220,6 +226,7 @@ fn create_runtime(
     build_result_listener: &Arc<Mutex<Option<Arc<BuildResultListener>>>>,
     last_configuration: &Arc<Mutex<Option<LastConfiguration>>>,
     file_system: Option<&blaze_vfs::FileSystemRef>,
+    connectivity_module: Option<&Arc<dyn BlazeModule>>,
 ) -> (Arc<BlazeRuntime>, Arc<BlazeCommandDispatcher>) {
     // The workspace as a VFS path (the built-in modules' directories are under it).
     let workspace_path = blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
@@ -245,6 +252,24 @@ fn create_runtime(
             BazelAnalysisMock.get_builtin_modules(&workspace_path),
         ),
     );
+    // BlazeModule connectivityModule = getConnectivityModule(); checkState(connectivityModule
+    // instanceof ConnectivityStatusProvider, ...); builder.addBlazeModule(connectivityModule).
+    // PORT: the test's module takes the place of Bazel's NoOpConnectivityModule in the list.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:606 BuildIntegrationTestCase.getRuntimeBuilder
+    if let Some(connectivity_module) = connectivity_module {
+        blaze_util::check_state!(
+            connectivity_module
+                .as_connectivity_status_provider()
+                .is_some(),
+            "Module returned by getConnectivityModule() does not implement \
+             ConnectivityStatusProvider"
+        );
+        let position = modules
+            .iter()
+            .position(|m| m.name() == "NoOpConnectivityModule")
+            .expect("Bazel's modules have NoOpConnectivityModule");
+        modules[position] = connectivity_module.clone();
+    }
     // Java: getRuntimeBuilder().addBlazeModule(getBuildInfoModule()).
     modules.push(Arc::new(build_info::BuildInfoModule));
     // A test's `getRuntimeBuilder()` override adds its modules after the fixture's
@@ -430,6 +455,7 @@ impl BuildIntegrationTestCase {
             &build_result_listener,
             &last_configuration,
             file_system.as_ref(),
+            /* connectivity_module= */ None,
         );
         // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:275 BuildIntegrationTestCase.createFilesAndMocks
         BazelAnalysisMock.setup_mock_tools_repository(&mock_tools_config);
@@ -450,6 +476,8 @@ impl BuildIntegrationTestCase {
             startup_options,
             setup_options_override: None,
             file_system,
+            connectivity_module: None,
+            bug_reporter: None,
             _dir: dir,
             _serial: serial,
         };
@@ -482,10 +510,42 @@ impl BuildIntegrationTestCase {
             &self.build_result_listener,
             &self.last_configuration,
             self.file_system.as_ref(),
+            self.connectivity_module.as_ref(),
         );
         self.runtime = runtime;
         self.dispatcher = dispatcher;
+        // getRuntimeBuilder().setBugReporter(bugReporter).
+        // PORT: the runtime is built with its default reporter; a test's reporter is set on the
+        // new runtime before any command runs.
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:614 BuildIntegrationTestCase.getRuntimeBuilder
+        if let Some(bug_reporter) = &self.bug_reporter {
+            self.runtime
+                .set_bug_reporter_for_testing(bug_reporter.clone());
+        }
         self.setup_options();
+    }
+
+    /// A test's `getConnectivityModule()` override: `module` (a `ConnectivityStatusProvider`)
+    /// replaces Bazel's `NoOpConnectivityModule` in every runtime made from now on; the test
+    /// then makes one with [`Self::reinitialize_and_preserve_options`], as Java's tests do after
+    /// changing the module they return.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:598 BuildIntegrationTestCase.getConnectivityModule
+    pub fn set_connectivity_module(&mut self, module: Arc<dyn BlazeModule>) {
+        self.connectivity_module = Some(module);
+    }
+
+    /// `reinitializeAndPreserveOptions()`: a new runtime (as [`Self::create_runtime_wrapper`])
+    /// with the options the fixture had before.
+    ///
+    /// PORT: Java's `createFilesAndMocks()` also writes the mock files again; the fixture's
+    /// files are on disk under the same workspace and stay. The fixture keeps no Starlark
+    /// options apart from its options (`runtimeWrapper.getStarlarkOptions()`).
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:378 BuildIntegrationTestCase.reinitializeAndPreserveOptions
+    pub fn reinitialize_and_preserve_options(&mut self) {
+        let options = self.options.clone();
+        self.create_runtime_wrapper();
+        self.reset_options();
+        self.options = options;
     }
 
     /// A test's `setupOptions()` override: `f` runs after the fixture's own options, now and in
@@ -1100,7 +1160,7 @@ impl BuildIntegrationTestCase {
 
     /// Configures the server to record bug reports using a [`RecordingBugReporter`], returned.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:362 BuildIntegrationTestCase.recordBugReportsAndReinitialize
-    pub fn record_bug_reports_and_reinitialize(&self) -> Arc<RecordingBugReporter> {
+    pub fn record_bug_reports_and_reinitialize(&mut self) -> Arc<RecordingBugReporter> {
         let recording_bug_reporter = Arc::new(RecordingBugReporter::default());
         self.set_custom_bug_reporter_and_reinitialize(recording_bug_reporter.clone());
         recording_bug_reporter
@@ -1108,15 +1168,14 @@ impl BuildIntegrationTestCase {
 
     /// Configures the server to record bug reports using the given reporter.
     ///
-    /// PORT: Java builds a new runtime with the reporter and the same options; the fixture keeps
-    /// its runtime and sets the reporter on it (`BlazeRuntime::set_bug_reporter_for_testing`),
-    /// which the following commands use.
+    /// The server is reinitialized so that this change is picked up.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:373 BuildIntegrationTestCase.setCustomBugReporterAndReinitialize
     pub fn set_custom_bug_reporter_and_reinitialize(
-        &self,
+        &mut self,
         bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
     ) {
-        self.runtime.set_bug_reporter_for_testing(bug_reporter);
+        self.bug_reporter = Some(bug_reporter);
+        self.reinitialize_and_preserve_options();
     }
 
     /// `getOutputBase()`.

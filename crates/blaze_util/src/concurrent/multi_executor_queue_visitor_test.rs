@@ -237,3 +237,121 @@ fn tasks_run_on_their_pools_and_stalled_tasks_wait_for_the_go_ahead() {
             .contains(&("stalled".to_string(), "execution-0".to_string()))
     );
 }
+
+/// Not from Java (restart plan erratum 14): the stalled runnables taken for a drop are dropped
+/// unrun; a runnable stalled after the take is held again and runs on the go-ahead; after the
+/// go-ahead nothing is left to take.
+#[test]
+fn stalled_runnables_taken_for_a_drop_never_run_and_later_ones_still_stall() {
+    use super::multi_thread_pools_quiescing_executor::MultiThreadPoolsQuiescingExecutor;
+    use super::named_fork_join_pool::new_named_pool;
+    use super::quiescing_executor::QuiescingExecutor;
+    use parking_lot::Mutex;
+
+    let queue_visitor = Arc::new(
+        MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+            new_named_pool("regular", 1),
+            new_named_pool("cpu-heavy", 1),
+            Some(new_named_pool("execution", 1)),
+            ExceptionHandlingMode::FailFast,
+            default_classifier(),
+        ),
+    );
+    let ran = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let dropped = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    struct OnDrop(&'static str, Arc<Mutex<Vec<&'static str>>>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.1.lock().push(self.0);
+        }
+    }
+    let task = |label: &'static str| -> Runnable {
+        let ran = Arc::clone(&ran);
+        let on_drop = OnDrop(label, Arc::clone(&dropped));
+        Box::new(move || {
+            let _on_drop = on_drop;
+            ran.lock().push(label);
+        })
+    };
+    queue_visitor.execute_in_pool(task("first"), ThreadPoolType::ExecutionPhase, true);
+    queue_visitor.execute_in_pool(task("second"), ThreadPoolType::ExecutionPhase, true);
+    let taken = queue_visitor.take_stalled_runnables_for_drop();
+    assert_eq!(taken.len(), 2);
+    drop(taken);
+    assert_eq!(*dropped.lock(), ["first", "second"]);
+    queue_visitor.execute_in_pool(task("later"), ThreadPoolType::ExecutionPhase, true);
+    queue_visitor.launch_queued_up_execution_phase_tasks();
+    assert!(queue_visitor.take_stalled_runnables_for_drop().is_empty());
+    queue_visitor.await_quiescence(false).unwrap();
+    assert_eq!(*ran.lock(), ["later"]);
+}
+
+/// Not from Java (review of 58a, P14-3): `on_stall` is called for a runnable held until the
+/// go-ahead, and only for one: not for a runnable without the stall flag, not after the go-ahead,
+/// and never by a visitor without an execution pool, whose go-ahead is given from the start
+/// (MultiExecutorQueueVisitor.java:65).
+#[test]
+fn on_stall_is_called_only_for_a_runnable_held_until_the_go_ahead() {
+    use super::multi_thread_pools_quiescing_executor::MultiThreadPoolsQuiescingExecutor;
+    use super::named_fork_join_pool::new_named_pool;
+    use super::quiescing_executor::QuiescingExecutor;
+    use std::sync::atomic::AtomicUsize;
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    let task = || -> Runnable {
+        let ran = Arc::clone(&ran);
+        Box::new(move || {
+            ran.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let held = |visitor: &MultiExecutorQueueVisitor,
+                runnable: Runnable,
+                thread_pool_type: ThreadPoolType,
+                stall: bool| {
+        let mut called = false;
+        visitor
+            .execute_in_pool_noting_stall(runnable, thread_pool_type, stall, &mut || called = true);
+        called
+    };
+
+    let three_pools = MultiExecutorQueueVisitor::create_with_execution_phase_executor_service(
+        new_named_pool("regular", 1),
+        new_named_pool("cpu-heavy", 1),
+        Some(new_named_pool("execution", 1)),
+        ExceptionHandlingMode::FailFast,
+        default_classifier(),
+    );
+    assert!(held(
+        &three_pools,
+        task(),
+        ThreadPoolType::ExecutionPhase,
+        true
+    ));
+    assert!(held(&three_pools, task(), ThreadPoolType::Regular, true));
+    assert!(!held(
+        &three_pools,
+        task(),
+        ThreadPoolType::ExecutionPhase,
+        false
+    ));
+    three_pools.launch_queued_up_execution_phase_tasks();
+    assert!(!held(
+        &three_pools,
+        task(),
+        ThreadPoolType::ExecutionPhase,
+        true
+    ));
+    three_pools.await_quiescence(false).unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 4);
+
+    let two_pools = MultiExecutorQueueVisitor::create_with_executor_services(
+        new_named_pool("regular", 1),
+        new_named_pool("cpu-heavy", 1),
+        ExceptionHandlingMode::FailFast,
+        default_classifier(),
+    );
+    assert!(!held(&two_pools, task(), ThreadPoolType::Regular, true));
+    assert!(!held(&two_pools, task(), ThreadPoolType::CpuHeavy, true));
+    two_pools.await_quiescence(false).unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 6);
+}

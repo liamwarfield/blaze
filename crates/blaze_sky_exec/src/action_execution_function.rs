@@ -2284,13 +2284,11 @@ mod timestamp_builder_tests {
                 event_handler: events.clone(),
                 ..EvaluationContext::default()
             };
+            // keys.add(Artifact.key(artifact)) for each artifact to build.
+            // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:362 TimestampBuilderTestCase.createBuilder
             let roots: Vec<SkyKey> = outputs
                 .iter()
-                .map(|output| {
-                    SkyKey::new(ActionExecutionKey(
-                        output.get_generating_action_key().clone(),
-                    ))
-                })
+                .map(|output| crate::keys::artifact_key(output))
                 .collect();
             let result = evaluator.evaluate(&roots, &ctx).unwrap();
             let deps =
@@ -3484,7 +3482,10 @@ mod timestamp_builder_tests {
         mandatory_inputs: blaze_collect::NestedSet<Artifact>,
         optional_inputs: Vec<Artifact>,
         inputs_discovered: parking_lot::Mutex<bool>,
-        pressed: Arc<std::sync::atomic::AtomicBool>,
+        effect: Effect,
+        /// `TimestampBuilderTestCase.CopyingAction`: `execute` also copies the single input to
+        /// the single output.
+        copying: bool,
     }
 
     impl TestAction {
@@ -3497,11 +3498,7 @@ mod timestamp_builder_tests {
         }
 
         // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:79 TestAction.<init>
-        fn new(
-            pressed: Arc<std::sync::atomic::AtomicBool>,
-            inputs: Vec<Artifact>,
-            outputs: Vec<Artifact>,
-        ) -> TestAction {
+        fn new(effect: Effect, inputs: Vec<Artifact>, outputs: Vec<Artifact>) -> TestAction {
             let mandatory = blaze_collect::NestedSetBuilder::wrap(
                 blaze_collect::Order::STABLE_ORDER,
                 inputs.iter().filter(|a| !Self::is_optional(a)).cloned(),
@@ -3516,14 +3513,28 @@ mod timestamp_builder_tests {
                 mandatory_inputs: mandatory,
                 optional_inputs: inputs.into_iter().filter(Self::is_optional).collect(),
                 inputs_discovered: parking_lot::Mutex::new(false),
-                pressed,
+                effect,
+                copying: false,
+            }
+        }
+
+        /// `new CopyingAction(effect, input, output)`.
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:527 CopyingAction.<init>
+        fn copying(effect: Effect, input: Artifact, output: Artifact) -> TestAction {
+            TestAction {
+                copying: true,
+                ..TestAction::new(effect, vec![input], vec![output])
             }
         }
     }
 
     impl blaze_actions::Action for TestAction {
         fn java_class_name(&self) -> &'static str {
-            "com.google.devtools.build.lib.actions.util.TestAction"
+            if self.copying {
+                "com.google.devtools.build.lib.skyframe.TimestampBuilderTestCase$CopyingAction"
+            } else {
+                "com.google.devtools.build.lib.actions.util.TestAction"
+            }
         }
         fn abstract_action(&self) -> &blaze_actions::actions::action::AbstractAction {
             &self.base
@@ -3634,12 +3645,34 @@ mod timestamp_builder_tests {
                     );
                 }
             }
-            // The effect: `button.pressed = true`.
-            self.pressed
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            // effect.run()
+            (self.effect.0)();
             for artifact in blaze_actions::Action::get_outputs(self) {
                 // FileSystemUtils.touchFile
                 write_file(&artifact.get_path(), "");
+            }
+            if self.copying {
+                // FileSystemUtils.copyFile(getInputs().getSingleton().getPath(),
+                //     getOnlyElement(getOutputs()).getPath()): the content, the permissions and
+                // the modification time of the input.
+                // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:532 CopyingAction.execute
+                let inputs = blaze_actions::Action::get_inputs(self).to_list();
+                let outputs = blaze_actions::Action::get_outputs(self);
+                assert_eq!(inputs.len(), 1, "IllegalArgumentException: not a singleton");
+                assert_eq!(outputs.len(), 1, "IllegalArgumentException: not one output");
+                let from = inputs[0].get_path();
+                let to = outputs[0].get_path();
+                let copy = || -> std::io::Result<()> {
+                    std::fs::copy(from.get_path_string(), to.get_path_string())?;
+                    let modified = std::fs::metadata(from.get_path_string())?.modified()?;
+                    std::fs::File::options()
+                        .write(true)
+                        .open(to.get_path_string())?
+                        .set_modified(modified)
+                };
+                if let Err(e) = copy() {
+                    panic!("IllegalStateException: {e}");
+                }
             }
             Ok(blaze_exec::actions::ActionResult::empty())
         }
@@ -3658,7 +3691,7 @@ mod timestamp_builder_tests {
         let button = Arc::new(AtomicBool::new(false));
         blaze_exec::actions::action_execution::register_executable_action::<TestAction>();
         let action: ActionRef = Arc::new(TestAction::new(
-            button.clone(),
+            Effect::button(&button),
             vec![hello.clone(), optional.clone()],
             vec![goodbye.clone()],
         ));
@@ -3695,6 +3728,335 @@ mod timestamp_builder_tests {
         button.store(false, Ordering::SeqCst);
         f.build(&actions, &cache, &goodbye);
         assert!(!button.load(Ordering::SeqCst)); // not rebuilt
+    }
+
+    /// The `Runnable effect` of Java's `TestAction`.
+    #[derive(Clone)]
+    struct Effect(Arc<dyn Fn() + Send + Sync>);
+
+    impl fmt::Debug for Effect {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("Effect")
+        }
+    }
+
+    impl Effect {
+        /// A `Button`: `run()` sets `pressed`.
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:410 TimestampBuilderTestCase.Button
+        fn button(pressed: &Arc<std::sync::atomic::AtomicBool>) -> Effect {
+            let pressed = pressed.clone();
+            Effect(Arc::new(move || {
+                pressed.store(true, std::sync::atomic::Ordering::SeqCst)
+            }))
+        }
+
+        /// A `Counter`: `run()` increments `count`.
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:420 TimestampBuilderTestCase.Counter
+        fn counter(count: &Arc<std::sync::atomic::AtomicUsize>) -> Effect {
+            let count = count.clone();
+            Effect(Arc::new(move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }))
+        }
+
+        /// `TestAction.NO_EFFECT`.
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:50 TestAction.NO_EFFECT
+        fn none() -> Effect {
+            Effect(Arc::new(|| {}))
+        }
+    }
+
+    /// `new TestAction(effect, inputs, outputs)`, registered as an executable action (Java's
+    /// `createActionButton` and `createActionCounter` then `registerAction` it).
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:469 TimestampBuilderTestCase.createActionButton
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:479 TimestampBuilderTestCase.createActionCounter
+    fn test_action(effect: Effect, inputs: Vec<Artifact>, outputs: Vec<Artifact>) -> ActionRef {
+        blaze_exec::actions::action_execution::register_executable_action::<TestAction>();
+        Arc::new(TestAction::new(effect, inputs, outputs))
+    }
+
+    /// `ActionCacheTestHelper.AMNESIAC_CACHE`: an action cache that keeps nothing.
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionCacheTestHelper.java:30 ActionCacheTestHelper.AMNESIAC_CACHE
+    struct AmnesiacCache;
+
+    impl ActionCache for AmnesiacCache {
+        fn put(&self, _key: &str, _entry: blaze_exec::actions::cache::ActionCacheEntry) {}
+        fn get(&self, _key: &str) -> Option<blaze_exec::actions::cache::ActionCacheEntry> {
+            None
+        }
+        fn remove(&self, _key: &str) {}
+        fn remove_if(
+            &self,
+            _predicate: &dyn Fn(&blaze_exec::actions::cache::ActionCacheEntry) -> bool,
+        ) {
+        }
+        fn save(&self) -> std::io::Result<i64> {
+            Ok(-1)
+        }
+        fn clear(&self) {}
+        fn trim(
+            self: Arc<Self>,
+            _threshold: f32,
+            _max_age: std::time::Duration,
+        ) -> Result<Arc<dyn ActionCache>, blaze_exec::actions::cache::IoOrInterruptedException>
+        {
+            panic!("UnsupportedOperationException")
+        }
+        fn dump(&self, _out: &mut dyn std::io::Write) {}
+        fn size(&self) -> i32 {
+            0
+        }
+        fn account_hit(&self) {}
+        fn account_miss(&self, _reason: blaze_exec::actions::cache::MissReason) {}
+        fn merge_into_action_cache_statistics(
+            &self,
+            _builder: &mut blaze_exec::actions::cache::ActionCacheStatistics,
+        ) {
+        }
+        fn reset_statistics(&self) {}
+    }
+
+    /// `amnesiacBuilder()`: a builder over [`AmnesiacCache`].
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:451 TimestampBuilderTestCase.amnesiacBuilder
+    fn amnesiac_cache() -> Arc<dyn ActionCache> {
+        Arc::new(AmnesiacCache)
+    }
+
+    impl Fixture {
+        /// `buildArtifacts(builder, artifacts...)`: one build of `Sets.newHashSet(artifacts)`,
+        /// `cache` being the builder's action cache.
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:495 TimestampBuilderTestCase.buildArtifacts
+        fn build_artifacts(
+            &self,
+            actions: &[ActionRef],
+            cache: &Arc<dyn ActionCache>,
+            artifacts: &[&Artifact],
+        ) -> blaze_skyframe::EvaluationResult {
+            let mut artifacts_to_build: Vec<&Artifact> = Vec::new();
+            for artifact in artifacts {
+                if !artifacts_to_build.contains(artifact) {
+                    artifacts_to_build.push(artifact);
+                }
+            }
+            self.evaluate_roots_with(actions, cache, &artifacts_to_build, &RemoteSetup::default())
+                .0
+        }
+    }
+
+    fn assert_built(result: &blaze_skyframe::EvaluationResult) {
+        assert!(!result.has_error(), "{:?}", result.error_map());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:48 TimestampBuilderTest.testAmnesiacBuilderAlwaysRebuilds
+    #[test]
+    fn test_amnesiac_builder_always_rebuilds() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // [action] -> hello
+        let f = Fixture::new();
+        let hello = f.create_derived_artifact("hello");
+        let button = Arc::new(AtomicBool::new(false));
+        let actions = f.register_actions(vec![test_action(
+            Effect::button(&button),
+            vec![],
+            vec![hello.clone()],
+        )]);
+
+        button.store(false, Ordering::SeqCst);
+        assert_built(&f.build_artifacts(&actions, &amnesiac_cache(), &[&hello]));
+        assert!(button.load(Ordering::SeqCst)); // built
+
+        button.store(false, Ordering::SeqCst);
+        assert_built(&f.build_artifacts(&actions, &amnesiac_cache(), &[&hello]));
+        assert!(button.load(Ordering::SeqCst)); // rebuilt
+    }
+
+    // If we re-use the same builder (even an "amnesiac" builder), it remembers which Actions it
+    // has already visited, and doesn't revisit them, even if they would otherwise be rebuilt.
+    //
+    // That is, Builders conflate traversal and dependency analysis, and don't revisit a node
+    // (traversal) even if it needs to be rebuilt (dependency analysis). We might want to separate
+    // these aspects.
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:70 TimestampBuilderTest.testBuilderDoesntRevisitActions
+    #[test]
+    fn test_builder_doesnt_revisit_actions() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // [action] -> hello
+        let f = Fixture::new();
+        let hello = f.create_derived_artifact("hello");
+        let counter = Arc::new(AtomicUsize::new(0));
+        let actions = f.register_actions(vec![test_action(
+            Effect::counter(&counter),
+            vec![],
+            vec![hello.clone()],
+        )]);
+
+        let amnesiac_builder = amnesiac_cache();
+
+        counter.store(0, Ordering::SeqCst);
+        assert_built(&f.build_artifacts(&actions, &amnesiac_builder, &[&hello, &hello]));
+        assert_eq!(counter.load(Ordering::SeqCst), 1); // built only once
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:83 TimestampBuilderTest.testBuildingExistingSourcefileSuceeds
+    #[test]
+    fn test_building_existing_sourcefile_suceeds() {
+        let f = Fixture::new();
+        let hello = f.create_source_artifact("hello");
+        // BlazeTestUtils.makeEmptyFile(hello.getPath())
+        write_file(&hello.get_path(), "");
+        assert_built(&f.build_artifacts(&[], &f.create_cache("cache"), &[&hello]));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:243 TimestampBuilderTest.testBuildingTransitivePrerequisites
+    #[test]
+    fn test_building_transitive_prerequisites() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // hello -> [action1] -> wazuup -> [action2] -> goodbye
+        let f = Fixture::new();
+        let hello = f.create_source_artifact("hello");
+        write_file(&hello.get_path(), "");
+        let wazuup = f.create_derived_artifact("wazuup");
+        let button1 = Arc::new(AtomicBool::new(false));
+        blaze_exec::actions::action_execution::register_executable_action::<TestAction>();
+        let action1: ActionRef = Arc::new(TestAction::copying(
+            Effect::button(&button1),
+            hello.clone(),
+            wazuup.clone(),
+        ));
+        let goodbye = f.create_derived_artifact("goodbye");
+        let button2 = Arc::new(AtomicBool::new(false));
+        let action2 = test_action(
+            Effect::button(&button2),
+            vec![wazuup.clone()],
+            vec![goodbye.clone()],
+        );
+        let actions = f.register_actions(vec![action1, action2]);
+        let cache = f.create_cache("cache");
+        let reset = || {
+            button1.store(false, Ordering::SeqCst);
+            button2.store(false, Ordering::SeqCst);
+        };
+
+        reset();
+        assert_built(&f.build_artifacts(&actions, &cache, &[&wazuup]));
+        assert!(button1.load(Ordering::SeqCst)); // built wazuup
+        assert!(!button2.load(Ordering::SeqCst)); // goodbye not built
+
+        reset();
+        assert_built(&f.build_artifacts(&actions, &cache, &[&wazuup]));
+        assert!(!button1.load(Ordering::SeqCst)); // wazuup not rebuilt
+        assert!(!button2.load(Ordering::SeqCst)); // goodbye not built
+
+        reset();
+        assert_built(&f.build_artifacts(&actions, &cache, &[&goodbye]));
+        assert!(!button1.load(Ordering::SeqCst)); // wazuup not rebuilt
+        assert!(button2.load(Ordering::SeqCst)); // built goodbye
+
+        reset();
+        assert_built(&f.build_artifacts(&actions, &cache, &[&goodbye]));
+        assert!(!button1.load(Ordering::SeqCst)); // wazuup not rebuilt
+        assert!(!button2.load(Ordering::SeqCst)); // goodbye not rebuilt
+
+        // hello.getPath().setWritable(true); FileSystemUtils.writeContentAsLatin1(...)
+        write_file(&hello.get_path(), "new content");
+
+        reset();
+        assert_built(&f.build_artifacts(&actions, &cache, &[&goodbye]));
+        assert!(button1.load(Ordering::SeqCst)); // hello rebuilt
+        assert!(button2.load(Ordering::SeqCst)); // goodbye rebuilt
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:283 TimestampBuilderTest.testWillNotRebuildActionsWithEmptyListOfInputsSpuriously
+    #[test]
+    fn test_will_not_rebuild_actions_with_empty_list_of_inputs_spuriously() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let f = Fixture::new();
+        let an_output_file = f.create_derived_artifact("anOutputFile");
+        let another_output_file = f.create_derived_artifact("anotherOutputFile");
+
+        let a_button = Arc::new(AtomicBool::new(false));
+        let another_button = Arc::new(AtomicBool::new(false));
+        let actions = f.register_actions(vec![
+            test_action(
+                Effect::button(&a_button),
+                vec![],
+                vec![an_output_file.clone()],
+            ),
+            test_action(
+                Effect::button(&another_button),
+                vec![],
+                vec![another_output_file.clone()],
+            ),
+        ]);
+        let cache = f.create_cache("cache");
+
+        assert_built(&f.build_artifacts(
+            &actions,
+            &cache,
+            &[&an_output_file, &another_output_file],
+        ));
+
+        assert!(a_button.load(Ordering::SeqCst));
+        assert!(another_button.load(Ordering::SeqCst));
+
+        a_button.store(false, Ordering::SeqCst);
+        another_button.store(false, Ordering::SeqCst);
+
+        assert_built(&f.build_artifacts(
+            &actions,
+            &cache,
+            &[&an_output_file, &another_output_file],
+        ));
+
+        assert!(!a_button.load(Ordering::SeqCst));
+        assert!(!another_button.load(Ordering::SeqCst));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTest.java:306 TimestampBuilderTest.testMissingSourceFileIsAnError
+    #[test]
+    fn test_missing_source_file_is_an_error() {
+        // A missing input to an action must be treated as an error because there's a risk that
+        // the action that consumes it will succeed, but with a different behavior (imagine that
+        // it globs over the directory, for example). It's not ok to simply try the action and
+        // let the action report "input file not found".
+        //
+        // (However, there are exceptions to this principle: C++ compilation actions may depend
+        // on non-existent headers from stale .d files. We need to allow the action to proceed to
+        // execution in this case.)
+
+        // reporter.removeHandler(failFastHandler): the fixture's events are only stored.
+        let f = Fixture::new();
+        // doesn't exist. PORT: Java's root is `/src` of its in-memory test file system; the
+        // fixture works on the real file system, so the root is `src` beside the exec root, a
+        // directory that does not exist either.
+        let src = f.exec_root.get_parent_directory().unwrap().get_child("src");
+        let input = Artifact::new_source_artifact(
+            ArtifactRoot::as_source_root(Root::from_path(src)),
+            PathFragment::create("in/in"),
+            ArtifactOwner::Label(Label::parse_canonical_unchecked("//in:in")),
+        );
+        let out = f.create_derived_artifact("out");
+
+        let actions = f.register_actions(vec![test_action(
+            Effect::none(),
+            vec![input],
+            vec![out.clone()],
+        )]);
+
+        let result = f.build_artifacts(&actions, &amnesiac_cache(), &[&out]);
+        assert!(result.has_error());
+        let messages: Vec<String> = result
+            .error_map()
+            .iter()
+            .filter_map(|(_, error)| error.get_exception())
+            .map(|e| e.to_string())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("1 input file(s) do not exist")),
+            "{messages:?}"
+        );
     }
 
     /// From `TimestampBuilderWithCompactPersistentActionCacheTest.testUnneededInputs`: "Creating

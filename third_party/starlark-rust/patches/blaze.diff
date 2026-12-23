@@ -2192,7 +2192,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  }
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler/def.rs starlark/src/eval/compiler/def.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler/def.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark/src/eval/compiler/def.rs	2026-12-22 18:31:01.324840831 -0700
++++ starlark/src/eval/compiler/def.rs	2026-12-22 18:31:01.524839871 -0700
 @@ -42,6 +42,7 @@
  use crate as starlark;
  use crate::any::ProvidesStaticType;
@@ -2872,7 +2872,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
 +register_starlark_any!(ComprehensionSlot); // BLAZE PATCH 0073
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler/expr.rs starlark/src/eval/compiler/expr.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler/expr.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark/src/eval/compiler/expr.rs	2026-12-06 19:15:00.080034099 -0700
++++ starlark/src/eval/compiler/expr.rs	2026-12-23 03:31:31.403565317 -0700
 @@ -38,7 +38,7 @@
  use crate::codemap::Spanned;
  use crate::collections::symbol::symbol::Symbol;
@@ -3218,7 +3218,25 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  let args = self.args(args)?;
                  CallCompiled::call(span, left, args, &mut self.opt_ctx())
              }
-@@ -1319,7 +1432,14 @@
+@@ -1295,6 +1408,17 @@
+                 let index1 = self.expr(index1)?;
+                 ExprCompiled::index2(array, index0, index1)
+             }
++            // BLAZE PATCH 0107: a type application of three or more arguments is made only inside
++            // a type expression, which is never compiled as a value.
++            ExprP::IndexN(..) => { // BLAZE PATCH 0107
++                return Err(CompilerInternalError::from_eval_exception( // BLAZE PATCH 0107
++                    starlark_syntax::eval_exception::EvalException::new( // BLAZE PATCH 0107
++                        starlark_syntax::internal_error!("type application compiled as a value",), // BLAZE PATCH 0107
++                        expr.span, // BLAZE PATCH 0107
++                        &self.codemap, // BLAZE PATCH 0107
++                    ), // BLAZE PATCH 0107
++                )); // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             ExprP::Slice(collection, start, stop, stride) => {
+                 let collection = self.expr(collection)?;
+                 let start = start.as_ref().map(|x| self.expr(x)).transpose()?;
+@@ -1319,7 +1443,14 @@
                  ExprCompiled::un_op(span, &Builtin1::BitNot, expr, &mut self.opt_ctx())
              }
              ExprP::Op(left, op, right) => {
@@ -3234,7 +3252,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                      // Note there's const propagation for `+` on compiled expressions,
                      // but special handling of `+` on AST might be slightly more efficient
                      // (no unnecessary allocations on the heap). So keep it.
-@@ -1443,8 +1563,11 @@
+@@ -1443,8 +1574,11 @@
                  // Desugar f"foo{x}bar{y}" to "foo{}bar{}.format(x, y)"
                  let heap = self.eval.module_env.frozen_heap();
  
@@ -3247,7 +3265,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                      span: fstring_span,
                  };
                  let method = IrSpanned {
-@@ -1453,8 +1576,36 @@
+@@ -1453,8 +1587,36 @@
                  };
  
                  let mut args = ArgsCompiledValue::default();
@@ -3286,7 +3304,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  }
  
                  CallCompiled::call(span, method, args, &mut self.opt_ctx())
-@@ -1483,3 +1634,36 @@
+@@ -1483,3 +1645,36 @@
              .collect::<Result<_, CompilerInternalError>>()
      }
  }
@@ -3929,6 +3947,33 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              }
              StmtP::Load(..) => unreachable!(),
              StmtP::Pass => Ok(StmtsCompiled::empty()),
+diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler/types.rs starlark/src/eval/compiler/types.rs
+--- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler/types.rs	2006-07-23 19:21:28.000000000 -0600
++++ starlark/src/eval/compiler/types.rs	2026-12-23 03:31:31.403642107 -0700
+@@ -190,6 +190,23 @@
+                     ));
+                 }
+             }
++            // BLAZE PATCH 0107: `tuple[a, b, c, ...]`, Java's tuple type of that many elements
++            // (a `TypeApplication` of `tuple`); another constructor is an error.
++            TypeExprUnpackP::IndexN(a, xs) => { // BLAZE PATCH 0107
++                let a = self.eval_path(a.node)?; // BLAZE PATCH 0107
++                if a.ptr_eq(Constants::get().fn_tuple.0.to_value()) { // BLAZE PATCH 0107
++                    let xs = xs.into_try_map(|x| { // BLAZE PATCH 0107
++                        Ok::<_, EvalException>(self.eval_expr_as_type(x)?.as_ty().clone()) // BLAZE PATCH 0107
++                    })?; // BLAZE PATCH 0107
++                    Ok(TypeCompiled::from_ty(&Ty::tuple(xs), self.eval.heap()).to_inner()) // BLAZE PATCH 0107
++                } else { // BLAZE PATCH 0107
++                    Err(EvalException::new_anyhow( // BLAZE PATCH 0107
++                        TypesError::TypeIndexOnNonDictOrTuple.into(), // BLAZE PATCH 0107
++                        expr.span, // BLAZE PATCH 0107
++                        &self.codemap, // BLAZE PATCH 0107
++                    )) // BLAZE PATCH 0107
++                } // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             TypeExprUnpackP::Union(xs) => {
+                 let xs = xs.into_try_map(|x| self.eval_expr_as_type(x))?;
+                 Ok(TypeCompiled::type_any_of(xs, self.eval.heap()).to_inner())
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler.rs starlark/src/eval/compiler.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/compiler.rs	2006-07-23 19:21:28.000000000 -0600
 +++ starlark/src/eval/compiler.rs	2026-11-26 11:44:36.747361834 -0700
@@ -4937,7 +4982,7 @@ Only in starlark/src/eval/runtime: java_call.rs
 Only in starlark/src/eval/runtime: java_type_check.rs
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/runtime/params/spec.rs starlark/src/eval/runtime/params/spec.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/eval/runtime/params/spec.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark/src/eval/runtime/params/spec.rs	2026-12-22 18:31:01.323840836 -0700
++++ starlark/src/eval/runtime/params/spec.rs	2026-12-22 18:31:01.522839880 -0700
 @@ -124,6 +124,7 @@
  /// Builder for [`ParametersSpec`]
  pub(crate) struct ParametersSpecBuilder<V> {
@@ -5975,6 +6020,57 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  }
  
  #[test]
+diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/typing/ctx.rs starlark/src/typing/ctx.rs
+--- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/typing/ctx.rs	2006-07-23 19:21:28.000000000 -0600
++++ starlark/src/typing/ctx.rs	2026-12-23 03:31:31.403739796 -0700
+@@ -422,6 +422,14 @@
+                 self.expression_type(i1)?;
+                 Ok(Ty::any())
+             }
++            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
++                let (a, is) = &**a_is; // BLAZE PATCH 0107
++                self.expression_type(a)?; // BLAZE PATCH 0107
++                for i in is { // BLAZE PATCH 0107
++                    self.expression_type(i)?; // BLAZE PATCH 0107
++                } // BLAZE PATCH 0107
++                Ok(Ty::any()) // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             ExprP::Slice(x, start, stop, stride) => self.expr_slice(
+                 span,
+                 x,
+diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/typing/fill_types_for_lint.rs starlark/src/typing/fill_types_for_lint.rs
+--- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/typing/fill_types_for_lint.rs	2006-07-23 19:21:28.000000000 -0600
++++ starlark/src/typing/fill_types_for_lint.rs	2026-12-23 03:31:31.403825176 -0700
+@@ -267,6 +267,9 @@
+                 let (a, i0, i1) = &**a_i0_i1;
+                 self.index2(span, a, i0, i1)
+             }
++            // BLAZE PATCH 0107: a type application of three or more arguments has no global
++            // value here (its type is `from_type_expr_impl`'s).
++            ExprP::IndexN(..) => Ok(GlobalValue::any()), // BLAZE PATCH 0107
+             ExprP::Identifier(ident) => self.expr_ident(ident),
+             ExprP::Literal(lit) => self.expr_literal(lit),
+             ExprP::Op(lhs, op, rhs) => self.bin_op(span, lhs, *op, rhs),
+@@ -586,6 +589,19 @@
+             TypeExprUnpackP::Tuple(xs) => {
+                 Ok(Ty::tuple(xs.try_map(|x| self.from_type_expr_impl(x))?))
+             }
++            TypeExprUnpackP::IndexN(a, xs) => match self.eval_path(a)? { // BLAZE PATCH 0107
++                Some(a) if a.ptr_eq(Constants::get().fn_tuple.0.to_value()) => { // BLAZE PATCH 0107
++                    Ok(Ty::tuple(xs.try_map(|x| self.from_type_expr_impl(x))?)) // BLAZE PATCH 0107
++                } // BLAZE PATCH 0107
++                Some(_) => { // BLAZE PATCH 0107
++                    self.approximations.push(Approximation::new("Not tuple", x)); // BLAZE PATCH 0107
++                    Ok(Ty::any()) // BLAZE PATCH 0107
++                } // BLAZE PATCH 0107
++                None => { // BLAZE PATCH 0107
++                    self.approximations.push(Approximation::new("Not global", x)); // BLAZE PATCH 0107
++                    Ok(Ty::any()) // BLAZE PATCH 0107
++                } // BLAZE PATCH 0107
++            }, // BLAZE PATCH 0107
+             TypeExprUnpackP::Union(xs) => {
+                 Ok(Ty::unions(xs.try_map(|x| self.from_type_expr_impl(x))?))
+             }
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/values/error.rs starlark/src/values/error.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark-0.14.2/src/values/error.rs	2006-07-23 19:21:28.000000000 -0600
 +++ starlark/src/values/error.rs	2026-11-19 13:25:48.915665839 -0700
@@ -14274,8 +14370,36 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
  
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/ast.rs starlark_syntax/src/syntax/ast.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/ast.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark_syntax/src/syntax/ast.rs	2026-11-18 15:53:55.966247222 -0700
-@@ -796,3 +796,22 @@
++++ starlark_syntax/src/syntax/ast.rs	2026-12-23 03:31:31.403061070 -0700
+@@ -185,6 +185,9 @@
+     Call(Box<AstExprP<P>>, CallArgsP<P>),
+     Index(Box<(AstExprP<P>, AstExprP<P>)>),
+     Index2(Box<(AstExprP<P>, AstExprP<P>, AstExprP<P>)>),
++    /// BLAZE PATCH 0107: a type application with three or more arguments, `tuple[a, b, c]`
++    /// (Java `TypeApplication`, Parser.java:1213); made only inside a type expression.
++    IndexN(Box<(AstExprP<P>, Vec<AstExprP<P>>)>), // BLAZE PATCH 0107
+     Slice(
+         Box<AstExprP<P>>,
+         Option<Box<AstExprP<P>>>,
+@@ -573,6 +576,17 @@
+                 let (a, i0, i1) = &**a_i0_i1;
+                 write!(f, "{}[{}, {}]", a.node, i0.node, i1.node)
+             }
++            Expr::IndexN(a_is) => { // BLAZE PATCH 0107
++                let (a, is) = &**a_is; // BLAZE PATCH 0107
++                write!(f, "{}[", a.node)?; // BLAZE PATCH 0107
++                for (n, i) in is.iter().enumerate() { // BLAZE PATCH 0107
++                    if n > 0 { // BLAZE PATCH 0107
++                        f.write_str(", ")?; // BLAZE PATCH 0107
++                    } // BLAZE PATCH 0107
++                    write!(f, "{}", i.node)?; // BLAZE PATCH 0107
++                } // BLAZE PATCH 0107
++                f.write_str("]") // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             Expr::Slice(e, i1, i2, i3) => {
+                 write!(f, "{}[]", e.node)?;
+                 if let Some(x) = i1 {
+@@ -796,3 +810,22 @@
          self.fmt_with_tab(f, "".to_owned())
      }
  }
@@ -14569,7 +14693,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          payload: (),
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/parser_rd.rs starlark_syntax/src/syntax/parser_rd.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/parser_rd.rs	2006-07-23 19:21:28.000000000 -0600
-+++ starlark_syntax/src/syntax/parser_rd.rs	2026-12-13 13:13:39.790232687 -0700
++++ starlark_syntax/src/syntax/parser_rd.rs	2026-12-23 03:31:31.402912420 -0700
 @@ -37,6 +37,7 @@
  use crate::lexer::Token;
  use crate::syntax::ast::*;
@@ -14946,7 +15070,26 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              match self.peek() {
                  Some(Token::Colon) => {
                      // Slice: [start:...]
-@@ -950,6 +1107,12 @@
+@@ -935,6 +1092,18 @@
+                     // Index2: [a, b]
+                     self.advance();
+                     let second = self.parse_test()?;
++                    // BLAZE PATCH 0107: Java's parseTypeApplication (Parser.java:1213-1222) takes
++                    // any number of type arguments, one after each comma; three or more make an
++                    // `IndexN` (one and two keep `Index` and `Index2`).
++                    if self.in_type_expr && self.peek() == Some(&Token::Comma) { // BLAZE PATCH 0107
++                        let mut args = vec![first, second]; // BLAZE PATCH 0107
++                        while self.eat(&Token::Comma) { // BLAZE PATCH 0107
++                            args.push(self.parse_test()?); // BLAZE PATCH 0107
++                        } // BLAZE PATCH 0107
++                        self.expect(&Token::ClosingSquare)?; // BLAZE PATCH 0107
++                        let r = self.last_end; // BLAZE PATCH 0107
++                        return Ok(Expr::IndexN(Box::new((expr, args))).ast(l, r)); // BLAZE PATCH 0107
++                    } // BLAZE PATCH 0107
+                     self.expect(&Token::ClosingSquare)?;
+                     let r = self.last_end;
+                     Ok(Expr::Index2(Box::new((expr, first, second))).ast(l, r))
+@@ -950,6 +1119,12 @@
      }
  
      fn parse_atom(&mut self) -> Result<AstExpr, EvalException> {
@@ -14959,7 +15102,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          match self.peek() {
              Some(Token::Identifier(_)) => {
                  let (l, ident, r) = take_payload!(self, Token::Identifier);
-@@ -1027,6 +1190,17 @@
+@@ -1027,6 +1202,17 @@
                  let l = self.pos();
                  self.advance();
                  let r = self.last_end;
@@ -14977,7 +15120,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  Ok(Expr::Literal(AstLiteral::Ellipsis).ast(l, r))
              }
              Some(Token::OpeningRound) => {
-@@ -1060,7 +1234,7 @@
+@@ -1060,7 +1246,7 @@
          // Check for comprehension
          if self.peek() == Some(&Token::For) {
              let (for_clause, clauses) = self.parse_comp_clauses()?;
@@ -14986,7 +15129,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              let r = self.last_end;
              return Ok(
                  Expr::ListComprehension(Box::new(first), Box::new(for_clause), clauses).ast(l, r),
-@@ -1068,6 +1242,10 @@
+@@ -1068,6 +1254,10 @@
          }
  
          // Regular list
@@ -14997,7 +15140,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          let mut items = vec![first];
          while self.eat(&Token::Comma) {
              if self.peek() == Some(&Token::ClosingSquare) {
-@@ -1096,7 +1274,7 @@
+@@ -1096,7 +1286,7 @@
          // Check for comprehension
          if self.peek() == Some(&Token::For) {
              let (for_clause, clauses) = self.parse_comp_clauses()?;
@@ -15006,7 +15149,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              let r = self.last_end;
              return Ok(Expr::DictComprehension(
                  Box::new((key, value)),
-@@ -1152,6 +1330,10 @@
+@@ -1152,6 +1342,10 @@
      // ==================== Helpers ====================
  
      fn parse_identifier_string(&mut self) -> Result<AstString, EvalException> {
@@ -15017,7 +15160,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
          match &self.current {
              Some((_, Token::Identifier(_), _)) => match self.take_current() {
                  Some((l, Token::Identifier(s), r)) => Ok(s.ast(l, r)),
-@@ -1182,9 +1364,109 @@
+@@ -1182,9 +1376,109 @@
          }
      }
  
@@ -15129,7 +15272,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
      }
  
      // ==================== Parameters ====================
-@@ -1346,7 +1628,10 @@
+@@ -1346,7 +1640,10 @@
                  let r = self.last_end;
                  Ok(Argument::Args(e).ast(l, r))
              }
@@ -15141,7 +15284,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  // Could be `ident = expr` (named) or just a positional expr
                  // We need to tentatively parse as identifier, then check for `=`
                  let (id_l, ident, id_r) = take_payload!(self, Token::Identifier);
-@@ -1395,6 +1680,13 @@
+@@ -1395,6 +1692,13 @@
                      let l = lhs.span.begin().get() as usize;
                      self.advance();
                      let args = self.parse_comma_separated_args()?;
@@ -15155,7 +15298,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                      self.expect(&Token::ClosingRound)?;
                      let r = self.last_end;
                      lhs = Expr::check_call(lhs, args, &mut self.state).ast(l, r);
-@@ -1421,14 +1713,14 @@
+@@ -1421,14 +1725,14 @@
                  let l = lhs.span.begin();
                  self.advance();
                  if self.peek() != Some(&Token::In) {
@@ -15172,7 +15315,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
                  continue;
              }
  
-@@ -1445,7 +1737,7 @@
+@@ -1445,7 +1749,7 @@
              lhs =
                  Expr::Op(Box::new(lhs), op, Box::new(rhs)).ast(l.get() as usize, r.get() as usize);
              if Self::is_comparison(op) {
@@ -15181,7 +15324,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              }
          }
          Ok(lhs)
-@@ -1457,6 +1749,13 @@
+@@ -1457,6 +1761,13 @@
              let l = expr.span.begin().get() as usize;
              self.advance();
              let cond = self.parse_or_test()?;
@@ -15195,7 +15338,7 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
              self.expect(&Token::Else)?;
              let else_expr = self.parse_test()?;
              let r = self.last_end;
-@@ -1484,3 +1783,172 @@
+@@ -1484,3 +1795,172 @@
      };
      ParserRd::new(tokens, temp_state).parse_module()
  }
@@ -15368,6 +15511,82 @@ diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.cra
 +        _ => "",
 +    }
 +}
+diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/payload_map.rs starlark_syntax/src/syntax/payload_map.rs
+--- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/payload_map.rs	2006-07-23 19:21:28.000000000 -0600
++++ starlark_syntax/src/syntax/payload_map.rs	2026-12-23 03:31:31.403177189 -0700
+@@ -192,6 +192,13 @@
+                     i1.into_map_payload(f),
+                 )))
+             }
++            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
++                let (array, is) = *a_is; // BLAZE PATCH 0107
++                ExprP::IndexN(Box::new(( // BLAZE PATCH 0107
++                    array.into_map_payload(f), // BLAZE PATCH 0107
++                    is.into_map(|i| i.into_map_payload(f)), // BLAZE PATCH 0107
++                ))) // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             ExprP::Slice(x, a, b, c) => ExprP::Slice(
+                 Box::new(x.into_map_payload(f)),
+                 a.map(|e| Box::new(e.into_map_payload(f))),
+diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/type_expr.rs starlark_syntax/src/syntax/type_expr.rs
+--- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/type_expr.rs	2006-07-23 19:21:28.000000000 -0600
++++ starlark_syntax/src/syntax/type_expr.rs	2026-12-23 03:31:31.403369218 -0700
+@@ -72,6 +72,12 @@
+         Box<Spanned<TypeExprUnpackP<'a, P>>>,
+         Box<Spanned<TypeExprUnpackP<'a, P>>>,
+     ),
++    /// BLAZE PATCH 0107: `tuple[int, str, bool]`, a type application with three or more
++    /// arguments (Java `TypeApplication`).
++    IndexN( // BLAZE PATCH 0107
++        Spanned<TypePathP<'a, P>>, // BLAZE PATCH 0107
++        Vec<Spanned<TypeExprUnpackP<'a, P>>>, // BLAZE PATCH 0107
++    ), // BLAZE PATCH 0107
+     /// List argument in `typing.Callable[[int], str]`.
+     List(Vec<Spanned<TypeExprUnpackP<'a, P>>>),
+     Union(Vec<Spanned<TypeExprUnpackP<'a, P>>>),
+@@ -210,6 +216,15 @@
+                     node: TypeExprUnpackP::Index2(path, Box::new(i0), Box::new(i1)),
+                 })
+             }
++            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
++                let (a, is) = &**a_is; // BLAZE PATCH 0107
++                let path = Self::unpack_path(a, codemap)?; // BLAZE PATCH 0107
++                let is = is.try_map(|i| TypeExprUnpackP::unpack_argument(i, codemap))?; // BLAZE PATCH 0107
++                Ok(Spanned { // BLAZE PATCH 0107
++                    span, // BLAZE PATCH 0107
++                    node: TypeExprUnpackP::IndexN(path, is), // BLAZE PATCH 0107
++                }) // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             ExprP::Slice(..) => err("slice"),
+             ExprP::Identifier(..) => {
+                 let path = Self::unpack_path(expr, codemap)?;
+diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/uniplate.rs starlark_syntax/src/syntax/uniplate.rs
+--- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/uniplate.rs	2006-07-23 19:21:28.000000000 -0600
++++ starlark_syntax/src/syntax/uniplate.rs	2026-12-23 03:31:31.403267449 -0700
+@@ -399,6 +399,11 @@
+                 f(i0);
+                 f(i1);
+             }
++            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
++                let (a, is) = &**a_is; // BLAZE PATCH 0107
++                f(a); // BLAZE PATCH 0107
++                is.iter().for_each(|x| f(x)); // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             ExprP::Slice(a, b, c, d) => {
+                 f(a);
+                 b.iter().for_each(|x| f(x));
+@@ -499,6 +504,11 @@
+                 f(i0);
+                 f(i1);
+             }
++            ExprP::IndexN(a_is) => { // BLAZE PATCH 0107
++                let (a, is) = &mut **a_is; // BLAZE PATCH 0107
++                f(a); // BLAZE PATCH 0107
++                is.iter_mut().for_each(|x| f(x)); // BLAZE PATCH 0107
++            } // BLAZE PATCH 0107
+             ExprP::Slice(a, b, c, d) => {
+                 f(a);
+                 b.iter_mut().for_each(|x| f(x));
 diff -ru '--exclude=Cargo.lock' /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/validate.rs starlark_syntax/src/syntax/validate.rs
 --- /home/liamwarfield/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/starlark_syntax-0.14.2/src/syntax/validate.rs	2006-07-23 19:21:28.000000000 -0600
 +++ starlark_syntax/src/syntax/validate.rs	2026-11-19 13:36:16.958039642 -0700

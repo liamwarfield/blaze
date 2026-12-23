@@ -8,10 +8,73 @@ use blaze_cmdline::Label;
 use blaze_events::{EventKind, StoredEventHandler};
 use blaze_skyframe::SkyKey;
 use blaze_starlark::semantics::Utf8EnforcementMode;
-use blaze_vfs::{DigestHashFunction, Root};
+use blaze_vfs::{DigestHashFunction, Root, RootedPath};
 
-use crate::bzl_compile::{BzlCompileKey, BzlCompileValue};
+use crate::bzl_compile::{BzlCompileKey, BzlCompileValue, FailedIOException};
+use crate::file::FileKey;
 use crate::test_util::{FakeRepos, TestSetup, evaluate, value_of};
+
+/// Evaluates the FileValue of `//pkg:foo.bzl` (6 bytes), rewrites the file with `rewritten`
+/// without invalidating that value, then compiles the file on the same graph: returns the
+/// message of the compile's error and the file's path.
+///
+/// PORT: no Java counterpart; it checks that the read uses the size of the FileValue
+/// (BzlCompileFunction.java:121-123, FileSystemUtils.java:868).
+fn compile_error_after_unseen_rewrite(rewritten: &str) -> (String, String) {
+    let setup = TestSetup::new(FakeRepos::default());
+    setup.scratch.file(&setup.ws("pkg/BUILD"), "");
+    let path = setup.scratch.file(&setup.ws("pkg/foo.bzl"), "x = 1\n");
+    let root = Root::from_path(setup.workspace().clone());
+    let label = Label::parse_canonical_unchecked("//pkg:foo.bzl");
+    let file_key = FileKey::key(RootedPath::to_rooted_path(
+        root.clone(),
+        &label.to_path_fragment(),
+    ));
+    let evaluator = setup.evaluator();
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(file_key)],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{:?}", result);
+    setup.scratch.file(&setup.ws("pkg/foo.bzl"), rewritten);
+    let key = BzlCompileKey::key(root, label);
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(result.has_error(), "{:?}", result);
+    let error = result.get_error(&SkyKey::new(key)).expect("an error entry");
+    let e = error
+        .exception_as::<FailedIOException>()
+        .expect("a FailedIOException");
+    (e.to_string(), path.get_path_string().to_owned())
+}
+
+// No Java test; the text is FileSystemUtils.java:829 ShortReadIOException, read as
+// BzlCompileFunction.java:119-123 reads a file that is not special.
+#[test]
+fn blaze_only_file_shorter_than_its_file_value_fails_with_a_short_read() {
+    let (message, path) = compile_error_after_unseen_rewrite("x\n");
+    assert_eq!(
+        message,
+        format!("Unexpected short read from file '{path}' (expected 6, got 2 bytes)")
+    );
+}
+
+// No Java test; the text is FileSystemUtils.java:847 LongReadIOException, read as
+// BzlCompileFunction.java:119-123 reads a file that is not special.
+#[test]
+fn blaze_only_file_longer_than_its_file_value_fails_with_a_long_read() {
+    let (message, path) = compile_error_after_unseen_rewrite("x = 12\n");
+    assert_eq!(
+        message,
+        format!("File '{path}' is unexpectedly longer than 6 bytes)")
+    );
+}
 
 fn compile_value(
     setup: &TestSetup,

@@ -17,6 +17,8 @@ pub struct BazelRuleClassProvider {
     fragment_registry: FragmentRegistry,
     reserved_action_mnemonics: Vec<String>,
     runfiles_prefix: String,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:171 ConfiguredRuleClassProvider.Builder.actionEnvironmentProvider
+    action_environment_provider: fn(&BuildOptions) -> ActionEnvironment,
 }
 
 impl BazelRuleClassProvider {
@@ -55,6 +57,10 @@ impl BazelRuleClassProvider {
             reserved_action_mnemonics: Vec::new(),
             // BAZEL_SETUP: builder.setRunfilesPrefix("_main")
             runfiles_prefix: "_main".to_string(),
+            // BAZEL_SETUP: setActionEnvironmentProvider(SHELL_ACTION_ENV)
+            // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:234 BazelRuleClassProvider.setup
+            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:359 ConfiguredRuleClassProvider.Builder.setActionEnvironmentProvider
+            action_environment_provider: shell_action_env,
         }
     }
 
@@ -79,6 +85,10 @@ impl BazelRuleClassProvider {
             ),
             reserved_action_mnemonics: Vec::new(),
             runfiles_prefix: runfiles_prefix.to_string(),
+            // The builder's default when no rule set calls setActionEnvironmentProvider (the
+            // minimal rule sets do not).
+            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:171 ConfiguredRuleClassProvider.Builder.actionEnvironmentProvider
+            action_environment_provider: |_| ActionEnvironment::empty(),
         }
     }
 
@@ -106,9 +116,7 @@ impl BazelRuleClassProvider {
 impl GlobalStateProvider for BazelRuleClassProvider {
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:878 ConfiguredRuleClassProvider.getActionEnvironment
     fn get_action_environment(&self, options: &BuildOptions) -> ActionEnvironment {
-        // BAZEL_SETUP: setActionEnvironmentProvider(SHELL_ACTION_ENV)
-        // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:359 ConfiguredRuleClassProvider.Builder.setActionEnvironmentProvider
-        shell_action_env(options)
+        (self.action_environment_provider)(options)
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:777 ConfiguredRuleClassProvider.getFragmentRegistry

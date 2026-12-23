@@ -305,6 +305,17 @@ pub trait BlazeModule: OptionsSupplier + std::any::Any + Send + Sync {
     /// are in. Modules rarely need to implement this.
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:369 BlazeModule.blazeShutdownOnCrash
     fn blaze_shutdown_on_crash(&self, _exit_code: &DetailedExitCode) {}
+
+    /// This module as a `ConnectivityStatusProvider`, when it is one (`None`: it is not).
+    ///
+    /// PORT: Java finds the provider with `getBlazeModule(ConnectivityStatusProvider.class)`,
+    /// an `instanceof` test against the interface; a Rust module answers for itself, and
+    /// [`crate::runtime::BlazeRuntime::get_connectivity_status_provider`] asks each in order.
+    fn as_connectivity_status_provider(
+        &self,
+    ) -> Option<&dyn blaze_network::ConnectivityStatusProvider> {
+        None
+    }
 }
 
 /// Builder class to create a [`crate::runtime::BlazeRuntime`] instance: the parts modules

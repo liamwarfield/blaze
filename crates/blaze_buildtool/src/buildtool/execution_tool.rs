@@ -864,6 +864,12 @@ impl PreparedExecution {
                 );
             }
             drop(closeable);
+            // The registration's AbruptExitException leaves the loop: no registerSpawnStrategies
+            // task for this module, and no tasks for the modules after it.
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:177 ExecutionTool.<init>
+            if module_registration_error.is_some() {
+                break;
+            }
             drop(
                 profiler.profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
                     format!("{module}.registerSpawnStrategies")
