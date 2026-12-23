@@ -124,11 +124,11 @@ carry `PORT: skipped (dead-at-pin)` lines in `crates/blaze_util/src/java_idioms.
 
 Added on 2026-12-22, 19:05 (root; classified by the sweep thread and the query thread, each
 "no caller" claim repeated by root with a bare-name grep over `src`, `tools` and `third_party`
-of the pinned source): to `dead at the pin`, 38 tests: `RequestBatcherTest` (15; the class's one
+of the pinned source): to `dead at the pin`, 39 tests: `RequestBatcherTest` (15; the class's one
 other user is `SkyValueRetrieverTest`, a test of the out-of-scope serialization), `TaskGroupTest`
-(14), `StripedKeyedLockerTest` (8), `SearchPathTest` (1 unmatched), and from the query thread's
+(14), `StripedKeyedLockerTest` (8), `SearchPathTest` (2; corrected at 21:55 from 1: the map's one match was another class's `test_basic`), and from the query thread's
 read `ConcurrencyMeterTest` (11), `LineBufferedOutputStreamTest` (2), `RelativePackageNameResolverTest`
-(10), which makes 61 with those. To `jvm`: `ThreadSafetyTest` (1; annotations with no behaviour),
+(10), which makes 62 with those. To `jvm`: `ThreadSafetyTest` (1; annotations with no behaviour),
 `LatestObjectMetricExporterTest` (1; it tests that weak references are collected),
 `PostGCMemoryUseRecorderTest` (15), `FileHandlerQuerierTest` (6), the Java-idiom classes replaced by
 Rust's own types: `ValueOrExceptionTest` (8), `EitherTest` (5), `PairTest` (2),
