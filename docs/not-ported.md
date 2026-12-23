@@ -120,6 +120,26 @@ repeated by root), so `--test_output` and worker logs never pass through them:
 `LinePrefixingOutputStreamTest` (5), `StreamDemultiplexerTest` (5), `StreamMultiplexerTest` (7),
 `StreamMultiplexerParallelStressTest` (2). None has a port or a stub in `crates/`; the classes
 carry `PORT: skipped (dead-at-pin)` lines in `crates/blaze_util/src/java_idioms.rs`.
+
+Added on 2026-12-22, 19:10 (root; classified by the sweep thread and the query thread, each
+"no caller" claim repeated by root with a bare-name grep over `src`, `tools` and `third_party`
+of the pinned source): to `dead at the pin`, 38 tests: `RequestBatcherTest` (15; the class's one
+other user is `SkyValueRetrieverTest`, a test of the out-of-scope serialization), `TaskGroupTest`
+(14), `StripedKeyedLockerTest` (8), `SearchPathTest` (1 unmatched), and from the query thread's
+read `ConcurrencyMeterTest` (11), `LineBufferedOutputStreamTest` (2), `RelativePackageNameResolverTest`
+(10), which makes 61 with those. To `jvm`: `ThreadSafetyTest` (1; annotations with no behaviour),
+`LatestObjectMetricExporterTest` (1; it tests that weak references are collected),
+`PostGCMemoryUseRecorderTest` (15), `FileHandlerQuerierTest` (6), the Java-idiom classes replaced by
+Rust's own types: `ValueOrExceptionTest` (8), `EitherTest` (5), `PairTest` (2),
+`SnapshottableBiMapTest` (13), three of `CollectionUtilsTest` (null checks). Under the starlark-rust
+decision: `ParserInputTest` (5), `EvalUtilsTest` (8). `windows`: `SleepPreventionModuleTest` (1),
+`WindowsPathOperationsTest.testGetLongPath` (1; `testShortNameMatcher` is ported, the function is).
+Tests of concurrency classes that are live in Java but replaced by the evaluator's own
+structures (`QuiescingFuture` 9, `ConcurrentFifo` 6, `PaddedAddresses` 1,
+`WorkStealingThreadPoolExecutor` 6, `IncrementableCountDownLatch` 7, `MoreFutures` 5,
+`SettableFutureKeyedValue` 5, `PooledInterner` 5, `MemoizingInterruptibleSupplier` 8,
+`MultisetSemaphore` 6) are NOT ruled here: they are the engine owner's to classify, and
+`MultisetSemaphore` becomes a port if SkyQuery's port uses it.
 `LineFlushingOutputStream` has no test class at the pin.
 
 Added to the same category on 2026-12-22 (root): the 12 tests of `EvictableSupplierTest`
