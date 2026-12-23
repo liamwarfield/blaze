@@ -329,6 +329,20 @@ call stacks through `ObjectCodecs`' memoizing serialization context and reads th
 category. Its old ignored stub in `crates/blaze_packages/src/package/call_stack.rs` becomes a
 comment (the packages owner).
 
+Added on 2026-12-23, 00:57 (root; the patch owner's JVM run, the Java read by root). `java-ignored`,
+1 more: `SymbolGeneratorTest.localSymbol_equalityAndHashCode` (`SymbolGeneratorTest.java:28`); 29 in
+that category. Java does not run it at the pin: the `java_test` target `EvalTests`
+(`src/test/java/net/starlark/java/eval/BUILD`) compiles the file but has no `test_class`, so it runs
+the suite `EvalTests`, and `EvalTests.java:20-38` does not list `SymbolGeneratorTest`. Run, the method
+would fail: it puts `s1a` and `s1aPrime` (two generators of one owner, index 0 each) into different
+equality groups and asserts them unequal (`:55`), while `LocalSymbol.equals`
+(`SymbolGenerator.java:137-144`) compares owner and index and so makes them equal. The patch owner ran
+the comparison on the oracle's JDK with the oracle's server jar: `s1a.equals(s1aPrime)` is `true`
+(`~/.cache/blaze/work/debugger-fix/sd1/symcheck.txt`). The port follows `equals`, not the test: the
+ignored body becomes a comment naming this row, and a `blaze_only_*` test keeps the assertions of
+`:28` that Java's code satisfies and asserts `s1a == s1aPrime`. The class's other four methods are
+ported and pass; Java does not run them either, and nothing in them disagrees with the code.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
