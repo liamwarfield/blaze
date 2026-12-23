@@ -6919,3 +6919,68 @@ Each entry: date, decision, why, who decided.
   the patch owner, both with the result YES (its `traces-58c.md`).
   (14) B-4 is still with the user: no answer, the step is not run.
   (15) Disk: 85 GB free at 10:07; a clean started at 10:08.
+- 2026-12-23, 10:29. **Rulings 10:08 to 10:29: the survey of unmarked methods, Cargo without the network, row 11, the lanes step, the stub removals.**
+  (1) The next list after the file map. Outside remote analysis caching no needed production
+  file is untouched (the query owner's map of 10:03 and its list
+  `~/.cache/blaze/work/query-6/unported-list/unported-production-left.md`; the three groups it
+  left without a row got rows in `docs/not-ported.md`, commit 7b17a128). The tool calls a file
+  PORTED above half its methods marked, so the next measure is inside those files: 2451
+  methods with a body and no marker (`~/.cache/blaze/work/root-runs/unmarked-1223/<crate>.tsv`,
+  cut from the live map of 10:03, not from a checkpoint). The test-port owner and the query
+  owner classify them read-only, largest first, with one verdict per row: marker missing,
+  Rust idiom, dead at the pin, ruled out, partial, missing. A partial or missing row goes to
+  its crate owner as a port; the others get marker and skip lines in one comment-only diff
+  per crate, staged by the surveyor and landed on the owner's yes.
+  (2) First results, rows of 11 lines or more (241): the test-port owner's 128 rows and 69 of
+  the query owner's 113 are read. Partial: `StarlarkRuleClassFunctions.getBzlKeyToken`'s
+  owner check (server-5); `BuildView.collectTests`' output-group guard on the non-merged path
+  (Analysis 2, an oracle case first); the two profiler spans of `SkyframeFocuser.run`
+  (Analysis 2); `FileTransport.SequentialWriter.closeNow` and its cancel listener (sweep).
+  Missing: the two lane methods of the profiler, which are sweep's lanes step. A fifth row,
+  `BlazeCommandDispatcher.warnIfUsingUnusupportedEncoding`, was given to server-5 by root and
+  withdrawn: its port is server-5's step r14, staged and approved before, not yet landed. A
+  surveyor cannot see staged steps; root matches such rows against the owners' queues.
+  (3) Rules for the verdicts: a "no caller" verdict for `equals` or `hashCode` is not made by
+  grep (collections and assertions call them without naming them); such a row is an idiom
+  when the Rust type compares the same fields, partial when the fields differ, dead only
+  when the class is never compared or keyed in `src/main`. `TraversalInfo`'s excluded
+  subdirectories stay a list with a note (config's reading of
+  TraversalInfoRootPackageExtractor.java:49-50, :145-152, :181-184, :236-249: one order per
+  root, equality read only for map keys of distinct directories, never in the port).
+  (4) Cargo under `BLAZE_NO_NETWORK`: a step that added dependencies already in Cargo.lock
+  failed at 10:11 because Cargo retried the registry index, and a run of config's caught the
+  swapped manifest. `scripts/cargo-capped` now sets `CARGO_NET_OFFLINE=true` when the run has
+  no network; `scripts/try-swap` prints a repeated line of a failed check once (sixty retry
+  warnings had hidden Cargo's error line). The step had restored its own targets; no other
+  step's recovery was involved.
+  (5) Survey row 11 (`AggregatingTestListener.analysisFailure`): the oracle and the tree
+  agree in the conflict case probed in both modes, because the losing target is never
+  posted as an analyzed test. The subscription exists at the pin and is missing in the
+  port, so it is ported, with a Blaze-only test whose expectation comes from
+  TestResultAggregator.java:109-121 and a held-back run first.
+  (6) The lanes of virtual threads (row 34): step 1 read by root against Profiler.java:1005-
+  1150 and ProfilerTest.java:1212-1284 and approved, the three unit tests of the new module
+  renamed with the `blaze_only_` prefix; server-5's yes on the test file and on three mark
+  diffs, with two new profile tests in blaze_repo_rules as the marks' judges. The product's
+  `startDownload` is server-5's closure; the missing profile task "fetching: <context>"
+  (DownloadManager.java:144) is ported there after the downloads mark, and in remote-9's
+  test-only copy of the function.
+  (7) The glob warning's cause keeps Java's exception class in its own step after the
+  package-factory log step (`GlobberError::Io` gains the class; the user-facing text is
+  Java's message already, by the patch owner's reading of the vfs errors, which root
+  checked). A log cause written by hand as "java.io.IOException: ..." from a vfs error goes
+  through `vfs_exception_to_string` (server-5's condition on the workspace log step).
+  (8) Stub removals: four empty ignored stubs go, each after its owner named the running
+  port. Root relayed config's yes on a reworded diff before config had given it by sum and
+  corrected that with a hold; config then confirmed. A yes on a changed diff is relayed
+  after the owner's word on that diff.
+  (9) Landed since 10:08 (owners' end lines; sums read by root where noted in the
+  messages): the engine's follow-up A-4b, the kept action's input discovery (exec-6), the
+  resource reset (exec-6), the credentials skip line and the dump comment (patch owner),
+  the build-event log steps (sweep, server-5), the arena comment, the include-parser
+  guards, the output-service header (D4), two test steps of the test-port owner.
+  `scripts/coverage/java-map` reads a nested test class's method (commit 1d8679d1).
+  (10) Reviewer's conditions for the next checkpoint: A-15 marked, A-4b landed, B-6 landed,
+  D4 landed; the two-commands test (N-1) waits for its rerun; B-4 is with the user,
+  unanswered.
+  (11) Disk: the clean of 10:08 ended at 10:15 with 129 GB free.
