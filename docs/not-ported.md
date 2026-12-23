@@ -340,8 +340,9 @@ equality groups and asserts them unequal (`:55`), while `LocalSymbol.equals`
 the comparison on the oracle's JDK with the oracle's server jar: `s1a.equals(s1aPrime)` is `true`
 (`~/.cache/blaze/work/debugger-fix/sd1/symcheck.txt`). The port follows `equals`, not the test: the
 ignored body becomes a comment naming this row, and a `blaze_only_*` test keeps the assertions of
-`:28` that Java's code satisfies and asserts `s1a == s1aPrime`. The class's other four methods are
-ported and pass; Java does not run them either, and nothing in them disagrees with the code.
+`:28` that Java's code satisfies and asserts `s1a == s1aPrime`. The class's other two methods
+(`:59`, `:92`) are ported and pass; Java does not run them either, and nothing in them disagrees
+with the code.
 
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
