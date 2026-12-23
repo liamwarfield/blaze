@@ -6625,3 +6625,40 @@ Each entry: date, decision, why, who decided.
   (9) Still with the user, unanswered, and not run: the execution owner's staged step for B-4,
   which its session's permission check refused.
   (10) Disk: clean at 06:50 (95 to 132 GB free); 134 GB at 07:06.
+
+- 2026-12-23, 07:35. **Not ported: Java's re-encoding of strings at the platform boundary under a
+  locale that is not ISO-8859-1. Rulings 07:09 to 07:35.** (Root.)
+  (1) The ruling. When the host has no `en_US.ISO-8859-1` locale the client starts the server
+  under `C.UTF-8` or `en_US.UTF-8`, or under the user's locale (blaze.cc:1386-1398, ported). Java
+  then re-encodes every non-ASCII internal string where it meets the platform
+  (StringEncoding.java:105-120, :148-158): under UTF-8 this changes only byte sequences that
+  are not UTF-8, into EF BF BD; under another encoding, characters it cannot represent are
+  lost. Blaze keeps the raw bytes in every case. This is not ported, under the user's rule of
+  2026-12-03 for code that makes no sense to port: the only effect of the Java is to lose file
+  names, arguments and environment values that Blaze keeps. The warning Java gives when the
+  encoding is neither UTF-8 nor ISO-8859-1 (BlazeCommandDispatcher.java:577, :1078-1089) is
+  ported (survey row 14, the server owner), and the module doc of
+  `blaze_util/src/string_encoding.rs` states the difference.
+  (2) C-1: the fix is staged in the first accepted shape (the conversion is kept in the
+  transition object; the memo is removed), seven files in five crates, with every owner's yes
+  (configuration, server, sweep, root). The debug liveness check stays, with the stamp of the
+  module that made the object. It runs first after the release, with a test shown failing on
+  the tree before it.
+  (3) The gap survey is at 15 rows. Handed out since 07:09: row 10 (the package locator reaches
+  the UI from `blaze_runtime`'s `prepare_package_loading`, not from `incremental.rs`: that
+  executor has no bus), rows 13 and 14 to the server owner, row 12 (`prepareInputDiscovery`
+  is never called; the PORT note's premise was false in a server) and row 11 with the resource
+  manager's resets to the execution owner, row 15 to the configuration owner. Found by the
+  owners' readings and assigned: a stat failure in the sync's diff must fail the command
+  (Analysis 2); `info` reports no event for the sync's exception (the server owner, with
+  row 13); the command event bus delivers a post made inside a subscriber at once, where
+  Guava's bus queues it per thread (the server owner reads which subscribers post so).
+  (4) Staged steps read and approved by root between 07:09 and 07:35, landing after the release:
+  the remote owner's E (download progress as ActionProgressEvent; all four owners' yeses) and
+  U (all 15 log calls of the build event uploader); the execution owner's row 12 step, its
+  four log-line steps and row 11 (the server owner's yes); the server owner's steps for the
+  doubled http-timeout warning (with a test through the dispatcher), the comments, row 10 and
+  row 13; the configuration owner's row 15 step (a grant in `blaze_cmdline`); the sweep owner's
+  row 8. `blaze_bes` is the remote owner's crate (the entry of this file that gave its skip
+  rows to the server owner gave the rows, not the crate).
+  (5) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
