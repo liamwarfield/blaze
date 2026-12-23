@@ -6567,3 +6567,61 @@ Each entry: date, decision, why, who decided.
   (11) Still with the user, unanswered, and not run: the execution owner's staged step for B-4,
   which its session's permission check refused.
   (12) Disk: cleans at 05:12 (78 to 130 GB free) and 06:19 (80 to 132 GB); 107 GB at 06:44.
+
+- 2026-12-23, 07:09. **Reviews of checkpoint 58b (`e7743b8a`): wording re-check 8 PASS; engine and
+  execution STOP on C-1. The guard on 58b. Rulings 06:46 to 07:09.** (Root.)
+  (1) Guard on 58b (binary `blaze-e7743b8`, labels `guard-e7743b8` one process and
+  `guardd-e7743b8` server mode; brotli, re2, and workerd on the mod, query, cquery and aquery
+  surfaces): 145,412 and 145,418 matching of 158,988; against the same run on 58a (`d371a83`)
+  no surface gained or lost. The upstream suite on 58b started 07:05:49 and is not in this
+  entry.
+  (2) Wording re-check 8: PASS at `e7743b8a` (`docs/reviews/2026-12-23-jdk-version-skew-recheck8.md`,
+  `2d5b690f`). Two S3 stay open with the sweep owner: the tool's limits belong in its `help`;
+  fifteen files follow JDK native sources that are in no extract (the list of paths is owed;
+  root decides on any fetch).
+  (3) Engine and execution: STOP at `e7743b8a` (`docs/reviews/2026-12-23-engine-exec-58b.md`,
+  `f31a2e49`), one blocking finding. C-1 (S1 by reading): the memo of converted transitions is
+  keyed by address in release builds and can outlive the `.bzl` heaps its entries point into;
+  the reviewer's case is the dispatcher's retry of a command with the graph dropped between
+  attempts. Root's earlier sentence on the memo's safety in release builds was wrong (the
+  discard is taken on `discard_analysis_cache || !tracks_state_for_incrementality`, and it is
+  not the only death of a heap inside a command) and is corrected with the fix.
+  (4) C-1, readings by the owners (no run): Analysis 2 read all seven per-command slots and
+  finds the hazard in the converted-transitions memo alone; the death points include a graph
+  dropped inside one attempt (a second executor of a non-tracking command; the Starlark-options
+  executor under `BLAZE_INCREMENTAL=none`). Root adds: a rebuilt node whose old value is
+  replaced. Rulings on the shape: no `end_command` per attempt (one slot hands out `&'static`
+  references held by fingerprint caches); no engine hook at node removal (it cannot cover a
+  replaced value without emptying the memo during an evaluation). Accepted shapes, in order:
+  the conversion is kept in the transition object itself (no memo, no address key); or each
+  entry keeps its heap alive. Analysis 2 reads which is possible and leads; the same reviewer
+  role re-checks on the next checkpoint. C-2 (S2) is closed by the owner's step of 06:44:42
+  by its own reading; the reviewer confirms at the re-check.
+  (5) The re-check's other conditions: A-4 lands as erratum 15 describes with measured tests
+  and A-4b recorded (the reviewer's pre-landing opinion: the argument holds); the second half
+  of B-4 (with the user, see 9); A-15 (S2, masked: a stallable root's first step), ruled a
+  fix, not a mark, as its own step after A-4b; A-10 and the gate continue. Condition 1 of 58a
+  (the stall step) is met.
+  (6) Tests. The five sandwich tests of BuiltinsInjectionTest are `dead at the pin`
+  (`74484afe`; this reverses "owed" in the 06:46 entry). `testCodec` rows of
+  ConfiguredTargetKeyTest and UnresolvedSymlinkActionTest: `serialization`. A class whose only
+  method is not applicable gets its row and no empty test file. TargetCycleReporterTest is
+  ported with a real descriptor. Four diff tests of SequencedSkyframeExecutorTest are owed and
+  staged in `blaze_sky_top` with testing seams (the evaluator's recorded diff; the harness's
+  `handleDiffsForTesting` as a whole sync, stated in a PORT note). RepositoryMappingFunctionTest
+  stays with the test-port owner in `blaze_sky_top`. Bookkeeping clauses for the method map:
+  `afedc6a4`; the map no longer counts a constructor as a test (`b2234d0d`).
+  (7) Staged steps read and approved by root in the window (landing after the release):
+  the engine's A-4 files and two accessors, and its marker fix (18 lines of `differencer.rs`
+  checked against the pin); remote steps C (Java's shape for the xattr provider; the output
+  checker takes the syscall cache) and D2, and the plan for E; the execution owner's
+  `mayModifySpawnOutputsAfterExecution` step (structural: the wrapper already answered true);
+  the server owner's five steps and its rulings on the gap survey's rows; the configuration
+  owner's two; the test-port owner's eight; the query owner's two.
+  (8) Gap survey (sweep owner, read-only, `~/.cache/blaze/work/sweep-2/gaps-1223.md`, 11 rows):
+  rows 1 to 9 and 11 are with their owners. Row 10 is not assigned yet (S2: the package
+  locator event is never posted, so `--attempt_to_print_relative_paths` with more than one
+  package path root differs).
+  (9) Still with the user, unanswered, and not run: the execution owner's staged step for B-4,
+  which its session's permission check refused.
+  (10) Disk: clean at 06:50 (95 to 132 GB free); 134 GB at 07:06.
