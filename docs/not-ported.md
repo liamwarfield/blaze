@@ -500,6 +500,16 @@ a `RuleConfiguredTarget` through `roundTripWithSkyframe` with `ObjectCodecs` bui
 analysis codec registry and compares the result. 83 in that category. No stub; a comment in the
 ported test file names it in the method's place.
 
+Added on 2026-12-23, 06:00 (root; asked by the test-port thread with its first batch of
+`PackageLoadingTest`, the Java read by root). `jvm`, 1 more:
+`PackageLoadingTest.testASTIsNotRetained` (`pkgcache/PackageLoadingTest.java:227`). Its one
+assertion is `MoreAsserts.assertInstanceOfNotReachable(pkg1, StarlarkFile.class)`
+(`testutil/MoreAsserts.java:56`), which walks the JVM object graph from the package by reflection
+and fails if it reaches a `StarlarkFile`; it is the helper's only caller. There is no object
+graph to walk in Rust: what a `Package` holds is fixed by its type, and the syntax tree is
+consumed by compilation before the package is built. No stub; a comment in the ported test file
+names it in the method's place.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
