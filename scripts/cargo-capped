@@ -53,4 +53,5 @@ exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
   ${BLAZE_TEST_DEPS:+--setenv=BLAZE_TEST_DEPS="$BLAZE_TEST_DEPS"} \
   ${BLAZE_HANG_WATCH_ID:+--setenv=BLAZE_HANG_WATCH_ID="$BLAZE_HANG_WATCH_ID"} \
   ${TEST_TMPDIR:+--setenv=TEST_TMPDIR="$TEST_TMPDIR"} \
+  ${BLAZE_TEST_NO_ARENA_RELEASE:+--setenv=BLAZE_TEST_NO_ARENA_RELEASE="$BLAZE_TEST_NO_ARENA_RELEASE"} \
   cargo "$@"
