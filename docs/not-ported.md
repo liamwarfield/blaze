@@ -291,6 +291,19 @@ owed with their tests: `getWorkingDirectory` (`CommandEnvironment.java:459`), `r
 `getFileSystem` (`BlazeWorkspace.java:190`), and `appendIsoLatin1`, which no production code calls
 but four other owed test classes do.
 
+Added on 2026-12-22, 23:14 (root; the execution owner's read, checked by root's grep). This corrects
+the paragraph above: `FileSystemUtils.getFileSystem` (`FileSystemUtils.java:891`) is dead at the
+pin, and with it 1 more test, `FileSystemUtilsTest.testGetFileSystem` (`FileSystemUtilsTest.java:828`).
+Its one caller is `BlazeWorkspace.java:190`; that value is read only by
+`CommandEnvironment.determineOutputFileSystem` (`CommandEnvironment.java:989`), whose one caller
+(`BuildStartingEvent.java:69`) stores it in `BuildStartingEvent.outputFileSystem`, and
+`outputFileSystem()` appears only at its declaration (`BuildStartingEvent.java:45`). The method it
+forwards to, `FileSystem.getFileSystemType`, is skipped on the same chain in four files already
+(`path_transforming_delegate_file_system.rs`, `in_memory_fs.rs`, `remote_action_file_system.rs`,
+`remote_external_overlay_file_system.rs`). So three tests of `FileSystemUtilsTest` are dead at the
+pin, and four methods stay owed: `getWorkingDirectory`, `readWithKnownFileSize`, `writeIsoLatin1`,
+`appendIsoLatin1`.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
