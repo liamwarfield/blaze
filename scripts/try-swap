@@ -136,7 +136,9 @@ done
 out="$("$root/scripts/cargo-capped" check "${crates[@]}" --all-targets 2>&1 || true)"
 if grep -qE '^(error|warning)' <<<"$out" || ! grep -q 'Finished' <<<"$out"; then
   restore; swapped_ok=1
-  grep -E '^(error|warning)|-->' <<<"$out" | head -60
+  # `uniq`: a line repeated in a row (Cargo's retry warnings) is printed once, so it cannot
+  # push the `error:` line out of the 60.
+  grep -E '^(error|warning)|-->' <<<"$out" | uniq | head -60
   echo "try-swap: check failed; targets restored (staged copies kept)" >&2
   exit 1
 fi

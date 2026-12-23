@@ -12,6 +12,8 @@
 #   machine as a DNS query (found by the remote thread, 2026-12-13). Names in /etc/hosts
 #   still resolve. Not for tests that talk to a
 #   server in another unit (the remote worker): that server is not on this loopback.
+#   Cargo itself is told it is offline (CARGO_NET_OFFLINE), so a step that adds a dependency
+#   already in Cargo.lock resolves from the local index cache instead of retrying the registry.
 # BLAZE_HANG_WATCH_ID (set by scripts/hang-watch) is passed on to Cargo and so to the test
 #   binaries, which is how hang-watch knows the binaries of its own command.
 # TEST_TMPDIR, when the caller sets it, is passed on (nothing is set by default): Java's
@@ -50,6 +52,7 @@ exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
   -p MemoryMax="$mem" -p MemorySwapMax=0 ${BLAZE_NO_NETWORK:+-p PrivateNetwork=yes -p InaccessiblePaths=-/run/systemd/resolve -p InaccessiblePaths=-/run/avahi-daemon -p InaccessiblePaths=-/run/nscd} \
   --setenv=CARGO_BUILD_JOBS="$jobs" --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
   --setenv=RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-}" \
+  ${BLAZE_NO_NETWORK:+--setenv=CARGO_NET_OFFLINE=true} \
   ${BLAZE_TEST_DEPS:+--setenv=BLAZE_TEST_DEPS="$BLAZE_TEST_DEPS"} \
   ${BLAZE_HANG_WATCH_ID:+--setenv=BLAZE_HANG_WATCH_ID="$BLAZE_HANG_WATCH_ID"} \
   ${TEST_TMPDIR:+--setenv=TEST_TMPDIR="$TEST_TMPDIR"} \
