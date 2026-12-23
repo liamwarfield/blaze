@@ -5670,3 +5670,45 @@ Each entry: date, decision, why, who decided.
   inconsistency Java tolerates (a masked deviation; fixed in the node-dropping step). Its site step (one
   output-directory helper per command, the throttle flag wired) had both owners' yes and was landing at the
   time of the copy; its probe of the crash case waits for the end of the pause.
+- 2026-12-22, 19:12. **JDK-wording re-check 4: STOP at `d8173047` on one line; the one-process guard on 57p equals 57n's; five temporary `unported!` sites allowed in the engine's restartable mode; landings of 18:44 to 19:04.**
+  (1) *Verdict.* The reviewer of the JDK version skew audit (Fable 5.2, read-only, nothing run but the two
+  overlap tools) returned STOP bound to `d8173047` (`docs/reviews/2026-12-22-jdk-version-skew-recheck4.md`):
+  S1 0, S2 2, S3 0, S4 6. Blocking: N4c, `blaze_optdefs` `resource_converter.rs:227`, a clause of the Javadoc
+  at `Pattern.java:485-486`, already there at re-check 3 and missed then; the sweep's table read it as a
+  common phrase. Holding by its reading: N4b repaired in all nine files and in every file named since; no
+  copied wording in the code added since `af022309` (the pool, the semaphore, the deduplicator, the typed
+  future, the scoped executor, `sha3.rs`, `md2.rs`); N5, N6, F8 closed. Not blocking: N4d, three Guava Javadoc
+  sentences in `blaze_remote`; root's ruling: the rule covers Guava's wording too, the owner rewords them.
+  Carried over: F4 (`java_formatter.rs` written from JDK 21; the patch owner reads it against 25.0.1), the two
+  cgroup helpers of `blaze_exec` (masked, declared; exec-6 states what closes them), four stale version cites
+  (patch owner, exec-6, query-6). The fix of N4c is the sweep owner's first step after the pause; the same
+  role re-checks at the next checkpoint. The sweep's triage gets a rule for a run that is a whole clause of
+  one Javadoc sentence. The sweep's own run on `d8173047`: 954 hits, 0 read as copied (which this verdict
+  corrects by two rows).
+  (2) *Guard, one-process mode, on 57p* (`blaze-d817304`, unit `root-guard-d817304`, 19:00 to 19:08): 145,412
+  matching, 58 allowed, of 145,505 (brotli 995 of 1,001; re2 12,771 of 12,857; workerd 131,646 of 131,647):
+  the same totals, per-project numbers and verdict lines as 57n (`62fa38c`), the `re2/outputs` row against
+  the old baseline included (read against the second reference at the end of the chain). The server-mode
+  guard and the suite are still to come.
+  (3) *The engine's step 0b-1b* failed its first try (686 passed, 10 failed, 24 ignored; one cause, fixed in
+  the staged copy; tree restored). As staged it adds five `unported!(` sites in `evaluator.rs`, all on the
+  restartable mode, which only tests of `blaze_skyframe` enter in stage 0b. Ruling: allowed as temporary,
+  honest sites, with a PORT line each naming its end (three go in 0b-1c, one in 0b-2, one at stage 5); no
+  call of `EvaluatorBuilder::restartable` outside the crate's tests lands while a site exists on the path it
+  opens; from now on the count is reported in two parts: sites a product build can reach (0, and it stays 0)
+  and temporary sites of that mode.
+  (4) *Landings,* as their owners report them: server-5: the trim test's set_up makes Java's empty update
+  18:50:58; `flag_on_different_test_options_shares_cts_for_non_test_rules` un-ignored with the Java literals
+  unchanged (the file 17/0/1). remote-9: the Merkle tree computer on the deduplicator (option B) 18:48:40
+  (seven targets, 333 passed, 0 failed, 0 ignored; 30 reruns of the three concurrency binaries clean): a pool
+  per call inside a scope, at most min(4 under test, the machine's parallelism) threads, a parent awaiting
+  its children frees its thread; both sides of the declared wait pinned by tests; `Abandoned` gone. config:
+  `PlatformMappingFunctionTest` whole, 17/0/0, at 18:56:24 (after the copy; Analysis 2 made the harness's
+  `create_build_options` public at 18:52:17); two un-ignores (115/0/0, 16/0/0). sweep: Blake3Hasher,
+  ModifiedFileSet, TestSize, SpellChecker tests (4/0/0, 2/0/0, 6/0/0, 4/0/0); the skip reason of
+  `LatestObjectMetricExporter` corrected (its only user's exporter fields are never set). query-6:
+  QueryCommandUtilsTest and UniverseScopeTest (1/0/0 each). The config owner's step S1-a failed its check on
+  three warnings at 19:04:45 and was restored; it runs after the pause. `CONFIGURED_TARGET` moves to
+  `blaze_actions` `action_lookup.rs` and `GENQUERY_SCOPE` to `blaze_sky_loading`, all owners' yes given.
+  (5) The count of ignored tests is from now on a count of tests owed: a test ruled not applicable gets a row
+  in `docs/not-ported.md` and no ignored stub (told to the sweep and config owners).
