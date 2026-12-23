@@ -6276,3 +6276,78 @@ Each entry: date, decision, why, who decided.
   pin); `testNoRuleOutputsParam` java-ignored (30); `FileAccessExceptionTest.testCodec`
   serialization (78); two assertion- or value-level rows; totals and names corrected from the
   query thread's comparison (75/76/77; 40 jvm stubs; two method names).
+
+- 2026-12-23, 03:07. **Checkpoint 58a (`ef318436`), and 02:16 to 03:07: Skymeld step 2 and the
+  options-supplier split in, the memory route changed to a harness-only release, rulings.**
+  (1) Checkpoint 58a is `ef318436`: the tree as copied at 02:56:17 under the exclusive tree lock,
+  checked and built in a clean worktree, `reuse-check: ok`, pushed. Known in it and listed, not
+  hidden: `blaze_sky_top` `tests::whole_dict_readers_test` fails (see 6);
+  `skymeld_parallelism_test::many_top_level_targets_keep_the_jobs_parallel_at_overlap_0` fails as
+  before; the config seam is not in; one `unported!` site is left
+  (`crates/blaze_skyframe/src/evaluator.rs`, the stallable key of a restartable function).
+  (2) Landed since 02:16, by the owners' focused runs (passed/failed/ignored): Skymeld step 2
+  (server thread, 02:37; six files; the brotli probe exit 0 on all eight commands both sides, same
+  action counts); `BazelRuleClassProviderTest` (analysis thread, 02:40; 17/0/0);
+  the `Label` gate for `workspace_root` and `workspace_name` (patch owner, 02:43; `blaze_starlark`
+  whole 433/0/0); two execution steps (02:40 and 02:49; `MapCodecTest` 12, `RecordOutputStreamTest`
+  7, `AsynchronousMessageOutputStreamTest` 6, with the message stream now reporting the first
+  failure and raising an unchecked one again as `AsynchronousMessageOutputStream.java:70-73` and
+  `:134` do); the sweep thread's two steps (02:39; 155/0/7); `StarlarkIntegrationTest` batches 2
+  and 3 (02:30, 02:47; 52/0/1 for the module); the split of `OptionsSupplier` from `BlazeModule`
+  (server thread, 02:54; 54 pairs, 24 overrides and 3 defaults kept; nine judges, 0 failed). After
+  the copy, so not in 58a: batch 4 (02:57; 68/0/0, the last owed ignore of that class off).
+  (3) The memory of the `blaze_sky_top` test binary. The analysis thread's held-back run with a
+  probe at each fixture drop (part 2 of the split, 587 drops): resident memory 116 MB to 8.34 GB;
+  the keep-alive slot of the build arena grows by about 22 builtins modules per fixture (60 to
+  13,020); the per-command depset memo, never ended in a test binary, is a second retainer; the
+  lease count is never zero with four test threads. Root's order of 02:4x (memos made safe with
+  owned heap references in three owners' crates, then a keep-alive list owned by the graph) is
+  WITHDRAWN: its plan showed product changes on the command-line fingerprint path in five owners'
+  crates, a use-after-free risk at each step, and that the tests would still free little because
+  the memos would then own the heaps. The product has no fault here (the server ends the memos
+  and releases the arena after each command). Ruled instead, on the analysis thread's reading
+  that it is sound: a release in the test harness only, at a moment with no live fixture and no
+  lease (the server's own condition), with a bounded wait, a switch to turn it off, and a count of
+  releases done and skipped. No product line changes. The three-part judge of 02:12 stays until
+  that step is measured in one process.
+  (4) Config seam, run E (02:30 to 02:47): in three parts the memory holds (peaks 8.01, 7.28 and
+  at least 6.14 GB; 1038, 574 and 794 passed, 28 ignored, 2,435 tests, the lib's total), restored
+  because of the one failure of (6). Part 1 is at the 8 GB line; it is split further if (3) is late.
+  (5) The stall of a restartable function's key (the last `unported!` site): the engine thread
+  warned that its step may not make the overlap-0 test pass (completion keys past the gate still
+  block until they are restartable). Ruled in advance: the step lands under the full regime either
+  way; the test stays failing and listed; the thread cap is not raised.
+  (6) `whole_dict_readers_test` has failed on the tree since the 02:06 `CcToolchainProviderTest`
+  step, which added `get_tool_paths` (`CcToolchainProvider.java:273`) with a type check of the
+  dict before the recording cast. Root read the line; the reader is correct; config adds the list
+  entry in its seam step by root's grant (`blaze_rules` is root's crate), and the analysis thread
+  has no objection. Rule for the test-port thread, as config already had it: a step that adds a
+  Starlark dict reader to product code has that test among its judges.
+  (7) A failing close of an output file is not seen by Blaze: `FileWriteStrategy` flushes and
+  drops its stream, and no `blaze_vfs` stream has a close that can fail (found by the execution
+  thread for `FileWriteStrategyTest`). Ruled, the narrow form: `blaze_vfs` gets a stream trait
+  with `close`, one more `FileSystem` method with a default body (close = flush) that
+  `UnixFileSystem` overrides with a real close, and the fault hook on it; `FileWriteStrategy`
+  moves to it. LISTED DEVIATION, not done: about 100 other callers outside tests still drop the
+  stream where Java's try-with-resources would raise the close error; they move when their owner
+  touches them or a test needs it. The test's identity assertion on the cause gets a row when it
+  lands (the port keeps the cause's text only).
+  (8) starlark-rust: a type application with three or more arguments (`tuple[int, str, bool]`) is
+  a syntax error in its parse. A new patch was approved: a new node for that form, produced only
+  inside a type expression; the one- and two-argument paths untouched; no panic in any new arm;
+  the patch-list row in the same step.
+  (9) `BuiltinsInjectionTest` (27 owed): 22 go into a new test binary of `blaze_packages` with two
+  harness additions in `blaze_sky_top` written by the server thread for the analysis thread's yes.
+  The 5 "sandwich" tests call two `RuleContext` methods with no production caller at the pin
+  (`RuleContext.java:1016`, `:1036`; bare-name grep by the server thread): ruled ported, as
+  `CcToolchainProvider.getFromTarget` was at 02:06, unless the port needs more than those two
+  methods and test-side factories, in which case root rules again with the size.
+  (10) Two behaviour changes approved for the server thread, each onto the Java: the two private
+  copies of the important-artifact list in the remote build path are replaced by the shared port;
+  three `FileSystemUtils` sites (the working directory falls back to `/`, the output-base README
+  goes through the shared helper, `MODULE.bazel` is read with a known size).
+  (11) `scripts/w4/compare-config` and `scripts/w4/oracle-platforms` were missing from the working
+  tree (tracked, deleter unknown); root restored both from `HEAD`.
+  (12) `docs/not-ported.md`: `BazelRuleClassProviderTest.pathOrDefaultOnWindows` (windows);
+  `DeferredNestedSetCodecTest` (serialization, 4; 82). Owed in root's crates and not yet assigned:
+  `LtoBackendActionTest` (4) and `DigestMapTest` (2).
