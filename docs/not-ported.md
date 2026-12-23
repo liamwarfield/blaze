@@ -454,6 +454,18 @@ that codec (`:87`) and round-trips a diamond-shaped set. The codec is not ported
 (`crates/blaze_collect/src/nestedset/mod.rs:6`, the `PORT: skipped, serialization` line). 82 in
 that category. No stub.
 
+Added on 2026-12-23, 03:43 (root; raised by the execution thread with its port of
+`FileWriteStrategyTest`, the Java read by root). One assertion, not a test:
+`FileWriteStrategyTest.writeOutputToFile_errorInWriter_returnsFailure`
+(`exec/FileWriteStrategyTest.java:118`) asserts at `:135` that the cause of the
+`EnvironmentalExecException` is the same object as the injected `IOException`
+(`hasCauseThat().isSameInstanceAs`). The port's exec exception carries the cause as its
+`Throwable.toString` text and keeps no cause object, so identity cannot be kept. Category `jvm`,
+assertion-level. The method is ported for all three failure modes in
+`crates/blaze_exec/tests/file_write_strategy_test.rs` and asserts the message
+`java.io.IOException: oh no!` in its place, with both exit-code assertions of the Java. No stub,
+no count changes.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
