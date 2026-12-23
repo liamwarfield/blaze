@@ -7663,3 +7663,81 @@ Each entry: date, decision, why, who decided.
   (7) Disk: cleans done 15:37 (95 to 127 GB), 15:58 (98 to 129 GB), 16:17 (110 to 127 GB).
   No checkpoint was made in this stretch; the next one is due when se-c, upe, pto, D step 3
   and the patch owner's X3+X4 have landed. B-4 is with the user, unanswered.
+- 2026-12-23, 16:44. **Landings since 16:18, a second refused step (pto), survey row 34, rulings, two fetches.**
+  Landed, each checked by root from the tree's sha256 sums and the summed log totals; none is
+  committed yet and none is in checkpoint 58d:
+  config's rfe (repo_file.rs 4f7a7605, test_util.rs afba2bed, repo_file_function_test.rs
+  29a8ea4f; log 20261223-162120-711173, 1072 passed, 0 failed, 1 ignored);
+  the patch owner's X3+X4 (nine files; log 20261223-162645-737259, 181 passed, 0 failed;
+  `patches/blaze.diff` 87fdfa0a, equal to the staged copy apart from timestamps);
+  Analysis 2's afr (AnalysisFailureReportingTest, 7 tests; analysis_failure_reporting_test.rs
+  3a47618c, tests/mod.rs 2855fe7e; log 20261223-163443-1438272, 7 + 2820 passed, 0 failed,
+  12 ignored);
+  the test-port thread's rr1 (five files in blaze_rules and blaze_cmdline; log
+  20261223-163556-1474461, 32 passed, 0 failed; the group java::java_starlark_common lists no
+  test and was dropped);
+  exec-6's upe (upload started/finished events; ten files in blaze_exec, blaze_remote and
+  blaze_buildtool; log 20261223-164222-1616778, 119 passed, 0 failed; its held-back run
+  20261223-162359-733959 failed as designed).
+  **pto is refused.** exec-6's session permission check refused the launch of pto (the
+  important-output handler's `process_test_outputs` and `process_too_large_stdout_err`; five
+  files: three in exec-6's crates, remote_important_output_handler.rs in blaze_remote,
+  coverage_report_action_builder.rs in blaze_analysis; both other owners' yeses were given).
+  As with B-4, root does not run it, does not hand it to another thread and does not have it
+  cut into smaller steps; it stays staged (make.py 232c5394, pto-mine.diff 26a58a71,
+  pto-remote.diff 32f0832e, pto-analysis.diff fbb67ad9) and is with the user. The next
+  checkpoint no longer waits for it.
+  Approved by root and queued or running (path and sum read by root before each yes):
+  server-5's se-c after one changed line (its first red run stopped at the check on an unused
+  `mut` in a staged test; sec.diff 9ddd10ed, test 2a4ae6c7); config's gte (Analysis 2's own
+  yes on gte_analysis.diff 56bc925e), slc (comment rewording in blaze_sky_loading, 13 files,
+  slc.diff 39231987, no held-back run by ruling (d)) and gpc (below); sweep's protobuf-java
+  texts (record afb9553d made by `scripts/protobuf-descriptor-errors/record` on the oracle's
+  embedded JDK; each text ends with the field's full name), enum class names (ecn.diff
+  7055357f) and `java_random` (9ab1a42e); the patch owner's b15 (b15.diff f5efd4c1); I3's
+  item 6, `ForkJoinPool::shutdown_now` (item6.diff ecf8d8f4); Analysis 2's cta (the harness's
+  ConfiguredTargetAndData of an alias carries the actual target,
+  ConfiguredTargetAndDataProducer.java:220); remote-9's G4d (held-back run
+  20261223-163917-1567208 failed as designed) and G4e (cb57a05b, with one comment to change).
+  I3's K-2 red run failed as designed (20261223-162923-902669: 779 passed, 2 failed, the two
+  new tests); its step still waits for blaze_sky_exec and blaze_runtime on the TEST_TMPDIR
+  list (server-5's trial run A of blaze_runtime: 552 passed, 0 failed, 43 ignored).
+  Rulings.
+  (a) `option_enum!` requires `#[java_class = "..."]` on every declaration, the 15 Starlark
+  enums included; no `unreachable!` arm for a name that "cannot be read"
+  (`scripts/check-enum-class-names` checks the 70 names against the pinned source).
+  (b) Glob pattern caches (config's survey row 10): the row's reason was wrong; the two caches
+  Bazel keeps are GlobsFunction.regexPatternCache (GlobsFunction.java:73, for the server's
+  life) and GlobFunction's (GlobFunction.java:56-59, reset by notifyCommandComplete,
+  SkyframeExecutor.java:1201). Both are ported with those lifetimes (gpc_loading.diff
+  c93e5449; gpc_sky_top.diff 72881e97 with Analysis 2's own yes), over blaze_packages'
+  `matches_cached`. Two copies of UnixGlob exist (blaze_packages, full; blaze_sky_loading,
+  partial): a de-dup item for server-5 and config.
+  (c) Process-start failures: the JDK-run record
+  (`scripts/jdk-process-failure-probe`, record e23547d4, made by lowering the limits of the
+  one Java process only) gives the parent-side texts for errno 24 and 11 and the NUL text;
+  b15 ports them in blaze_shell. server-5's and remote-9's two start sites move onto
+  blaze_shell's JavaProcessBuilder port after the patch owner's entry point (ep1), since
+  std::process cannot tell the parent side from the child side. Other errnos stay unchecked.
+  To list for the user: the default mechanism's text carries the JDK's own advice lines.
+  (d) Survey row 34 (virtual threads) is closed with sweep's two lists: five sites done;
+  MISSING, on the owners' lists: MERKLE_TREE_UPLOAD_POOL, the virtual-action-input-pipe
+  thread, CombinedCache's and DiskCacheClient's executors, the remote-repo materialization
+  executor (remote-9); SandboxHelpers' VISITOR_POOL and the numbering of the
+  dynamic-execution threads (exec-6). The three sites behind `--experimental_async_execution`
+  rest on the not-ported row of 2026-12-12 (the flag is refused); root re-examines that row
+  at the next checkpoint under the 12-22 rule.
+  (e) The include-scanning pool (rr2; plan be3ad5a0 of the test-port thread) is to be ported:
+  seven blaze_util items to I3, java.util.Random and shuffle to sweep, the order of
+  discovered inputs examined first. The patch owner's X5 survey (6f495af5) found two
+  differences with `--internal_starlark_utf_8_byte_strings=false`: `replace` with an empty
+  `old` over characters outside the BMP, and Java's narrower digit/letter/case classes for
+  U+0100..U+FFFF; both follow b15.
+  Analysis 2's reading of the cycle reporters' key texts: none is wrong, no step.
+  Fetches by root, public OpenJDK repository (openjdk/jdk25u, tag jdk-25.0.2-ga), nothing
+  about the project in the requests, for line cites only, kept outside the repository:
+  Random.java 254dd5b5 and Collections.java df6478b2 at `~/.cache/blaze/src/jdk-25.0.2-random/`;
+  ProcessBuilder.java 46a0e5eb, ProcessEnvironment.java cba847be and ProcessImpl.java c3bcce2b
+  at `~/.cache/blaze/src/jdk-25.0.2-procbuilder/`.
+  Disk: clean at 16:43 (91 to 128 GB); it had waited from 16:27 for the tree lock.
+  B-4 and pto are with the user, unanswered.
