@@ -219,6 +219,29 @@ NOT ruled out, and owed: the other four of `StarlarkThreadTest` and
 `AnalysisUtils.isStampingEnabled` has no caller in `src/main/java`, but `CcCommonTest.java:1037`, a
 test that is owed, calls it, so the method is ported and its tests with it.
 
+Added on 2026-12-22, 22:46 (root; the reads of the sweep thread and of the patch owner). Dead at the
+pin, 18 tests: `LexerTest.testStringLiteralUnquote` (`LexerTest.java:724`; `StringLiteral.unquote`
+has no caller but that test, `LexerTest.java:745` and `:750`), and the 17 methods of
+`NodePrinterTest` that print statements, `def` signatures and whole files (`assignmentStatement`
+`:241`, `augmentedAssignmentStatement` `:247`, `assignmentStatementWithTypeAnnotation` `:253`,
+`expressionStatement` `:260`, `defStatement` `:266`, `defStatementWithTypeAnnotations` `:317`,
+`typeAnnotations` `:368`, `typeAliasStatement` `:385`, `ellipsisExpression` `:395`, `flowStatement`
+`:420`, `forStatement` `:437`, `ifStatement` `:472`, `loadStatement` `:519`, `varStatement` `:527`,
+`returnStatement` `:534`, `file` `:548`, `comment` `:560`): at the pin only expressions are printed
+outside tests. The limit of that claim: an implicit string conversion of a statement node (a `+`
+with a string, a format argument) does not name the method, and was searched by grep for the usual
+shapes only. The 17 expression methods of `NodePrinterTest` are owed (the patch owner). Under the
+starlark-rust decision, 12 tests: `ResolverTest.testBindingScopeAndIndex_basic`,
+`_bindingAfterFirstUse`, `_functionBlock`, `_nestedFunctions`, `_comprehensions`, `_loads`,
+`_functionAnnotations`, `_varAnnotations`, `_typeAlias`, `_cast`,
+`_typeSyntaxNotResolvedWhenFlagDisabled` and `_genericTypeVars_notResolved`
+(`ResolverTest.java:465-636`). They assert the scope and the slot index the Java resolver stores
+on each identifier; starlark-rust keeps its own. The one Java reader outside the interpreter that
+is ported, `TypeResolver.java:226`, reads only identifiers that introduce a name, and the Rust
+`set_type` (`crates/blaze_starlark/src/type_resolver.rs:65`, `:67`) reads those from the table
+`bind` fills (`resolver.rs:428`), by the patch owner's read; nothing is guessed there. The other 53
+`ResolverTest` methods are ported and run.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two

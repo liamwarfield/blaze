@@ -5966,3 +5966,43 @@ Each entry: date, decision, why, who decided.
   was corrected by a second commit. Messages now carry only the time read. sweep landed one test in
   `blaze_cmdline` (server-5's) taking the crate for its own; it stands, server-5 is told. The patch owner
   ran `blaze_exec` whole taking it for its own (1,426/0/12); recorded as exec-6's.
+- 2026-12-22, 22:46. **Checkpoint 57r at `d371a833`; two re-checks started on it; binaries for the engine owner's probes; what follows.**
+  Checkpoint 57r is `d371a833` (the tree copied at 22:32:49 under the locks; one commit, 161 files; the
+  check in a clean worktree printed no warning or error line, the build took 2m03s; pushed; binary
+  `~/.cache/blaze/work/root-runs/blaze-d371a83`, sha256 starting `fb7c40ac9612a9e5`). In it by root's
+  count: 4 `unported!(` sites in code (all four the engine's temporary sites of the restartable mode) and
+  333 lines with `#[ignore`. No guard and no suite has run on 57q or 57r; both run on 57r after the engine
+  owner's probes, announced first. Two re-checks, new read-only tasks on Fable 5.2 bound to `d371a833`:
+  JDK and Guava wording, re-check 6 (`docs/reviews/2026-12-22-jdk-version-skew-recheck6.md`), and
+  analysis, config and server, re-check 2 (`docs/reviews/2026-12-22-analysis-config-57r-recheck2.md`).
+  The engine owner's step 0b-1d is not in 57r. Its "after" binary was built by
+  `scripts/build-staged-binary`, the tool's first run on the real tree: tree lock and both Cargo slots
+  taken at 22:42:40, six staged files in, the build clean, the tree put back at 22:43:04
+  (`~/.cache/blaze/work/i3/0b1d/blaze-after`, sha256 starting `65afa71c1cb49ed1`). The "before" binary is
+  not the 57r binary, as root had first said, but a copy of the binary Analysis 2 built from the working
+  tree at 22:42:06 (`~/.cache/blaze/work/root-runs/blaze-tree-224206-before-0b1d`, `b451e499e0d175a1`): by
+  file times only two test files changed in the tree between the two builds, so the pair differs by the
+  step alone, where the 57r binary would also differ by ft2, pp and the package-metrics step. The step
+  lands on root's word after the three order probes and the thread peaks. Landed after the copy, by the
+  owners' end lines, every judge without a failing test: the engine owner's accessor step
+  (`InMemoryGraphHandle::remove`, `remove_if_done`; 22:43:37; blaze_skyframe whole 705/0/24; its first try
+  failed on b2b's change to `InMemoryGraphImpl::new(false)` and was restored); Analysis 2's pp (22:35:50)
+  and bm (22:40:39) for the config owner; the patch owner's ft2 (22:38:27; `HasFileType for Artifact`, the
+  C++ file types on the shared `FileType`, one PORT skip: the custom-match types carry no extension list,
+  which at the pin only the printing of a type reads); server-5's pmm and aof; sweep's ResolverTest
+  (53/0/12); query-6's BazelStarlarkEnvironmentTest (19), CcLibcTopAliasTest (3), LateBoundAliasTest (3);
+  the test-port thread's TemplateExpanderTest (13), SpawnActionTemplateTest (12), NoConfigTransitionTest
+  (2); remote-9's rr/d (20/0/0). Analysis 2's probe of `--notrack_incremental_state` on brotli (three
+  builds on one server per side, the third with tracking back on): exit 0 on both sides each time, 53
+  actions then one, stdout equal, stderr equal apart from times and progress lines. Rulings: the 12
+  `ResolverTest.testBindingScopeAndIndex_*` methods are ruled out under the starlark-rust decision (row
+  written); exec-6 may run one debug step over the full 17 files of 5b-2, four of them server-5's and one
+  Analysis 2's, with a judge that cannot pass and always reverted, without the owners' yes, because it
+  lands nothing, and with its copies made from the tree at step time (its diff of `build.rs` was made
+  against the commit and would have dropped server-5's aof); cquery's missing module registrations
+  (BuildTool.java:520) are step 5b-3; Analysis 2 leads the rule-sets work (BazelRuleClassProviderTest)
+  and sends a plan first; server-5's next work is the owed ignored tests of `blaze_runtime` (53 lines by
+  root's grep), the CommandEnvironment fixture first. A slip of the patch owner's, reported by itself:
+  a prepare script ran `rm -rf` on a variable path under `~/.cache/blaze`, once, on its own directory;
+  the older scripts with the same line are not rerun. A slip of root's: three messages stamped "date
+  read 22:46" were sent with 22:44:09 and 22:45:48 as the last times read.
