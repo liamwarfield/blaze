@@ -433,6 +433,18 @@ JNI and always has its native file system. Category `jvm`. Both methods are port
 `IN_MEMORY` and `NATIVE` in `crates/blaze_exec/tests/virtual_action_input_test.rs`; the `JAVA`
 case is a comment there, with no `#[ignore]` stub. No count changes.
 
+Added on 2026-12-23, 02:41 (root; named by the analysis thread with its port of
+`BazelRuleClassProviderTest`, the Java read by root). `windows`, 1 more:
+`BazelRuleClassProviderTest.pathOrDefaultOnWindows` (`BazelRuleClassProviderTest.java:169`). It
+calls `pathOrDefault(OS.WINDOWS, ...)` and expects the default path built from `SYSTEMROOT`
+(`System32`, `WindowsPowerShell\v1.0`). The method takes the system as an argument, so Java runs
+it on any host; Blaze is for Linux x86-64 only and its `path_or_default` has no Windows part, so
+there is no code for the test to judge. The class's other 15 methods are ported in
+`crates/blaze_sky_top/src/tests/bazel_rule_class_provider_test.rs`, which carries a comment at this
+method's place and no stub. The running total of `windows` is not restated here: the earlier
+paragraphs give 15 at the ruling, `SleepPreventionModuleTest` (1),
+`WindowsPathOperationsTest.testGetLongPath` (1) and one more counted with it; this is one more.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
