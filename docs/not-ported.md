@@ -121,7 +121,7 @@ repeated by root), so `--test_output` and worker logs never pass through them:
 `StreamMultiplexerParallelStressTest` (2). None has a port or a stub in `crates/`; the classes
 carry `PORT: skipped (dead-at-pin)` lines in `crates/blaze_util/src/java_idioms.rs`.
 
-Added on 2026-12-22, 19:10 (root; classified by the sweep thread and the query thread, each
+Added on 2026-12-22, 19:05 (root; classified by the sweep thread and the query thread, each
 "no caller" claim repeated by root with a bare-name grep over `src`, `tools` and `third_party`
 of the pinned source): to `dead at the pin`, 38 tests: `RequestBatcherTest` (15; the class's one
 other user is `SkyValueRetrieverTest`, a test of the out-of-scope serialization), `TaskGroupTest`
