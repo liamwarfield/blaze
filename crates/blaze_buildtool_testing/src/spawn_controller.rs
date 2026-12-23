@@ -15,7 +15,7 @@ use blaze_exec::exec::exec_command_environment::ExecCommandEnvironment;
 use blaze_exec::exec::spawn_strategy_registry::{
     AbruptExitException, SpawnStrategyRegistryBuilder,
 };
-use blaze_runtime::module::BlazeModule;
+use blaze_runtime::module::{BlazeModule, OptionsSupplier};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 
@@ -229,6 +229,8 @@ impl ControllableActionStrategyModule {
         }
     }
 }
+
+impl OptionsSupplier for ControllableActionStrategyModule {}
 
 impl BlazeModule for ControllableActionStrategyModule {
     fn name(&self) -> &'static str {

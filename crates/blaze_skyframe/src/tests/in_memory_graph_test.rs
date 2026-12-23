@@ -76,3 +76,68 @@ fn publication_of_a_commit_ends_an_unstarted_claim() {
     state.claim();
     assert_eq!(state.claim_generation(), generation.wrapping_add(1));
 }
+
+/// Makes `key`'s node done with a value, as a commit does.
+fn make_done(graph: &crate::in_memory_graph::InMemoryGraphImpl, key: &SkyKey) {
+    use crate::value_with_metadata::{ValueWithMetadata, no_events};
+    let node = graph.create_if_absent(key);
+    let mut state = node.lock();
+    state.entry.add_reverse_dep_and_check_if_done(None);
+    state.entry.mark_rebuilding();
+    let value: SkyValue = Arc::new(String::from("v"));
+    state.entry.set_value(
+        ValueWithMetadata::normal(Some(value), None, no_events()),
+        Version::minimal(),
+        None,
+    );
+}
+
+/// The handle's `removeIfDone` removes a done node and keeps one that is not done (Java's
+/// `computeIfPresent` returns the entry itself for it); an absent key is no error.
+///
+/// PORT: no Java test of `removeIfDone` at the pin; the cases follow
+/// InMemoryGraphImpl.java:114-127.
+#[test]
+fn handle_remove_if_done_removes_only_done_nodes() {
+    let graph = crate::in_memory_graph::InMemoryGraphImpl::new(true);
+    let handle = graph.handle();
+    let done = k("done");
+    let building = k("building");
+    make_done(&graph, &done);
+    let building_node = graph.create_if_absent(&building);
+    building_node
+        .lock()
+        .entry
+        .add_reverse_dep_and_check_if_done(None);
+    assert!(building_node.lock().entry.is_dirty());
+    handle.remove_if_done(&done);
+    handle.remove_if_done(&building);
+    handle.remove_if_done(&k("absent"));
+    assert!(graph.get_if_present(&done).is_none());
+    assert!(graph.get_if_present(&building).is_some());
+    assert!(graph.get_if_present(&k("absent")).is_none());
+}
+
+/// The handle's `remove` removes a node whatever its state, and a handle whose graph was dropped
+/// does nothing.
+///
+/// PORT: no Java counterpart for the dropped graph (the handle's own contract,
+/// [`crate::InMemoryGraphHandle`]); the removal follows InMemoryGraphImpl.java:103-111.
+#[test]
+fn handle_remove_removes_any_node_and_a_dropped_graph_is_a_no_op() {
+    let graph = crate::in_memory_graph::InMemoryGraphImpl::new(true);
+    let handle = graph.handle();
+    let building = k("building");
+    graph
+        .create_if_absent(&building)
+        .lock()
+        .entry
+        .add_reverse_dep_and_check_if_done(None);
+    handle.remove(&building);
+    assert!(graph.get_if_present(&building).is_none());
+    let done = k("done");
+    make_done(&graph, &done);
+    drop(graph);
+    handle.remove(&done);
+    handle.remove_if_done(&done);
+}

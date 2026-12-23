@@ -38,7 +38,7 @@ use crate::artifact_conflict_finder::{
 /// Given an action template, this function resolves its input TreeArtifact, then expands the
 /// action template into a list of actions using the expanded `TreeFileArtifact`s under the input
 /// TreeArtifact.
-// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:55 ActionTemplateExpansionFunction
+// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:58 ActionTemplateExpansionFunction
 pub struct ActionTemplateExpansionFunction {
     /// Holds the `ActionKeyContext` (`getActionKeyContext()`).
     pub skyframe_action_executor: Arc<SkyframeActionExecutor>,
@@ -47,7 +47,7 @@ pub struct ActionTemplateExpansionFunction {
 
 /// What `compute` throws: `ActionConflictException` or an (already reported)
 /// `ActionExecutionException`, both PERSISTENT.
-// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:136 ActionTemplateExpansionFunction.ActionTemplateExpansionFunctionException
+// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:148 ActionTemplateExpansionFunction.ActionTemplateExpansionFunctionException
 fn action_template_expansion_function_exception<E: std::error::Error + Send + Sync + 'static>(
     e: E,
 ) -> ComputeError {
@@ -55,7 +55,7 @@ fn action_template_expansion_function_exception<E: std::error::Error + Send + Sy
 }
 
 impl ActionTemplateExpansionFunction {
-    // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:66 ActionTemplateExpansionFunction.compute
+    // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:68 ActionTemplateExpansionFunction.compute
     pub fn compute(
         &self,
         key: &ActionTemplateExpansionKey,
@@ -207,7 +207,7 @@ impl From<ActionTemplateError> for ExpansionError {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:146 ActionTemplateExpansionFunction.generateAndValidateActionsFromTemplate
+// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:158 ActionTemplateExpansionFunction.generateAndValidateActionsFromTemplate
 fn generate_and_validate_actions_from_template(
     action_template: &dyn ActionTemplate,
     input_tree_file_artifacts: Vec<Artifact>,
@@ -265,7 +265,7 @@ enum CheckError {
     Interrupted,
 }
 
-// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:186 ActionTemplateExpansionFunction.checkActionAndArtifactConflicts
+// Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:201 ActionTemplateExpansionFunction.checkActionAndArtifactConflicts
 fn check_action_and_artifact_conflicts(
     action_key_context: &ActionKeyContext,
     actions: &[ActionRef],

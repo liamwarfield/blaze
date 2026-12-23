@@ -1,0 +1,42 @@
+#!/bin/bash
+# usage: probe-skymeld-brotli blaze|bazel
+#   Skymeld probe on brotli (the decision made in SkymeldModule.beforeCommand, the env's package
+#   locator). One server per side, daemon mode, --max_idle_secs=60, --jobs=4; it runs in order:
+#   build //... (default), clean, build --noexperimental_merged_skyframe_analysis_execution //...,
+#   clean, build --nobuild //..., cquery //..., info, clean, then shutdown. Prints per command
+#   the exit code, the "Analyzed"/"processes" lines, normalized stdout and stderr.
+#   Workspace: a copy of ~/.cache/blaze/corpus/brotli in $WORKDIR/brotli-skm (made once; the
+#   checkout stays untouched). Output root $WORKDIR/<side>-skm-root. WORKDIR default
+#   ~/.cache/blaze/work/server-5; BLAZE_BIN = the Blaze binary. Shared repository cache, no other
+#   network. Run under systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0.
+if [ $# -lt 1 ] || [ "$1" = help ]; then sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+set -u
+side=$1
+D=${WORKDIR:-$HOME/.cache/blaze/work/server-5}; W=$D/brotli-skm
+if [ ! -d "$W" ]; then
+  cp -a "$HOME/.cache/blaze/corpus/brotli" "$W.tmp" && mv "$W.tmp" "$W" || exit 1
+fi
+cd "$W" || exit 1
+if [ "$side" = blaze ]; then bin=${BLAZE_BIN:?set BLAZE_BIN}; else bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64; fi
+R=$D/$side-skm-root
+b() { env -i HOME=$HOME PATH=/usr/bin:/bin USER=$USER BLAZE_SERVER_MODE=daemon $bin --nohome_rc --nosystem_rc --output_user_root=$R --max_idle_secs=60 "$@"; }
+C="--repository_cache=$HOME/.cache/blaze/repo-cache --color=no --curses=no --jobs=4"
+norm() { sed -E 's#'"$W"'#<WS>#g; s#'"$R"'/[0-9a-f]+#<OB>#g; s#'"$R"'#<OUR>#g; s#'"$HOME"'#<HOME>#g; s#[0-9]+\.[0-9]+s#<T>s#g; s#pid=[0-9]+#pid=<PID>#g; s#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}#<UUID>#g'; }
+run() {
+  local name=$1; shift
+  b "$@" > "$D/skm-$side-$name.out" 2> "$D/skm-$side-$name.err"; local rc=$?
+  echo "=== $name: $* -> rc=$rc"
+  grep -hE "Analyzed [0-9]+ target|[0-9]+ (total actions|processes)|Found [0-9]+ target|Build completed|Build did NOT|ERROR" "$D/skm-$side-$name.err" | norm | sed 's/^/  stderr: /'
+  echo "  --- stdout"; norm < "$D/skm-$side-$name.out" | sed 's/^/  /'
+}
+b clean --expunge >/dev/null 2>&1
+run build1 build $C //...
+run clean1 clean
+run build2 build $C --noexperimental_merged_skyframe_analysis_execution //...
+run clean2 clean
+run nobuild build $C --nobuild //...
+run cquery cquery $C //...
+run info info $C
+run clean3 clean
+b shutdown >/dev/null 2>&1
+echo "=== stderr files: $D/skm-$side-*.err"

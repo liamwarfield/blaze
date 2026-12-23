@@ -27,7 +27,7 @@ use crate::skyframe_executor::{SkyframeExecutor, get_configuration_from_graph};
 use crate::target_pattern_phase::TargetPatternPhaseValue;
 
 /// Performs target pattern eval, configuration creation, loading and analysis.
-// Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:97 AnalysisPhaseRunner.execute
+// Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:101 AnalysisPhaseRunner.execute
 pub fn execute(
     skyframe_executor: &SkyframeExecutor,
     reporter: &Arc<dyn ExtendedEventHandler>,

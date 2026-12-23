@@ -21,8 +21,8 @@ pub struct RewindGraph {
 }
 
 impl RewindGraph {
-    /// `MutableGraph.addNode`: adds `node` if it is not already present. Returns whether the
-    /// graph was modified.
+    /// `MutableGraph.addNode`: `true` when `node` was new and is now in the graph; `false`, and
+    /// no change, when the graph held it already.
     pub fn add_node(&mut self, node: SkyKey) -> bool {
         if self.successors.contains_key(&node) {
             return false;

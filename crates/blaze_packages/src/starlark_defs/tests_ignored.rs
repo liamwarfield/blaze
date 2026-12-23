@@ -20,10 +20,7 @@
 
 // Java: StarlarkRuleClassFunctionsTest.testSymbolicMacro_macroFunctionApi runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrEquality
-#[test]
-#[ignore = "needs Guava EqualsTester over attr descriptors (StarlarkAttrModule.Descriptor equality)"]
-fn test_attr_equality() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrEquality runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testAttrWithList runs in blaze_packages/src/starlark_defs/tests.rs
 
@@ -381,10 +378,7 @@ fn extend_rule_attribute_collision() {}
 
 // Moved: test_analysis_test_error_overriding_name is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testLabelWithStrictVisibility
-#[test]
-#[ignore = "needs a .bzl module with a hand-made BazelModuleContext and RepositoryMapping (Module.withPredeclaredAndData)"]
-fn test_label_with_strict_visibility() {}
+// Java: StarlarkRuleClassFunctionsTest.testLabelWithStrictVisibility runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Moved: test_package_metadata_attr_on_all_rules is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 

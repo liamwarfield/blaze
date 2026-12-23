@@ -38,6 +38,7 @@ pub mod events;
 pub mod keys;
 pub mod metadata_consumer_for_metrics;
 pub mod module_action_context_registry;
+pub mod node_dropping_inconsistency_receiver;
 pub mod output_checker;
 pub mod recursive_filesystem_traversal_function;
 pub mod rewinding;

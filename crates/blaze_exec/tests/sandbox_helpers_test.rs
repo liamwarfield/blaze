@@ -180,6 +180,7 @@ fn spawn_with_outputs(outputs: &[&str]) -> SimpleSpawn {
     )
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:124 SandboxHelpersTest.processInputFiles_materializesParamFile
 #[test]
 fn process_input_files_materializes_param_file() {
     let f = Fixture::new();
@@ -203,6 +204,7 @@ fn process_input_files_materializes_param_file() {
     assert!(f.exec_root.get_child("paramFile").is_executable().unwrap());
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:143 SandboxHelpersTest.processInputFiles_materializesBinToolsFile
 #[test]
 fn process_input_files_materializes_bin_tools_file() {
     let f = Fixture::new();
@@ -233,6 +235,7 @@ fn process_input_files_materializes_bin_tools_file() {
     );
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:162 SandboxHelpersTest.processInputFiles_omitsInputsNestedUnderDirectoryInput
 #[test]
 fn process_input_files_omits_inputs_nested_under_directory_input() {
     let f = Fixture::new();
@@ -334,6 +337,7 @@ impl Semaphore {
 
 /// Test simulating a scenario when 2 parallel writes of the same virtual input both complete
 /// write of the temp file and then proceed with post-processing steps one-by-one.
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:198 SandboxHelpersTest.sandboxInputMaterializeVirtualInput_parallelWritesForSameInput_writesCorrectFile
 #[test]
 fn sandbox_input_materialize_virtual_input_parallel_writes_for_same_input_writes_correct_file() {
     let f = Fixture::new();
@@ -377,6 +381,7 @@ fn sandbox_input_materialize_virtual_input_parallel_writes_for_same_input_writes
     assert!(output_file.is_executable().unwrap());
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:250 SandboxHelpersTest.atomicallyWriteVirtualInput_writesParamFile
 #[test]
 fn atomically_write_virtual_input_writes_param_file() {
     let f = Fixture::new();
@@ -398,6 +403,7 @@ fn atomically_write_virtual_input_writes_param_file() {
     assert!(output_file.is_executable().unwrap());
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:267 SandboxHelpersTest.atomicallyWriteVirtualInput_writesBinToolsFile
 #[test]
 fn atomically_write_virtual_input_writes_bin_tools_file() {
     let f = Fixture::new();
@@ -418,6 +424,7 @@ fn atomically_write_virtual_input_writes_bin_tools_file() {
     assert!(output_file.is_executable().unwrap());
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:282 SandboxHelpersTest.cleanExisting_updatesDirs
 #[test]
 fn clean_existing_updates_dirs() {
     let f = Fixture::new();
@@ -543,6 +550,7 @@ fn clean_existing_updates_dirs() {
     assert!(!f.exec_root.get_relative_str("out/dir").exists());
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:347 SandboxHelpersTest.createContentMap_withOnlyEmptyInput_tracksContainingDirectories
 #[test]
 fn create_content_map_with_only_empty_input_tracks_containing_directories() {
     let f = Fixture::new();
@@ -567,6 +575,7 @@ fn create_content_map_with_only_empty_input_tracks_containing_directories() {
     assert_eq!(api_contents.file_map().get("__init__.py"), Some(&None));
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:364 SandboxHelpersTest.updateContentMap_preservesEmptyInputInUpdatedDirectory
 #[test]
 fn update_content_map_preserves_empty_input_in_updated_directory() {
     // PORT: Java advances a ManualClock by 1 ms; the real clock is used here, with a sleep long
@@ -610,6 +619,7 @@ fn update_content_map_preserves_empty_input_in_updated_directory() {
     );
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:388 SandboxHelpersTest.cleanExisting_withInMemoryContents_tracksEmptyInputs
 fn clean_existing_with_in_memory_contents_tracks_empty_inputs(keep_empty_input: bool) {
     let f = Fixture::new();
     let empty_input = PathFragment::create("api/__init__.py");
@@ -765,6 +775,7 @@ fn populate_inputs_and_dirs_to_create_creates_mapped_directories() {
     assert_eq!(dirs_to_create.len(), 2);
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:465 SandboxHelpersTest.moveOutputs_movesFile
 fn move_outputs_moves_file(force_copy: bool) {
     let f = Fixture::new();
     if force_copy {
@@ -797,6 +808,7 @@ fn move_outputs_moves_file_force_copy_true() {
     move_outputs_moves_file(true);
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:482 SandboxHelpersTest.moveOutputs_movesSymlink
 fn move_outputs_moves_symlink(force_copy: bool) {
     let f = Fixture::new();
     if force_copy {
@@ -834,6 +846,7 @@ fn move_outputs_moves_symlink_force_copy_true() {
     move_outputs_moves_symlink(true);
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:499 SandboxHelpersTest.moveOutputs_movesDirectory
 fn move_outputs_moves_directory(force_copy: bool) {
     let f = Fixture::new();
     if force_copy {
@@ -885,6 +898,7 @@ fn move_outputs_moves_directory_force_copy_true() {
     move_outputs_moves_directory(true);
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:524 SandboxHelpersTest.moveOutputs_ignoresMissing
 fn move_outputs_ignores_missing(force_copy: bool) {
     let f = Fixture::new();
     if force_copy {
@@ -912,6 +926,7 @@ fn move_outputs_ignores_missing_force_copy_true() {
     move_outputs_ignores_missing(true);
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:536 SandboxHelpersTest.moveOutputs_fixesPermissionsOnFileWhenCopying
 #[test]
 fn move_outputs_fixes_permissions_on_file_when_copying() {
     let f = Fixture::new();
@@ -934,6 +949,7 @@ fn move_outputs_fixes_permissions_on_file_when_copying() {
     assert_eq!(read_content(&real_file), "hello");
 }
 
+// Java: com/google/devtools/build/lib/sandbox/SandboxHelpersTest.java:552 SandboxHelpersTest.moveOutputs_fixesPermissionsOnDirectoryWhenCopying
 #[test]
 fn move_outputs_fixes_permissions_on_directory_when_copying() {
     let f = Fixture::new();

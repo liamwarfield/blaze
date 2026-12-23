@@ -209,7 +209,7 @@ fn capitalize(s: &str) -> String {
 
 /// `SkyfocusExecutor.toFileStateKey(pkgLocator, rootRelativePathFragment)`: the first package
 /// path entry is the root.
-// Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:276 SkyfocusExecutor.toFileStateKey
+// Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:277 SkyfocusExecutor.toFileStateKey
 pub fn to_file_state_key(package_root: &Root, root_relative_path_fragment: &str) -> RootedPath {
     // For simplicity's sake, use the first --package_path as the root. This may be an issue
     // with packages from a different package_path root.
@@ -330,7 +330,7 @@ struct Marking {
 /// keep the order in which keys were first added (Java's concurrent sets have no order; only
 /// `--experimental_skyfocus_dump_keys=verbose` prints them).
 // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:212 AbstractQueueVisitor.<init>
-// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:85 SkyframeFocuser.focus
+// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:96 SkyframeFocuser.focus
 pub fn focus(
     evaluator: &Evaluator,
     action_cache: Option<&dyn blaze_exec::actions::cache::action_cache::ActionCache>,
@@ -448,7 +448,7 @@ pub fn focus(
 }
 
 /// `SkyfocusNodeVisitor.run()`.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:151 SkyframeFocuser.SkyfocusNodeVisitor.run
+// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:174 SkyframeFocuser.SkyfocusNodeVisitor.run
 fn visit(evaluator: &Evaluator, m: &mut Marking, key: &SkyKey) {
     let Some(node) = evaluator.skyfocus_get_if_present(key) else {
         // TODO: b/312819241 - handle this gracefully without throwing.
@@ -535,7 +535,7 @@ const RDEP_WARNING_THRESHOLD: usize = 10_000;
 const DEP_WARNING_THRESHOLD: usize = 10_000;
 
 /// `SkyfocusNodeVisitor.maybeCollectVerificationSet(k)`.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:218 SkyframeFocuser.SkyfocusNodeVisitor.maybeCollectVerificationSet
+// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:254 SkyframeFocuser.SkyfocusNodeVisitor.maybeCollectVerificationSet
 fn maybe_collect_verification_set(m: &mut Marking, k: SkyKey) {
     if m.kept_rdeps.contains(&k) {
         // In the active directories reverse TC, already visited.
@@ -620,7 +620,7 @@ fn concurrent_hash_set_order(keys: IndexSet<FileStateKey>) -> IndexSet<FileState
 
 /// `SkyfocusExecutor.prepareActiveDirectories(...)`: the new state when the active directories
 /// were updated, `None` otherwise.
-// Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:63 SkyfocusExecutor.prepareActiveDirectories
+// Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:68 SkyfocusExecutor.prepareActiveDirectories
 pub fn prepare_active_directories(
     top_level_target_labels: &IndexSet<Label>,
     active_directories_matcher: Option<&PathFragmentPrefixTrie>,
@@ -801,7 +801,7 @@ pub fn prepare_active_directories(
 }
 
 /// `SkyfocusExecutor.execute(activeDirectories, evaluator, eventHandler, actionCache)`.
-// Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:230 SkyfocusExecutor.execute
+// Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:240 SkyfocusExecutor.execute
 pub fn execute(
     active_directories: &IndexSet<FileStateKey>,
     evaluator: &Evaluator,

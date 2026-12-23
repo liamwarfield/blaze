@@ -28,9 +28,8 @@ use crate::exec::action_execution_context::ActionExecutionContext;
 
 /// Holds the result(s) of an action's execution.
 // Java: com/google/devtools/build/lib/actions/ActionResult.java:31 ActionResult
-// PORT: skipped, no caller at the pin (MetricsCollector reads only the user and system times, which blaze_bep sums): ActionResult.cumulativeCommandExecutionBlockInputOperations ActionResult.cumulativeCommandExecutionBlockOutputOperations ActionResult.cumulativeCommandExecutionInvoluntaryContextSwitches ActionResult.cumulativeCommandExecutionMemoryInKb
-// PORT: skipped, no caller at the pin: ActionResult.cumulativeSpawnsTotalTimeInMs ActionResult.cumulativeSpawnsParseTimeInMs ActionResult.cumulativeSpawnsNetworkTimeInMs ActionResult.cumulativeSpawnsFetchTimeInMs ActionResult.cumulativeSpawnsQueueTimeInMs ActionResult.cumulativeSpawnsSetupTimeInMs
-// PORT: skipped, no caller at the pin: ActionResult.cumulativeSpawnsUploadTimeInMs ActionResult.cumulativeExecutionWallTimeInMs ActionResult.cumulativeProcessOutputTimeInMs ActionResult.cumulativeRetryTimeInMs ActionResult.cumulativeCommandExecutionCpuTimeInMs ActionResult.getCumulativeLong
+// PORT: skipped, no caller at the pin: ActionResult.cumulativeCommandExecutionMemoryInKb ActionResult.cumulativeSpawnsTotalTimeInMs ActionResult.cumulativeSpawnsParseTimeInMs ActionResult.cumulativeSpawnsNetworkTimeInMs ActionResult.cumulativeSpawnsFetchTimeInMs ActionResult.cumulativeSpawnsQueueTimeInMs
+// PORT: skipped, no caller at the pin: ActionResult.cumulativeSpawnsSetupTimeInMs ActionResult.cumulativeSpawnsUploadTimeInMs ActionResult.cumulativeExecutionWallTimeInMs ActionResult.cumulativeProcessOutputTimeInMs ActionResult.cumulativeRetryTimeInMs
 #[derive(Clone, Debug, Default)]
 pub struct ActionResult {
     spawn_results: Vec<SpawnResult>,
@@ -64,14 +63,77 @@ impl ActionResult {
         self.spawn_results.is_empty()
     }
 
+    /// The sum of one long value over the spawn results, or `None` if no spawn result has it.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:51 ActionResult.getCumulativeLong
+    fn get_cumulative_long(&self, value: impl Fn(&SpawnResult) -> Option<i64>) -> Option<i64> {
+        let mut long_total: Option<i64> = None;
+        for spawn_result in &self.spawn_results {
+            if let Some(long_value) = value(spawn_result) {
+                long_total = Some(match long_total {
+                    None => long_value,
+                    Some(total) => total.wrapping_add(long_value),
+                });
+            }
+        }
+        long_total
+    }
+
+    /// The sum of one int value over the spawn results.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:73 ActionResult.getCumulativeInt
+    fn get_cumulative_int(&self, value: impl Fn(&SpawnResult) -> i32) -> i32 {
+        let mut int_total: i32 = 0;
+        for spawn_result in &self.spawn_results {
+            int_total = int_total.wrapping_add(value(spawn_result));
+        }
+        int_total
+    }
+
     /// Returns the cumulative command execution wall time for the action.
     // Java: com/google/devtools/build/lib/actions/ActionResult.java:87 ActionResult.cumulativeCommandExecutionWallTimeInMs
-    // Java: com/google/devtools/build/lib/actions/ActionResult.java:73 ActionResult.getCumulativeInt
     pub fn cumulative_command_execution_wall_time_in_ms(&self) -> i32 {
-        self.spawn_results
-            .iter()
-            .map(|r| r.get_wall_time_in_ms())
-            .fold(0i32, |a, b| a.wrapping_add(b))
+        self.get_cumulative_int(SpawnResult::get_wall_time_in_ms)
+    }
+
+    /// Returns the cumulative command execution user time for the action.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:97 ActionResult.cumulativeCommandExecutionUserTimeInMs
+    pub fn cumulative_command_execution_user_time_in_ms(&self) -> i32 {
+        self.get_cumulative_int(SpawnResult::get_user_time_in_ms)
+    }
+
+    /// Returns the cumulative command execution system time for the action.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:107 ActionResult.cumulativeCommandExecutionSystemTimeInMs
+    pub fn cumulative_command_execution_system_time_in_ms(&self) -> i32 {
+        self.get_cumulative_int(SpawnResult::get_system_time_in_ms)
+    }
+
+    /// Returns the cumulative number of block input operations for the action, or `None` when no
+    /// spawn measured it.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:118 ActionResult.cumulativeCommandExecutionBlockInputOperations
+    pub fn cumulative_command_execution_block_input_operations(&self) -> Option<i64> {
+        self.get_cumulative_long(SpawnResult::get_num_block_input_operations)
+    }
+
+    /// Returns the cumulative number of block output operations for the action, or `None` when
+    /// no spawn measured it.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:129 ActionResult.cumulativeCommandExecutionBlockOutputOperations
+    pub fn cumulative_command_execution_block_output_operations(&self) -> Option<i64> {
+        self.get_cumulative_long(SpawnResult::get_num_block_output_operations)
+    }
+
+    /// Returns the cumulative number of involuntary context switches for the action, or `None`
+    /// when no spawn measured it.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:140 ActionResult.cumulativeCommandExecutionInvoluntaryContextSwitches
+    pub fn cumulative_command_execution_involuntary_context_switches(&self) -> Option<i64> {
+        self.get_cumulative_long(SpawnResult::get_num_involuntary_context_switches)
+    }
+
+    /// Returns the cumulative CPU time (user plus system) for the action. A time a spawn did not
+    /// measure is zero and does not change the sum.
+    // Java: com/google/devtools/build/lib/actions/ActionResult.java:263 ActionResult.cumulativeCommandExecutionCpuTimeInMs
+    pub fn cumulative_command_execution_cpu_time_in_ms(&self) -> i32 {
+        let user_time = self.cumulative_command_execution_user_time_in_ms();
+        let system_time = self.cumulative_command_execution_system_time_in_ms();
+        user_time.wrapping_add(system_time)
     }
 }
 

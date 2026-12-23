@@ -129,14 +129,14 @@ pub struct ErrorProcessingResult {
     action_conflicts: ActionConflicts,
     /// The detailed exit code for execution errors: `None` if the result had no errors or the
     /// errors were all analysis errors.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:154 SkyframeErrorProcessor.ErrorProcessingResult.AggregatingBuilder.setExecutionDetailedExitCode
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:155 SkyframeErrorProcessor.ErrorProcessingResult.AggregatingBuilder.setExecutionDetailedExitCode
     execution_detailed_exit_code: Option<blaze_util::DetailedExitCode>,
     /// `aspectKeysForConflictReporting`: the aspect keys of the intra-aspect action conflicts.
     aspect_keys_for_conflict_reporting: Vec<blaze_actions::ActionLookupKeyRef>,
 }
 
 impl ErrorProcessingResult {
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:122 SkyframeErrorProcessor.ErrorProcessingResult.aspectKeysForConflictReporting
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:136 SkyframeErrorProcessor.ErrorProcessingResult.aspectKeysForConflictReporting
     pub fn aspect_keys_for_conflict_reporting(&self) -> &[blaze_actions::ActionLookupKeyRef] {
         &self.aspect_keys_for_conflict_reporting
     }
@@ -959,7 +959,7 @@ fn throw_or_return_aspect_analysis_exception(
     if has_execution_cycle {
         // throw new BuildFailedException(null, CYCLE_CODE)
         return Err(ProcessErrorsException::Rethrown(
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:491 SkyframeErrorProcessor.processErrors
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:302 SkyframeErrorProcessor.processErrors
             RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
                 message: None,
                 error_already_shown: false,
@@ -1162,7 +1162,7 @@ fn process_individual_error(
         // Unexpected causes: `BugReport.logUnexpected(exception, "Unexpected cause encountered
         // while evaluating: %s", errorKey)`, the exception's `toString()` (its Java class, then
         // its message) as the record's cause.
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:630 SkyframeErrorProcessor.processErrors
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:302 SkyframeErrorProcessor.processErrors
         AnalysisException::BzlLoadFailed(_)
         | AnalysisException::AspectCreation(_)
         | AnalysisException::TopLevelAspectsDetailsBuildFailed(_)
@@ -1209,7 +1209,7 @@ fn process_individual_error(
 }
 
 /// `DetailedException.getDetailedExitCode(cause)`, or the "unknown" execution code.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:621 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:643 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
 fn get_execution_detailed_exit_code_from_cause(cause: &SkyError) -> blaze_util::DetailedExitCode {
     if let Some(execution_exception) = ExecutionExceptionCause::of(cause) {
         return execution_exception.get_execution_detailed_exit_code();
@@ -1351,7 +1351,7 @@ fn create_failure_detail(
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:756 SkyframeErrorProcessor.maybeGetConfiguredTargetCycleCulprit
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:757 SkyframeErrorProcessor.maybeGetConfiguredTargetCycleCulprit
 fn maybe_get_configured_target_cycle_culprit(
     label_to_load: &Label,
     cycle_infos: &[CycleInfo],
@@ -1386,7 +1386,7 @@ fn maybe_get_configured_target_cycle_culprit(
 /// `convertToAnalysisException(cause)`, reduced to what its callers read:
 /// `getDetailedExitCode().getFailureDetail()` of the `DetailedException`, `None` where Java
 /// returns null.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:855 SkyframeErrorProcessor.convertToAnalysisException
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:861 SkyframeErrorProcessor.convertToAnalysisException
 fn convert_to_analysis_exception(cause: &SkyError) -> Option<FailureDetail> {
     detailed_exception_failure_detail_of(&**cause)
 }
@@ -1433,7 +1433,7 @@ pub(crate) fn detailed_exception_failure_detail_of(
 }
 
 /// `CYCLE_CODE`.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1038 SkyframeErrorProcessor.CYCLE_CODE
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1045 SkyframeErrorProcessor.CYCLE_CODE
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1050 SkyframeErrorProcessor.createDetailedExecutionExitCode
 pub fn cycle_code() -> blaze_util::DetailedExitCode {
     blaze_util::DetailedExitCode::of(FailureDetail {
@@ -1444,7 +1444,7 @@ pub fn cycle_code() -> blaze_util::DetailedExitCode {
     })
 }
 
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1060 SkyframeErrorProcessor.isExecutionCycle
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1062 SkyframeErrorProcessor.isExecutionCycle
 pub fn is_execution_cycle(cycle_info_collection: &[CycleInfo]) -> bool {
     for cycle_info in cycle_info_collection {
         if cycle_info
@@ -1681,7 +1681,7 @@ impl<'a> ExecutionExceptionCause<'a> {
 
     /// `DetailedException.getDetailedExitCode(cause)`, or the "unknown" code for a cause that is
     /// not a `DetailedException`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:621 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:643 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
     pub fn get_execution_detailed_exit_code(&self) -> blaze_util::DetailedExitCode {
         match self {
             ExecutionExceptionCause::ActionExecution(e) => {
@@ -1699,7 +1699,7 @@ impl<'a> ExecutionExceptionCause<'a> {
 /// The exit code of an execution exception without a `DetailedExitCode`.
 ///
 /// PORT: skipped, the non-fatal bug report Java sends first.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:631 SkyframeErrorProcessor.sendBugReportAndCreateUnknownExecutionDetailedExitCode
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:653 SkyframeErrorProcessor.sendBugReportAndCreateUnknownExecutionDetailedExitCode
 pub fn create_unknown_execution_detailed_exit_code(
     cause_message: &str,
 ) -> blaze_util::DetailedExitCode {

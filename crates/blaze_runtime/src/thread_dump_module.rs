@@ -383,8 +383,13 @@ impl ThreadDumpTask {
     fn create_thread_dump_output(&self, name: &str) -> InstrumentationOutput {
         let output_factory = &self.output_factory;
         if self.streaming_uploads {
+            // The task's uploader: newUploader(env, bepOptions), the local one (see
+            // ThreadDumpModule.beforeCommand above).
             return InstrumentationOutput::BuildEventArtifact(
-                output_factory.create_build_event_artifact_instrumentation_output(name),
+                output_factory.create_build_event_artifact_instrumentation_output(
+                    name,
+                    Arc::new(blaze_bep::buildeventstream::LocalFilesArtifactUploader::new()),
+                ),
             );
         }
         output_factory.create_instrumentation_output_with_create_parent(

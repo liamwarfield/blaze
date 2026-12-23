@@ -20,10 +20,12 @@ use blaze_exec::actions::CacheCheckAction;
 use blaze_exec::actions::action_cache_checker::{
     ActionCacheChecker, ActionCacheCheckerCacheConfig, ExecutionFilter, NoProxies,
 };
+use blaze_exec::actions::action_execution::ActionContextRef;
 use blaze_exec::actions::cache::{
     ActionCache, ActionCacheStatistics, CompactPersistentActionCache, PostableActionCacheStats,
 };
 use blaze_exec::actions::resource_manager::{ResourceManager, configure_resource_manager};
+use blaze_exec::analysis::actions::symlink_tree_action::SymlinkTreeActionContext;
 use blaze_exec::analysis::test::test_runner_action::SpawnExecutedEventChangePhase;
 use blaze_exec::exec::action_execution_context::SpawnExecutedEvent;
 use blaze_exec::exec::bin_tools::BinTools;
@@ -31,10 +33,17 @@ use blaze_exec::exec::evaluation_stack::on_evaluation_stack;
 use blaze_exec::exec::exec_command_environment::ExecCommandEnvironment;
 use blaze_exec::exec::executor_setup::{
     ModuleSpawnStrategyRegistration, RemoteModuleContributions,
-    build_spawn_strategy_registry_with_modules,
+    build_spawn_strategy_registry_with_modules, spawn_cache_context_type,
+};
+use blaze_exec::exec::module_action_context_registry::{
+    Builder as ModuleActionContextRegistryBuilder, ContextType, ModuleActionContextRegistry,
+    RegisteredContext,
 };
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
 use blaze_exec::exec::spawn_strategy_registry::AbruptExitException;
+use blaze_exec::exec::spawn_strategy_registry::SpawnStrategyRegistry;
+use blaze_exec::exec::spawn_strategy_resolver::SpawnStrategyResolver;
+use blaze_exec::exec::symlink_tree_strategy::SymlinkTreeStrategy;
 use blaze_exec::runtime::spawn_stats::SpawnStats;
 use blaze_exec::sandbox::sandbox_module::SandboxModule;
 use blaze_optdefs::command::execution_options::ExecutionOptions;
@@ -59,6 +68,7 @@ use blaze_skyframe::{EvaluationContext, EvaluationResult, Evaluator, Interrupted
 use blaze_vfs::{FileSystemRef, Path};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
+use std::any::TypeId;
 
 /// Where and how the execution phase runs.
 pub struct ExecutionToolConfig {
@@ -459,10 +469,186 @@ fn artifacts_equal_without_owner(collection1: &[Artifact], collection2: &[Artifa
         .all(|(a1, a2)| a1.equals_without_owner(a2))
 }
 
-/// The registration of the command modules' action contexts (`registerActionContexts` of the
-/// modules other than the ones this file ports); an `Err` is an `AbruptExitException` message.
-pub type RegisterContextsFn =
-    Box<dyn Fn(&mut ActionContexts, &ExecCommandEnvironment) -> Result<(), String> + Send + Sync>;
+/// The part of a module's `registerActionContexts` that needs the command's state, which the
+/// command supplies for the module named `module` (`BlazeModule.toString()`, the simple class
+/// name); an `Err` is the `AbruptExitException` it throws.
+///
+/// PORT: Java's modules hold the command's state themselves (fields set in `beforeCommand` and
+/// `executorInit`); Blaze's module objects hold none, so the command hands the execution tool
+/// these registrations of BazelWorkspaceStatusModule, StandaloneModule, BazelRulesModule,
+/// BazelStrategyModule and IncludeScanningModule (RemoteModule's comes from
+/// [`ExecutionToolConfig::remote`], NoSpawnCacheModule's needs nothing). The execution tool runs
+/// each at its module's place in `Bazel.BAZEL_MODULES` order, after that module's own hook.
+// Java: com/google/devtools/build/lib/runtime/BlazeModule.java:314 BlazeModule.registerActionContexts
+pub struct PerBuildRegistration {
+    pub module: &'static str,
+    /// Contexts the module hands the executor outside the registry (Java: `ExecutorBuilder` in
+    /// its `executorInit`, or a value Blaze reads as a context where Java reads an options
+    /// class); registered at the module's place, not logged.
+    pub executor_contexts: Vec<(TypeId, ActionContextRef)>,
+    pub register: Box<
+        dyn Fn(
+                &mut ModuleActionContextRegistryBuilder,
+                &ExecCommandEnvironment,
+            ) -> Result<(), AbruptExitException>
+            + Send
+            + Sync,
+    >,
+}
+
+impl PerBuildRegistration {
+    pub fn new(
+        module: &'static str,
+        register: impl Fn(
+            &mut ModuleActionContextRegistryBuilder,
+            &ExecCommandEnvironment,
+        ) -> Result<(), AbruptExitException>
+        + Send
+        + Sync
+        + 'static,
+    ) -> PerBuildRegistration {
+        PerBuildRegistration {
+            module,
+            executor_contexts: Vec::new(),
+            register: Box::new(register),
+        }
+    }
+
+    /// Adds a context outside the registry (see [`PerBuildRegistration::executor_contexts`]).
+    pub fn with_executor_context(
+        mut self,
+        type_id: TypeId,
+        context: ActionContextRef,
+    ) -> PerBuildRegistration {
+        self.executor_contexts.push((type_id, context));
+        self
+    }
+}
+
+/// The modules of `Bazel.BAZEL_MODULES` that register action contexts, in that order: where a
+/// per-build registration runs when the config names no runtime modules (a config without the
+/// runtime's module list: the replay tool, tests).
+// Java: com/google/devtools/build/lib/bazel/Bazel.java:41 Bazel.BAZEL_MODULES
+const ACTION_CONTEXT_MODULE_ORDER: [&str; 8] = [
+    "NoSpawnCacheModule",
+    "BazelWorkspaceStatusModule",
+    "RemoteModule",
+    "SpawnLogModule",
+    "StandaloneModule",
+    "BazelRulesModule",
+    "BazelStrategyModule",
+    "IncludeScanningModule",
+];
+
+/// The `TypeId` the spawn strategy registry is registered under as Java's
+/// `DynamicStrategyRegistry.class`.
+///
+/// PORT: the executor reads the strategy registry through
+/// `ActionContextRegistry::get_spawn_strategy_registry`, not by this type; the key gives the
+/// registration its own entry, as Java's class does.
+struct DynamicStrategyRegistryKey;
+
+/// The same for `RemoteLocalFallbackRegistry.class` (see [`DynamicStrategyRegistryKey`]).
+struct RemoteLocalFallbackRegistryKey;
+
+/// A registration the execution tool runs at its module's place in the module loop.
+enum BuiltInRegistration<'a> {
+    /// `NoSpawnCacheModule.registerActionContexts`.
+    NoSpawnCache,
+    /// `RemoteModule.registerActionContexts` and the contexts of `RemoteModule.executorInit`
+    /// (from [`ExecutionToolConfig::remote`]).
+    Remote,
+    /// A registration the command supplies (see [`PerBuildRegistration`]).
+    PerBuild(&'a PerBuildRegistration),
+}
+
+impl BuiltInRegistration<'_> {
+    fn module(&self) -> &'static str {
+        match self {
+            BuiltInRegistration::NoSpawnCache => "NoSpawnCacheModule",
+            BuiltInRegistration::Remote => "RemoteModule",
+            BuiltInRegistration::PerBuild(registration) => registration.module,
+        }
+    }
+
+    /// Runs the registration unless an earlier module's failed (Java stops at the first
+    /// `AbruptExitException`).
+    fn run(
+        &self,
+        registry_builder: &mut ModuleActionContextRegistryBuilder,
+        contexts: &mut ActionContexts,
+        config: &ExecutionToolConfig,
+        env: &ExecCommandEnvironment,
+        error: &mut Option<AbruptExitException>,
+    ) {
+        if error.is_some() {
+            return;
+        }
+        match self {
+            BuiltInRegistration::NoSpawnCache => {
+                // registryBuilder.register(SpawnCache.class, SpawnCache.NO_CACHE, "no-cache").
+                // NO_CACHE is an instance of an anonymous class, whose simple name is empty.
+                // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:25 NoSpawnCacheModule.registerActionContexts
+                registry_builder.register(
+                    spawn_cache_context_type(),
+                    RegisteredContext::new(
+                        Arc::new(blaze_exec::exec::action_execution_context::no_cache()),
+                        "",
+                    ),
+                    &["no-cache"],
+                );
+            }
+            BuiltInRegistration::Remote => {
+                // PORT: RemoteModule.executorInit hands these to the executor through
+                // ExecutorBuilder, before its registerActionContexts; they are no registry
+                // entries.
+                // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1241 RemoteModule.executorInit
+                config
+                    .remote
+                    .register_executor_contexts(&mut |type_id, ctx| {
+                        contexts.register_raw(type_id, ctx)
+                    });
+                config.remote.register_action_contexts(registry_builder);
+            }
+            BuiltInRegistration::PerBuild(registration) => {
+                for (type_id, ctx) in &registration.executor_contexts {
+                    contexts.register_raw(*type_id, ctx.clone());
+                }
+                if let Err(e) = (registration.register)(registry_builder, env) {
+                    *error = Some(e);
+                }
+            }
+        }
+    }
+}
+
+/// The identifying type `SymlinkTreeActionContext`, stored as
+/// `Arc<dyn SymlinkTreeActionContext>`.
+fn symlink_tree_context_type() -> ContextType {
+    ContextType::of::<Arc<dyn SymlinkTreeActionContext>>(
+        "interface com.google.devtools.build.lib.analysis.actions.SymlinkTreeActionContext",
+        "SymlinkTreeActionContext",
+    )
+}
+
+/// The identifying type `WorkspaceStatusAction.Context`, stored as
+/// `Arc<dyn WorkspaceStatusActionContext>` (`bazel_workspace_status_module::workspace_status_context_entry`).
+pub fn workspace_status_context_type() -> ContextType {
+    ContextType::of::<
+        Arc<dyn blaze_exec::analysis::actions::bazel_workspace_status_module::WorkspaceStatusActionContext>,
+    >(
+        "interface com.google.devtools.build.lib.analysis.WorkspaceStatusAction$Context",
+        "Context",
+    )
+}
+
+/// The identifying type `TestActionContext`, stored as `Arc<dyn TestActionContext>`.
+pub fn test_action_context_type() -> ContextType {
+    ContextType::of::<Arc<dyn blaze_exec::analysis::test::test_action_context::TestActionContext>>(
+        "interface com.google.devtools.build.lib.analysis.test.TestActionContext",
+        "TestActionContext",
+    )
+}
 
 /// The execution of one build, in Java's three steps: [`create_execution`] when the command's
 /// `SkyframeExecutor` is created (the `SkyframeActionExecutor` it registers its functions with,
@@ -496,7 +682,8 @@ pub struct PreparedExecution {
     persistent_action_cache: Arc<PersistentActionCacheHolder>,
     /// What `CommandEnvironment` gives the execution layer.
     env: ExecCommandEnvironment,
-    register_contexts: RegisterContextsFn,
+    /// See [`PerBuildRegistration`].
+    per_build_registrations: Vec<PerBuildRegistration>,
     action_cache_options: Mutex<Option<ActionCacheOptions>>,
     /// `ExecutorBuilder.addExecutorLifecycleListener`: the listeners of the build's modules.
     // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:37 ExecutorBuilder.getExecutorLifecycleListeners
@@ -518,6 +705,12 @@ struct ConstructedExecutionTool {
     /// which Java's `ExecutionTool.<init>` throws. The executor then has no spawn strategy
     /// registry (see [`PreparedExecution::check_execution_tool_created`]).
     spawn_strategy_registry_error: Option<AbruptExitException>,
+    /// The `AbruptExitException` a module's `registerActionContexts` threw (the first one; Java
+    /// stops at it).
+    module_registration_error: Option<AbruptExitException>,
+    /// The `AbruptExitException` of `ModuleActionContextRegistry.Builder.build` (a restriction no
+    /// registered context matches, `RESTRICTION_UNMATCHED_TO_ACTION_CONTEXT`).
+    context_registry_error: Option<AbruptExitException>,
 }
 
 /// What `ExecutionTool.prepareForExecution` sets up.
@@ -530,14 +723,21 @@ struct PreparedPhase {
 
 impl PreparedExecution {
     /// `new ExecutionTool(env, request)`: the `AbruptExitException` its constructor throws, if
-    /// any (see [`PreparedExecution::spawn_strategy_registry_error`]).
+    /// any, in the constructor's order: a module's `registerActionContexts` (:177), then
+    /// `spawnStrategyRegistryBuilder.build()` (:205), then `actionContextRegistryBuilder.build()`
+    /// (:210).
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
     pub fn check_execution_tool_created(&self) -> Result<(), AbruptExitException> {
         let tool = self
             .tool
             .get()
             .expect("IllegalStateException: the ExecutionTool was not constructed");
-        match &tool.spawn_strategy_registry_error {
+        match tool
+            .module_registration_error
+            .as_ref()
+            .or(tool.spawn_strategy_registry_error.as_ref())
+            .or(tool.context_registry_error.as_ref())
+        {
             Some(e) => Err(e.clone()),
             None => Ok(()),
         }
@@ -563,39 +763,32 @@ impl PreparedExecution {
         self.phase.get().map(|p| &p.action_cache_checker)
     }
 
-    /// `new ExecutionTool(env, request)`: each module's `registerActionContexts` and
-    /// `registerSpawnStrategies`, the `SpawnStrategyRegistry` and the contexts registry (the
-    /// executor that logs them is made by `init()`, at the start of
-    /// [`PreparedExecution::prepare_for_execution_phase`]). Once per build; an `Err` is an
-    /// `AbruptExitException` message (a module's registration). An invalid strategy is kept for
+    /// `new ExecutionTool(env, request)`: the action context registry (each module's
+    /// `registerActionContexts`, the execution tool's own registrations and restrictions) and the
+    /// `SpawnStrategyRegistry` (each module's `registerSpawnStrategies`); the executor that logs
+    /// them is made by `init()`, at the start of [`PreparedExecution::prepare_for_execution_phase`].
+    /// Once per build. The `AbruptExitException`s the constructor throws are kept for
     /// [`PreparedExecution::check_execution_tool_created`].
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
     pub fn construct_execution_tool(
         &self,
         config: &ExecutionToolConfig,
         sandbox_module: &mut SandboxModule,
-    ) -> Result<(), String> {
-        self.construct_with(config, sandbox_module, None)
-    }
-
-    /// [`PreparedExecution::construct_execution_tool`], with `extra_registration` run right
-    /// after the command's own registrations.
-    fn construct_with(
-        &self,
-        config: &ExecutionToolConfig,
-        sandbox_module: &mut SandboxModule,
-        extra_registration: Option<&dyn Fn(&mut ActionContexts, &ExecCommandEnvironment)>,
-    ) -> Result<(), String> {
+    ) {
         blaze_util::check_state!(
             self.tool.get().is_none(),
             "the ExecutionTool is constructed once per build"
         );
         let env = &self.env;
         let mut contexts = ActionContexts::default();
-        let mut spawn_strategy_registry_error = None;
+        // ModuleActionContextRegistry.builder().
+        let mut registry_builder = ModuleActionContextRegistry::builder();
         // SpawnStrategyRegistry.builder(env.getInvocationPolicy().getStrategyPolicy()) with the
-        // modules' registrations.
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:166 ExecutionTool.<init>
+        // modules' registerSpawnStrategies.
+        // PORT: built here, before the module loop (blaze_exec executor_setup runs every module's
+        // registerSpawnStrategies in one call); Java builds it after the loop (:205). Its error is
+        // kept and reported after a module's registration error, as Java's order gives.
+        let mut spawn_strategy_registry_error = None;
         match build_spawn_strategy_registry_with_modules(
             env,
             sandbox_module,
@@ -606,48 +799,41 @@ impl PreparedExecution {
             Ok(registry) => contexts.spawn_strategy_registry = Some(Arc::new(registry)),
             Err(e) => spawn_strategy_registry_error = Some(e),
         }
+        // PORT: SpawnLogModule's context stays beside the registry (see ActionContexts).
         contexts.spawn_log_context = self.spawn_log_context.clone();
-        // NoSpawnCacheModule.registerActionContexts, then RemoteModule.registerActionContexts (the
-        // last registered SpawnCache wins) and the contexts of RemoteModule.executorInit.
-        // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:25 NoSpawnCacheModule.registerActionContexts
-        contexts.spawn_cache = Some(blaze_exec::exec::action_execution_context::no_cache());
-        {
-            // NoSpawnCacheModule registers SpawnCache.NO_CACHE (an anonymous class: its simple
-            // name is empty) before RemoteModule registers its RemoteSpawnCache.
-            // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:30 NoSpawnCacheModule.registerActionContexts
-            contexts.note_java_registration(
-                "interface com.google.devtools.build.lib.exec.SpawnCache",
-                "",
-            );
-            let mut spawn_cache = contexts.spawn_cache.take();
-            let mut registered = Vec::new();
-            config
-                .remote
-                .register_action_contexts(&mut spawn_cache, &mut |type_id, ctx| {
-                    registered.push((type_id, ctx))
-                });
-            // RemoteModule's RemoteSpawnCache: with remote caching or execution, or its
-            // placeholder without (RemoteModule.java:529, createForPlaceholder).
-            contexts.note_java_registration(
-                "interface com.google.devtools.build.lib.exec.SpawnCache",
-                "RemoteSpawnCache",
-            );
-            contexts.spawn_cache = spawn_cache;
-            for (type_id, ctx) in registered {
-                contexts.register_raw(type_id, ctx);
-            }
-        }
+        // actionContextRegistryBuilder.register(SpawnStrategyResolver.class, new
+        // SpawnStrategyResolver()).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:168 ExecutionTool.<init>
+        registry_builder.register(
+            ContextType::of::<SpawnStrategyResolver>(
+                "class com.google.devtools.build.lib.exec.SpawnStrategyResolver",
+                "SpawnStrategyResolver",
+            ),
+            RegisteredContext::new(
+                Arc::new(SpawnStrategyResolver::new()),
+                "SpawnStrategyResolver",
+            ),
+            &[],
+        );
+        // The registrations the execution tool runs for Bazel's modules: NoSpawnCacheModule's,
+        // RemoteModule's (from the remote contributions) and the command's per-build ones.
+        let mut pending: Vec<BuiltInRegistration<'_>> = vec![
+            BuiltInRegistration::NoSpawnCache,
+            BuiltInRegistration::Remote,
+        ];
+        pending.extend(
+            self.per_build_registrations
+                .iter()
+                .map(BuiltInRegistration::PerBuild),
+        );
+        let mut module_registration_error: Option<AbruptExitException> = None;
         // for (BlazeModule module : runtime.getBlazeModules()): each module's executorInit,
         // registerActionContexts and registerSpawnStrategies, each in a profiler task named
-        // after the module. The other modules' contexts register after RemoteModule's (module
-        // order); the last context registered for a type wins.
-        // PORT: Bazel's built-in modules do their executorInit and registrations in this crate
-        // and in blaze_exec's executor_setup (the spawn strategy registry above, the contexts
-        // above and in `register_contexts` below), not in their own module objects, so their
-        // three tasks are profiled here around the module hooks Blaze has (the
-        // registerActionContexts of the runtime's modules) and that work runs outside them.
+        // after the module. The registrations above run within their module's
+        // registerActionContexts task, after the module object's own hook.
+        // PORT: the executorInit and registerSpawnStrategies work of Bazel's built-in modules
+        // runs outside their tasks (blaze_exec executor_setup, the command's executorInit).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:170 ExecutionTool.<init>
-        // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:66 ModuleActionContextRegistry.getContext
         let profiler = blaze_util::profiler::Profiler::instance();
         let mut registrations = config.module_action_context_registrations.iter();
         for module in &config.module_names {
@@ -659,8 +845,23 @@ impl PreparedExecution {
             let closeable = profiler.profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
                 format!("{module}.registerActionContexts")
             });
-            if let Some(registration) = registrations.next() {
-                registration(&mut |type_id, ctx| contexts.register_raw(type_id, ctx), env);
+            if let Some(registration) = registrations.next()
+                && module_registration_error.is_none()
+                && let Err(e) = registration(&mut registry_builder, env)
+            {
+                module_registration_error = Some(e);
+            }
+            let (here, rest): (Vec<_>, Vec<_>) =
+                pending.into_iter().partition(|r| r.module() == *module);
+            pending = rest;
+            for registration in here {
+                registration.run(
+                    &mut registry_builder,
+                    &mut contexts,
+                    config,
+                    env,
+                    &mut module_registration_error,
+                );
             }
             drop(closeable);
             drop(
@@ -671,27 +872,99 @@ impl PreparedExecution {
         }
         // Registrations without a named module (a test's config).
         for registration in registrations {
-            registration(&mut |type_id, ctx| contexts.register_raw(type_id, ctx), env);
-        }
-        let registration = (self.register_contexts)(&mut contexts, env);
-        if let Some(extra_registration) = extra_registration {
-            extra_registration(&mut contexts, env);
-        }
-        // ExecutionTool registers the spawn strategy registry under its three identifying types.
-        if contexts.spawn_strategy_registry.is_some() {
-            for identifying_type in [
-                "class com.google.devtools.build.lib.exec.SpawnStrategyRegistry",
-                "interface com.google.devtools.build.lib.actions.DynamicStrategyRegistry",
-                "interface com.google.devtools.build.lib.exec.RemoteLocalFallbackRegistry",
-            ] {
-                contexts.note_java_registration(identifying_type, "SpawnStrategyRegistry");
+            if module_registration_error.is_none()
+                && let Err(e) = registration(&mut registry_builder, env)
+            {
+                module_registration_error = Some(e);
             }
+        }
+        // The registrations of Bazel modules the config does not name (a config without the
+        // runtime's module list), in Bazel's module order.
+        pending.sort_by_key(|r| {
+            ACTION_CONTEXT_MODULE_ORDER
+                .iter()
+                .position(|m| *m == r.module())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "IllegalStateException: no action-context module named {}",
+                        r.module()
+                    )
+                })
+        });
+        for registration in pending {
+            registration.run(
+                &mut registry_builder,
+                &mut contexts,
+                config,
+                env,
+                &mut module_registration_error,
+            );
+        }
+        // actionContextRegistryBuilder.register(SymlinkTreeActionContext.class, new
+        // SymlinkTreeStrategy(env.getOutputService(), env.getWorkspaceName())).
+        // PORT: the output service is LocalOutputService (as the contexts had it before this
+        // registry). The workspace name is the exec root's base name: the exec root is
+        // `<exec root base>/<workspace name>` (BlazeDirectories.java:186-187).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:184 ExecutionTool.<init>
+        let symlink_tree: Arc<dyn SymlinkTreeActionContext> = Arc::new(SymlinkTreeStrategy::new(
+            Arc::new(blaze_exec::exec::symlink_tree_strategy::LocalOutputService),
+            config.exec_root.get_base_name().to_owned(),
+        ));
+        let symlink_tree_type = symlink_tree_context_type();
+        registry_builder.register(
+            symlink_tree_type,
+            RegisteredContext::new(Arc::new(symlink_tree), "SymlinkTreeStrategy"),
+            &[],
+        );
+        // .restrictTo(WorkspaceStatusAction.Context.class, "")
+        // .restrictTo(SymlinkTreeActionContext.class, "").
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:190 ExecutionTool.<init>
+        registry_builder
+            .restrict_to(workspace_status_context_type(), "")
+            .restrict_to(symlink_tree_type, "");
+        // actionContextRegistryBuilder.restrictTo(TestActionContext.class, options.testStrategy).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:203 ExecutionTool.<init>
+        registry_builder.restrict_to(
+            test_action_context_type(),
+            &env.execution_options.test_strategy,
+        );
+        // The SpawnStrategyRegistry under its three identifying types.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:206 ExecutionTool.<init>
+        if let Some(registry) = &contexts.spawn_strategy_registry {
+            for identifying_type in [
+                ContextType::of::<SpawnStrategyRegistry>(
+                    "class com.google.devtools.build.lib.exec.SpawnStrategyRegistry",
+                    "SpawnStrategyRegistry",
+                ),
+                ContextType::of::<DynamicStrategyRegistryKey>(
+                    "interface com.google.devtools.build.lib.actions.DynamicStrategyRegistry",
+                    "DynamicStrategyRegistry",
+                ),
+                ContextType::of::<RemoteLocalFallbackRegistryKey>(
+                    "interface com.google.devtools.build.lib.exec.RemoteLocalFallbackRegistry",
+                    "RemoteLocalFallbackRegistry",
+                ),
+            ] {
+                registry_builder.register(
+                    identifying_type,
+                    RegisteredContext::new(registry.clone(), "SpawnStrategyRegistry"),
+                    &[],
+                );
+            }
+        }
+        // this.actionContextRegistry = actionContextRegistryBuilder.build().
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:210 ExecutionTool.<init>
+        let mut context_registry_error = None;
+        match registry_builder.build() {
+            Ok(registry) => contexts.set_registry(registry),
+            Err(e) => context_registry_error = Some(e),
         }
         let _ = self.tool.set(ConstructedExecutionTool {
             contexts: Mutex::new(Some(contexts)),
             spawn_strategy_registry_error,
+            module_registration_error,
+            context_registry_error,
         });
-        registration
     }
 
     /// `ExecutionTool.prepareForExecution` (the part this crate owns): the output service's
@@ -998,8 +1271,8 @@ impl Default for ActionCacheOptions {
 
 /// `ExecutionTool.<init>` + `prepareForExecution`: creates the action log directory, builds the
 /// spawn strategy registry (`linux-sandbox` first on Linux) and the `SkyframeActionExecutor`.
-/// `register_contexts` adds the action contexts other crates own (`FileWriteActionContext`,
-/// `SymlinkTreeActionContext`, `TestActionContext`, ...).
+/// `per_build_registrations` are the modules' registrations of the action contexts other crates
+/// own (see [`PerBuildRegistration`]).
 ///
 /// The action cache is disabled (`--nouse_action_cache`), as before the action cache was wired;
 /// builds use [`prepare_for_execution_with_action_cache`].
@@ -1009,13 +1282,13 @@ pub fn prepare_for_execution(
     config: &ExecutionToolConfig,
     reporter: Arc<dyn ExtendedEventHandler>,
     spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
-    register_contexts: &dyn Fn(&mut ActionContexts, &ExecCommandEnvironment),
+    per_build_registrations: Vec<PerBuildRegistration>,
 ) -> Result<PreparedExecution, String> {
     let prepared = prepare_for_execution_with_action_cache(
         config,
         reporter,
         spawn_log_context,
-        register_contexts,
+        per_build_registrations,
         ActionCacheOptions {
             use_action_cache: false,
             ..ActionCacheOptions::default()
@@ -1039,22 +1312,19 @@ pub fn prepare_for_execution_with_action_cache(
     config: &ExecutionToolConfig,
     reporter: Arc<dyn ExtendedEventHandler>,
     spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
-    register_contexts: &dyn Fn(&mut ActionContexts, &ExecCommandEnvironment),
+    per_build_registrations: Vec<PerBuildRegistration>,
     action_cache_options: ActionCacheOptions,
 ) -> Result<PreparedExecution, String> {
     let mut prepared = create_execution(
         config,
         reporter.clone(),
         spawn_log_context,
-        Box::new(|_, _| Ok(())),
+        per_build_registrations,
         action_cache_options,
     )?;
     let mut sandbox_module = std::mem::replace(&mut prepared.sandbox_module, SandboxModule::new());
-    // `register_contexts` borrows the caller's state: it runs within this call, where the
-    // command's registrations run.
-    let constructed = prepared.construct_with(config, &mut sandbox_module, Some(register_contexts));
+    prepared.construct_execution_tool(config, &mut sandbox_module);
     prepared.sandbox_module = sandbox_module;
-    constructed?;
     prepared
         .prepare_for_execution_phase(config, &*reporter, &|| {}, &|| {}, &|_| {}, true)
         .map_err(|e| e.failure_detail.message)?;
@@ -1064,7 +1334,7 @@ pub fn prepare_for_execution_with_action_cache(
 /// The first step of [`PreparedExecution`], where the command's `SkyframeExecutor` is created:
 /// the execution environment of the command, the `SandboxModule`'s `beforeCommand`, and the
 /// `SkyframeActionExecutor` the execution functions are registered with (prepared later, see
-/// [`PreparedExecution::prepare_for_execution_phase`]). `register_contexts` runs when the
+/// [`PreparedExecution::prepare_for_execution_phase`]). `per_build_registrations` run when the
 /// `ExecutionTool` is constructed.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
 // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:146 SandboxModule.beforeCommand
@@ -1072,7 +1342,7 @@ pub fn create_execution(
     config: &ExecutionToolConfig,
     reporter: Arc<dyn ExtendedEventHandler>,
     spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
-    register_contexts: RegisterContextsFn,
+    per_build_registrations: Vec<PerBuildRegistration>,
     action_cache_options: ActionCacheOptions,
 ) -> Result<PreparedExecution, String> {
     let execution_options = match &config.execution_options {
@@ -1177,7 +1447,7 @@ pub fn create_execution(
         resource_manager,
         persistent_action_cache: config.persistent_action_cache.clone(),
         env,
-        register_contexts,
+        per_build_registrations,
         action_cache_options: Mutex::new(Some(action_cache_options)),
         executor_lifecycle_listeners: Mutex::new(Vec::new()),
         tool: std::sync::OnceLock::new(),

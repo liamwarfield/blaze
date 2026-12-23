@@ -54,6 +54,10 @@ pub struct BuildConfigurationSupplier {
     graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
     /// The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit.
     builtin_modules: Option<crate::workspace::BuiltinModules>,
+    /// `env.withMergedAnalysisAndExecutionSourceOfTruth()` and `env.getPackageLocator()`, for
+    /// the executor's sync.
+    merged_skyframe_analysis_execution: bool,
+    package_locator: Option<blaze_sky_loading::pkgcache::PathPackageLocator>,
     /// `runtime.getRuleClassProvider()`.
     rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
     configuration:
@@ -77,6 +81,9 @@ impl BuildConfigurationSupplier {
             nonstrict_repo_env: env.get_nonstrict_repo_env().clone(),
             reporter: env.get_reporter().clone(),
             incremental: crate::commands::query::incremental_command(env, env.get_options()),
+            merged_skyframe_analysis_execution: env
+                .with_merged_analysis_and_execution_source_of_truth(),
+            package_locator: env.get_package_locator().cloned(),
             lockfile_module_installed: crate::commands::query::lockfile_module_installed(env),
             metrics: env.get_metrics().cloned(),
             graph_stats_posted: env.graph_stats_posted().clone(),
@@ -140,6 +147,8 @@ impl BuildConfigurationSupplier {
                 top_level_build_options: Some(build_options.clone()),
                 execution: None,
                 syscall_cache: None,
+                merged_skyframe_analysis_execution: self.merged_skyframe_analysis_execution,
+                package_locator: self.package_locator.clone(),
             },
             None,
             self.builtin_modules.clone(),
@@ -749,8 +758,4 @@ workspace               The working directory of the server.
         );
         assert_eq!(result.get_exit_code().get_numeric_exit_code(), 2);
     }
-
-    #[test]
-    #[ignore = "needs a CommandEnvironment test fixture (BlazeRuntime + workspace) to run InfoCommand.exec end to end"]
-    fn info_command_exec_end_to_end() {}
 }

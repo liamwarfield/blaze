@@ -629,8 +629,4 @@ mod tests {
         // Not a symlink: kept.
         assert!(tmp.path().join("ws/bazel-out").is_dir());
     }
-
-    #[test]
-    #[ignore = "needs a CommandEnvironment test fixture (BlazeRuntime + workspace) to run CleanCommand.exec end to end"]
-    fn clean_command_exec_end_to_end() {}
 }

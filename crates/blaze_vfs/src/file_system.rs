@@ -108,7 +108,7 @@ impl std::error::Error for FileSymlinkLoopException {}
 /// `write(ByteBuffer)`; Java's `read` result -1 at the end of the channel is `Ok(0)`.
 // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel
 pub trait SeekableByteChannel: Read + Write + Send {
-    /// `position()`: the channel's position.
+    /// `position()`: where the next read or write starts, counted in bytes from the start.
     // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.position()
     fn position(&mut self) -> io::Result<i64>;
 

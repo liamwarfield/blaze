@@ -1,8 +1,9 @@
 //! Port of the JUnit test `StringUtilTest` (lib/util): the `joinEnglishList` helpers, which
 //! live in `blaze_packages::attribute::string_util`.
 //!
-//! PORT: listItemsWithLimit has no Rust port (root's ruling, 2026-12-22: leave it), so the
-//! Java test `listItemsWithLimit` is not ported here.
+//! PORT: `listItemsWithLimit` lives with its one caller, as `list_items_with_limit` in
+//! `blaze_sky_exec::rewinding::rewindable_graph_inconsistency_receiver`, and the Java test
+//! `listItemsWithLimit` is ported beside it there, not here.
 
 use blaze_packages::attribute::string_util::{
     join_english_list, join_english_list_full, join_english_list_single_quoted,

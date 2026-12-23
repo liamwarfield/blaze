@@ -239,14 +239,28 @@ fn add_non_durations(builder: &mut SpawnMetrics, metric: &SpawnMetrics) {
     builder.measured_memory_peak_bytes = builder
         .measured_memory_peak_bytes
         .wrapping_add(metric.measured_memory_peak_bytes);
-    // The limit getters (inputFilesLimit(), inputBytesLimit(), outputFilesLimit(),
-    // outputBytesLimit(), memoryLimit(), timeLimitInMs()) of SpawnMetrics return 0.
-    builder.input_files_limit = builder.input_files_limit.wrapping_add(0);
-    builder.input_bytes_limit = builder.input_bytes_limit.wrapping_add(0);
-    builder.output_files_limit = builder.output_files_limit.wrapping_add(0);
-    builder.output_bytes_limit = builder.output_bytes_limit.wrapping_add(0);
-    builder.memory_bytes_limit = builder.memory_bytes_limit.wrapping_add(0);
-    builder.time_limit_in_ms = builder.time_limit_in_ms.wrapping_add(0);
+    // The limit getters read the limit fields: `Builder.build()` (SpawnMetrics.java:363) makes a
+    // FullSpawnMetrics, whose getters return the limits (FullSpawnMetrics.java:40-70), whenever
+    // one limit is set, and SpawnMetrics' own getters (SpawnMetrics.java:286-311) return 0 only
+    // when every limit is 0.
+    builder.input_files_limit = builder
+        .input_files_limit
+        .wrapping_add(metric.input_files_limit);
+    builder.input_bytes_limit = builder
+        .input_bytes_limit
+        .wrapping_add(metric.input_bytes_limit);
+    builder.output_files_limit = builder
+        .output_files_limit
+        .wrapping_add(metric.output_files_limit);
+    builder.output_bytes_limit = builder
+        .output_bytes_limit
+        .wrapping_add(metric.output_bytes_limit);
+    builder.memory_bytes_limit = builder
+        .memory_bytes_limit
+        .wrapping_add(metric.memory_bytes_limit);
+    builder.time_limit_in_ms = builder
+        .time_limit_in_ms
+        .wrapping_add(metric.time_limit_in_ms);
 }
 
 /// `SpawnMetrics.Builder.maxNonDurations`.
@@ -260,13 +274,13 @@ fn max_non_durations(builder: &mut SpawnMetrics, metric: &SpawnMetrics) {
     builder.measured_memory_peak_bytes = builder
         .measured_memory_peak_bytes
         .max(metric.measured_memory_peak_bytes);
-    // The limit getters of SpawnMetrics return 0 (see add_non_durations).
-    builder.input_files_limit = builder.input_files_limit.max(0);
-    builder.input_bytes_limit = builder.input_bytes_limit.max(0);
-    builder.output_files_limit = builder.output_files_limit.max(0);
-    builder.output_bytes_limit = builder.output_bytes_limit.max(0);
-    builder.memory_bytes_limit = builder.memory_bytes_limit.max(0);
-    builder.time_limit_in_ms = builder.time_limit_in_ms.max(0);
+    // The limit getters read the limit fields (see add_non_durations).
+    builder.input_files_limit = builder.input_files_limit.max(metric.input_files_limit);
+    builder.input_bytes_limit = builder.input_bytes_limit.max(metric.input_bytes_limit);
+    builder.output_files_limit = builder.output_files_limit.max(metric.output_files_limit);
+    builder.output_bytes_limit = builder.output_bytes_limit.max(metric.output_bytes_limit);
+    builder.memory_bytes_limit = builder.memory_bytes_limit.max(metric.memory_bytes_limit);
+    builder.time_limit_in_ms = builder.time_limit_in_ms.max(metric.time_limit_in_ms);
 }
 
 #[cfg(test)]
@@ -380,5 +394,123 @@ mod tests {
             "Remote (33.33% of the time): \
              [queue: 0.00%, network: 16.67%, setup: 0.00%, process: 16.67%]"
         );
+    }
+}
+
+#[cfg(test)]
+mod spawn_metrics_test {
+    // Port of the JUnit class SpawnMetricsTest. The class tests `SpawnMetrics.Builder`'s
+    // addDurations, addNonDurations and maxNonDurations, whose ports are this file's private
+    // functions; `Builder.forRemoteExec()` and its setters are struct-update syntax on
+    // `SpawnMetrics::for_exec(ExecKind::Remote)`, as in `tests` above, and the getters are the
+    // fields (FullSpawnMetrics, since every metric here sets its limits).
+    use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/SpawnMetricsTest.java:27 SpawnMetricsTest.builder_addDurationsNonDurations
+    #[test]
+    fn builder_add_durations_non_durations() {
+        let metrics1 = SpawnMetrics {
+            total_time_in_ms: 1000,
+            execution_wall_time_in_ms: 2 * 1000,
+            input_bytes: 10,
+            input_files: 20,
+            memory_estimate_bytes: 30,
+            measured_memory_peak_bytes: 35,
+            input_bytes_limit: 20,
+            input_files_limit: 40,
+            output_bytes_limit: 50,
+            output_files_limit: 60,
+            memory_bytes_limit: 70,
+            time_limit_in_ms: 80 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+        let metrics2 = SpawnMetrics {
+            total_time_in_ms: 10 * 1000,
+            execution_wall_time_in_ms: 20 * 1000,
+            input_bytes: 100,
+            input_files: 200,
+            memory_estimate_bytes: 300,
+            measured_memory_peak_bytes: 300,
+            input_bytes_limit: 200,
+            input_files_limit: 400,
+            output_bytes_limit: 500,
+            output_files_limit: 600,
+            memory_bytes_limit: 700,
+            time_limit_in_ms: 800 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+
+        let mut result = SpawnMetrics::for_exec(ExecKind::Remote);
+        add_durations(&mut result, &metrics1);
+        add_durations(&mut result, &metrics2);
+        add_non_durations(&mut result, &metrics1);
+        add_non_durations(&mut result, &metrics2);
+
+        assert_eq!(result.total_time_in_ms, 11 * 1000);
+        assert_eq!(result.execution_wall_time_in_ms, 22 * 1000);
+        assert_eq!(result.input_bytes, 110);
+        assert_eq!(result.input_files, 220);
+        assert_eq!(result.memory_estimate_bytes, 330);
+        assert_eq!(result.measured_memory_peak_bytes, 335);
+        assert_eq!(result.input_bytes_limit, 220);
+        assert_eq!(result.input_files_limit, 440);
+        assert_eq!(result.output_bytes_limit, 550);
+        assert_eq!(result.output_files_limit, 660);
+        assert_eq!(result.memory_bytes_limit, 770);
+        assert_eq!(result.time_limit_in_ms, 880 * 1000);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/SpawnMetricsTest.java:82 SpawnMetricsTest.builder_addDurationsMaxNonDurations
+    #[test]
+    fn builder_add_durations_max_non_durations() {
+        let metrics1 = SpawnMetrics {
+            total_time_in_ms: 1000,
+            execution_wall_time_in_ms: 2 * 1000,
+            input_bytes: 10,
+            input_files: 20,
+            memory_estimate_bytes: 30,
+            measured_memory_peak_bytes: 35,
+            input_bytes_limit: 20,
+            input_files_limit: 40,
+            output_bytes_limit: 50,
+            output_files_limit: 60,
+            memory_bytes_limit: 70,
+            time_limit_in_ms: 80 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+        let metrics2 = SpawnMetrics {
+            total_time_in_ms: 10 * 1000,
+            execution_wall_time_in_ms: 20 * 1000,
+            input_bytes: 100,
+            input_files: 200,
+            memory_estimate_bytes: 300,
+            measured_memory_peak_bytes: 300,
+            input_bytes_limit: 200,
+            input_files_limit: 400,
+            output_bytes_limit: 500,
+            output_files_limit: 600,
+            memory_bytes_limit: 700,
+            time_limit_in_ms: 800 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+
+        let mut result = SpawnMetrics::for_exec(ExecKind::Remote);
+        add_durations(&mut result, &metrics1);
+        add_durations(&mut result, &metrics2);
+        max_non_durations(&mut result, &metrics1);
+        max_non_durations(&mut result, &metrics2);
+
+        assert_eq!(result.total_time_in_ms, 11 * 1000);
+        assert_eq!(result.execution_wall_time_in_ms, 22 * 1000);
+        assert_eq!(result.input_bytes, 100);
+        assert_eq!(result.input_files, 200);
+        assert_eq!(result.memory_estimate_bytes, 300);
+        assert_eq!(result.measured_memory_peak_bytes, 300);
+        assert_eq!(result.input_bytes_limit, 200);
+        assert_eq!(result.input_files_limit, 400);
+        assert_eq!(result.output_bytes_limit, 500);
+        assert_eq!(result.output_files_limit, 600);
+        assert_eq!(result.memory_bytes_limit, 700);
+        assert_eq!(result.time_limit_in_ms, 800 * 1000);
     }
 }

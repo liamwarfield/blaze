@@ -26,6 +26,9 @@ use crate::actions::{ExecException, Spawn, SpawnResult};
 use crate::exec::abstract_spawn_strategy::AbstractSpawnStrategy;
 use crate::exec::action_execution_context::{ActionInputPrefetcher, RemoteOutputTree, SpawnCache};
 use crate::exec::exec_command_environment::ExecCommandEnvironment;
+use crate::exec::module_action_context_registry::{
+    Builder as ModuleActionContextRegistryBuilder, ContextType, RegisteredContext,
+};
 use crate::exec::spawn_runner::{SpawnExecutionContext, SpawnRunner};
 use crate::exec::spawn_strategy_registry::{
     AbruptExitException, SpawnStrategyRegistry, SpawnStrategyRegistryBuilder,
@@ -129,27 +132,48 @@ impl RemoteModuleContributions {
         self.output_checker.is_some() && self.output_service.is_none()
     }
 
-    /// `RemoteModule.registerActionContexts` and the action-context part of `executorInit`: the
-    /// spawn cache replaces `SpawnCache.NO_CACHE` (the last registration of a context type
-    /// wins), the prefetcher and the remote output tree are registered as contexts.
+    /// `RemoteModule.registerActionContexts`: the spawn cache (it replaces `SpawnCache.NO_CACHE`,
+    /// as the last registration of a type wins under `BazelStrategyModule`'s empty restriction)
+    /// and, with a merged analysis and execution, the `RemoteImportantOutputHandler`.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1190 RemoteModule.registerActionContexts
-    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1241 RemoteModule.executorInit
     pub fn register_action_contexts(
         &self,
-        spawn_cache: &mut Option<Arc<dyn SpawnCache>>,
-        register: &mut dyn FnMut(
-            std::any::TypeId,
-            crate::actions::action_execution::ActionContextRef,
-        ),
+        registry_builder: &mut ModuleActionContextRegistryBuilder,
     ) {
         // actionContextProvider.registerSpawnCache(registryBuilder): without remote caching or
         // execution the provider is RemoteModule's placeholder, whose RemoteSpawnCache is
         // registered all the same.
         // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:222 RemoteActionContextProvider.registerSpawnCache
-        *spawn_cache = Some(match &self.spawn_cache {
+        let spawn_cache: Arc<dyn SpawnCache> = match &self.spawn_cache {
             Some(cache) => cache.clone(),
             None => Arc::new(PlaceholderRemoteSpawnCache),
-        });
+        };
+        registry_builder.register(
+            spawn_cache_context_type(),
+            RegisteredContext::new(Arc::new(spawn_cache), "RemoteSpawnCache"),
+            &[],
+        );
+        if let Some(handler) = &self.important_output_handler {
+            registry_builder.register(
+                important_output_handler_context_type(),
+                RegisteredContext::new(Arc::new(handler.clone()), "RemoteImportantOutputHandler"),
+                &[],
+            );
+        }
+    }
+
+    /// The action-context part of `RemoteModule.executorInit`: what Java hands the executor
+    /// through `ExecutorBuilder` and the output service (the prefetcher, the remote output tree,
+    /// the rewound action synchronizer, the action finalizer, the module output service), which
+    /// the executor reads as contexts outside the `ModuleActionContextRegistry`.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1241 RemoteModule.executorInit
+    pub fn register_executor_contexts(
+        &self,
+        register: &mut dyn FnMut(
+            std::any::TypeId,
+            crate::actions::action_execution::ActionContextRef,
+        ),
+    ) {
         if let Some(prefetcher) = &self.action_input_prefetcher {
             register(
                 std::any::TypeId::of::<Arc<dyn ActionInputPrefetcher>>(),
@@ -158,14 +182,6 @@ impl RemoteModuleContributions {
         }
         if let Some(tree) = &self.remote_output_tree {
             register(std::any::TypeId::of::<RemoteOutputTree>(), tree.clone());
-        }
-        if let Some(handler) = &self.important_output_handler {
-            register(
-                std::any::TypeId::of::<
-                    Arc<dyn crate::exec::action_execution_context::ImportantOutputHandler>,
-                >(),
-                Arc::new(handler.clone()),
-            );
         }
         if let Some(synchronizer) = &self.rewound_action_synchronizer {
             register(
@@ -257,15 +273,34 @@ pub type ModuleSpawnStrategyRegistration = Arc<
 >;
 
 /// A module's `BlazeModule.registerActionContexts`, as the runtime hands it to the execution tool:
-/// it registers each context with `register(identifying type, context)`.
+/// it registers its contexts (and restrictions) with the build's
+/// `ModuleActionContextRegistry.Builder`; an `Err` is the `AbruptExitException` it throws.
 // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:314 BlazeModule.registerActionContexts
 pub type ModuleActionContextRegistration = Arc<
     dyn Fn(
-            &mut dyn FnMut(std::any::TypeId, crate::actions::action_execution::ActionContextRef),
+            &mut ModuleActionContextRegistryBuilder,
             &ExecCommandEnvironment,
-        ) + Send
+        ) -> Result<(), AbruptExitException>
+        + Send
         + Sync,
 >;
+
+/// The identifying type `ImportantOutputHandler`, stored as `Arc<dyn ImportantOutputHandler>`.
+pub fn important_output_handler_context_type() -> ContextType {
+    ContextType::of::<Arc<dyn crate::exec::action_execution_context::ImportantOutputHandler>>(
+        "interface com.google.devtools.build.lib.actions.ImportantOutputHandler",
+        "ImportantOutputHandler",
+    )
+}
+
+/// The identifying type `SpawnCache` (`NoSpawnCacheModule`, `RemoteModule`,
+/// `BazelStrategyModule`'s restriction), stored as `Arc<dyn SpawnCache>`.
+pub fn spawn_cache_context_type() -> ContextType {
+    ContextType::of::<Arc<dyn SpawnCache>>(
+        "interface com.google.devtools.build.lib.exec.SpawnCache",
+        "SpawnCache",
+    )
+}
 
 /// [`build_spawn_strategy_registry_with_policy`] with the `registerSpawnStrategies` of the
 /// runtime's other modules (`module_registrations`, in module order), which Java's

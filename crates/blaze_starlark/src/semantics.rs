@@ -229,6 +229,12 @@ impl StarlarkSemantics {
     }
 }
 
+/// PORT: the default is the semantics of the default `BuildLanguageOptions`
+/// (`toStarlarkSemantics`, BuildLanguageOptions.java:986-994), what Bazel evaluates with when no
+/// flag is given; it is not Java's `StarlarkSemantics.DEFAULT` (the empty map, see
+/// [`StarlarkSemantics::java_default`]), from which it differs in one key only:
+/// `-internal_bazel_only_utf_8_byte_strings` is true here (the option's default,
+/// BuildLanguageOptions.java:801-810) and false in `DEFAULT`.
 impl Default for StarlarkSemantics {
     fn default() -> Self {
         StarlarkSemantics {
@@ -537,6 +543,17 @@ impl StarlarkSemantics {
             _ => return Err(SemanticsError(format!("Unrecognized option: --{name}"))),
         }
         Ok(())
+    }
+
+    /// Java `StarlarkSemantics.DEFAULT`: every key at its default (the empty map). Differs from
+    /// [`StarlarkSemantics::default`] only in `-internal_bazel_only_utf_8_byte_strings`, false
+    /// here.
+    // Java: net/starlark/java/eval/StarlarkSemantics.java:56 StarlarkSemantics.DEFAULT
+    pub fn java_default() -> StarlarkSemantics {
+        StarlarkSemantics {
+            internal_starlark_utf_8_byte_strings: false,
+            ..StarlarkSemantics::default()
+        }
     }
 
     /// Bazel's `StarlarkSemantics.INTERNAL_BAZEL_ONLY_UTF_8_BYTE_STRINGS`.
@@ -997,6 +1014,13 @@ mod tests {
     /// The options' defaults leave one entry: `--internal_starlark_utf_8_byte_strings` defaults to
     /// true (BuildLanguageOptions.java:803) and its key `-internal_bazel_only_utf_8_byte_strings`
     /// to false; every other option of `setFlags` defaults to its key's default.
+    /// `StarlarkSemantics.DEFAULT` is the empty map (StarlarkSemantics.java:56).
+    #[test]
+    fn java_default_is_the_empty_map() {
+        assert!(StarlarkSemantics::java_default().java_map().is_empty());
+        assert!(!StarlarkSemantics::java_default().utf8_byte_strings());
+    }
+
     #[test]
     fn java_map_holds_the_non_default_values_by_java_key_in_key_order() {
         let default_map = vec![(

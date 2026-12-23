@@ -9,8 +9,10 @@ use std::sync::Arc;
 use blaze_cmdline::Label;
 use blaze_protos::stardoc_output::ModuleInfo;
 use blaze_sky_loading::bzl_load::{BzlLoadKey, BzlLoadValue};
+use blaze_sky_loading::precomputed::STARLARK_SEMANTICS;
 use blaze_sky_top::testing::BuildViewTestCase;
 use blaze_skyframe::SkyKey;
+use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::syntax::java::{
     JavaOptions, PredeclaredModule, parse_file, program_doc_comments,
 };
@@ -31,6 +33,27 @@ pub struct TestModule {
 /// Java's `exec(lines...)`.
 pub fn exec(source: &str) -> TestModule {
     exec_with_options(&[], source)
+}
+
+/// Java's `exec(lines...)` in a test whose `BazelEvaluationTestCase` never calls `setSemantics`,
+/// so it evaluates under `StarlarkSemantics.DEFAULT` (`StarlarkSemantics::java_default()`).
+/// The harness takes semantics only as build-language flags; `java_default()` differs from the
+/// flags' defaults only in the UTF-8 byte strings flag, and the value the harness evaluates under
+/// is checked against `java_default()`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/util/BazelEvaluationTestCase.java:79 BazelEvaluationTestCase.semantics
+pub fn exec_java_default(source: &str) -> TestModule {
+    let mut module = exec_with_options(&["--internal_starlark_utf_8_byte_strings=false"], source);
+    let key = STARLARK_SEMANTICS.get_key();
+    let result = module.t.evaluate(&[SkyKey::new(key.clone())], false);
+    let value = result
+        .get(&key)
+        .unwrap_or_else(|| panic!("no starlark semantics: {:?}", result.error_map()));
+    let semantics = value
+        .get()
+        .downcast_ref::<StarlarkSemantics>()
+        .expect("the starlark_semantics precomputed value is a StarlarkSemantics");
+    assert_eq!(*semantics, StarlarkSemantics::java_default());
+    module
 }
 
 /// Java's `execWithOptions(options, lines...)`: `options` are Starlark semantics flags.

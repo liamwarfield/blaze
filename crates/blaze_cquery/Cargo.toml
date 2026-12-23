@@ -39,6 +39,8 @@ blaze_analysis = { path = "../blaze_analysis" }
 blaze_rules = { path = "../blaze_rules" }
 blaze_sky_analysis = { path = "../blaze_sky_analysis" }
 blaze_sky_top = { path = "../blaze_sky_top" }
+# TopLevelArtifactHelper.ArtifactsToBuild (events::get_all_artifacts_to_build).
+blaze_sky_exec = { path = "../blaze_sky_exec" }
 blaze_sky_loading = { path = "../blaze_sky_loading" }
 blaze_query = { path = "../blaze_query" }
 blaze_query_engine = { path = "../blaze_query_engine" }

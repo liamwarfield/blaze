@@ -64,7 +64,7 @@ enum TrieNode {
 /// Once an ActionLookupKey is analyzed, its actions are registered with this conflict finder
 /// before execution. The internal action graph accumulates these actions in order to detect a
 /// conflict later on. There should be one instance of this class per build.
-// Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:68 IncrementalArtifactConflictFinder
+// Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:71 IncrementalArtifactConflictFinder
 pub struct IncrementalArtifactConflictFinder {
     action_key_context: Arc<ActionKeyContext>,
     /// `threadSafeMutableActionGraph`: a `MapBasedActionGraph`'s map.
@@ -80,7 +80,7 @@ pub struct IncrementalArtifactConflictFinder {
 }
 
 impl IncrementalArtifactConflictFinder {
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:85 IncrementalArtifactConflictFinder.<init>
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:87 IncrementalArtifactConflictFinder.<init>
     pub fn new(
         action_key_context: Arc<ActionKeyContext>,
         walkable_graph: Arc<dyn WalkableGraph>,
@@ -96,14 +96,14 @@ impl IncrementalArtifactConflictFinder {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:103 IncrementalArtifactConflictFinder.getOutputArtifactCount
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:105 IncrementalArtifactConflictFinder.getOutputArtifactCount
     pub fn get_output_artifact_count(&self) -> i32 {
         self.generating_action_map.lock().len() as i32
     }
 
     /// The conflicts in the transitive closure of `action_lookup_key` (a top-level configured
     /// target or top-level aspects key), see the Java class for the algorithm.
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:107 IncrementalArtifactConflictFinder.findArtifactConflicts
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:109 IncrementalArtifactConflictFinder.findArtifactConflicts
     pub fn find_artifact_conflicts(&self, action_lookup_key: &SkyKey) -> ActionConflictsAndStats {
         self.find_artifact_conflicts_in(action_lookup_key, /* in_rerun= */ false)
     }
@@ -182,7 +182,7 @@ impl IncrementalArtifactConflictFinder {
     }
 
     /// `shutdown()`: the pools are Java's; nothing is left running here.
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:300 IncrementalArtifactConflictFinder.shutdown
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:302 IncrementalArtifactConflictFinder.shutdown
     pub fn shutdown(&self) {}
 
     /// `CheckForConflictsUnderKey.run` from `key`, transitively: the actions of the
@@ -217,7 +217,7 @@ impl IncrementalArtifactConflictFinder {
         collected
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:318 IncrementalArtifactConflictFinder.actionRegistration
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:319 IncrementalArtifactConflictFinder.actionRegistration
     fn action_registration(&self, actions: &[ActionRef], bad_action_map: &mut ActionConflicts) {
         for action in actions {
             let registered = register_action_in(
@@ -248,7 +248,7 @@ impl IncrementalArtifactConflictFinder {
     /// `checkOutputPrefix`: a prefix conflict between `new_artifact` and an artifact registered
     /// before is recorded for both generating actions in `bad_action_map`, or thrown without
     /// one.
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:357 IncrementalArtifactConflictFinder.checkOutputPrefix
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalArtifactConflictFinder.java:378 IncrementalArtifactConflictFinder.checkOutputPrefix
     fn check_output_prefix(
         &self,
         new_artifact: &Artifact,

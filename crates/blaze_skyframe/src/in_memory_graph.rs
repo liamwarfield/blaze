@@ -570,7 +570,7 @@ impl Node {
     /// - `me` still owns it, but the outcome is a commit and the entry is no longer done: it was
     ///   rewound and nobody has claimed it yet. `me`'s value is no longer in the graph, so it is
     ///   not published; the node is released without an outcome, and its waiters wake to find
-    ///   nothing evaluating it (`wait_for_outcome_noting` returns `None`, read as
+    ///   nothing evaluating it (`wait_for_outcome_noting` answers `OutcomeWait::NoOwner`, read as
     ///   [`DoneKind::Rewound`]).
     ///
     /// PORT: blocking engine (review O-1 of 2026-12-12). Java has no publication: `setValue`
@@ -656,10 +656,15 @@ impl Node {
     /// While a superseded claim has not published, neither answer is given: the waiter may have
     /// registered under that claim, whose signal to it has not arrived (review O-2 of
     /// 2026-12-12, [`InFlightState::superseded_unpublished`]).
+    ///
+    /// The wait also ends when `stop` holds (read under the node's lock before each wait; the
+    /// one who makes it hold wakes the node's waiters, [`Node::wake_waiters`]): the cycle release
+    /// of a quiescent evaluation (restart plan r9 section 6, state 4; erratum 13).
     pub(crate) fn wait_for_outcome_noting(
         &self,
         seen: &std::sync::atomic::AtomicBool,
-    ) -> Option<Arc<DoneEntry>> {
+        stop: &dyn Fn() -> bool,
+    ) -> OutcomeWait {
         let mut state = self.state.lock();
         loop {
             if state
@@ -672,14 +677,27 @@ impl Node {
             }
             if let Some(outcome) = state.outcome_entry() {
                 seen.store(true, std::sync::atomic::Ordering::SeqCst);
-                return Some(outcome);
+                return OutcomeWait::Outcome(outcome);
             }
             if state.owner().is_none() {
                 seen.store(true, std::sync::atomic::Ordering::SeqCst);
-                return None;
+                return OutcomeWait::NoOwner;
+            }
+            if stop() {
+                return OutcomeWait::Stopped;
             }
             self.done.wait(&mut state);
         }
+    }
+
+    /// Wakes the threads waiting for this node's outcome, so that they read their stop condition
+    /// again. The node's lock is taken first: a waiter that has read its condition under the
+    /// lock is waiting by the time the notification comes.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7; erratum 13).
+    pub(crate) fn wake_waiters(&self) {
+        drop(self.state.lock());
+        self.done.notify_all();
     }
 
     /// Waits until this node has an outcome in this evaluation, or `stop` says the wait ends
@@ -717,7 +735,7 @@ impl Node {
     }
 }
 
-/// How [`Node::wait_for_outcome_or_stop`] ended.
+/// How [`Node::wait_for_outcome_or_stop`] or [`Node::wait_for_outcome_noting`] ended.
 pub(crate) enum OutcomeWait {
     /// The node's outcome in this evaluation.
     Outcome(Arc<DoneEntry>),
@@ -743,6 +761,8 @@ const SHARDS: usize = 128;
 #[derive(Clone)]
 pub struct InMemoryGraphHandle {
     shards: std::sync::Weak<Vec<Mutex<FastHashMap<SkyKey, Arc<Node>>>>>,
+    /// The graph's hasher, which chooses a key's shard ([`InMemoryGraphImpl::shard`]).
+    hasher: FastBuildHasher,
 }
 
 impl InMemoryGraphHandle {
@@ -764,6 +784,62 @@ impl InMemoryGraphHandle {
             }
         }
     }
+
+    /// Removes the node of `sky_key` from the graph; nothing if the graph was dropped.
+    ///
+    /// PORT: Java also re-interns the removed key, and a package's target labels, weakly
+    /// (`weakInternSkyKey`, `weakInternPackageTargetsLabels`, InMemoryGraphImpl.java:104-110):
+    /// pooled interning is a memory optimization and is not ported ([`InMemoryGraphImpl`]).
+    ///
+    /// Lock order: the shard lock only, no node lock.
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:103 InMemoryGraphImpl.remove
+    pub fn remove(&self, sky_key: &SkyKey) {
+        let Some(shards) = self.shards.upgrade() else {
+            return;
+        };
+        shards[shard_index(&self.hasher, sky_key)]
+            .lock()
+            .remove(sky_key);
+    }
+
+    /// Removes the node of `key` from the graph if it is done; nothing if it is absent, not
+    /// done, or the graph was dropped.
+    ///
+    /// PORT: the weak re-interning of the removed key is not ported (see [`Self::remove`];
+    /// InMemoryGraphImpl.java:118-121).
+    ///
+    /// Lock order: shard, then node. Java decides inside the map's atomic `computeIfPresent`;
+    /// here the key's shard lock is held while the node's lock is taken for `is_done`. That
+    /// order is deadlock-free because of an invariant: no thread waits for a shard lock while it
+    /// holds a node lock. The graph locks nodes only after it has released the shard (every
+    /// method of [`InMemoryGraphImpl`] and of this handle copies the `Arc`s first), the engine
+    /// calls no graph lookup under a node lock, and the progress callbacks that run under a
+    /// node lock (`enqueueing`, `enqueue_after_error`) touch only the receivers' own sets
+    /// (scan of 2026-12-22, ~/.cache/blaze/work/i3/lockscan/). The callers call it from
+    /// `evaluated`, which runs under no engine lock. If `evaluated` or a graph lookup ever runs
+    /// under a node lock, the order here must become node, then shard.
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:114 InMemoryGraphImpl.removeIfDone
+    // Java: com/google/devtools/build/skyframe/InMemoryGraph.java:92 InMemoryGraph.removeIfDone
+    pub fn remove_if_done(&self, key: &SkyKey) {
+        let Some(shards) = self.shards.upgrade() else {
+            return;
+        };
+        let mut shard = shards[shard_index(&self.hasher, key)].lock();
+        let done = shard
+            .get(key)
+            .is_some_and(|node| node.lock().entry.is_done());
+        if done {
+            shard.remove(key);
+        }
+    }
+}
+
+/// The index of `key`'s shard under the graph's `hasher`.
+///
+/// PORT: no Java counterpart (performance, d52c52e1; see [`SHARDS`]).
+#[inline]
+fn shard_index(hasher: &FastBuildHasher, key: &SkyKey) -> usize {
+    (hasher.hash_one(key) as usize) & (SHARDS - 1)
 }
 
 /// An in-memory graph implementation. All operations are thread-safe with ConcurrentMap
@@ -807,12 +883,13 @@ impl InMemoryGraphImpl {
     pub(crate) fn handle(&self) -> InMemoryGraphHandle {
         InMemoryGraphHandle {
             shards: Arc::downgrade(&self.shards),
+            hasher: self.hasher.clone(),
         }
     }
 
     #[inline]
     fn shard(&self, key: &SkyKey) -> &Mutex<FastHashMap<SkyKey, Arc<Node>>> {
-        &self.shards[(self.hasher.hash_one(key) as usize) & (SHARDS - 1)]
+        &self.shards[shard_index(&self.hasher, key)]
     }
 
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:103 InMemoryGraphImpl.remove

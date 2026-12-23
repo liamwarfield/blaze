@@ -1,7 +1,7 @@
 //! Port of `lib/rules/cpp/CppCompileActionTemplate.java`.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use blaze_actions::actions::action::{
     AbstractAction, Action, ActionRef, ComputeKeyError, InputMetadataProvider,
@@ -20,6 +20,7 @@ use blaze_collect::command_line_item::CommandLineExpansionException;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_events::handler::EventHandler;
 use blaze_exec::actions::{ActionExecutionException, ActionTemplate, ActionTemplateError};
+use blaze_packages::types::FileTypeSet;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
 use blaze_util::Fingerprint;
 use blaze_vfs::PathFragment;
@@ -57,20 +58,19 @@ impl std::fmt::Debug for CppCompileActionTemplate {
 }
 
 // LINT.IfChange(cc_and_objc_file_types)
-// Java: com/google/devtools/build/lib/rules/cpp/CppCompileActionTemplate.java:115 CppCompileActionTemplate.CC_AND_OBJC_FILE_TYPES
-fn cc_and_objc_file_types_matches(path: &str) -> bool {
-    cpp_file_types::CPP_SOURCE.matches(path)
-        || cpp_file_types::CPP_HEADER.matches(path)
-        || cpp_file_types::OBJC_SOURCE.matches(path)
-        || cpp_file_types::OBJCPP_SOURCE.matches(path)
-        || cpp_file_types::C_SOURCE.matches(path)
-        || cpp_file_types::ASSEMBLER.matches(path)
-        || cpp_file_types::ASSEMBLER_WITH_C_PREPROCESSOR.matches(path)
-}
+// Java: com/google/devtools/build/lib/rules/cpp/CppCompileActionTemplate.java:106 CppCompileActionTemplate.CC_AND_OBJC_FILE_TYPES
+static CC_AND_OBJC_FILE_TYPES: LazyLock<FileTypeSet> = LazyLock::new(|| {
+    FileTypeSet::of(vec![
+        cpp_file_types::CPP_SOURCE.clone(),
+        cpp_file_types::CPP_HEADER.clone(),
+        cpp_file_types::OBJC_SOURCE.clone(),
+        cpp_file_types::OBJCPP_SOURCE.clone(),
+        cpp_file_types::C_SOURCE.clone(),
+        cpp_file_types::ASSEMBLER.clone(),
+        cpp_file_types::ASSEMBLER_WITH_C_PREPROCESSOR.clone(),
+    ])
+});
 // LINT.ThenChange(@rules_cc//cc/private/compile/compile.bzl:cc_and_objc_file_types)
-
-// Java: com/google/devtools/build/lib/rules/cpp/CppFileTypes.java:232 CppFileTypes.LTO_INDEXING_OBJECT_FILE
-const LTO_INDEXING_OBJECT_FILE_EXTENSION: &str = ".indexing.o";
 
 impl CppCompileActionTemplate {
     /// Creates a CppCompileActionTemplate.
@@ -285,12 +285,12 @@ impl ActionTemplate for CppCompileActionTemplate {
         let mut private_headers_builder = NestedSetBuilder::stable_order();
         for input_tree_file_artifact in &input_tree_file_artifacts {
             let is_header =
-                cpp_file_types::CPP_HEADER.matches_path(input_tree_file_artifact.get_exec_path());
+                cpp_file_types::CPP_HEADER.matches_item(input_tree_file_artifact.get_exec_path());
             let is_textual_include = cpp_file_types::CPP_TEXTUAL_INCLUDE
-                .matches_path(input_tree_file_artifact.get_exec_path());
-            let is_source =
-                cc_and_objc_file_types_matches(input_tree_file_artifact.get_exec_path_string())
-                    && !is_header;
+                .matches_item(input_tree_file_artifact.get_exec_path());
+            let is_source = CC_AND_OBJC_FILE_TYPES
+                .apply(input_tree_file_artifact.get_exec_path_string())
+                && !is_header;
             if is_header {
                 private_headers_builder.add(input_tree_file_artifact.clone());
             }
@@ -346,10 +346,15 @@ impl ActionTemplate for CppCompileActionTemplate {
             let mut lto_index_file_artifact = None;
             if let Some(lto_index_tree_artifact) = &self.lto_index_tree_artifact {
                 let output_file_path_fragment = PathFragment::create(&output_name);
-                // Iterables.getOnlyElement(CppFileTypes.LTO_INDEXING_OBJECT_FILE.getExtensions())
+                // Iterables.getOnlyElement: the type is `FileType.of` one extension.
+                let [lto_indexing_object_file_extension] =
+                    cpp_file_types::LTO_INDEXING_OBJECT_FILE.get_extensions()
+                else {
+                    panic!("IllegalArgumentException: expected one element");
+                };
                 let thinltofile = replace_extension(
                     &output_file_path_fragment,
-                    LTO_INDEXING_OBJECT_FILE_EXTENSION,
+                    lto_indexing_object_file_extension,
                 );
                 lto_index_file_artifact = Some(Artifact::create_template_expansion_output(
                     lto_index_tree_artifact,

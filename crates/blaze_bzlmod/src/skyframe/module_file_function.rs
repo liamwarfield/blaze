@@ -18,6 +18,7 @@ use blaze_cmdline::{Label, LabelRepoContextImpl, PackageIdentifier, RepositoryNa
 use blaze_events::{Event, ExtendedEventHandler, StoredEventHandler};
 use blaze_skyframe::{ComputeError, Environment, Transience};
 use blaze_starlark::StarlarkSemantics;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
@@ -89,9 +90,14 @@ pub fn compute(
     };
 
     if *sky_key == ModuleFileKey::key_for_root_module() {
-        return Ok(
-            compute_for_root_module(config, &starlark_semantics, env)?.map(ModuleFileValue::Root)
-        );
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:172 ModuleFileFunction.compute
+        return Ok(compute_for_root_module(
+            config,
+            &starlark_semantics,
+            env,
+            SymbolOwner::keyed("ModuleFileValue.Key", format!("{sky_key:?}")),
+        )?
+        .map(ModuleFileValue::Root));
     }
 
     let allowed_yanked_versions_from_env = env.get_value(ClientEnvironmentKey::key(
@@ -169,6 +175,8 @@ pub fn compute(
             true,
             &starlark_semantics,
             env.listener(),
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:249 ModuleFileFunction.compute
+            SymbolOwner::keyed("ModuleFileValue.Key", format!("{sky_key:?}")),
         )
         .map_err(|e| match e {
             crate::module_file::ExecModuleFileError::Interrupted => {
@@ -185,6 +193,8 @@ pub fn compute(
             &compiled_module_file,
             &starlark_semantics,
             env,
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:253 ModuleFileFunction.compute
+            SymbolOwner::keyed("ModuleFileValue.Key", format!("{sky_key:?}")),
         )?
         else {
             return Ok(None);
@@ -237,6 +247,7 @@ fn compute_for_root_module(
     config: &BzlmodConfig,
     starlark_semantics: &Arc<StarlarkSemantics>,
     env: &mut Environment<'_>,
+    symbol_owner: SymbolOwner,
 ) -> Result<Option<RootModuleFileValue>, ComputeError> {
     let module_file_path = get_module_file_path(&config.workspace_root);
     if config
@@ -274,6 +285,7 @@ fn compute_for_root_module(
             &compiled_module_file,
             starlark_semantics,
             env,
+            symbol_owner,
         )?
     else {
         return Ok(None);
@@ -302,6 +314,7 @@ fn exec_non_registry_module_file(
     compiled_module_file: &CompiledModuleFile,
     starlark_semantics: &Arc<StarlarkSemantics>,
     env: &mut Environment<'_>,
+    symbol_owner: SymbolOwner,
 ) -> Result<Option<ExecutedModuleFile>, ComputeError> {
     let is_root = module_key.is_root();
     let ignore_dev_deps = if is_root {
@@ -347,6 +360,7 @@ fn exec_non_registry_module_file(
         false,
         starlark_semantics,
         env.listener(),
+        symbol_owner,
     )
     .map_err(|e| match e {
         crate::module_file::ExecModuleFileError::Interrupted => {

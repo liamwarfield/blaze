@@ -325,6 +325,9 @@ const MIN_COLLECTION_INTERVAL: Duration = Duration::from_millis(500);
 // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:40 PsInfoCollector
 pub struct PsInfoCollector {
     current_ps_snapshot: Mutex<Option<PsSnapshot>>,
+    /// `collectDataFromPs()`: the `@VisibleForTesting` method that Java's test stubs on a spy of
+    /// the instance; the instance's is [`PsInfoCollector::collect_data_from_ps`].
+    collect_data_from_ps_fn: fn() -> HashMap<i64, PsInfo>,
 }
 
 /// `ImmutableSet<Long>.hashCode()`: the sum of `Long.hashCode` of the elements.
@@ -341,6 +344,7 @@ impl PsInfoCollector {
     pub fn instance() -> &'static PsInfoCollector {
         static INSTANCE: LazyLock<PsInfoCollector> = LazyLock::new(|| PsInfoCollector {
             current_ps_snapshot: Mutex::new(None),
+            collect_data_from_ps_fn: PsInfoCollector::collect_data_from_ps,
         });
         &INSTANCE
     }
@@ -364,7 +368,7 @@ impl PsInfoCollector {
             }
         };
         if outdated {
-            *current = Some(PsInfoCollector::update_ps_snapshot(clock, pids_hash));
+            *current = Some(self.update_ps_snapshot(clock, pids_hash));
         }
         let snapshot = current.as_ref().unwrap();
 
@@ -386,8 +390,8 @@ impl PsInfoCollector {
 
     /// Updates current snapshot of all processes state, using ps command.
     // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:83 PsInfoCollector.updatePsSnapshot
-    fn update_ps_snapshot(clock: &dyn Clock, process_pids_hash: i32) -> PsSnapshot {
-        let pid_to_ps_info = PsInfoCollector::collect_data_from_ps();
+    fn update_ps_snapshot(&self, clock: &dyn Clock, process_pids_hash: i32) -> PsSnapshot {
+        let pid_to_ps_info = (self.collect_data_from_ps_fn)();
         let mut pid_to_children_ps_info: HashMap<i64, Vec<PsInfo>> = HashMap::new();
         for info in pid_to_ps_info.values() {
             pid_to_children_ps_info
@@ -417,44 +421,56 @@ impl PsInfoCollector {
             // Error while executing command ps (logged).
             return HashMap::new();
         };
-        let mut ps_infos = HashMap::new();
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            let mut is_first = true;
-            for line in reader.lines() {
-                let Ok(output) = line else { break };
-                if is_first {
-                    is_first = false;
-                    continue;
-                }
-                let line: Vec<&str> = output
-                    .split(' ')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if line.len() != 3 {
-                    // Unexpected length of split line (logged).
-                    continue;
-                }
-                let (Ok(pid), Ok(parent_pid), Ok(memory_in_kb)) = (
-                    line[0].parse::<i64>(),
-                    line[1].parse::<i64>(),
-                    line[2].parse::<i32>(),
-                ) else {
-                    // Error while parsing psOutput (logged); Java stops at the first bad line.
-                    break;
-                };
-                ps_infos.insert(
-                    pid,
-                    PsInfo {
-                        pid,
-                        parent_pid,
-                        memory_in_kb,
-                    },
-                );
-            }
-        }
+        let ps_infos = match child.stdout.take() {
+            Some(stdout) => PsInfoCollector::collect_data_from_ps_process(stdout),
+            None => HashMap::new(),
+        };
         let _ = child.wait();
+        ps_infos
+    }
+
+    /// Parses the output of `ps -e -o pid,ppid,rss`: a header line, then pid, parent pid and
+    /// resident memory in kilobytes per line.
+    ///
+    /// PORT: Java takes the `Process` and reads its `getInputStream()`; this takes that stream.
+    // Java: com/google/devtools/build/lib/metrics/PsInfoCollector.java:109 PsInfoCollector.collectDataFromPsProcess
+    fn collect_data_from_ps_process(ps_output: impl std::io::Read) -> HashMap<i64, PsInfo> {
+        let mut ps_infos = HashMap::new();
+        let reader = BufReader::new(ps_output);
+        let mut is_first = true;
+        for line in reader.lines() {
+            let Ok(output) = line else { break };
+            if is_first {
+                is_first = false;
+                continue;
+            }
+            let line: Vec<&str> = output
+                .split(' ')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if line.len() != 3 {
+                // Unexpected length of split line (logged).
+                continue;
+            }
+            let (Ok(pid), Ok(parent_pid), Ok(memory_in_kb)) = (
+                line[0].parse::<i64>(),
+                line[1].parse::<i64>(),
+                line[2].parse::<i32>(),
+            ) else {
+                // Error while parsing psOutput (logged); Java stops at the first bad line.
+                break;
+            };
+            // `buildKeepingLast`: a pid listed twice keeps its last line.
+            ps_infos.insert(
+                pid,
+                PsInfo {
+                    pid,
+                    parent_pid,
+                    memory_in_kb,
+                },
+            );
+        }
         ps_infos
     }
 
@@ -824,4 +840,88 @@ pub fn worker_metrics_publish_comparator(
     m2.worker_stats[0]
         .worker_memory_in_kb
         .cmp(&m1.worker_stats[0].worker_memory_in_kb)
+}
+
+#[cfg(test)]
+// Java: src/test/java/com/google/devtools/build/lib/metrics/PsInfoCollectorTest.java:33 PsInfoCollectorTest
+mod ps_info_collector_test {
+    use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/metrics/PsInfoCollectorTest.java:38 PsInfoCollectorTest.testCollectStats_ignoreSpaces
+    #[test]
+    fn test_collect_stats_ignore_spaces() {
+        let ps_output = "    PID  \t  PPID \t  RSS\n   2 1 3216 \t\n  \t 3 1 \t 4096 \t";
+
+        let pid_to_ps_info = PsInfoCollector::collect_data_from_ps_process(ps_output.as_bytes());
+
+        let expected_pid_to_ps_info =
+            HashMap::from([(2, ps_info(2, 1, 3216)), (3, ps_info(3, 1, 4096))]);
+        assert_eq!(pid_to_ps_info, expected_pid_to_ps_info);
+    }
+
+    /// `new PsInfoCollector.PsInfo(pid, parentPid, memoryInKb)`.
+    fn ps_info(pid: i64, parent_pid: i64, memory_in_kb: i32) -> PsInfo {
+        PsInfo {
+            pid,
+            parent_pid,
+            memory_in_kb,
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/metrics/PsInfoCollectorTest.java:54 PsInfoCollectorTest.testCollectStats_multipleSubprocesses
+    #[test]
+    fn test_collect_stats_multiple_subprocesses() {
+        let clock = blaze_events::blaze_clock::instance();
+        // pstree of these processes
+        // 0-+-1---3-+-7
+        //   |       `-8
+        //   |-2-+-4
+        //   |   `-9
+        //   |-5
+        //   `-10
+
+        // ps command results:
+        // PID PPID RSS
+        // 1   0    3216
+        // 2   0    4232
+        // 3   1    1234
+        // 4   2    1001
+        // 5   0    40000
+        // 7   3    2345
+        // 8   3    3456
+        // 9   2    1032
+        // 10  0    1024
+        fn ps_infos() -> HashMap<i64, PsInfo> {
+            HashMap::from([
+                (1, ps_info(1, 0, 3216)),
+                (2, ps_info(2, 0, 4232)),
+                (3, ps_info(3, 1, 1234)),
+                (4, ps_info(4, 2, 1001)),
+                (5, ps_info(5, 0, 40000)),
+                (7, ps_info(7, 3, 2345)),
+                (8, ps_info(8, 3, 3456)),
+                (9, ps_info(9, 2, 1032)),
+                (10, ps_info(10, 0, 1024)),
+            ])
+        }
+        let pids = [1, 2, 5, 6];
+        // `spy(PsInfoCollector.instance())` with `collectDataFromPs()` stubbed: a collector
+        // without a snapshot whose ps data is the map above.
+        let spy_collector = PsInfoCollector {
+            current_ps_snapshot: Mutex::new(None),
+            collect_data_from_ps_fn: ps_infos,
+        };
+
+        let resource_snapshot = spy_collector.collect_resource_usage(&pids, clock.as_ref());
+
+        let expected_memory_usage_by_pid = HashMap::from([
+            (1, 3216 + 1234 + 2345 + 3456),
+            (2, 4232 + 1001 + 1032),
+            (5, 40000),
+        ]);
+        assert_eq!(
+            resource_snapshot.pid_to_memory_in_kb,
+            expected_memory_usage_by_pid
+        );
+    }
 }

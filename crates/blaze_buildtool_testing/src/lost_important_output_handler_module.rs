@@ -15,7 +15,7 @@ use blaze_exec::actions::input_metadata_provider::InputMetadataProvider;
 use blaze_exec::actions::{ActionInputRef, LostArtifacts};
 use blaze_exec::exec::action_execution_context::{ImportantOutputError, ImportantOutputHandler};
 use blaze_exec::exec::exec_command_environment::ExecCommandEnvironment;
-use blaze_runtime::module::BlazeModule;
+use blaze_runtime::module::{BlazeModule, OptionsSupplier};
 use parking_lot::Mutex;
 
 /// The digest function of the lost outputs' keys (`BiFunction<byte[], Long, String>`).
@@ -72,6 +72,8 @@ impl LostImportantOutputHandlerModule {
     }
 }
 
+impl OptionsSupplier for LostImportantOutputHandlerModule {}
+
 impl BlazeModule for LostImportantOutputHandlerModule {
     fn name(&self) -> &'static str {
         "LostImportantOutputHandlerModule"
@@ -80,19 +82,21 @@ impl BlazeModule for LostImportantOutputHandlerModule {
     // Java: com/google/devtools/build/lib/skyframe/rewinding/LostImportantOutputHandlerModule.java:75 LostImportantOutputHandlerModule.registerActionContexts
     fn register_action_contexts(
         &self,
-        register: &mut dyn FnMut(
-            std::any::TypeId,
-            blaze_exec::actions::action_execution::ActionContextRef,
-        ),
+        registry_builder: &mut blaze_exec::exec::module_action_context_registry::Builder,
         _env: &ExecCommandEnvironment,
-    ) {
+    ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException> {
         if self.output_handler_enabled.load(Ordering::SeqCst) {
             // registryBuilder.register(ImportantOutputHandler.class, createOutputHandler(env))
-            register(
-                std::any::TypeId::of::<Arc<dyn ImportantOutputHandler>>(),
-                Arc::new(self.create_output_handler()),
+            registry_builder.register(
+                blaze_exec::exec::executor_setup::important_output_handler_context_type(),
+                blaze_exec::exec::module_action_context_registry::RegisteredContext::new(
+                    Arc::new(self.create_output_handler()),
+                    "MockImportantOutputHandler",
+                ),
+                &[],
             );
         }
+        Ok(())
     }
 }
 

@@ -77,7 +77,7 @@ impl SkyframeAnalysisResult {
         self.analysis_phase_complete_stats.as_ref()
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisResult.java:63 SkyframeAnalysisResult.hasLoadingError
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisResult.java:64 SkyframeAnalysisResult.hasLoadingError
     pub fn has_loading_error(&self) -> bool {
         self.has_loading_error
     }
@@ -97,7 +97,7 @@ impl SkyframeAnalysisResult {
         &self.configured_targets
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisResult.java:91 SkyframeAnalysisResult.getAspects
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisResult.java:84 SkyframeAnalysisResult.getAspects
     pub fn get_aspects(&self) -> &IndexMap<AspectKey, Arc<AspectValue>> {
         &self.aspects
     }
@@ -121,7 +121,7 @@ impl SkyframeAnalysisResult {
         &self.walkable_graph
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisResult.java:95 SkyframeAnalysisResult.getTargetsWithConfiguration
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisResult.java:88 SkyframeAnalysisResult.getTargetsWithConfiguration
     pub fn get_targets_with_configuration(&self) -> &[TargetAndConfiguration] {
         &self.targets_with_configuration
     }
@@ -1977,7 +1977,7 @@ impl blaze_events::Postable for AnalysisPhaseCompleteStatsEvent {}
 /// (`crate::skyframe_executor::clear_analysis_cache`); the flags that make the next build
 /// discard the analysis cache (`skyframeAnalysisWasDiscarded`, `lastAnalysisDiscarded`) are set
 /// when the command gives its graph back (`SkyframeIncrementalState::put_back`).
-// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:910 SkyframeBuildView.analysisFinishedCallback
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:911 SkyframeBuildView.analysisFinishedCallback
 #[allow(clippy::too_many_arguments)]
 /// `shouldDiscardAnalysisCache`, with what `clearAnalysisCache` needs.
 struct ClearAnalysisCache {
@@ -2094,7 +2094,7 @@ fn analysis_finished_callback(
 ///
 /// The TopLevelActionConflictReport is used to determine the set of top level targets that
 /// depend on conflicted actions.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:970 SkyframeBuildView.handleActionConflicts
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:973 SkyframeBuildView.handleActionConflicts
 #[allow(clippy::too_many_arguments)]
 fn handle_action_conflicts(
     skyframe_executor: &SkyframeExecutor,
@@ -2164,7 +2164,7 @@ fn handle_action_conflicts(
 /// From the `top_level_action_conflict_report`, report the action conflict errors.
 ///
 /// Throw a ViewCreationFailedException in case of --nokeep_going.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1022 SkyframeBuildView.reportActionConflictErrors
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1029 SkyframeBuildView.reportActionConflictErrors
 fn report_action_conflict_errors(
     top_level_action_conflict_report: &crate::skyframe_executor::TopLevelActionConflictReport,
     graph: &dyn WalkableGraph,
@@ -2270,7 +2270,7 @@ fn get_derived_aspect_keys_for_conflict_reporting(
     for top_level_aspects_key in top_level_aspects_keys {
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2782 SkyframeExecutor.FailureToRetrieveIntrospectedValueException.FailureToRetrieveIntrospectedValueException
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2786 SkyframeExecutor.FailureToRetrieveIntrospectedValueException.FailureToRetrieveIntrospectedValueException
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2798 SkyframeExecutor.getDoneSkyValueForIntrospection
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2799 SkyframeExecutor.getDoneSkyValueForIntrospection
         // skyframeExecutor.getDoneSkyValueForIntrospection(topLevelAspectsKey)
         match graph
             .get_value(&SkyKey::new(top_level_aspects_key.clone()))

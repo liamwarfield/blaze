@@ -13,7 +13,8 @@ use blaze_skyframe::{FunctionHermeticity, Key, SkyFunctionName};
 use crate::configured_target_value::ConfiguredTargetValue;
 
 /// `SkyFunctions.CONFIGURED_TARGET`.
-pub const CONFIGURED_TARGET: SkyFunctionName = SkyFunctionName("CONFIGURED_TARGET");
+pub const CONFIGURED_TARGET: SkyFunctionName =
+    SkyFunctionName(blaze_actions::actions::action_lookup::CONFIGURED_TARGET);
 
 /// In simple form, a (Label, BuildConfigurationValue) pair used to trigger immediate dependency
 /// resolution and the rule analysis.

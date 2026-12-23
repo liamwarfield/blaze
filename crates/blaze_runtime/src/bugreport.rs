@@ -609,6 +609,18 @@ impl BugReport {
     /// `Runtime.getRuntime().halt(numericExitCode)`.
     // Java: com/google/devtools/build/lib/bugreport/BugReport.java:349 BugReport.halt
     fn halt(numeric_exit_code: i32) -> ! {
+        // Java: com/google/devtools/build/lib/bugreport/BugReport.java:350 BugReport.halt
+        // Only a unit test (TestType UNKNOWN_TEST) intercepts the halt; a shell integration test
+        // halts. The panic stands for the SecurityException whose message BugReportTest reads
+        // (BugReportTest.java:71, :427).
+        // PORT: `cfg!(test)` intercepts too: Cargo's test processes carry no TEST_TMPDIR unless
+        // the caller sets it (scripts/cargo-capped passes it on when set).
+        if cfg!(test)
+            || blaze_util::test_type::TestType::get_test_type()
+                == blaze_util::test_type::TestType::UnknownTest
+        {
+            panic!("Intercepted call to Runtime.halt with status {numeric_exit_code}");
+        }
         let server = server_system_out_err();
         let _ = server.get_error_stream().flush();
         let _ = server.get_output_stream().flush();
@@ -1336,17 +1348,194 @@ mod tests {
     #[ignore = "not applicable (root, 2026-12-04, google): logging only: logException reports to a remote logging service in released Google builds"]
     fn log_exception() {}
 
-    #[test]
-    #[ignore = "needs Runtime.halt interception: halting ends the test process"]
-    fn convenience_method() {}
+    /// `setup`'s publishers: the abrupt exit code file and the failure detail file, each in a
+    /// new scratch folder; `resetPublishers` when dropped.
+    // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:173 BugReportTest.setup
+    // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:185 BugReportTest.resetPublishers
+    struct Publishers {
+        _exit_code_dir: tempfile::TempDir,
+        _failure_detail_dir: tempfile::TempDir,
+        exit_code_file: std::path::PathBuf,
+        failure_detail_file: std::path::PathBuf,
+    }
 
-    #[test]
-    #[ignore = "needs Runtime.halt interception: halting ends the test process"]
-    fn halt() {}
+    impl Publishers {
+        fn set_up() -> Publishers {
+            let exit_code_dir = tempfile::tempdir().unwrap();
+            let failure_detail_dir = tempfile::tempdir().unwrap();
+            let exit_code_file = exit_code_dir.path().join("exit_code_to_use_on_abrupt_exit");
+            let failure_detail_file = failure_detail_dir.path().join("failure_detail");
+            crate::custom_exit_code_publisher::CustomExitCodePublisher::set_abrupt_exit_status_file_dir(
+                exit_code_dir.path().to_str().unwrap(),
+            );
+            crate::custom_exit_code_publisher::CustomFailureDetailPublisher::set_failure_detail_file_path(
+                failure_detail_file.to_str().unwrap(),
+            );
+            Publishers {
+                _exit_code_dir: exit_code_dir,
+                _failure_detail_dir: failure_detail_dir,
+                exit_code_file,
+                failure_detail_file,
+            }
+        }
 
+        // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:381 BugReportTest.verifyExitCodeWritten
+        fn verify_exit_code_written(&self, exit_code: i32) {
+            let content = std::fs::read_to_string(&self.exit_code_file).unwrap();
+            assert_eq!(content.lines().collect::<Vec<_>>(), [exit_code.to_string()]);
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:389 BugReportTest.verifyFailureDetailWritten
+        fn verify_failure_detail_written(&self, expected: &FailureDetail) {
+            use prost::Message as _;
+            let bytes = std::fs::read(&self.failure_detail_file).unwrap();
+            assert_eq!(&FailureDetail::decode(bytes.as_slice()).unwrap(), expected);
+        }
+    }
+
+    impl Drop for Publishers {
+        fn drop(&mut self) {
+            crate::custom_exit_code_publisher::CustomExitCodePublisher::reset_abrupt_exit_status_file();
+            crate::custom_exit_code_publisher::CustomFailureDetailPublisher::reset_failure_detail_file_path();
+        }
+    }
+
+    /// `assertThrows(SecurityException.class, f)` and `haltCode(e)`: `f` halts, which a unit test
+    /// intercepts as a panic (see `BugReport::halt`); returns the status it was called with.
+    // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:429 BugReportTest.haltCode
+    fn halt_code(f: impl FnOnce()) -> i32 {
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("expected a halt");
+        let message = payload_message(payload.as_ref());
+        let status = message
+            .strip_prefix("Intercepted call to Runtime.halt with status ")
+            .unwrap_or_else(|| panic!("not an intercepted halt: {message}"));
+        assert!(
+            !status.is_empty() && status.bytes().all(|b| b.is_ascii_digit()),
+            "{message}"
+        );
+        status.parse().unwrap()
+    }
+
+    /// A panic with the message of `new IllegalStateException(message)`, as a crash.
+    fn crash_from_panic_with(message: &'static str) -> Crash {
+        install_panic_hook();
+        let payload = std::panic::catch_unwind(|| {
+            blaze_util::check_state!(false, "{}", message);
+        })
+        .unwrap_err();
+        Crash::from_panic(payload.as_ref())
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:210 BugReportTest.convenienceMethod
+    // PORT: for CrashType.CRASH without the OOM detector override, as keep_alive (an OOM crash
+    // and the detector are not applicable, see maybe_set_oom_detector);
+    // getAndResetLastCrashingThrowableIfInTest is not ported (see handle_crash).
     #[test]
-    #[ignore = "needs Runtime.halt interception: halting ends the test process"]
-    fn halt_or_return_if_crash_in_progress_other_crash_in_progress_returns_eagerly() {}
+    fn convenience_method() {
+        let _serial = SERIAL.lock();
+        let publishers = Publishers::set_up();
+        let runtime = mock_runtime(None);
+        let crash = crash_from_panic();
+        let expected = crash.get_detailed_exit_code().clone();
+
+        let code = halt_code(|| BugReport::handle_crash(&crash, CrashContext::halt()));
+        assert_eq!(code, ExitCode::BLAZE_INTERNAL_ERROR.get_numeric_exit_code());
+
+        assert_eq!(*runtime.cleaned_up.lock(), [expected.clone()]);
+        publishers.verify_exit_code_written(ExitCode::BLAZE_INTERNAL_ERROR.get_numeric_exit_code());
+        publishers.verify_failure_detail_written(expected.get_failure_detail().unwrap());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:235 BugReportTest.halt
+    // PORT: CrashType.CRASH without the OOM detector override (see convenience_method).
+    #[test]
+    fn halt() {
+        let _serial = SERIAL.lock();
+        let publishers = Publishers::set_up();
+        let runtime = mock_runtime(None);
+        let crash = crash_from_panic();
+        let expected = crash.get_detailed_exit_code().clone();
+
+        let code = halt_code(|| BugReport::handle_crash(&crash, CrashContext::halt()));
+        assert_eq!(code, ExitCode::BLAZE_INTERNAL_ERROR.get_numeric_exit_code());
+        assert_eq!(*runtime.cleaned_up.lock(), [expected.clone()]);
+        publishers.verify_exit_code_written(ExitCode::BLAZE_INTERNAL_ERROR.get_numeric_exit_code());
+        publishers.verify_failure_detail_written(expected.get_failure_detail().unwrap());
+    }
+
+    /// The mock runtime of haltOrReturnIfCrashInProgress: its first cleanUpForCrash reports that
+    /// it began and waits until it may finish (`doAnswer` with the two latches).
+    struct BlockingRuntime {
+        cleanup_begun: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        cleanup_may_finish: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl BlazeRuntimeInterface for BlockingRuntime {
+        fn get_product_name(&self) -> String {
+            "myProductName".to_owned()
+        }
+        fn fill_in_crash_context(&self, _ctx: &mut CrashContext) {}
+        fn clean_up_for_crash(&self, _exit_code: &DetailedExitCode) {
+            // cleanupBegunLatch.countDown(); cleanupMayFinishLatch.await()
+            if let Some(begun) = self.cleanup_begun.lock().take() {
+                begun.send(()).unwrap();
+            }
+            let may_finish = self.cleanup_may_finish.lock().take();
+            if let Some(may_finish) = may_finish {
+                may_finish.recv().unwrap();
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/bugreport/BugReportTest.java:279 BugReportTest.haltOrReturnIfCrashInProgress_otherCrashInProgress_returnsEagerly
+    // PORT: CrashType.CRASH without the OOM detector override (see convenience_method).
+    #[test]
+    fn halt_or_return_if_crash_in_progress_other_crash_in_progress_returns_eagerly() {
+        let _serial = SERIAL.lock();
+        let _publishers = Publishers::set_up();
+        // Arrange: a first thread crashes with CrashContext::halt() and is held inside
+        // clean_up_for_crash, so it keeps BugReport's global lock.
+        let (begun_tx, begun_rx) = std::sync::mpsc::channel();
+        let (may_finish_tx, may_finish_rx) = std::sync::mpsc::channel();
+        BugReport::set_runtime(Arc::new(BlockingRuntime {
+            cleanup_begun: Mutex::new(Some(begun_tx)),
+            cleanup_may_finish: Mutex::new(Some(may_finish_rx)),
+        }));
+        let first_thrown = crash_from_panic_with("second crash in background thread");
+        let first_crash_thread = std::thread::spawn(move || {
+            halt_code(|| BugReport::handle_crash(&first_thrown, CrashContext::halt()))
+        });
+        begun_rx.recv().unwrap();
+
+        // Act: a crash here with halt_or_return_if_crash_in_progress() finds the lock taken and
+        // returns instead of halting.
+        let second_thrown = crash_from_panic();
+        BugReport::handle_crash(
+            &second_thrown,
+            CrashContext::halt_or_return_if_crash_in_progress(),
+        );
+
+        // Assert: the first thread halts once released; afterwards the lock is free and the
+        // same context halts.
+        may_finish_tx.send(()).unwrap();
+        let first_code = first_crash_thread.join().unwrap();
+        assert_eq!(
+            first_code,
+            ExitCode::BLAZE_INTERNAL_ERROR.get_numeric_exit_code()
+        );
+
+        let second_code = halt_code(|| {
+            BugReport::handle_crash(
+                &second_thrown,
+                CrashContext::halt_or_return_if_crash_in_progress(),
+            )
+        });
+        assert_eq!(
+            second_code,
+            ExitCode::BLAZE_INTERNAL_ERROR.get_numeric_exit_code()
+        );
+    }
 
     // Java: src/test/java/com/google/devtools/build/lib/util/CrashFailureDetailsTest.java:102 CrashFailureDetailsTest.testMessageLimit
     #[test]

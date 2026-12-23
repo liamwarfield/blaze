@@ -39,8 +39,11 @@ impl From<io::Error> for InfoItemHandlerException {
 }
 
 /// Handles how `InfoItem`s are outputted.
+///
+/// PORT: `Any` is a supertrait so that a test can check a handler's type, as Java's tests do with
+/// `isInstanceOf`; no Java counterpart.
 // Java: com/google/devtools/build/lib/runtime/commands/info/InfoItemHandler.java:22 InfoItemHandler
-pub trait InfoItemHandler {
+pub trait InfoItemHandler: std::any::Any {
     /// Stores `InfoItem` information.
     // Java: com/google/devtools/build/lib/runtime/commands/info/InfoItemHandler.java:24 InfoItemHandler.addInfoItem
     fn add_info_item(&mut self, key: &str, value: &[u8]) -> Result<(), InfoItemHandlerException>;
@@ -184,9 +187,8 @@ mod tests {
     use blaze_events::RecordingOutErr;
 
     // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/info/StdoutInfoItemHandlerTest.java
-    #[test]
-    #[ignore = "needs a CommandEnvironment test fixture (Java uses a Mockito mock)"]
-    fn test_std_output_item_handler_creation() {}
+    // test_std_output_item_handler_creation (it needs a command environment) is in
+    // tests/info_item_handler_test.rs.
 
     #[test]
     fn test_std_output_item_handler_add_one_item_without_printing_key() {
@@ -211,20 +213,6 @@ mod tests {
         assert_eq!(out_err.out_as_latin1(), "foo: value-foo\nbar: value-bar\n");
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/info/RemoteRequestedInfoItemHandlerTest.java
-    #[test]
-    #[ignore = "needs a CommandEnvironment fixture (BuildIntegrationTestCase.runtimeWrapper)"]
-    fn test_remote_requested_info_item_handler_creation() {}
-
-    #[test]
-    #[ignore = "needs a CommandEnvironment fixture (BuildIntegrationTestCase.runtimeWrapper)"]
-    fn test_remote_requested_info_item_handler_no_extension_if_nothing_added() {}
-
-    #[test]
-    #[ignore = "needs a CommandEnvironment fixture (BuildIntegrationTestCase.runtimeWrapper)"]
-    fn test_remote_requested_info_item_handler_add_one_item_without_print_key() {}
-
-    #[test]
-    #[ignore = "needs a CommandEnvironment fixture (BuildIntegrationTestCase.runtimeWrapper)"]
-    fn test_remote_requested_info_item_handler_add_two_items() {}
+    // RemoteRequestedInfoItemHandlerTest (a BuildIntegrationTestCase) is in
+    // tests/info_item_handler_test.rs.
 }

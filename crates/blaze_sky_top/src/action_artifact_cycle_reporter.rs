@@ -39,7 +39,7 @@ pub fn action_or_artifact_or_transitive_rdep(key: &SkyKey) -> bool {
 }
 
 /// Reports cycles between Actions and Artifacts. These indicates cycles within a rule.
-// Java: com/google/devtools/build/lib/skyframe/ActionArtifactCycleReporter.java:30 ActionArtifactCycleReporter
+// Java: com/google/devtools/build/lib/skyframe/ActionArtifactCycleReporter.java:31 ActionArtifactCycleReporter
 pub struct ActionArtifactCycleReporter {
     package_provider: Arc<SkyframePackageManager>,
 }

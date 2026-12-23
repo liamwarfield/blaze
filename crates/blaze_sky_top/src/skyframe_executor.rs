@@ -122,6 +122,15 @@ pub struct SkyframeExecutorInputs {
     /// builds it.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:706 SkyframeExecutor.<init>
     pub syscall_cache: Option<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
+    /// The command's Skymeld decision, `env.withMergedAnalysisAndExecutionSourceOfTruth()`,
+    /// made by `SkymeldModule.beforeCommand` before the sync reads it (Java: the supplier the
+    /// environment hands the executor).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1790 SkyframeExecutor.setMergedSkyframeAnalysisExecutionSupplier
+    pub merged_skyframe_analysis_execution: bool,
+    /// The command's package locator, `env.getPackageLocator()`, which the sync installs;
+    /// `None`: the sync makes it from the `PackageOptions` (the test cases).
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:261 SequencedSkyframeExecutor.sync
+    pub package_locator: Option<PathPackageLocator>,
 }
 
 pub use crate::rule_class_providers::RuleClassProviders;
@@ -378,7 +387,7 @@ impl SkyframeExecutor {
 
     /// The download manager of the repository module, as the registries use it (`vendor`
     /// downloads the registry files it vendors through it).
-    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:287 BazelRepositoryModule.workspaceInit
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:214 BazelRepositoryModule.workspaceInit
     pub fn get_registry_fetcher(&self) -> &Arc<dyn blaze_bzlmod_model::registry::RegistryFetcher> {
         &self.registry_fetcher
     }
@@ -476,7 +485,7 @@ impl SkyframeExecutor {
         }
         let top_level_build_options_for_sync = inputs.top_level_build_options.clone();
         let executes = inputs.execution.is_some();
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1722 SkyframeExecutor.sync
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2982 SkyframeExecutor.sync
         // getEffectiveStarlarkSemantics(buildLanguageOptions): the full
         // BuildLanguageOptions.toStarlarkSemantics.
         let mut starlark_semantics =
@@ -562,7 +571,7 @@ impl SkyframeExecutor {
             repository_functions.bzlmod_config.builtin_modules = builtin_modules;
         }
         if let Some(incremental) = &incremental {
-            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:744 BazelRepositoryModule.getPrecomputedValues
+            // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:745 BazelRepositoryModule.getPrecomputedValues
             repository_functions
                 .bzlmod_config
                 .last_registry_invalidation = incremental
@@ -626,7 +635,14 @@ impl SkyframeExecutor {
         let package_options: PackageOptions = options
             .get_options::<PackageOptions>()
             .unwrap_or_else(Options::<PackageOptions>::get_defaults);
-        loading_config.sync_package_loading(&package_options);
+        match &inputs.package_locator {
+            Some(pkg_locator) => loading_config.sync_package_loading_with_locator(
+                pkg_locator.clone(),
+                &package_options,
+                None,
+            ),
+            None => loading_config.sync_package_loading(&package_options),
+        }
         let pkg_locator = loading_config.pkg_locator.read().clone();
         if let Some(incremental) = &incremental {
             // Java: SkyframeExecutor.preparePackageLoading `this.tsgm.set(tsgm)`; the server's
@@ -672,7 +688,7 @@ impl SkyframeExecutor {
         // every executor, not only when execution is prepared: analysis alone can ask for a
         // template's key, as the message of an action conflict does
         // (ActionConflictException.java:262).
-        // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionValue.java:53 ActionTemplateExpansionValue.key
+        // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionValue.java:58 ActionTemplateExpansionValue.key
         blaze_sky_exec::install_action_template_expansion_key_factory();
         let mut builder = register_bzlmod_functions(
             EvaluatorBuilder::new(),
@@ -936,6 +952,35 @@ impl SkyframeExecutor {
         if let Some(extra_sky_functions) = extra_sky_functions {
             builder = extra_sky_functions(builder);
         }
+        // The evaluator's receiver is a delegating one whose delegate is the command's receiver,
+        // set at the sync (below, before `build_evaluator` syncs).
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:155 SequencedSkyframeExecutor.inconsistencyReceiver
+        let inconsistency_receiver = Arc::new(
+            blaze_skyframe::graph_inconsistency_receiver::DelegatingGraphInconsistencyReceiver::new(
+                Arc::new(blaze_skyframe::graph_inconsistency_receiver::Throwing),
+            ),
+        );
+        let track_incremental_state = incremental
+            .as_ref()
+            .is_none_or(|incremental| incremental.state.tracks_state_for_incrementality());
+        let inconsistency_inputs = GraphInconsistencyInputs {
+            discard_analysis_cache: options
+                .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
+                .is_some_and(|o| o.discard_analysis_cache),
+            track_incremental_state,
+            heuristically_drop_nodes: heuristically_drop_nodes(options, track_incremental_state),
+            rewinding_enabled: execution
+                .as_ref()
+                .is_some_and(|execution| execution.prepared.executor.rewinding_enabled()),
+        };
+        // sync (:273): inconsistencyReceiver.setDelegate(getGraphInconsistencyReceiverForCommand(options)),
+        // with the command's Skymeld decision (isMergedSkyframeAnalysisExecution, :1795).
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:261 SequencedSkyframeExecutor.sync
+        inconsistency_receiver.set_delegate(get_graph_inconsistency_receiver_for_command(
+            inconsistency_inputs,
+            inputs.merged_skyframe_analysis_execution,
+        ));
+        builder = builder.graph_inconsistency_receiver(inconsistency_receiver.clone());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3493 SkyframeExecutor.SkyframeProgressReceiver
         // PORT: installed only for a command that executes: it forwards only to the execution
         // progress receiver (see SkyframeProgressReceiver), and a receiver makes the evaluator
@@ -954,7 +999,10 @@ impl SkyframeExecutor {
                 .with_action_lookup_state(incremental.state.action_lookup_progress_state())
                 .with_incremental_build_monitor(incremental.state.incremental_build_monitor());
         }
-        let progress_receiver = Arc::new(progress_receiver);
+        let progress_receiver = Arc::new(progress_receiver.with_node_dropping(
+            inconsistency_inputs.heuristically_drop_nodes,
+            loading_config.globbing_strategy,
+        ));
         // Over a graph kept across commands the analysis counts come from this receiver too
         // (see `skyframe_build_view::EvaluatedCounts`).
         if execution.is_some() || incremental.is_some() {
@@ -983,8 +1031,11 @@ impl SkyframeExecutor {
                             reporter: inputs.reporter.clone(),
                             executes,
                             top_level_build_options: top_level_build_options_for_sync,
+                            progress_receiver: &progress_receiver,
                         },
                     );
+                // The evaluator the sync handed back (a fallback may have built another one).
+                progress_receiver.set_in_memory_graph(evaluator.in_memory_graph_handle());
                 let evaluator = Arc::new(evaluator);
                 incremental.state.attach(&handle, &evaluator);
                 {
@@ -1008,7 +1059,11 @@ impl SkyframeExecutor {
                 }
                 (evaluator, Some(handle))
             }
-            None => (Arc::new(builder.build()), None),
+            None => {
+                let evaluator = builder.build();
+                progress_receiver.set_in_memory_graph(evaluator.in_memory_graph_handle());
+                (Arc::new(evaluator), None)
+            }
         };
         // The baseline is set by setBaselineConfiguration only, after syncPackageLoading (by
         // BuildView.update after its analysis-cache check, by InfoCommand's configuration
@@ -1152,7 +1207,7 @@ impl SkyframeExecutor {
     /// PORT: Java collects the transitive packages of the top-level targets; Blaze takes every
     /// package loaded in the command's evaluator (a superset: the symlink forest then also links
     /// packages only loaded for target pattern expansion).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2401 SkyframeExecutor.getPackageRoots
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2402 SkyframeExecutor.getPackageRoots
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2421 SkyframeExecutor.collectPackageRoots
     pub fn get_package_roots(&self) -> IndexMap<PackageIdentifier, blaze_vfs::Root> {
         let mut roots: Vec<(PackageIdentifier, blaze_vfs::Root)> = Vec::new();
@@ -1175,7 +1230,7 @@ impl SkyframeExecutor {
 
     /// Writes the workspace and hidden lockfiles from this command's evaluation (Java
     /// `BazelLockFileModule.afterCommand`, run after every command).
-    // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:62 BazelLockFileModule.afterCommand
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:63 BazelLockFileModule.afterCommand
     pub fn after_command(&self) {
         if !self
             .lockfile_module_installed
@@ -1226,7 +1281,7 @@ impl SkyframeExecutor {
             .store(installed, std::sync::atomic::Ordering::SeqCst);
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1105 SkyframeExecutor.getEvaluator
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2966 SkyframeExecutor.getEvaluator
     /// `skyframeExecutor.detectModifiedOutputFiles(modifiedOutputFiles, lastExecutionTimeRange,
     /// outputService.getOutputChecker(), fsvcThreads)` of `ExecutionTool.prepareForExecution`
     /// (see [`crate::incremental::SkyframeIncrementalState::detect_modified_output_files`]).
@@ -1298,7 +1353,7 @@ impl SkyframeExecutor {
         self.evaluator.clone()
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1590 SkyframeExecutor.getPackageManager
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2749 SkyframeExecutor.getPackageManager
     pub fn get_package_manager(&self) -> &Arc<SkyframePackageManager> {
         &self.package_manager
     }
@@ -1553,7 +1608,7 @@ impl SkyframeExecutor {
 
     /// Evaluates `roots` (Java `SkyframeExecutor.evaluate(roots, keepGoing, numThreads,
     /// eventHandler)`).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2228 SkyframeExecutor.evaluate
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4368 SkyframeExecutor.evaluate
     pub fn evaluate(
         &self,
         roots: &[SkyKey],
@@ -1651,7 +1706,7 @@ impl SkyframeExecutor {
     }
 
     /// Returns the already loaded package, if any.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2864 SkyframeExecutor.getExistingPackage
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4431 SkyframeExecutor.getExistingPackage
     pub fn get_existing_package(&self, id: &PackageIdentifier) -> Option<Arc<Package>> {
         self.evaluator
             .get_existing_value(&SkyKey::new(PackageKey::key(id.clone())))
@@ -1683,8 +1738,8 @@ impl SkyframeExecutor {
     /// system (`IgnoredSubdirectoriesValue.withPrefix(workspace)`), when the single package path
     /// entry is the workspace; otherwise empty.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1628 SkyframeExecutor.getIgnoredPaths
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3790 SkyframeExecutor.getIgnoredPackagePrefixesDiffs
-    // PORT: Java computes it when it syncs the package path (`getIgnoredPackagePrefixesDiffs`,
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3790 SkyframeExecutor.handleDiffs
+    // PORT: Java computes it when it syncs the package path (`handleDiffs`,
     // with a DiffAwarenessManager, i.e. always in a server); Blaze evaluates the value here.
     pub fn get_ignored_paths(
         &self,
@@ -1808,7 +1863,7 @@ impl SkyframeExecutor {
         .map_err(TargetPatternPhaseError::from)
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3201 SkyframeExecutor.getTargetPatternPhaseValue
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3202 SkyframeExecutor.getTargetPatternPhaseValue
     fn get_target_pattern_phase_value(
         &self,
         event_handler: Arc<dyn ExtendedEventHandler>,
@@ -2077,7 +2132,7 @@ impl SkyframeExecutor {
 
     /// Returns the configuration of an already mapped key (Java `getConfiguration(eventHandler,
     /// configurationKey)`).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1930 SkyframeExecutor.getConfiguration
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2092 SkyframeExecutor.getConfiguration
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2143 SkyframeExecutor.getConfigurations
     /// `Uninterruptibles.callUninterruptibly(callable)` of `evaluateSkyKeys`: runs `call` with
     /// the command thread's interrupt status cleared (Java: an `InterruptedException` clears it,
@@ -2463,7 +2518,7 @@ impl SkyframeExecutor {
 }
 
 /// Returns the configuration of `key` in the graph.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2402 SkyframeExecutor.getConfigurationFromGraph
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2407 SkyframeExecutor.getConfigurationFromGraph
 pub fn get_configuration_from_graph(
     graph: &dyn WalkableGraph,
     key: Option<&BuildConfigurationKey>,
@@ -2605,7 +2660,7 @@ fn toolchain_code_of_invalid_configuration(code: &'static str) -> &'static str {
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:389 SkyframeExecutor.EXCEPTION_TRAVERSAL_LIMIT
 const EXCEPTION_TRAVERSAL_LIMIT: usize = 10;
 
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3240 SkyframeExecutor.constructNoCycleTargetParsingException
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3242 SkyframeExecutor.constructNoCycleTargetParsingException
 fn construct_no_cycle_target_parsing_exception(
     event_handler: &dyn ExtendedEventHandler,
     target_patterns: &[String],
@@ -2649,7 +2704,7 @@ fn construct_no_cycle_target_parsing_exception(
 /// `skyframe_error_processor::detailed_exception_failure_detail` and `TargetParsingException`.
 /// The ported `TargetParsingException` does not hold its cause's exit code (see
 /// `TargetPatternPhaseDetailedError`): its own `TargetPatterns` code is returned.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3260 SkyframeExecutor.traverseExceptionChain
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3262 SkyframeExecutor.traverseExceptionChain
 fn traverse_exception_chain(
     top_level_exception: &blaze_skyframe::SkyError,
 ) -> Option<blaze_query_engine::DetailedExitCode> {
@@ -2774,14 +2829,14 @@ impl TargetAndConfiguration {
         &self.target
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetAndConfiguration.java:67 TargetAndConfiguration.getConfiguration
+    // Java: com/google/devtools/build/lib/analysis/TargetAndConfiguration.java:70 TargetAndConfiguration.getConfiguration
     pub fn get_configuration(&self) -> Option<&Arc<BuildConfigurationValue>> {
         self.configuration.as_ref()
     }
 }
 
 /// Result of a call to `configureTargets`.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2408 SkyframeExecutor.ConfigureTargetsResult
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2413 SkyframeExecutor.ConfigureTargetsResult
 pub struct ConfigureTargetsResult {
     pub evaluation_result: EvaluationResult,
     pub configured_targets: Vec<ConfiguredTarget>,
@@ -3099,9 +3154,69 @@ impl blaze_actions::actions::artifact_factory::PackageRootLookup for DonePackage
     }
 }
 
-/// The `--action_env` variables in order: `name=value` sets, `name` inherits (`None`), `=name`
-/// removes.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3071 SkyframeExecutor.getActionEnvFromOptions
+/// What `getGraphInconsistencyReceiverForCommand` reads, fixed at the command's sync.
+#[derive(Clone, Copy, Debug)]
+struct GraphInconsistencyInputs {
+    /// `--discard_analysis_cache` (false for a command without `AnalysisOptions`).
+    discard_analysis_cache: bool,
+    /// `trackIncrementalState` of the command.
+    track_incremental_state: bool,
+    /// `heuristicallyDropNodes` of the command (see [`heuristically_drop_nodes`]).
+    heuristically_drop_nodes: bool,
+    /// `rewindingEnabled(options)` (see [`get_graph_inconsistency_receiver_for_command`]).
+    rewinding_enabled: bool,
+}
+
+/// `SequencedSkyframeExecutor.heuristicallyDropNodes` as `decideKeepIncrementalState` sets it:
+/// the flag, and false whenever the command tracks incremental state (:433-444).
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:399 SequencedSkyframeExecutor.decideKeepIncrementalState
+fn heuristically_drop_nodes(options: &OptionsParser, track_incremental_state: bool) -> bool {
+    if track_incremental_state {
+        return false;
+    }
+    options
+        .get_options::<CommonCommandOptions>()
+        .is_some_and(|o| o.heuristically_drop_nodes)
+}
+
+/// The command's graph inconsistency receiver: a `RewindableGraphInconsistencyReceiver` with
+/// `--rewind_lost_inputs`, a `NodeDroppingInconsistencyReceiver` when nodes are dropped
+/// heuristically or under Skymeld, else `THROWING`.
+///
+/// PORT: `rewinding_enabled` is the executor's `rewindingEnabled()`, true only when the remote
+/// module gave it a lost-inputs policy with rewinding; without one no input can be lost, so no
+/// inconsistency can arise from rewinding, and a command without an execution phase has none.
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:321 SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand
+fn get_graph_inconsistency_receiver_for_command(
+    inputs: GraphInconsistencyInputs,
+    merged_skyframe_analysis_execution: bool,
+) -> Arc<dyn blaze_skyframe::graph_inconsistency_receiver::GraphInconsistencyReceiver> {
+    let some_node_dropping_expected = inputs.discard_analysis_cache
+        || !inputs.track_incremental_state
+        || inputs.heuristically_drop_nodes;
+    let skymeld_inconsistencies_expected =
+        some_node_dropping_expected && merged_skyframe_analysis_execution;
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:342 SequencedSkyframeExecutor.rewindingEnabled
+    if inputs.rewinding_enabled {
+        return Arc::new(
+            blaze_sky_exec::rewinding::rewindable_graph_inconsistency_receiver::RewindableGraphInconsistencyReceiver::new(
+                inputs.heuristically_drop_nodes,
+                skymeld_inconsistencies_expected,
+            ),
+        );
+    }
+
+    if inputs.heuristically_drop_nodes || skymeld_inconsistencies_expected {
+        return Arc::new(
+            blaze_sky_exec::node_dropping_inconsistency_receiver::NodeDroppingInconsistencyReceiver::new(
+                inputs.heuristically_drop_nodes,
+                skymeld_inconsistencies_expected,
+            ),
+        );
+    }
+    Arc::new(blaze_skyframe::graph_inconsistency_receiver::Throwing)
+}
+
 /// The globbing strategy of PACKAGE: SINGLE_GLOBS_HYBRID when the executor tracks state for
 /// incrementality (`globUnderSingleDep` is always true at the pin, so MULTIPLE_GLOB_HYBRID is
 /// never chosen), NON_SKYFRAME otherwise (`--notrack_incremental_state`). An executor without
@@ -3197,6 +3312,9 @@ pub(crate) fn default_cpu_bound_semaphore() -> Arc<blaze_util::semaphore::Semaph
     ))
 }
 
+/// The `--action_env` variables in order: `name=value` sets, `name` inherits (`None`), `=name`
+/// removes.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3071 SkyframeExecutor.getActionEnvFromOptions
 fn get_action_env_from_options(
     opt: Option<&blaze_optdefs::fragment::core_options::CoreOptions>,
 ) -> indexmap::IndexMap<String, Option<String>> {

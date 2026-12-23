@@ -35,6 +35,8 @@ mod package_loading_test_case;
 mod package_lookup_function_test;
 mod path_package_locator_test;
 mod prepare_deps_of_patterns_function_test;
+mod prepare_deps_of_targets_under_directory_function_test;
+mod recursive_pkg_function_test;
 mod repo_file_function_test;
 mod resolve_names_test;
 mod review_2026_11_18_test;
@@ -51,6 +53,7 @@ mod target_pattern_evaluator_io_test;
 mod target_pattern_function_test;
 mod target_utils_test;
 mod test_starlark_builtin;
+mod transitive_traversal_function_test;
 mod values_equal_test;
 
 use std::collections::hash_map::DefaultHasher;

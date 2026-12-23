@@ -293,6 +293,12 @@ fn create_skyframe_executor_internal(
         top_level_build_options,
         incremental: Some(incremental),
         syscall_cache: None,
+        // CommandEnvironment.setMergedAnalysisAndExecution: the supplier the executor's sync reads.
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:580 CommandEnvironment.setMergedAnalysisAndExecution
+        merged_skyframe_analysis_execution: env
+            .with_merged_analysis_and_execution_source_of_truth(),
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:851 CommandEnvironment.syncPackageLoading
+        package_locator: env.get_package_locator().cloned(),
     };
     // The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit; the
     // runtime's rule class provider (Java: the server's executor is built with it,

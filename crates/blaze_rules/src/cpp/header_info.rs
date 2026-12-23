@@ -112,14 +112,14 @@ impl HeaderInfoData {
         // CppModuleMapAction. These should be moved to a place earlier in the Action
         // construction.
         for header in public_headers {
-            if cpp_file_types::CPP_TEXTUAL_INCLUDE.matches_artifact(header) {
+            if cpp_file_types::CPP_TEXTUAL_INCLUDE.matches_item(header) {
                 all_textual.insert(header.clone());
             } else {
                 modular_public.insert(header.clone());
             }
         }
         for header in private_headers {
-            if cpp_file_types::CPP_TEXTUAL_INCLUDE.matches_artifact(header) {
+            if cpp_file_types::CPP_TEXTUAL_INCLUDE.matches_item(header) {
                 all_textual.insert(header.clone());
             } else {
                 modular_private.insert(header.clone());

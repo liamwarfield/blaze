@@ -15,6 +15,7 @@ pub mod digest_hash_function;
 pub mod dirent;
 pub mod file_status;
 pub mod file_system;
+pub mod file_system_utils;
 pub mod in_memory_fs;
 pub mod java_exception_class;
 pub mod modified_file_set;

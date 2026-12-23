@@ -249,6 +249,13 @@ pub struct Lexer<'a> {
     pub doc_comment_lines: Vec<super::ast::DocCommentLine>,
 }
 
+impl Lexer<'_> {
+    /// The whole input text (Java `new String(input.getContent())`).
+    pub fn content(&self) -> String {
+        self.buffer.iter().collect()
+    }
+}
+
 fn equal_token(c: char) -> Option<TokenKind> {
     Some(match c {
         '=' => TokenKind::EqualsEquals,

@@ -33,6 +33,7 @@ pub mod printer;
 pub mod semantics;
 pub mod set;
 pub mod structs;
+pub mod symbol_generator;
 pub mod syntax;
 pub mod thread;
 pub mod type_checker;

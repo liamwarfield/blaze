@@ -41,6 +41,8 @@ pub const PACKAGE: SkyFunctionName = SkyFunctionName("PACKAGE");
 pub const TARGET_PATTERN: SkyFunctionName = SkyFunctionName("TARGET_PATTERN");
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:84 SkyFunctions.IGNORED_SUBDIRECTORIES
 pub const IGNORED_SUBDIRECTORIES: SkyFunctionName = SkyFunctionName("IGNORED_SUBDIRECTORIES");
+// Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProviderFactory.java:68 GenQueryPackageProviderFactory.GENQUERY_SCOPE
+pub const GENQUERY_SCOPE: SkyFunctionName = SkyFunctionName("GENQUERY_SCOPE");
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:133 SkyFunctions.REPOSITORY_DIRECTORY
 pub const REPOSITORY_DIRECTORY: SkyFunctionName = SkyFunctionName("REPOSITORY_DIRECTORY");
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:137 SkyFunctions.LOCAL_REPOSITORY_LOOKUP

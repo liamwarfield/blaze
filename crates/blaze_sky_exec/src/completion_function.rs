@@ -16,6 +16,7 @@ use crate::analysis_seam::{AnalysisSeam, ConfiguredAspectView, ConfiguredTargetV
 use crate::artifact_function::{ArtifactValue, SourceArtifactException};
 use crate::events::{
     ArtifactsInOutputGroup, AspectCompleteEvent, CompletionRootCause, TargetCompleteEvent,
+    get_all_artifacts_to_build,
 };
 use crate::keys::{AspectCompletionKey, TargetCompletionKey, artifact_key};
 use crate::skyframe_action_executor::SkyframeActionExecutor;
@@ -24,30 +25,6 @@ use crate::skyframe_action_executor::SkyframeActionExecutor;
 // Java: com/google/devtools/build/lib/skyframe/TargetCompletionValue.java:33 TargetCompletionValue
 #[derive(Clone, Debug, Default)]
 pub struct TargetCompletionValue;
-
-/// The output groups of a target as `TopLevelArtifactHelper.getAllArtifactsToBuild` sees them:
-/// each requested group present in the target's `OutputGroupInfo`, with its artifacts.
-// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:192 TopLevelArtifactHelper.getAllArtifactsToBuild
-pub fn get_all_artifacts_to_build(
-    target: &dyn ConfiguredTargetView,
-    output_groups: &[String],
-) -> Vec<(String, Vec<Artifact>)> {
-    get_all_artifacts_to_build_of(&target.get_output_groups(), output_groups)
-}
-
-// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:192 TopLevelArtifactHelper.getAllArtifactsToBuild
-fn get_all_artifacts_to_build_of(
-    groups: &IndexMap<String, NestedSet<Artifact>>,
-    output_groups: &[String],
-) -> Vec<(String, Vec<Artifact>)> {
-    let mut result = Vec::new();
-    for name in output_groups {
-        if let Some(set) = groups.get(name) {
-            result.push((name.clone(), set.to_list().as_ref().clone()));
-        }
-    }
-    result
-}
 
 /// An input file problem of a top-level target (`InputFileErrorException`, a
 /// `BuildFailedException` whose error was already shown).
@@ -440,37 +417,6 @@ impl AspectCompletor<'_> {
     }
 }
 
-/// `OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX`.
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:85 OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX
-const HIDDEN_OUTPUT_GROUP_PREFIX: &str = "_";
-
-/// `TopLevelArtifactHelper.getAllArtifactsToBuild(target, context).getAllArtifactsByOutputGroup()`:
-/// each requested group the target has, with its `NestedSet` as built and whether it is
-/// important.
-// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:204 TopLevelArtifactHelper.getAllArtifactsToBuild
-fn get_all_artifacts_by_output_group(
-    groups: &IndexMap<String, NestedSet<Artifact>>,
-    output_groups: &[String],
-) -> Vec<(String, ArtifactsInOutputGroup)> {
-    let mut all_output_groups = Vec::new();
-    for output_group in output_groups {
-        // The view leaves out groups that have no artifacts.
-        let Some(artifacts) = groups.get(output_group) else {
-            continue;
-        };
-        let is_important_group = !output_group.starts_with(HIDDEN_OUTPUT_GROUP_PREFIX);
-        all_output_groups.push((
-            output_group.clone(),
-            ArtifactsInOutputGroup {
-                artifacts: artifacts.clone(),
-                important: is_important_group,
-                incomplete: false,
-            },
-        ));
-    }
-    all_output_groups
-}
-
 /// The value of one input of the completion: `ArtifactFunction`'s value (source and tree
 /// artifacts) or the generating action's `ActionExecutionValue`.
 enum InputValue {
@@ -855,32 +801,41 @@ fn compute_completion(
     requested_output_groups: &[String],
     env: &mut Environment<'_>,
 ) -> Result<Option<CompletionStep>, ComputeError> {
-    let artifacts_to_build = get_all_artifacts_to_build_of(groups, requested_output_groups);
-    let artifacts_by_output_group =
-        get_all_artifacts_by_output_group(groups, requested_output_groups);
+    // The target's or aspect's `OutputGroupInfo` from the seam's view already holds the files to
+    // build in its `default` group (`ConfiguredTargetView::get_output_groups`).
+    let to_build = get_all_artifacts_to_build(Some(groups), None, requested_output_groups);
+    let artifacts_by_output_group: Vec<(String, ArtifactsInOutputGroup)> = to_build
+        .get_all_artifacts_by_output_group()
+        .iter()
+        .map(|(name, group)| (name.clone(), group.clone()))
+        .collect();
+    // The per-group artifact lists the completion events carry.
+    let artifacts_to_build: Vec<(String, Vec<Artifact>)> = artifacts_by_output_group
+        .iter()
+        .map(|(name, group)| (name.clone(), group.artifacts.to_list().as_ref().clone()))
+        .collect();
     if env.values_missing() {
         return Ok(None);
     }
-    let all_artifacts: IndexSet<Artifact> = artifacts_to_build
+    let all_artifacts: IndexSet<Artifact> = to_build
+        .get_all_artifacts()
+        .to_list()
         .iter()
-        .flat_map(|(_, a)| a.iter().cloned())
+        .cloned()
         .collect();
     let keys: Vec<SkyKey> = all_artifacts.iter().map(artifact_key).collect();
     let input_deps = env.get_values_and_exceptions(&keys)?;
 
-    // ArtifactsToBuild.areAllOutputGroupsImportant() / getImportantArtifacts().
-    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:130 ArtifactsToBuild.areAllOutputGroupsImportant
-    let all_artifacts_are_important = artifacts_by_output_group
-        .iter()
-        .all(|(_, group)| group.important);
+    let all_artifacts_are_important = to_build.are_all_output_groups_important();
     // Prepare an ActionInputMap for important artifacts separately, to be used by BEP events.
     let important_artifacts: IndexSet<Artifact> = if all_artifacts_are_important {
         IndexSet::new()
     } else {
-        artifacts_by_output_group
+        to_build
+            .get_important_artifacts()
+            .to_list()
             .iter()
-            .filter(|(_, group)| group.important)
-            .flat_map(|(_, group)| group.artifacts.to_list().as_ref().clone())
+            .cloned()
             .collect()
     };
     let mut important_input_map = ImportantInputMap::default();

@@ -8,10 +8,10 @@ use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::depset::Depset;
 use blaze_starlark::depset::DepsetMemo;
 use blaze_starlark::loader::LoadMap;
-use common::eval_expr;
-use common::exec;
-use common::exec_err;
 use common::global_repr;
+use common::java_default::eval_expr;
+use common::java_default::exec;
+use common::java_default::exec_err;
 
 fn elem_type(src: &str, name: &str) -> String {
     let m = exec(src).unwrap();
@@ -327,7 +327,7 @@ fn test_frozen_list_element() {
         // Java also accepts depset([(x,)]); starlark-rust lists are never hashable, so that
         // fails here with "Value of type `list` is not hashable" (known difference).
         "load(':lib.bzl', 'x')\nbad = depset([x])\n",
-        StarlarkSemantics::default(),
+        StarlarkSemantics::java_default(),
         loads,
     );
     assert_eq!(
@@ -346,7 +346,7 @@ fn test_constructor_depth_limit() {
     );
     let sem = StarlarkSemantics {
         nested_set_depth_limit: 100,
-        ..Default::default()
+        ..StarlarkSemantics::java_default()
     };
     let (r, _) = common::exec_with(
         &format!("{setup}r = create_depset(99)\n"),

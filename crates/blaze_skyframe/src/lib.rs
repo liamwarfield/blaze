@@ -79,16 +79,25 @@
 //! is claimed and handed to its pool; its task computes it as today.
 //!
 //! PORT: no Java counterpart (the mode flag goes in stage 7, when every function is
-//! restartable). In stage 0b only test functions are restartable. A blocking request (or a
-//! deferring lookup) of a restartable node that is not done enqueues it and parks the frame
-//! until the node has an outcome, giving its slot back; the commit that makes the frame's node
-//! ready pushes the frame's resume where Java enqueues the parent again (states 1 and 8 of the
-//! plan). Not ported yet, each failing loudly: a dirty restartable node that checks the deps of
-//! its last build (stage 0b-2); a stallable restartable key (stage 5); a cycle through blocking
-//! frames parked on restartable nodes, found when the evaluation is quiescent (the plan's
-//! state 4 step); an inline commit that enqueues a restartable parent behind its inline
-//! parent's place, where Java runs that parent before the inline parent (N-29, stage 0b-1d).
-//! `Environment::depend_on_future` still waits for its future within the run.
+//! restartable). In stage 0b only test functions are restartable. A blocking request of a
+//! restartable node that is not done (or a deferring lookup with one among its undone deps,
+//! which then defers none of them) enqueues it and parks the frame until the node has an
+//! outcome, giving its slot back; the commit that makes the frame's node ready pushes the
+//! frame's resume where Java enqueues the parent again (states 1 and 8 of the plan). In every
+//! mode, a wait for a key whose owner is a parked frame is such a park too (N-31; a wait for a
+//! key a running thread computes returns by the wait for a slot, so the thread cap holds), and
+//! the commit of a key computed inline that pushes something after its inline parent's place
+//! parks its stack after pushing its own resume at that place (N-29), so the parent runs where
+//! Java runs it. A dirty restartable node checks the deps of its last build in Java's form: it
+//! enqueues a group's deps and returns, and the last one's signal enqueues it again; a run's new
+//! deps are split by the deps of the last build as in Java. The evaluation keeps the plan's
+//! activity account (running and queued work, roots left, parked threads with what each waits
+//! for; erratum 13): at a quiescence with threads parked, a stall gate's waiters are released
+//! first, and otherwise the waits of the parked threads end (the cycle release, state 4): they
+//! answer that the dep is in a cycle, the frames return with their nodes undone, and the cycle
+//! detector reports the cycle as at the end of any evaluation. Not ported yet, failing loudly: a
+//! stallable restartable key (stage 5). `Environment::depend_on_future` still waits for its
+//! future within the run.
 
 //! ## Errors
 //!

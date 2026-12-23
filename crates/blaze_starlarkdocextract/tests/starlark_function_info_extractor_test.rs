@@ -9,7 +9,7 @@ use blaze_protos::stardoc_output::{
 use blaze_starlarkdocextract::extraction_exception::ExtractionException;
 use blaze_starlarkdocextract::label_renderer::LabelRenderer;
 use blaze_starlarkdocextract::starlark_function_info_extractor::from_name_and_function;
-use common::{FAKE_LABEL_STRING, exec};
+use common::{FAKE_LABEL_STRING, exec_java_default};
 
 /// Java's `exec(lines...)` returns the first global, which must be a function, and the tests pass
 /// it to `fromNameAndFunction`; here the function is looked up by its name in the loaded module.
@@ -18,7 +18,8 @@ fn extract_function(
     global: &str,
     function_name: &str,
 ) -> Result<StarlarkFunctionInfo, ExtractionException> {
-    let module = exec(source);
+    // Java: the test's `exec` makes a `new BazelEvaluationTestCase()` and never sets semantics.
+    let module = exec_java_default(source);
     let value = module
         .value
         .get_module()

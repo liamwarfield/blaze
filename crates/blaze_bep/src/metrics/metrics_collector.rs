@@ -766,11 +766,11 @@ impl MetricsCollector {
             .count_action_result(action_result.spawn_results());
         let mut state = self.state.lock();
         let action_stats = state.action_stats_for(mnemonic);
-        let system_time = cumulative_command_execution_system_time_in_ms(action_result);
+        let system_time = action_result.cumulative_command_execution_system_time_in_ms();
         if system_time > 0 {
             action_stats.system_time += system_time as i64;
         }
-        let user_time = cumulative_command_execution_user_time_in_ms(action_result);
+        let user_time = action_result.cumulative_command_execution_user_time_in_ms();
         if user_time > 0 {
             action_stats.user_time += user_time as i64;
         }
@@ -1146,25 +1146,6 @@ impl MetricsCollector {
                 .collect(),
         }
     }
-}
-
-/// `ActionResult.cumulativeCommandExecutionSystemTimeInMs()`.
-// Java: com/google/devtools/build/lib/actions/ActionResult.java ActionResult.cumulativeCommandExecutionSystemTimeInMs
-fn cumulative_command_execution_system_time_in_ms(action_result: &ActionResult) -> i32 {
-    // getCumulativeInt(SpawnResult::getSystemTimeInMs)
-    action_result.spawn_results().iter().fold(0i32, |total, r| {
-        total.wrapping_add(r.get_system_time_in_ms())
-    })
-}
-
-/// `ActionResult.cumulativeCommandExecutionUserTimeInMs()`.
-// Java: com/google/devtools/build/lib/actions/ActionResult.java ActionResult.cumulativeCommandExecutionUserTimeInMs
-fn cumulative_command_execution_user_time_in_ms(action_result: &ActionResult) -> i32 {
-    // getCumulativeInt(SpawnResult::getUserTimeInMs)
-    action_result
-        .spawn_results()
-        .iter()
-        .fold(0i32, |total, r| total.wrapping_add(r.get_user_time_in_ms()))
 }
 
 /// `buildGraphMetrics.mergeFrom(other)`: proto3 `mergeFrom` sets each scalar field of `other`

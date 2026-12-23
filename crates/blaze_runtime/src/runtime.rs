@@ -1801,9 +1801,7 @@ mod tests {
         assert_eq!(names(), sorted(&["foo", "bar", "command-p5.profile.gz"]));
     }
 
-    #[test]
-    #[ignore = "needs BlazeRuntime.afterCommand as a runtime method (Blaze's is the dispatcher's after_command) and a CommandEnvironment built outside the dispatcher; the same behaviour runs in dispatcher_tests crash_prevents_new_command"]
-    fn crash_test() {}
+    // crash_test: ported in dispatcher_tests::blaze_runtime_crash.
 
     // adds_response_extensions: ported in dispatcher_tests::blaze_runtime_response_extensions.
 
@@ -1821,9 +1819,7 @@ mod tests {
 
     // adds_idle_tasks_from_modules: ported in dispatcher_tests::blaze_runtime_idle_tasks.
 
-    #[test]
-    #[ignore = "needs a BlazeRuntime test builder with fake modules"]
-    fn adds_commands_from_modules() {}
+    // adds_commands_from_modules: ported in dispatcher_tests::blaze_runtime_commands_from_modules.
 
     #[test]
     #[ignore = "needs BlazeService"]

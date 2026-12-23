@@ -42,6 +42,7 @@ use blaze_starlark::EvalError;
 use blaze_starlark::Phase;
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::error::StackEntry;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
 use parking_lot::Mutex;
@@ -512,10 +513,9 @@ impl RegularRunnableExtension {
                     },
                     abort: None,
                 };
-                // PORT: Java's thread is named "module extension <id>" with
-                // `SymbolGenerator.create(extensionId)`; the main repo mapping comes from the
-                // thread context (`ModuleExtensionEvalStarlarkThreadContext extends
-                // StarlarkThreadContext`).
+                // PORT: Java's thread is named "module extension <id>"; Blaze's threads have no
+                // names. The main repo mapping comes from the thread context
+                // (`ModuleExtensionEvalStarlarkThreadContext extends StarlarkThreadContext`).
                 // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:293 RegularRunnableExtension.runInternal
                 let profile = blaze_util::profiler::Profiler::instance()
                     .profile_with(blaze_util::profiler::ProfilerTask::BZLMOD, || {
@@ -527,6 +527,8 @@ impl RegularRunnableExtension {
                     Phase::ModuleExtension,
                     starlark_semantics.clone(),
                     Some(main_repository_mapping.clone()),
+                    // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:289 RegularRunnableExtension.runInternal
+                    SymbolOwner::keyed("ModuleExtensionId", extension_id.to_string()),
                     payload,
                     move |heap| {
                         crate::starlark::context::alloc_module_ctx(heap, module_ctx, execute_wasm)

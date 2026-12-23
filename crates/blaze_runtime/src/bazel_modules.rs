@@ -48,7 +48,7 @@ use crate::command_registry::{
     PrintActionCommand, QueryCommand, RunCommand, TestCommand, VendorCommand,
 };
 use crate::info_item::InfoItem;
-use crate::module::{AbruptExitException, BlazeModule, ServerBuilder};
+use crate::module::{AbruptExitException, BlazeModule, OptionsSupplier, ServerBuilder};
 use crate::options_result::OptionsParsingResult;
 
 /// `Bazel.BAZEL_MODULES` instantiated (`BlazeRuntime.createBlazeModules`), as `BlazeRuntime`
@@ -129,14 +129,16 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
 // Java: com/google/devtools/build/lib/bazel/BazelStartupOptionsModule.java:25 BazelStartupOptionsModule
 pub struct BazelStartupOptionsModule;
 
-impl BlazeModule for BazelStartupOptionsModule {
-    fn name(&self) -> &'static str {
-        "BazelStartupOptionsModule"
-    }
-
+impl OptionsSupplier for BazelStartupOptionsModule {
     // Java: com/google/devtools/build/lib/bazel/BazelStartupOptionsModule.java:82 BazelStartupOptionsModule.getStartupOptions
     fn get_startup_options(&self) -> Vec<OptionsClassRef> {
         vec![BazelStartupOptionsModuleOptions::class()]
+    }
+}
+
+impl BlazeModule for BazelStartupOptionsModule {
+    fn name(&self) -> &'static str {
+        "BazelStartupOptionsModule"
     }
 }
 
@@ -145,6 +147,13 @@ impl BlazeModule for BazelStartupOptionsModule {
 // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:34 CommandProfilerModule
 #[derive(Default)]
 pub struct CommandProfilerModule(crate::command_profiler_module::CommandProfilerModule);
+
+impl OptionsSupplier for CommandProfilerModule {
+    // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:81 CommandProfilerModule.getCommonCommandOptions
+    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
+        vec![CommandProfilerModuleOptions::class()]
+    }
+}
 
 impl BlazeModule for CommandProfilerModule {
     fn name(&self) -> &'static str {
@@ -162,11 +171,6 @@ impl BlazeModule for CommandProfilerModule {
         self.0.after_command();
         Ok(())
     }
-
-    // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:81 CommandProfilerModule.getCommonCommandOptions
-    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
-        vec![CommandProfilerModuleOptions::class()]
-    }
 }
 
 /// Module providing the "no spawn cache" action context.
@@ -174,6 +178,8 @@ impl BlazeModule for CommandProfilerModule {
 /// `SpawnCache.NO_CACHE` (`blaze_buildtool::buildtool::execution_tool`).
 // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:23 NoSpawnCacheModule
 pub struct NoSpawnCacheModule;
+
+impl OptionsSupplier for NoSpawnCacheModule {}
 
 impl BlazeModule for NoSpawnCacheModule {
     fn name(&self) -> &'static str {
@@ -189,14 +195,16 @@ impl BlazeModule for NoSpawnCacheModule {
 // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialModule.java:31 CredentialModule
 pub struct CredentialModule;
 
-impl BlazeModule for CredentialModule {
-    fn name(&self) -> &'static str {
-        "CredentialModule"
-    }
-
+impl OptionsSupplier for CredentialModule {
     // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialModule.java:56 CredentialModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![AuthAndTLSOptions::class()]
+    }
+}
+
+impl BlazeModule for CredentialModule {
+    fn name(&self) -> &'static str {
+        "CredentialModule"
     }
 
     // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialModule.java:61 CredentialModule.beforeCommand
@@ -222,6 +230,8 @@ pub struct CommandLogModule {
     /// `logOutputStream`: the open `command.log` of the running command, if it writes one.
     log_output_stream: parking_lot::Mutex<Option<Arc<dyn blaze_events::OutputStream>>>,
 }
+
+impl OptionsSupplier for CommandLogModule {}
 
 impl BlazeModule for CommandLogModule {
     fn name(&self) -> &'static str {
@@ -352,20 +362,24 @@ fn get_command_log_path(output_base: &blaze_vfs::Path) -> blaze_vfs::Path {
 // Java: com/google/devtools/build/lib/runtime/MemoryPressureModule.java:31 MemoryPressureModule
 pub struct MemoryPressureModule;
 
-impl BlazeModule for MemoryPressureModule {
-    fn name(&self) -> &'static str {
-        "MemoryPressureModule"
-    }
-
+impl OptionsSupplier for MemoryPressureModule {
     // Java: com/google/devtools/build/lib/runtime/MemoryPressureModule.java:39 MemoryPressureModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![MemoryPressureOptions::class()]
     }
 }
 
+impl BlazeModule for MemoryPressureModule {
+    fn name(&self) -> &'static str {
+        "MemoryPressureModule"
+    }
+}
+
 /// A module that dumps thread stacks (see `crate::thread_dump_module`).
 // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:56 ThreadDumpModule
 pub struct ThreadDumpModule;
+
+impl OptionsSupplier for ThreadDumpModule {}
 
 impl BlazeModule for ThreadDumpModule {
     fn name(&self) -> &'static str {
@@ -389,6 +403,8 @@ impl BlazeModule for ThreadDumpModule {
 // Java: com/google/devtools/build/lib/platform/SleepPreventionModule.java:23 SleepPreventionModule
 pub struct SleepPreventionModule;
 
+impl OptionsSupplier for SleepPreventionModule {}
+
 impl BlazeModule for SleepPreventionModule {
     fn name(&self) -> &'static str {
         "SleepPreventionModule"
@@ -400,6 +416,8 @@ impl BlazeModule for SleepPreventionModule {
 /// suspension callback; `portable_start_suspend_monitoring` is empty on Linux).
 // Java: com/google/devtools/build/lib/platform/SystemSuspensionModule.java:26 SystemSuspensionModule
 pub struct SystemSuspensionModule;
+
+impl OptionsSupplier for SystemSuspensionModule {}
 
 impl BlazeModule for SystemSuspensionModule {
     fn name(&self) -> &'static str {
@@ -414,6 +432,8 @@ impl BlazeModule for SystemSuspensionModule {
 // Java: com/google/devtools/build/lib/bazel/BazelFileSystemModule.java:46 BazelFileSystemModule
 pub struct BazelFileSystemModule;
 
+impl OptionsSupplier for BazelFileSystemModule {}
+
 impl BlazeModule for BazelFileSystemModule {
     fn name(&self) -> &'static str {
         "BazelFileSystemModule"
@@ -423,6 +443,8 @@ impl BlazeModule for BazelFileSystemModule {
 /// Module for mobile_install.
 // Java: com/google/devtools/build/lib/runtime/mobileinstall/MobileInstallModule.java:23 MobileInstallModule
 pub struct MobileInstallModule;
+
+impl OptionsSupplier for MobileInstallModule {}
 
 impl BlazeModule for MobileInstallModule {
     fn name(&self) -> &'static str {
@@ -450,11 +472,7 @@ impl BlazeModule for MobileInstallModule {
 // PORT: skipped, the factory is made where it is used (blaze_analysis analysis_services): BazelWorkspaceStatusModule.workspaceInit
 pub struct BazelWorkspaceStatusModule;
 
-impl BlazeModule for BazelWorkspaceStatusModule {
-    fn name(&self) -> &'static str {
-        "BazelWorkspaceStatusModule"
-    }
-
+impl OptionsSupplier for BazelWorkspaceStatusModule {
     // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java:324 BazelWorkspaceStatusModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -465,10 +483,23 @@ impl BlazeModule for BazelWorkspaceStatusModule {
     }
 }
 
+impl BlazeModule for BazelWorkspaceStatusModule {
+    fn name(&self) -> &'static str {
+        "BazelWorkspaceStatusModule"
+    }
+}
+
 /// Provides the `DiffAwareness` implementations available to Bazel.
 /// PORT: skipped, incremental (workspaceInit registers the `--watchfs` diff awareness).
 // Java: com/google/devtools/build/lib/bazel/BazelDiffAwarenessModule.java:28 BazelDiffAwarenessModule
 pub struct BazelDiffAwarenessModule;
+
+impl OptionsSupplier for BazelDiffAwarenessModule {
+    // Java: com/google/devtools/build/lib/bazel/BazelDiffAwarenessModule.java:37 BazelDiffAwarenessModule.getCommonCommandOptions
+    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
+        vec![LocalDiffAwarenessOptions::class()]
+    }
+}
 
 impl BlazeModule for BazelDiffAwarenessModule {
     fn name(&self) -> &'static str {
@@ -486,11 +517,6 @@ impl BlazeModule for BazelDiffAwarenessModule {
         builder.add_diff_awareness_factory(Arc::new(
             blaze_sky_loading::diff_awareness::LocalDiffAwarenessFactory::new(Vec::new()),
         ));
-    }
-
-    // Java: com/google/devtools/build/lib/bazel/BazelDiffAwarenessModule.java:37 BazelDiffAwarenessModule.getCommonCommandOptions
-    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
-        vec![LocalDiffAwarenessOptions::class()]
     }
 }
 
@@ -536,11 +562,7 @@ impl RemoteModule {
     }
 }
 
-impl BlazeModule for RemoteModule {
-    fn name(&self) -> &'static str {
-        "RemoteModule"
-    }
-
+impl OptionsSupplier for RemoteModule {
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:206 RemoteModule.getStartupOptions
     fn get_startup_options(&self) -> Vec<OptionsClassRef> {
         vec![RemoteStartupOptions::class()]
@@ -549,6 +571,12 @@ impl BlazeModule for RemoteModule {
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1341 RemoteModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![RemoteOptions::class(), AuthAndTLSOptions::class()]
+    }
+}
+
+impl BlazeModule for RemoteModule {
+    fn name(&self) -> &'static str {
+        "RemoteModule"
     }
 
     /// In the dispatcher's loop over the modules, in this module's place: its events (the
@@ -636,6 +664,13 @@ impl BazelRepositoryModule {
     }
 }
 
+impl OptionsSupplier for BazelRepositoryModule {
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:781 BazelRepositoryModule.getCommonCommandOptions
+    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
+        vec![RepositoryOptions::class()]
+    }
+}
+
 impl BlazeModule for BazelRepositoryModule {
     fn name(&self) -> &'static str {
         "BazelRepositoryModule"
@@ -692,11 +727,6 @@ impl BlazeModule for BazelRepositoryModule {
         // builder.addSkyFunction(SkyFunctions.MODULE_FILE, moduleFileFunction).
         // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:232 BazelRepositoryModule.workspaceInit
         builder.set_module_file_function_builtin_modules(builtin_modules);
-    }
-
-    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:781 BazelRepositoryModule.getCommonCommandOptions
-    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
-        vec![RepositoryOptions::class()]
     }
 
     /// The repo contents cache part of `beforeCommand`: when the cache is enabled, its shared
@@ -894,6 +924,8 @@ fn detailed_exit_code(message: &str, code: ExternalRepositoryCode) -> AbruptExit
 // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryDebugModule.java:31 StarlarkRepositoryDebugModule
 pub struct StarlarkRepositoryDebugModule;
 
+impl OptionsSupplier for StarlarkRepositoryDebugModule {}
+
 impl BlazeModule for StarlarkRepositoryDebugModule {
     fn name(&self) -> &'static str {
         "StarlarkRepositoryDebugModule"
@@ -953,6 +985,13 @@ fn workspace_rule_log_exit(
             code: code as i32,
         })),
     }))
+}
+
+impl OptionsSupplier for WorkspaceRuleModule {
+    // Java: com/google/devtools/build/lib/bazel/debug/WorkspaceRuleModule.java:86 WorkspaceRuleModule.getCommonCommandOptions
+    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
+        vec![DebuggingOptions::class()]
+    }
 }
 
 impl BlazeModule for WorkspaceRuleModule {
@@ -1015,11 +1054,6 @@ impl BlazeModule for WorkspaceRuleModule {
             )
         })
     }
-
-    // Java: com/google/devtools/build/lib/bazel/debug/WorkspaceRuleModule.java:86 WorkspaceRuleModule.getCommonCommandOptions
-    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
-        vec![DebuggingOptions::class()]
-    }
 }
 
 /// Adds support for coverage report generation.
@@ -1028,11 +1062,7 @@ impl BlazeModule for WorkspaceRuleModule {
 // Java: com/google/devtools/build/lib/bazel/coverage/BazelCoverageReportModule.java:42 BazelCoverageReportModule
 pub struct BazelCoverageReportModule;
 
-impl BlazeModule for BazelCoverageReportModule {
-    fn name(&self) -> &'static str {
-        "BazelCoverageReportModule"
-    }
-
+impl OptionsSupplier for BazelCoverageReportModule {
     // Java: com/google/devtools/build/lib/bazel/coverage/BazelCoverageReportModule.java:73 BazelCoverageReportModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -1040,6 +1070,12 @@ impl BlazeModule for BazelCoverageReportModule {
         } else {
             vec![]
         }
+    }
+}
+
+impl BlazeModule for BazelCoverageReportModule {
+    fn name(&self) -> &'static str {
+        "BazelCoverageReportModule"
     }
 }
 
@@ -1055,6 +1091,17 @@ pub struct StarlarkDebuggerModule {
     /// Whether the code of the kept graph was compiled with the debugger's hook (the flag's
     /// value at the last command that ran with the module).
     graph_instrumented: std::sync::atomic::AtomicBool,
+}
+
+impl OptionsSupplier for StarlarkDebuggerModule {
+    // Java: com/google/devtools/build/lib/starlarkdebug/module/StarlarkDebuggerModule.java:55 StarlarkDebuggerModule.getCommandOptions
+    fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
+        if command_name == "build" {
+            vec![StarlarkDebuggerOptions::class()]
+        } else {
+            vec![]
+        }
+    }
 }
 
 impl BlazeModule for StarlarkDebuggerModule {
@@ -1081,15 +1128,6 @@ impl BlazeModule for StarlarkDebuggerModule {
     fn after_command(&self) -> Result<(), AbruptExitException> {
         disable_debugging();
         Ok(())
-    }
-
-    // Java: com/google/devtools/build/lib/starlarkdebug/module/StarlarkDebuggerModule.java:55 StarlarkDebuggerModule.getCommandOptions
-    fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
-        if command_name == "build" {
-            vec![StarlarkDebuggerOptions::class()]
-        } else {
-            vec![]
-        }
     }
 
     // Java: com/google/devtools/build/lib/starlarkdebug/module/StarlarkDebuggerModule.java:62 StarlarkDebuggerModule.blazeShutdown
@@ -1252,6 +1290,8 @@ fn disable_debugging() {
 // Java: com/google/devtools/build/lib/bazel/CacheHitReportingModule.java:31 CacheHitReportingModule
 pub struct CacheHitReportingModule;
 
+impl OptionsSupplier for CacheHitReportingModule {}
+
 impl BlazeModule for CacheHitReportingModule {
     fn name(&self) -> &'static str {
         "CacheHitReportingModule"
@@ -1317,7 +1357,7 @@ fn java_chars(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// `java.net.URI.toLower` (US-ASCII only).
+/// `java.net.URI.toLower`: maps `A`-`Z` to `a`-`z` and leaves every other unit as it is.
 fn uri_to_lower(c: u16) -> i32 {
     if (b'A' as u16..=b'Z' as u16).contains(&c) {
         (c + (b'a' - b'A') as u16) as i32
@@ -1326,7 +1366,7 @@ fn uri_to_lower(c: u16) -> i32 {
     }
 }
 
-/// `java.net.URI.toUpper` (US-ASCII only).
+/// `java.net.URI.toUpper`: maps `a`-`z` to `A`-`Z` and leaves every other unit as it is.
 fn uri_to_upper(c: u16) -> i32 {
     if (b'a' as u16..=b'z' as u16).contains(&c) {
         (c - (b'a' - b'A') as u16) as i32
@@ -1438,7 +1478,7 @@ fn uri_equal(s: Option<&str>, t: Option<&str>) -> bool {
     }
 }
 
-/// `java.net.URI.equalIgnoringCase(String, String)` (US-ASCII only).
+/// `java.net.URI.equalIgnoringCase(String, String)`: case folds only the letters `A`-`Z`.
 fn uri_equal_ignoring_case(s: Option<&str>, t: Option<&str>) -> bool {
     match (s, t) {
         (None, None) => true,
@@ -1566,6 +1606,8 @@ impl blaze_events::EventBus for CacheHitReportingSubscriber {
 // Java: com/google/devtools/build/lib/bazel/SpawnLogModule.java:48 SpawnLogModule
 pub struct SpawnLogModule;
 
+impl OptionsSupplier for SpawnLogModule {}
+
 impl BlazeModule for SpawnLogModule {
     fn name(&self) -> &'static str {
         "SpawnLogModule"
@@ -1580,6 +1622,8 @@ impl BlazeModule for SpawnLogModule {
 // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:47 BazelLockFileModule
 pub struct BazelLockFileModule;
 
+impl OptionsSupplier for BazelLockFileModule {}
+
 impl BlazeModule for BazelLockFileModule {
     fn name(&self) -> &'static str {
         "BazelLockFileModule"
@@ -1592,11 +1636,7 @@ impl BlazeModule for BazelLockFileModule {
 // Java: com/google/devtools/build/lib/outputfilter/OutputFilteringModule.java:34 OutputFilteringModule
 pub struct OutputFilteringModule;
 
-impl BlazeModule for OutputFilteringModule {
-    fn name(&self) -> &'static str {
-        "OutputFilteringModule"
-    }
-
+impl OptionsSupplier for OutputFilteringModule {
     // Java: com/google/devtools/build/lib/outputfilter/OutputFilteringModule.java:60 OutputFilteringModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -1604,6 +1644,12 @@ impl BlazeModule for OutputFilteringModule {
         } else {
             vec![]
         }
+    }
+}
+
+impl BlazeModule for OutputFilteringModule {
+    fn name(&self) -> &'static str {
+        "OutputFilteringModule"
     }
 }
 
@@ -1615,11 +1661,7 @@ impl BlazeModule for OutputFilteringModule {
 // Java: com/google/devtools/build/lib/worker/WorkerModule.java:49 WorkerModule
 pub struct WorkerModule;
 
-impl BlazeModule for WorkerModule {
-    fn name(&self) -> &'static str {
-        "WorkerModule"
-    }
-
+impl OptionsSupplier for WorkerModule {
     // Java: com/google/devtools/build/lib/worker/WorkerModule.java:62 WorkerModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -1627,6 +1669,12 @@ impl BlazeModule for WorkerModule {
         } else {
             vec![]
         }
+    }
+}
+
+impl BlazeModule for WorkerModule {
+    fn name(&self) -> &'static str {
+        "WorkerModule"
     }
 
     // Java: com/google/devtools/build/lib/worker/WorkerModule.java:67 WorkerModule.beforeCommand
@@ -1773,6 +1821,8 @@ fn java_format_g(x: f64) -> String {
     )
 }
 
+impl OptionsSupplier for CacheFileDigestsModule {}
+
 impl BlazeModule for CacheFileDigestsModule {
     fn name(&self) -> &'static str {
         "CacheFileDigestsModule"
@@ -1801,6 +1851,8 @@ impl BlazeModule for CacheFileDigestsModule {
 // Java: com/google/devtools/build/lib/standalone/StandaloneModule.java:47 StandaloneModule
 pub struct StandaloneModule;
 
+impl OptionsSupplier for StandaloneModule {}
+
 impl BlazeModule for StandaloneModule {
     fn name(&self) -> &'static str {
         "StandaloneModule"
@@ -1820,6 +1872,17 @@ pub struct SandboxModule {
     /// `--experimental_sandbox_async_tree_delete_idle_threads` of the running command (`None`
     /// when its options have no `SandboxOptions`), read by afterCommand.
     async_tree_delete_threads: parking_lot::Mutex<Option<i32>>,
+}
+
+impl OptionsSupplier for SandboxModule {
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:106 SandboxModule.getCommandOptions
+    fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
+        if command_name == "build" {
+            vec![SandboxOptions::class()]
+        } else {
+            vec![]
+        }
+    }
 }
 
 impl BlazeModule for SandboxModule {
@@ -1857,15 +1920,6 @@ impl BlazeModule for SandboxModule {
     fn blaze_shutdown_on_crash(&self, _exit_code: &crate::exit_code::DetailedExitCode) {
         blaze_exec::sandbox::sandbox_module::SandboxModule::shutdown_for_server();
     }
-
-    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:106 SandboxModule.getCommandOptions
-    fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
-        if command_name == "build" {
-            vec![SandboxOptions::class()]
-        } else {
-            vec![]
-        }
-    }
 }
 
 /// Blaze module for the build summary message that reports various stats to the user.
@@ -1874,6 +1928,8 @@ impl BlazeModule for SandboxModule {
 /// `report_build_summary_stats`). PORT: skipped, profiling: the critical path computer.
 // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:52 BuildSummaryStatsModule
 pub struct BuildSummaryStatsModule;
+
+impl OptionsSupplier for BuildSummaryStatsModule {}
 
 impl BlazeModule for BuildSummaryStatsModule {
     fn name(&self) -> &'static str {
@@ -1888,11 +1944,7 @@ impl BlazeModule for BuildSummaryStatsModule {
 // Java: com/google/devtools/build/lib/dynamic/DynamicExecutionModule.java:54 DynamicExecutionModule
 pub struct DynamicExecutionModule;
 
-impl BlazeModule for DynamicExecutionModule {
-    fn name(&self) -> &'static str {
-        "DynamicExecutionModule"
-    }
-
+impl OptionsSupplier for DynamicExecutionModule {
     // Java: com/google/devtools/build/lib/dynamic/DynamicExecutionModule.java:71 DynamicExecutionModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -1903,6 +1955,12 @@ impl BlazeModule for DynamicExecutionModule {
     }
 }
 
+impl BlazeModule for DynamicExecutionModule {
+    fn name(&self) -> &'static str {
+        "DynamicExecutionModule"
+    }
+}
+
 /// Module implementing the rule set of Bazel.
 /// PORT: registerActionContexts is ported with the command's execution setup
 /// (`blaze_sky_top::execution_phase`); the fragment options of `BazelRuleClassProvider.setup`
@@ -1910,11 +1968,7 @@ impl BlazeModule for DynamicExecutionModule {
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:34 BazelRulesModule
 pub struct BazelRulesModule;
 
-impl BlazeModule for BazelRulesModule {
-    fn name(&self) -> &'static str {
-        "BazelRulesModule"
-    }
-
+impl OptionsSupplier for BazelRulesModule {
     // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:968 BazelRulesModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -1925,6 +1979,12 @@ impl BlazeModule for BazelRulesModule {
         } else {
             vec![BazelRulesModuleAllCommandGraveyardOptions::class()]
         }
+    }
+}
+
+impl BlazeModule for BazelRulesModule {
+    fn name(&self) -> &'static str {
+        "BazelRulesModule"
     }
 
     // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:963 BazelRulesModule.initializeRuleClasses
@@ -1947,11 +2007,7 @@ impl BlazeModule for BazelRulesModule {
 // Java: com/google/devtools/build/lib/bazel/rules/BazelStrategyModule.java:40 BazelStrategyModule
 pub struct BazelStrategyModule;
 
-impl BlazeModule for BazelStrategyModule {
-    fn name(&self) -> &'static str {
-        "BazelStrategyModule"
-    }
-
+impl OptionsSupplier for BazelStrategyModule {
     // Java: com/google/devtools/build/lib/bazel/rules/BazelStrategyModule.java:42 BazelStrategyModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -1959,6 +2015,12 @@ impl BlazeModule for BazelStrategyModule {
         } else {
             vec![]
         }
+    }
+}
+
+impl BlazeModule for BazelStrategyModule {
+    fn name(&self) -> &'static str {
+        "BazelStrategyModule"
     }
 }
 
@@ -1972,6 +2034,8 @@ impl BlazeModule for BazelStrategyModule {
 // PORT: skipped, only the OK status is ever made (NoOpConnectivityModule.getStatus) and its readers test only for OK, so neither a status object nor its warning text is built: ConnectivityStatus.<init>, ConnectivityStatus.toString, ConnectivityStatus.Status.<init>
 pub struct NoOpConnectivityModule;
 
+impl OptionsSupplier for NoOpConnectivityModule {}
+
 impl BlazeModule for NoOpConnectivityModule {
     fn name(&self) -> &'static str {
         "NoOpConnectivityModule"
@@ -1982,6 +2046,8 @@ impl BlazeModule for NoOpConnectivityModule {
 /// PORT: skipped, memory instrumentation (blazeStartup, workspaceInit, beforeCommand).
 // Java: com/google/devtools/build/lib/profiler/memory/AllocationTrackerModule.java:49 AllocationTrackerModule
 pub struct AllocationTrackerModule;
+
+impl OptionsSupplier for AllocationTrackerModule {}
 
 impl BlazeModule for AllocationTrackerModule {
     fn name(&self) -> &'static str {
@@ -2005,6 +2071,13 @@ impl Default for PackageMetricsModule {
     }
 }
 
+impl OptionsSupplier for PackageMetricsModule {
+    // Java: com/google/devtools/build/lib/packages/metrics/PackageMetricsModule.java:82 PackageMetricsModule.getCommonCommandOptions
+    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
+        vec![PackageMetricsModuleOptions::class()]
+    }
+}
+
 impl BlazeModule for PackageMetricsModule {
     fn name(&self) -> &'static str {
         "PackageMetricsModule"
@@ -2016,11 +2089,6 @@ impl BlazeModule for PackageMetricsModule {
     ) -> Option<Arc<dyn blaze_packages::package::package_loading_listener::PackageLoadingListener>>
     {
         Some(self.package_loading_listener.clone())
-    }
-
-    // Java: com/google/devtools/build/lib/packages/metrics/PackageMetricsModule.java:82 PackageMetricsModule.getCommonCommandOptions
-    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
-        vec![PackageMetricsModuleOptions::class()]
     }
 
     // Java: com/google/devtools/build/lib/packages/metrics/PackageMetricsModule.java:87 PackageMetricsModule.beforeCommand
@@ -2059,6 +2127,17 @@ impl BlazeModule for PackageMetricsModule {
 #[derive(Default)]
 pub struct ExecutionGraphModule(crate::execution_graph_module::ExecutionGraphModule);
 
+impl OptionsSupplier for ExecutionGraphModule {
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:195 ExecutionGraphModule.getCommandOptions
+    fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
+        if command_name == "build" {
+            vec![ExecutionGraphModuleExecutionGraphOptions::class()]
+        } else {
+            vec![]
+        }
+    }
+}
+
 impl BlazeModule for ExecutionGraphModule {
     fn name(&self) -> &'static str {
         "ExecutionGraphModule"
@@ -2074,15 +2153,6 @@ impl BlazeModule for ExecutionGraphModule {
     fn after_command(&self) -> Result<(), AbruptExitException> {
         self.0.after_command()
     }
-
-    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:195 ExecutionGraphModule.getCommandOptions
-    fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
-        if command_name == "build" {
-            vec![ExecutionGraphModuleExecutionGraphOptions::class()]
-        } else {
-            vec![]
-        }
-    }
 }
 
 // Java: com/google/devtools/build/lib/runtime/commands/BuiltinCommandModule.java:25 BuiltinCommandModule.<init>
@@ -2090,6 +2160,8 @@ impl BlazeModule for ExecutionGraphModule {
 /// `RunCommand` that uses `StandaloneTestStrategy.DEFAULT_LOCAL_POLICY`).
 // Java: com/google/devtools/build/lib/bazel/BazelBuiltinCommandModule.java:21 BazelBuiltinCommandModule
 pub struct BazelBuiltinCommandModule;
+
+impl OptionsSupplier for BazelBuiltinCommandModule {}
 
 impl BlazeModule for BazelBuiltinCommandModule {
     fn name(&self) -> &'static str {
@@ -2138,11 +2210,7 @@ impl BlazeModule for BazelBuiltinCommandModule {
 // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:81 IncludeScanningModule
 pub struct IncludeScanningModule;
 
-impl BlazeModule for IncludeScanningModule {
-    fn name(&self) -> &'static str {
-        "IncludeScanningModule"
-    }
-
+impl OptionsSupplier for IncludeScanningModule {
     // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:120 IncludeScanningModule.getCommandOptions
     fn get_command_options(&self, command_name: &str) -> Vec<OptionsClassRef> {
         if command_name == "build" {
@@ -2153,15 +2221,149 @@ impl BlazeModule for IncludeScanningModule {
     }
 }
 
+impl BlazeModule for IncludeScanningModule {
+    fn name(&self) -> &'static str {
+        "IncludeScanningModule"
+    }
+}
+
 /// Sets up Skymeld (merged analysis and execution).
 /// PORT: beforeCommand (whether the request merges analysis and execution) is ported with the
 /// build command (`crate::commands::build::determine_if_merging_analysis_execution`).
 // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:25 SkymeldModule
 pub struct SkymeldModule;
 
+impl OptionsSupplier for SkymeldModule {}
+
 impl BlazeModule for SkymeldModule {
     fn name(&self) -> &'static str {
         "SkymeldModule"
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:30 SkymeldModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        let merged = Self::determine_if_merging_analysis_execution(env);
+        env.set_merged_analysis_and_execution(merged);
+        Ok(())
+    }
+}
+
+impl SkymeldModule {
+    /// The `logger.atInfo()` lines that say why the flag is ignored go to the server log
+    /// (`blaze_util::server_logger`).
+    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:34 SkymeldModule.determineIfMergingAnalysisExecution
+    fn determine_if_merging_analysis_execution(env: &CommandEnvironment) -> bool {
+        let log = |message: &str| {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.skyframe.SkymeldModule",
+                "determineIfMergingAnalysisExecution",
+                message,
+            )
+        };
+        let command_name = env.get_command_name();
+        let package_locator = env.get_package_locator();
+        let options = env.get_options();
+        let build_request_options =
+            options
+                .get_options::<blaze_optdefs::command::build_request_options::BuildRequestOptions>(
+                );
+        let mut effective_value = Self::get_plain_value_from_flag(build_request_options.as_ref());
+        // From here on `effective_value` implies that the BuildRequestOptions are there.
+        let build_request = |f: &dyn Fn(
+            &blaze_optdefs::command::build_request_options::BuildRequestOptions,
+        ) -> bool| build_request_options.as_ref().is_some_and(f);
+
+        // With --nobuild nothing executes, so there is nothing to interleave with the analysis:
+        // --experimental_merged_skyframe_analysis_execution is dropped.
+        if effective_value && build_request(&|o| !o.perform_execution_phase) {
+            // Aquery and Cquery implicitly set --nobuild, so there's no need to have a warning
+            // here: it makes no different from the users' perspective.
+            if !(command_name == "aquery" || command_name == "cquery") {
+                log(
+                    "--experimental_merged_skyframe_analysis_execution is incompatible with \
+                     --nobuild and will be ignored.",
+                );
+            }
+            effective_value = false;
+        }
+        // TODO(b/245922903): Make --explain compatible with Skymeld.
+        if effective_value && build_request(&|o| o.explanation_path.is_some()) {
+            log(
+                "--experimental_merged_skyframe_analysis_execution is incompatible with --explain \
+                 and will be ignored.",
+            );
+            effective_value = false;
+        }
+
+        let having_multi_package_path =
+            package_locator.is_some_and(|l| l.get_path_entries().len() > 1);
+        // TODO(b/246324830): Skymeld and multi-package_path are incompatible.
+        if effective_value && having_multi_package_path {
+            // ImmutableList.toString of the roots.
+            log(&format!(
+                "--experimental_merged_skyframe_analysis_execution is incompatible with multiple \
+                 --package_path ( [{}]) and its value will be ignored.",
+                package_locator
+                    .map(|l| l.get_path_entries())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|root| root.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            effective_value = false;
+        }
+
+        if effective_value
+            && options
+                .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
+                .is_some_and(|o| o.cpu_heavy_sky_keys_thread_pool_size <= 0)
+        {
+            log(
+                "--experimental_merged_skyframe_analysis_execution is incompatible with a \
+                 non-positive --experimental_skyframe_cpu_heavy_skykeys_thread_pool_size and its \
+                 value will be ignored.",
+            );
+            effective_value = false;
+        }
+
+        if effective_value
+            && build_request(&|o| {
+                o.aquery_dump_after_build_format.is_some()
+                    || o.aquery_dump_after_build_output_file.is_some()
+            })
+        {
+            log(
+                "--experimental_merged_skyframe_analysis_execution is incompatible with \
+                 generating an aquery dump after builds and its value will be ignored.",
+            );
+            effective_value = false;
+        }
+
+        // TODO(b/245873370) --check_licenses is going away.
+        if effective_value
+            && options
+                .get_options::<blaze_optdefs::fragment::core_options::CoreOptions>()
+                .is_some_and(|o| o.check_licenses)
+        {
+            log(
+                "--experimental_merged_skyframe_analysis_execution is incompatible with \
+                 --check_licenses and its value will be ignored.",
+            );
+            effective_value = false;
+        }
+
+        effective_value
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:105 SkymeldModule.getPlainValueFromFlag
+    fn get_plain_value_from_flag(
+        build_request_options: Option<
+            &blaze_optdefs::command::build_request_options::BuildRequestOptions,
+        >,
+    ) -> bool {
+        build_request_options
+            .is_some_and(|o| o.merged_skyframe_analysis_execution_do_not_use_directly)
     }
 }
 
@@ -2169,6 +2371,8 @@ impl BlazeModule for SkymeldModule {
 /// PORT: skipped, incremental (workspaceInit, commandComplete).
 // Java: com/google/devtools/build/lib/skyframe/serialization/SerializationModule.java:29 SerializationModule
 pub struct SerializationModule;
+
+impl OptionsSupplier for SerializationModule {}
 
 impl BlazeModule for SerializationModule {
     fn name(&self) -> &'static str {
@@ -2288,6 +2492,8 @@ fn interruptible_shutdown(executor: &BlockWaitingExecutor) -> bool {
     interrupted
 }
 
+impl OptionsSupplier for BlockWaitingModule {}
+
 impl BlazeModule for BlockWaitingModule {
     fn name(&self) -> &'static str {
         "BlockWaitingModule"
@@ -2349,11 +2555,7 @@ pub struct BazelBuildEventServiceModule {
     keep_backend_connections: std::sync::atomic::AtomicBool,
 }
 
-impl BlazeModule for BazelBuildEventServiceModule {
-    fn name(&self) -> &'static str {
-        "BazelBuildEventServiceModule"
-    }
-
+impl OptionsSupplier for BazelBuildEventServiceModule {
     /// `optionsClass()` is `BuildEventServiceOptions` for Bazel.
     // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:195 BuildEventServiceModule.getCommonCommandOptions
     // Java: com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModule.java:92 BazelBuildEventServiceModule.optionsClass
@@ -2368,6 +2570,12 @@ impl BlazeModule for BazelBuildEventServiceModule {
             BuildEventStreamOptions::class(),
             BuildEventProtocolOptions::class(),
         ]
+    }
+}
+
+impl BlazeModule for BazelBuildEventServiceModule {
+    fn name(&self) -> &'static str {
+        "BazelBuildEventServiceModule"
     }
 
     // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:337 BuildEventServiceModule.beforeCommand
@@ -2467,6 +2675,8 @@ fn peak_present_since(collections: u64, collections_at_reset: u64) -> bool {
 // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:231 PostGCMemoryUseRecorder.PostGCMemoryUseRecorderModule
 pub struct PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule;
 
+impl OptionsSupplier for PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule {}
+
 impl BlazeModule for PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule {
     fn name(&self) -> &'static str {
         "PostGCMemoryUseRecorderModule"
@@ -2519,14 +2729,16 @@ impl PostGCMemoryUseRecorderGcAfterBuildModule {
     }
 }
 
-impl BlazeModule for PostGCMemoryUseRecorderGcAfterBuildModule {
-    fn name(&self) -> &'static str {
-        "GcAfterBuildModule"
-    }
-
+impl OptionsSupplier for PostGCMemoryUseRecorderGcAfterBuildModule {
     // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:283 PostGCMemoryUseRecorder.GcAfterBuildModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![PostGCMemoryUseRecorderGcAfterBuildModuleOptions::class()]
+    }
+}
+
+impl BlazeModule for PostGCMemoryUseRecorderGcAfterBuildModule {
+    fn name(&self) -> &'static str {
+        "GcAfterBuildModule"
     }
 
     // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:288 PostGCMemoryUseRecorder.GcAfterBuildModule.beforeCommand
@@ -2564,6 +2776,13 @@ pub struct MetricsModule {
     num_builds: Arc<std::sync::atomic::AtomicI32>,
 }
 
+impl OptionsSupplier for MetricsModule {
+    // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:64 MetricsModule.getCommonCommandOptions
+    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
+        vec![MetricsModuleOptions::class()]
+    }
+}
+
 impl BlazeModule for MetricsModule {
     fn name(&self) -> &'static str {
         "MetricsModule"
@@ -2578,11 +2797,6 @@ impl BlazeModule for MetricsModule {
         );
         env.set_metrics(Some(metrics));
         Ok(())
-    }
-
-    // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:64 MetricsModule.getCommonCommandOptions
-    fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
-        vec![MetricsModuleOptions::class()]
     }
 }
 

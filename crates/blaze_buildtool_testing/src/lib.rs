@@ -52,7 +52,7 @@ use blaze_protos::blaze::invocation_policy::InvocationPolicy;
 use blaze_runtime::command::BlazeCommandResult;
 use blaze_runtime::command_environment::CommandEnvironment;
 use blaze_runtime::dispatcher::{BlazeCommandDispatcher, LockingMode, UiVerbosity};
-use blaze_runtime::module::{AbruptExitException, BlazeModule};
+use blaze_runtime::module::{AbruptExitException, BlazeModule, OptionsSupplier};
 use blaze_runtime::runtime::BlazeRuntime;
 use blaze_runtime::workspace::BlazeWorkspace;
 use blaze_sky_top::build_result_listener::BuildResultListener;
@@ -122,6 +122,8 @@ impl blaze_events::EventBus for LastConfigurationRecorder {
         }
     }
 }
+
+impl OptionsSupplier for TestModule {}
 
 impl BlazeModule for TestModule {
     fn name(&self) -> &'static str {

@@ -226,6 +226,9 @@ pub struct SyncInputs<'a> {
     pub executes: bool,
     /// The executor analyzes, with these top-level options.
     pub top_level_build_options: Option<BuildOptions>,
+    /// The executor's progress receiver, given the graph of each evaluator built here before
+    /// the sync evaluates on it (its `--heuristically_drop_nodes` removals).
+    pub progress_receiver: &'a crate::skyframe_progress_receiver::SkyframeProgressReceiver,
 }
 
 /// The graph a server keeps between executors.
@@ -598,7 +601,7 @@ impl SkyframeIncrementalState {
     /// are made per command, so one is made here for the calls between commands. It has no
     /// cycles reporter (`SkyframePackageManager::set_cycles_reporter`): a cycle found through it
     /// is not reported.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1590 SkyframeExecutor.getPackageManager
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2749 SkyframeExecutor.getPackageManager
     pub fn get_package_manager(
         &self,
     ) -> Option<Arc<blaze_sky_loading::package_manager::SkyframePackageManager>> {
@@ -1071,7 +1074,7 @@ impl SkyframeIncrementalState {
     /// `RegistryFunction.LAST_INVALIDATION` as `BazelRepositoryModule.getPrecomputedValues`
     /// computes it: the value in the graph (`beforeCommand` reads it back), replaced by `now`
     /// once `INVALIDATION_INTERVAL` (an hour) has passed.
-    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:744 BazelRepositoryModule.getPrecomputedValues
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:745 BazelRepositoryModule.getPrecomputedValues
     pub fn last_registry_invalidation(&self, now: std::time::SystemTime) -> std::time::SystemTime {
         let inner = self.inner.lock();
         let last = inner.kept.as_ref().and_then(|kept| {
@@ -1196,6 +1199,9 @@ impl SkyframeIncrementalState {
                 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3775 SkyframeExecutor.handleDiffs
                 let fallback = builder.clone();
                 let evaluator = builder.build();
+                inputs
+                    .progress_receiver
+                    .set_in_memory_graph(evaluator.in_memory_graph_handle());
                 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:308 SequencedSkyframeExecutor.sync
                 let start_time = blaze_util::profiler::Profiler::nano_time_maybe();
                 // A new graph: Java's `isCleanBuild` is true (SkyframeExecutor.init).
@@ -1232,6 +1238,9 @@ impl SkyframeIncrementalState {
         // a sync that cannot keep the graph falls back to a new one.
         let fallback = builder.clone();
         let evaluator = builder.build_reusing(previous);
+        inputs
+            .progress_receiver
+            .set_in_memory_graph(evaluator.in_memory_graph_handle());
         if debug_enabled() {
             debug(&format!(
                 "reusing the kept graph: {} nodes",
@@ -1399,7 +1408,7 @@ impl SkyframeIncrementalState {
     /// types whose builders have direct access to the package locator, rather than accessing it
     /// via an explicit Skyframe dependency.
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:366 SequencedSkyframeExecutor.invalidate
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1782 SkyframeExecutor.onPkgLocatorChange
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1783 SkyframeExecutor.onPkgLocatorChange
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:352 SequencedSkyframeExecutor.PACKAGE_LOCATOR_DEPENDENT_VALUES
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:362 SequencedSkyframeExecutor.onPkgLocatorChange
     fn on_pkg_locator_change(evaluator: &Evaluator) {
@@ -1863,7 +1872,7 @@ impl SkyframeIncrementalState {
             evaluator,
             dirty_file_state_sky_keys,
             syscall_cache,
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1670 SkyframeExecutor.getSkyValueDirtinessCheckerForFiles
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1671 SkyframeExecutor.getSkyValueDirtinessCheckerForFiles
             &FileDirtinessChecker,
         )
     }
@@ -2506,14 +2515,14 @@ fn is_analysis_key(k: &SkyKey) -> bool {
 }
 
 /// Whether a configuration key is `EMPTY_OPTIONS`'s.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1363 SkyframeExecutor.isEmptyOptionsKey
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1385 SkyframeExecutor.isEmptyOptionsKey
 fn is_empty_options_key(key: Option<&BuildConfigurationKey>) -> bool {
     key.is_some_and(|key| {
         key.get_options_checksum() == blaze_build_config::transitions::EMPTY_OPTIONS.checksum()
     })
 }
 
-// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:711 SequencedSkyframeExecutor.isExecConfig
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:723 SequencedSkyframeExecutor.isExecConfig
 fn is_exec_config(bck: Option<&BuildConfigurationKey>) -> bool {
     bck.is_some_and(|bck| {
         bck.get_options()
@@ -2526,9 +2535,9 @@ fn is_exec_config(bck: Option<&BuildConfigurationKey>) -> bool {
 ///
 /// An `ActionTemplateExpansionKey` is deleted unconditionally (Java keeps it when its owner is kept;
 /// it is re-evaluated, which only costs time).
-// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:671 SequencedSkyframeExecutor.handleAnalysisInvalidatingChange
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:672 SequencedSkyframeExecutor.handleAnalysisInvalidatingChange
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1218 SkyframeExecutor.handleAnalysisInvalidatingChange
-// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:672 SequencedSkyframeExecutor.shouldDeleteOnAnalysisInvalidatingChange
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:678 SequencedSkyframeExecutor.shouldDeleteOnAnalysisInvalidatingChange
 fn should_delete_on_analysis_invalidating_change(
     k: &SkyKey,
     v: Option<&SkyValue>,

@@ -18,6 +18,7 @@ use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::ThreadContext;
 use blaze_starlark::eval::EvalOptions;
 use blaze_starlark::eval::call_frozen;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_starlark::thread::Event;
 use blaze_starlark::thread::StarlarkEvents;
 use starlark::eval::Evaluator;
@@ -146,12 +147,16 @@ impl StarlarkEvents for DebugPrintHandler {
 ///
 /// `print()` output is reported to `payload.base.env`'s listener while the function runs (Java
 /// `thread.setPrintHandler(Event.makeDebugPrintHandler(env.getListener()))`).
+///
+/// `symbol_owner` owns the thread's identity tokens (Java: the caller's
+/// `SymbolGenerator.create(owner)` passed to `StarlarkThread.create`).
 pub fn call_implementation<R>(
     function: &OwnedFrozenValue,
     module_context: Option<&Arc<BazelModuleContext>>,
     phase: Phase,
     semantics: Arc<StarlarkSemantics>,
     main_repo_mapping: Option<RepositoryMapping>,
+    symbol_owner: SymbolOwner,
     payload: ExternalContext,
     make_ctx: impl for<'v> FnOnce(Heap<'v>) -> Value<'v>,
     extract: impl for<'v> FnOnce(Value<'v>, &mut Evaluator<'v, '_, '_>) -> Result<R, EvalError>,
@@ -189,6 +194,9 @@ pub fn call_implementation<R>(
     if let Some(mapping) = main_repo_mapping {
         thread = thread.with_main_repo_mapping(mapping);
     }
+    // After `with_file_label`, which gives the tokens the file's label as owner.
+    // Java: net/starlark/java/eval/StarlarkThread.java:463 StarlarkThread.create
+    thread = thread.with_symbol_owner(symbol_owner);
     // Java: `storeRepoMappingRecorderInThread(thread)`: `Label()` records apparent repo name
     // lookups as `RecordedRepoMapping` inputs of the context (see #20721).
     let thread = thread

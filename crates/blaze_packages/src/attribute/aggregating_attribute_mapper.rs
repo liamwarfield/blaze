@@ -485,7 +485,7 @@ impl<'a> AggregatingAttributeMapper<'a> {
     /// For the given attributes, an `{attrName -> attrValue}` map for every possible combination
     /// of their values. `limiter` is called with the running combination count and may abort
     /// (Java `ComputationLimiter`; the error is its exception message).
-    // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:470 AggregatingAttributeMapper.visitAttributes
+    // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:469 AggregatingAttributeMapper.visitAttributes
     pub fn visit_attributes(
         &self,
         attributes: &[String],
@@ -746,24 +746,24 @@ fn concat(type_: Type, lhs: Option<AttrValue>, rhs: Option<AttrValue>) -> Option
 
 /// The map-backed attribute map of computed defaults (Java: an anonymous subclass of
 /// `DelegatingAttributeMapper` in `createMapBackedAttributeMap`).
-// Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:30 DelegatingAttributeMapper
+// Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:26 DelegatingAttributeMapper
 struct MapBackedAttributeMap<'a> {
     owner: AggregatingAttributeMapper<'a>,
     direct_map: HashMap<String, Option<AttrValue>>,
 }
 
 impl AttributeMap for MapBackedAttributeMap<'_> {
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:40 DelegatingAttributeMapper.getLabel
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:34 DelegatingAttributeMapper.getLabel
     fn get_label(&self) -> &Label {
         self.owner.get_label()
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:105 DelegatingAttributeMapper.has
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:91 DelegatingAttributeMapper.has
     fn has(&self, attr_name: &str) -> bool {
         self.owner.has(attr_name)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:110 DelegatingAttributeMapper.has
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:96 DelegatingAttributeMapper.has
     fn has_typed(&self, attr_name: &str, type_: Type) -> bool {
         self.owner.has_typed(attr_name, type_)
     }
@@ -790,7 +790,7 @@ impl AttributeMap for MapBackedAttributeMap<'_> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:50 DelegatingAttributeMapper.isConfigurable
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:44 DelegatingAttributeMapper.isConfigurable
     fn is_configurable(&self, attribute_name: &str) -> bool {
         self.owner.is_configurable(attribute_name)
     }
@@ -807,12 +807,12 @@ impl AttributeMap for MapBackedAttributeMap<'_> {
         names
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:60 DelegatingAttributeMapper.getAttributeType
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:55 DelegatingAttributeMapper.getAttributeType
     fn get_attribute_type(&self, attr_name: &str) -> Option<Type> {
         self.owner.get_attribute_type(attr_name)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:66 DelegatingAttributeMapper.getAttributeDefinition
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:61 DelegatingAttributeMapper.getAttributeDefinition
     fn get_attribute_definition(&self, attr_name: &str) -> Option<&Attribute> {
         self.owner
             .base
@@ -820,23 +820,23 @@ impl AttributeMap for MapBackedAttributeMap<'_> {
             .get_attribute_by_name_maybe(attr_name)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:71 DelegatingAttributeMapper.isAttributeValueExplicitlySpecified
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:66 DelegatingAttributeMapper.isAttributeValueExplicitlySpecified
     fn is_attribute_value_explicitly_specified(&self, attribute_name: &str) -> bool {
         self.owner
             .is_attribute_value_explicitly_specified(attribute_name)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:76 DelegatingAttributeMapper.visitAllLabels
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:71 DelegatingAttributeMapper.visitAllLabels
     fn visit_all_labels(&self, consumer: &mut dyn FnMut(&Attribute, &Label)) {
         self.owner.visit_all_labels(consumer)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:81 DelegatingAttributeMapper.visitLabels
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:76 DelegatingAttributeMapper.visitLabels
     fn visit_labels(&self, attribute_name: &str, consumer: &mut dyn FnMut(&Label)) {
         self.owner.visit_labels(attribute_name, consumer)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:86 DelegatingAttributeMapper.visitLabels
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:81 DelegatingAttributeMapper.visitLabels
     fn visit_labels_with_filter(
         &self,
         filter: &DependencyFilter,
@@ -845,7 +845,7 @@ impl AttributeMap for MapBackedAttributeMap<'_> {
         self.owner.visit_labels_with_filter(filter, consumer)
     }
 
-    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:91 DelegatingAttributeMapper.getPackageArgs
+    // Java: com/google/devtools/build/lib/packages/DelegatingAttributeMapper.java:86 DelegatingAttributeMapper.getPackageArgs
     fn get_package_args(&self) -> PackageArgs {
         self.owner.get_package_args()
     }
@@ -872,10 +872,10 @@ mod duplicated_elements_of_tests {
     // Java: com/google/devtools/build/lib/collect/CollectionUtils.java:37 CollectionUtils.duplicatedElementsOf
 
     // Java's element type here is Integer; the Set is compared without order.
-    // Java: src/test/java/com/google/devtools/build/lib/collect/CollectionUtilsTest.java:30 CollectionUtilsTest.testDuplicatedElementsOf
+    // Java: src/test/java/com/google/devtools/build/lib/collect/CollectionUtilsTest.java:31 CollectionUtilsTest.testDuplicatedElementsOf
     #[test]
     fn test_duplicated_elements_of() {
-        // Java: src/test/java/com/google/devtools/build/lib/collect/CollectionUtilsTest.java:39 CollectionUtilsTest.assertDups
+        // Java: src/test/java/com/google/devtools/build/lib/collect/CollectionUtilsTest.java:40 CollectionUtilsTest.assertDups
         fn assert_dups(collection: &[i32], dups: &[i32]) {
             assert_eq!(
                 duplicated_elements_of(collection),

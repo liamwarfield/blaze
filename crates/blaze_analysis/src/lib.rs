@@ -36,6 +36,7 @@ pub mod dormant_dependency;
 pub mod info;
 pub mod provider_map;
 pub mod required_fragments_util;
+pub mod rule_sets;
 pub mod skyframe_env;
 
 // Shared test helpers (ActionsTestUtil parts that need SpawnActionTemplate); exec-6, root's
@@ -85,7 +86,6 @@ pub mod toolchains;
 // PORT: skipped, no subscriber at the pin: AnalysisCacheClearEvent.<init>, AnalysisCacheClearEvent.getClearTime
 // Helpers of `lib/analysis` with no caller in Bazel at the pin.
 // PORT: skipped, no caller at the pin: Util.getWorkspaceRelativePath, Util.containsHyphen
-// PORT: skipped, no caller at the pin (GenRuleBase has its own): AnalysisUtils.isStampingEnabled
 // PORT: skipped, no caller at the pin (the overload keyed by an Info provider, line 136): AnalysisUtils.filterByProvider
 // PORT: skipped, private constructors of static-only classes: Util.<init>, AnalysisUtils.<init>
 // PORT: skipped, serialization (remote analysis caching is not ported): DormantDependency.Codec.getEncodedClass, DormantDependency.Codec.serialize, DormantDependency.Codec.deserialize

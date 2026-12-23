@@ -30,6 +30,11 @@ tonic-build.workspace = true
 
 [dev-dependencies]
 blaze_remote = { path = "../blaze_remote", features = ["testing"] }
+# The in-process build of the module tests (tests/bazel_build_event_service_module_grpc_test.rs);
+# dev edges only (blaze_runtime depends on this crate).
+blaze_buildtool_testing = { path = "../blaze_buildtool_testing" }
+blaze_runtime = { path = "../blaze_runtime" }
+regex.workspace = true
 # The fake BES server's request-body wrapper (tests/build_event_service_transport_test.rs).
 http-body = "1"
 tempfile.workspace = true

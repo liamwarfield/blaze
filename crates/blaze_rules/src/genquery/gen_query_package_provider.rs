@@ -218,8 +218,8 @@ impl fmt::Debug for GenQueryScopeKey {
 
 impl Key for GenQueryScopeKey {
     type Value = GenQueryScopeValue;
-    // Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProviderFactory.java:69 GenQueryPackageProviderFactory.GENQUERY_SCOPE
-    const FUNCTION: SkyFunctionName = SkyFunctionName("GENQUERY_SCOPE");
+    // Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProviderFactory.java:68 GenQueryPackageProviderFactory.GENQUERY_SCOPE
+    const FUNCTION: SkyFunctionName = blaze_sky_loading::sky_functions::GENQUERY_SCOPE;
     // SkyFunctionName.createHermetic("GENQUERY_SCOPE")
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
     // Default `values_equal` (never equal): Java's Value has no `equals`.

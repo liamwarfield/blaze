@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use blaze_analysis::platform::PlatformInfo;
 use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
-use blaze_build_config::platform::PlatformValueKey;
+use blaze_build_config::platform::{PlatformValue, PlatformValueKey};
 use blaze_cmdline::Label;
 use blaze_options::OptionsParsingException;
 use blaze_skyframe::{Environment, Interrupted};
@@ -26,20 +26,17 @@ enum Caught {
     Options(OptionsParsingException),
 }
 
-/// Looks up `PlatformValue.key(platformLabel, flagAliasMappings)` and returns the platform's
-/// `PlatformInfo` (Java `acceptPlatformValue(value)` then `value.platformInfo()`). `Ok(None)`
-/// when the value is missing (another error).
-///
-/// PORT: the configuration seam's `PlatformValue` (`blaze_build_config::platform`) carries the
-/// `PlatformInfo` as an opaque value (the type is defined in blaze_analysis); it is downcast
-/// here. No other Skyframe request is made: the requesting node depends on PLATFORM only, as
-/// in Java.
+/// Looks up `PlatformValue.key(platformLabel, flagAliasMappings)` and returns the
+/// `PlatformValue` (Java `sink.acceptPlatformValue(value)`); a caller that needs the platform's
+/// `PlatformInfo` takes it with [`platform_info_of`]. `Ok(None)` when the value is missing
+/// (another error). No other Skyframe request is made: the requesting node depends on PLATFORM
+/// only, as in Java.
 // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:61 PlatformProducer.step
 pub fn produce_platform(
     env: &mut Environment<'_>,
     platform_label: &Label,
     flag_alias_mappings: &[(String, Label)],
-) -> Result<Option<Result<Arc<PlatformInfo>, PlatformProducerError>>, Interrupted> {
+) -> Result<Option<Result<Arc<PlatformValue>, PlatformProducerError>>, Interrupted> {
     let key = PlatformValueKey {
         platform_label: platform_label.clone(),
         flag_alias_mappings: flag_alias_mappings.to_vec(),
@@ -68,8 +65,18 @@ pub fn produce_platform(
         }
     };
 
-    // Java: PlatformValue.platformInfo().
-    let platform_info = platform_value
+    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:76 PlatformProducer.acceptValueOrException2
+    Ok(Some(Ok(platform_value)))
+}
+
+/// `value.platformInfo()`.
+///
+/// PORT: the configuration seam's `PlatformValue` (`blaze_build_config::platform`) carries the
+/// `PlatformInfo` as an opaque value (the type is defined in blaze_analysis); it is downcast
+/// here.
+// Java: com/google/devtools/build/lib/analysis/platform/PlatformValue.java:35 PlatformValue.platformInfo
+pub fn platform_info_of(platform_value: &PlatformValue) -> Arc<PlatformInfo> {
+    platform_value
         .platform_info
         .0
         .clone()
@@ -77,8 +84,7 @@ pub fn produce_platform(
         .unwrap_or_else(|_| {
             panic!(
                 "ClassCastException: the PLATFORM value of {} holds no PlatformInfo",
-                platform_label
+                platform_value.label
             )
-        });
-    Ok(Some(Ok(platform_info)))
+        })
 }

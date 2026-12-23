@@ -24,6 +24,7 @@ use blaze_starlark::env::NativeRegistry;
 use blaze_starlark::error::EvalErrorKind;
 use blaze_starlark::eval::{EvalOptions, compile, exec_module};
 use blaze_starlark::loader::LoadMap;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_starlark::thread::CollectingEvents;
 use blaze_starlark::{FileKind, Phase, StarlarkSemantics, ThreadContext};
 use blaze_util::string_encoding::{internal_to_platform, platform_to_internal};
@@ -246,7 +247,13 @@ impl VendorFileFunction {
             .starlark_env
             .build(FileKind::VendorFile, &starlark_semantics);
         let events = Arc::new(CollectingEvents::default());
+        // `VendorFileValue.KEY`, a constant key: one owner for every evaluation.
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/VendorFileFunction.java:129 VendorFileFunction.getVendorFileContext
         let context = ThreadContext::new(Phase::RepoFile, starlark_semantics, events.clone())
+            .with_symbol_owner(SymbolOwner::keyed(
+                "VendorFileValue.KEY",
+                format!("{VendorFileKey:?}"),
+            ))
             .with_payload(VendorThreadContext::new());
         let result = exec_module(
             compiled,

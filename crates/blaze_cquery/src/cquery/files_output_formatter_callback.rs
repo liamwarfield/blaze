@@ -3,14 +3,14 @@
 use blaze_actions::actions::artifact::Artifact;
 use blaze_analysis::configured_aspect::ConfiguredAspect;
 use blaze_analysis::configured_target::ConfiguredTarget;
-use blaze_analysis::providers::output_group_info::HIDDEN_OUTPUT_GROUP_PREFIX;
-use blaze_collect::nestedset::{NestedSet, NestedSetBuilder};
+use blaze_collect::nestedset::NestedSet;
 use blaze_query_engine::callback::{
     IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
 };
 use blaze_query_engine::{
     Callback, OutputFormatterCallback, QueryError, ThreadSafeOutputFormatterCallback,
 };
+use blaze_sky_exec::events::get_all_artifacts_to_build;
 use indexmap::IndexMap;
 
 use crate::cquery::configured_target_query_environment::CqueryNode;
@@ -40,29 +40,20 @@ impl<'a> FilesOutputFormatterCallback<'a> {
         }
     }
 
-    /// `TopLevelArtifactHelper.getAllArtifactsToBuild(target, context).getImportantArtifacts()`
-    /// over the groups blaze_sky_top's `getAllArtifactsToBuild` returns (each group's artifacts
-    /// as Java computes them for a requested group; `default` includes the files to build).
-    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:97 TopLevelArtifactHelper.ArtifactsToBuild.getImportantArtifacts
+    /// `TopLevelArtifactHelper.getAllArtifactsToBuild(configuredObject, topLevelArtifactContext)
+    /// .getImportantArtifacts()` over the groups blaze_sky_top's `getAllArtifactsToBuild`
+    /// returns. Their `default` group already holds the files to build, so none are passed apart.
+    // Java: com/google/devtools/build/lib/query2/cquery/FilesOutputFormatterCallback.java:67 FilesOutputFormatterCallback.processOutput
     fn important_artifacts(
         &self,
         all_groups: &IndexMap<String, NestedSet<Artifact>>,
     ) -> NestedSet<Artifact> {
-        let mut important = NestedSetBuilder::stable_order();
-        for output_group in &self.top_level_artifact_context_output_groups {
-            let Some(results) = all_groups.get(output_group) else {
-                // Ignore output groups that have no artifacts.
-                continue;
-            };
-            if results.is_empty() {
-                continue;
-            }
-            let is_important_group = !output_group.starts_with(HIDDEN_OUTPUT_GROUP_PREFIX);
-            if is_important_group {
-                important.add_transitive(results);
-            }
-        }
-        important.build()
+        get_all_artifacts_to_build(
+            Some(all_groups),
+            None,
+            &self.top_level_artifact_context_output_groups,
+        )
+        .get_important_artifacts()
     }
 }
 

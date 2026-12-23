@@ -4233,7 +4233,7 @@ fn cycle_and_error_and_ready() {
 /// blocking "top"'s registering itself on its deps.
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2207 MemoizingEvaluatorTest.dirtyChildEnqueuesParentDuringCheckDependencies
 fn dirty_child_enqueues_parent_during_check_dependencies(throw_error: bool) {
-    let tester = MemoizingTester::new();
+    let tester = MemoizingTester::restartable();
     // Value to be built. It will be signaled to rebuild before it has finished checking its deps.
     let top = k("a_top");
     // otherTop is alphabetically after top.
@@ -4389,22 +4389,12 @@ fn dirty_child_enqueues_parent_during_check_dependencies(throw_error: bool) {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2340 MemoizingEvaluatorTest.dirtyChildEnqueuesParentDuringCheckDependencies_ThrowDoesntEnqueue
 #[test]
-#[ignore = "restart model (lib.rs `Model`, engine.md (b) `Evaluate.run:640-656`): Java's top \
-            runs twice in the first build (it returns null with its batch of deps not done and \
-            is restarted), the blocking engine runs it once, so the first assertion \
-            (numTopInvocations == 2) fails; the second build's choreography waits for Java's \
-            re-enqueueing of top by its dep's signal, which the blocking engine does not do"]
 fn dirty_child_enqueues_parent_during_check_dependencies_throw_doesnt_enqueue() {
     dirty_child_enqueues_parent_during_check_dependencies(/* throw_error= */ true);
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2346 MemoizingEvaluatorTest.dirtyChildEnqueuesParentDuringCheckDependencies_NoThrow
 #[test]
-#[ignore = "restart model (lib.rs `Model`, engine.md (b) `Evaluate.run:640-656`): Java's top \
-            runs twice in the first build (it returns null with its batch of deps not done and \
-            is restarted), the blocking engine runs it once, so the first assertion \
-            (numTopInvocations == 2) fails; the second build's choreography waits for Java's \
-            re-enqueueing of top by its dep's signal, which the blocking engine does not do"]
 fn dirty_child_enqueues_parent_during_check_dependencies_no_throw() {
     dirty_child_enqueues_parent_during_check_dependencies(/* throw_error= */ false);
 }
@@ -4848,14 +4838,9 @@ fn shut_down_build_on_cached_error_verified() {
 ///    threadpool;
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5396 MemoizingEvaluatorTest.cachedErrorCausesRestart
 #[test]
-#[ignore = "restart model (lib.rs `Model`): the listener waits, in errorKey's markClean, for \
-            topKey's second run (Java restarts topKey once errorKey is done); the blocking \
-            engine never restarts a function, and topKey's request of errorKey blocks until \
-            errorKey is done, so topKey cannot count down `topRequestedError` before errorKey's \
-            markClean returns: the threads wait for each other until the 60 s timeout"]
 fn cached_error_causes_restart() {
     // TrackingProgressReceiver does unnecessary examination of node values.
-    let tester = MemoizingTester::with_progress_receiver(Arc::new(
+    let tester = MemoizingTester::restartable_with_progress_receiver(Arc::new(
         tracking_progress_receiver::TrackingProgressReceiver::new(
             /* check_evaluation_results= */ false,
         ),
@@ -5108,12 +5093,8 @@ fn inject_graph_transformer_multiple_transformers_applied_in_order() {
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5808 MemoizingEvaluatorTest.runTestDuplicateUnfinishedDeps (keepGoing = false)
 // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:5692 MemoizingEvaluatorTest.duplicateUnfinishedDeps_NoKeepGoing
 #[test]
-#[ignore = "requests evaluate their dep (lib.rs `Model`, PORT on request order): Java's parent \
-            gets null for child twice and throws, and without keep_going that first exception \
-            ends the evaluation before child is evaluated; here the request evaluates child, \
-            whose function panics by design (\"shouldn't get here\")"]
 fn duplicate_unfinished_deps_no_keep_going() {
-    let tester = MemoizingTester::new();
+    let tester = MemoizingTester::restartable();
     let parent_key = k("parent");
     let child_key = k("child");
     let keep_going = false;

@@ -44,6 +44,7 @@ use blaze_starlark::EvalError;
 use blaze_starlark::Phase;
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::error::EvalErrorKind;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_vfs::Path;
 use blaze_vfs::PathFragment;
 use blaze_vfs::Root;
@@ -928,9 +929,7 @@ impl RepositoryFetchFunction {
         repo_definition: &Arc<RepoDefinition>,
         output_directory: &Path,
         env: &mut Environment<'_>,
-        // PORT: Java names the StarlarkThread and its SymbolGenerator after the repo; Blaze's
-        // threads have no names.
-        _repo_name: &RepositoryName,
+        repo_name: &RepositoryName,
     ) -> Result<Option<FetchResult>, FetchFunctionError> {
         Self::setup_repo_root(output_directory)?;
 
@@ -1023,10 +1022,10 @@ impl RepositoryFetchFunction {
                     )),
                     abort: None,
                 };
-                // PORT: the thread name ("repository " + display form) and the SymbolGenerator are
-                // not observable; the print handler (which reports to this environment's
-                // listener at once), the repo mapping recorder and the StarlarkThreadContext with
-                // the main repo mapping are set up by `call_implementation`.
+                // PORT: Java names the thread "repository " + the display form; Blaze's threads
+                // have no names. The print handler (which reports to this environment's listener
+                // at once), the repo mapping recorder and the StarlarkThreadContext with the main
+                // repo mapping are set up by `call_implementation`.
                 if context.is_remotable() {
                     // If a rule is declared remotable then invalidate it if remote execution gets
                     // enabled or disabled.
@@ -1063,6 +1062,11 @@ impl RepositoryFetchFunction {
                     Phase::Repository,
                     starlark_semantics.clone(),
                     main_repo_mapping.clone(),
+                    // Java: com/google/devtools/build/lib/bazel/repository/RepositoryFetchFunction.java:655 RepositoryFetchFunction.fetch
+                    SymbolOwner::keyed(
+                        "String",
+                        format!("fetching {}", repo_name.get_name_with_at()),
+                    ),
                     context,
                     |heap| {
                         crate::starlark::context::alloc_repository_ctx(

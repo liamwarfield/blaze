@@ -31,7 +31,7 @@ fn test_get_filename() {
     let generated_cc = create_artifact(&root, &path(&fs, "/foo/bar.proto.cc"));
     let a_c_plus_plus_file = create_artifact(&root, &path(&fs, "/foo/bar.cc"));
     assert!(JAVA_SOURCE.apply(java_file.get_filename()));
-    assert!(CPP_HEADER.matches(generated_header.get_filename()));
-    assert!(CPP_SOURCE.matches(generated_cc.get_filename()));
-    assert!(CPP_SOURCE.matches(a_c_plus_plus_file.get_filename()));
+    assert!(CPP_HEADER.apply(generated_header.get_filename()));
+    assert!(CPP_SOURCE.apply(generated_cc.get_filename()));
+    assert!(CPP_SOURCE.apply(a_c_plus_plus_file.get_filename()));
 }

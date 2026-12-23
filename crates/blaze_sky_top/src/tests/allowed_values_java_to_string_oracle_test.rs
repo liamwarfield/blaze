@@ -91,7 +91,7 @@ fn config_common_is_listed_as_class_and_hash() {
     );
 }
 
-// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:141 NativeInfo.toString
 #[test]
 fn default_info_is_listed_as_its_repr() {
     assert_eq!(
@@ -109,7 +109,7 @@ fn output_group_info_is_listed_as_its_repr() {
     );
 }
 
-// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:141 NativeInfo.toString
 #[test]
 fn execution_info_is_listed_as_its_repr() {
     assert_eq!(
@@ -118,7 +118,7 @@ fn execution_info_is_listed_as_its_repr() {
     );
 }
 
-// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:141 NativeInfo.toString
 #[test]
 fn run_environment_info_is_listed_as_its_repr() {
     assert_eq!(
@@ -164,7 +164,7 @@ const P1D_TAG_CLASS: &str = "TagClass[attributes=[Attribute(s, string), Attribut
 
 // p1d.txt (x_tag_class); p1a.txt lists an empty one as
 // "TagClass[attributes=[], doc=Optional.empty, attributeIndices={}]".
-// Java: com/google/devtools/build/lib/bazel/bzlmod/TagClass.java:28 TagClass
+// Java: com/google/devtools/build/lib/bazel/bzlmod/TagClass.java:33 TagClass
 #[test]
 fn tag_class_is_listed_as_its_record_string() {
     let (listed, _) = listed_value_in(P1D_DEFS, "x_tag_class", "tc");
@@ -394,7 +394,7 @@ fn android_common_is_listed_as_class_and_hash() {
 }
 
 // p1e.txt (r31_template_variable_info).
-// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:141 NativeInfo.toString
 #[test]
 fn template_variable_info_is_listed_as_its_repr() {
     assert_eq!(
@@ -420,7 +420,7 @@ fn toolchain_info_is_listed_as_its_repr() {
 }
 
 // p1e.txt (r29_test_environment): `testing.TestEnvironment` at load time is a RunEnvironmentInfo.
-// Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+// Java: com/google/devtools/build/lib/packages/NativeInfo.java:141 NativeInfo.toString
 #[test]
 fn test_environment_is_listed_as_its_repr() {
     assert_eq!(

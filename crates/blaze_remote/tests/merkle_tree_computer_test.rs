@@ -823,6 +823,22 @@ fn test_subtree_computation_cancelled_concurrent_reusing_call_not_affected() {
         secondary: &fake_file_cache,
     };
 
+    // PORT: the unrelated builds read `fake_file_cache` through a `ReportingMetadataProvider`,
+    // which reports when a build asks for the tree's metadata (just before it looks up the
+    // sub-tree computation); see the wait below.
+    let (joining_metadata_providers, tree_metadata_requested): (Vec<_>, Vec<_>) = (0..10)
+        .map(|_| {
+            let (requested_tx, requested_rx) = std::sync::mpsc::sync_channel(1);
+            (
+                ReportingMetadataProvider {
+                    delegate: &fake_file_cache,
+                    tree_metadata_requested: requested_tx,
+                },
+                requested_rx,
+            )
+        })
+        .unzip();
+
     let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let interrupted_thread = scope.spawn(|| {
@@ -841,20 +857,26 @@ fn test_subtree_computation_cancelled_concurrent_reusing_call_not_affected() {
         // Wait until the Merkle subtree for the tree artifact started to build.
         tree_file_metadata_accessed.recv().unwrap();
 
-        let unrelated_threads: Vec<_> = (0..10)
-            .map(|_| {
-                let thread = scope.spawn(|| {
+        let unrelated_threads: Vec<_> = joining_metadata_providers
+            .iter()
+            .zip(&tree_metadata_requested)
+            .map(|(joining_metadata_provider, requested)| {
+                let (t, merkle_tree_computer, spawn) = (&t, &merkle_tree_computer, &spawn);
+                let thread = scope.spawn(move || {
                     t.build_for_spawn(
-                        &merkle_tree_computer,
-                        &spawn,
+                        merkle_tree_computer,
+                        spawn,
                         &HashSet::new(),
-                        &fake_file_cache,
+                        joining_metadata_provider,
                         BlobPolicy::Keep,
                     )
                 });
                 // Wait for the new subtree build to block on the first one.
-                // PORT: Java polls the thread's state (not RUNNABLE); a Rust thread's state is
-                // not observable, so each thread is given the 10 ms of one Java poll.
+                // PORT: Java polls the thread's state while it is NEW or RUNNABLE; a Rust
+                // thread's state is not observable. The build reports that it asked for the
+                // tree's metadata, which it does right before it joins the computation, and is
+                // then given the 10 ms of one Java poll to join.
+                requested.recv().unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 thread
             })

@@ -384,7 +384,7 @@ pub trait AbstractLabelCycleReporter {
         event_handler: &Arc<dyn ExtendedEventHandler>,
         label: &Label,
     ) -> Target {
-        // Java: com/google/devtools/build/lib/pkgcache/PackageProvider.java:36 TargetProvider.getTarget
+        // Java: com/google/devtools/build/lib/pkgcache/TargetProvider.java:40 TargetProvider.getTarget
         let package = match self
             .package_provider()
             .get_package(event_handler.clone(), label.get_package_identifier())

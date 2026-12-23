@@ -717,9 +717,8 @@ mod symlink_action_test {
         );
     }
 
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, serialization): SymlinkActionTest.testCodec needs the Skyframe serialization framework (SerializationTester)"]
-    fn test_codec() {}
+    // SymlinkActionTest.testCodec is not ported: it round-trips the action through Skyframe
+    // serialization (SerializationTester), category `serialization` in docs/not-ported.md.
 
     /// `ExecutableSymlink` to a non-executable file fails with Java's message.
     #[test]
@@ -1913,6 +1912,34 @@ mod executable_symlink_action_test {
             "{}",
             e.get_message()
         );
+    }
+
+    // Java: com/google/devtools/build/lib/actions/ExecutableSymlinkActionTest.java:123 ExecutableSymlinkActionTest.testFailIfInputIsNotExecutable
+    #[test]
+    fn test_fail_if_input_is_not_executable() {
+        let r = create_executor();
+        let file = r.input_root.get_root().get_relative_str("some-file");
+        // FileSystemUtils.createEmptyFile(file)
+        write(&file, "");
+        file.set_executable(/* executable= */ false).unwrap();
+        let input = create_artifact(&r.input_root, &file);
+        let output = create_artifact(
+            &r.output_root,
+            &r.output_root.get_root().get_relative_str("some-output"),
+        );
+        let action = SymlinkAction::to_executable(
+            null_action_owner(),
+            input.clone(),
+            output,
+            Some("progress".to_string()),
+        );
+        let ctx = r.dirs.context();
+        // inputMetadataProvider.put(input, FileArtifactValue.createForTesting(input))
+        ctx.metadata.put_for_testing(&input);
+        let e = execute(&ctx, &action).unwrap_err();
+        let want = "'in/some-file' is not executable";
+        let got = e.get_message();
+        assert!(got.contains(want), "got {got}, want {want}");
     }
 }
 

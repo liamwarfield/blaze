@@ -2,7 +2,7 @@
 // Java: src/test/java/com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperProviderTest.java
 
 use blaze_repo_fetch::authandtls::credentialhelper::CredentialHelperProvider;
-use blaze_repo_fetch::authandtls::credentialhelper::credential_helper_provider::parent_domain;
+use blaze_repo_fetch::authandtls::credentialhelper::credential_helper_provider;
 use blaze_repo_fetch::uri::JavaUri;
 use blaze_vfs::unix_file_system::UnixFileSystem;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path};
@@ -241,22 +241,31 @@ fn prefer_most_specific_wildcard_match() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperProviderTest.java:295 CredentialHelperProviderTest.parentDomain
 #[test]
-fn parent_domain_test() {
-    // Java: parentDomain.
-    assert_eq!(parent_domain("com"), None);
+fn parent_domain() {
+    assert_eq!(credential_helper_provider::parent_domain("com"), None);
 
-    assert_eq!(parent_domain("foo.example.com"), Some("example.com"));
-    assert_eq!(parent_domain("example.com"), Some("com"));
+    assert_eq!(
+        credential_helper_provider::parent_domain("foo.example.com"),
+        Some("example.com")
+    );
+    assert_eq!(
+        credential_helper_provider::parent_domain("example.com"),
+        Some("com")
+    );
 
     // Punycode URIs (münchen.de).
     assert_eq!(
-        parent_domain("foo.xn--mnchen-3ya.de"),
+        credential_helper_provider::parent_domain("foo.xn--mnchen-3ya.de"),
         Some("xn--mnchen-3ya.de")
     );
     assert_eq!(
-        parent_domain("bar.foo.xn--mnchen-3ya.de"),
+        credential_helper_provider::parent_domain("bar.foo.xn--mnchen-3ya.de"),
         Some("foo.xn--mnchen-3ya.de")
     );
-    assert_eq!(parent_domain("xn--mnchen-3ya.de"), Some("de"));
+    assert_eq!(
+        credential_helper_provider::parent_domain("xn--mnchen-3ya.de"),
+        Some("de")
+    );
 }

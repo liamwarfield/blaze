@@ -1794,26 +1794,21 @@ mod tests {
         assert!(current_log_path.exists());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/util/SimpleLogHandlerTest.java SimpleLogHandlerTest.getLoggerFilePath_onSimpleLogHandler_withFile_returnsPath
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
-    fn get_logger_file_path_on_simple_log_handler_with_file_returns_path() {}
-
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
-    fn get_logger_file_path_on_simple_log_handler_without_file_returns_empty() {}
-
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
-    fn get_logger_file_path_on_unsupported_log_handler_fails() {}
-
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
-    fn get_logger_file_path_on_missing_log_handler_fails() {}
-
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: Thread.interrupted() around the handler's I/O"]
-    fn publish_handles_interrupt() {}
+    // Not ported, category `jvm` of docs/not-ported.md (ruled by root 2026-12-04):
+    // SimpleLogHandlerTest.getLoggerFilePath_onSimpleLogHandler_withFile_returnsPath (:453),
+    // getLoggerFilePath_onSimpleLogHandler_withoutFile_returnsEmpty (:471),
+    // getLoggerFilePath_onUnsupportedLogHandler_fails (:482) and
+    // getLoggerFilePath_onMissingLogHandler_fails (:494) test the LogHandlerQuerier service (Blaze
+    // asks its one handler directly); publish_handlesInterrupt (:502) tests Thread.interrupted()
+    // around the handler's I/O.
+    // Not ported, category `jvm` of docs/not-ported.md (row of 2026-12-22, 19:05):
+    // FileHandlerQuerierTest (src/test/java/com/google/devtools/build/lib/util/FileHandlerQuerierTest.java)
+    // getLoggerFilePath_onExpectedConfigurationOpenFile_returnsPath (:52),
+    // getLoggerFilePath_onExpectedConfigurationClosedFile_returnsEmpty (:67),
+    // getLoggerFilePath_onMissingConfiguration_fails (:81), getLoggerFilePath_onVariablesInPath_fails
+    // (:92), getLoggerFilePath_onUnsupportedLogHandler_fails (:104) and
+    // getLoggerFilePath_onMissingLogHandler_fails (:114): java.util.logging's FileHandler, which
+    // Blaze does not have.
 
     /// Review 2026-12-02 S4: with the file unopenable, Java's `publish` throws from the rotation
     /// step when a rotate limit is set, and goes on without one.

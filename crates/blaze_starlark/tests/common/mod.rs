@@ -79,6 +79,32 @@ pub fn exec(src: &str) -> Result<FrozenModule, EvalError> {
     exec_with(src, StarlarkSemantics::default(), LoadMap::new()).0
 }
 
+/// The harness under Java's `StarlarkSemantics.DEFAULT`, the semantics of `EvaluationTestCase`
+/// (EvaluationTestCase.java:35) and of `BazelEvaluationTestCase` until a test sets its own
+/// (BazelEvaluationTestCase.java:79), for the ports of tests that run under them.
+pub mod java_default {
+    use blaze_starlark::EvalError;
+    use blaze_starlark::StarlarkSemantics;
+    use blaze_starlark::loader::LoadMap;
+    use starlark::environment::FrozenModule;
+
+    pub fn exec(src: &str) -> Result<FrozenModule, EvalError> {
+        super::exec_with(src, StarlarkSemantics::java_default(), LoadMap::new()).0
+    }
+
+    /// Evaluates `r = <expr>` and returns repr(r) or the error message.
+    pub fn eval_expr(expr: &str) -> Result<String, String> {
+        exec(&format!("r = {expr}\n"))
+            .map(|m| super::global_repr(&m, "r"))
+            .map_err(|e| e.message)
+    }
+
+    /// Executes statements; Ok(()) or the error message.
+    pub fn exec_err(src: &str) -> Result<(), String> {
+        exec(src).map(|_| ()).map_err(|e| e.message)
+    }
+}
+
 /// `repr` of the module global `name`.
 pub fn global_repr(m: &FrozenModule, name: &str) -> String {
     m.get(name).unwrap().value().to_repr()

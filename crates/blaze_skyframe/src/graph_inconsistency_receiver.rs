@@ -74,4 +74,48 @@ impl GraphInconsistencyReceiver for Throwing {
     }
 }
 
-// PORT: skipped, Java's SequencedSkyframeExecutor keeps one evaluator and swaps the delegate per command (getGraphInconsistencyReceiverForCommand); Blaze builds the command's evaluator with the command's receiver (`EvaluatorBuilder::graph_inconsistency_receiver`, blaze_sky_top execution_phase.rs), and no caller reads the stats or resets them (at the pin `getInconsistencyStats` and the receivers' `reset` have no caller in src/main/java; the delegate is replaced per command at `SequencedSkyframeExecutor.sync`, SequencedSkyframeExecutor.java:273): DelegatingGraphInconsistencyReceiver.<init>, DelegatingGraphInconsistencyReceiver.setDelegate, DelegatingGraphInconsistencyReceiver.noteInconsistencyAndMaybeThrow, DelegatingGraphInconsistencyReceiver.getInconsistencyStats, DelegatingGraphInconsistencyReceiver.reset
+/// A [`GraphInconsistencyReceiver`] that forwards all operations to a delegate.
+///
+/// The executor installs one in each evaluator and sets the command's receiver as its delegate
+/// (Java: `SequencedSkyframeExecutor.inconsistencyReceiver`, set at each `sync`).
+// PORT: skipped, the trait has no stats method and no caller reads the stats (at the pin a bare-name grep for `getInconsistencyStats` over src, tools and third_party finds only its three definitions: GraphInconsistencyReceiver.java:41, DelegatingGraphInconsistencyReceiver.java:43, RewindableGraphInconsistencyReceiver.java:200): DelegatingGraphInconsistencyReceiver.getInconsistencyStats
+// Java: com/google/devtools/build/skyframe/DelegatingGraphInconsistencyReceiver.java:25 DelegatingGraphInconsistencyReceiver
+pub struct DelegatingGraphInconsistencyReceiver {
+    delegate: parking_lot::RwLock<std::sync::Arc<dyn GraphInconsistencyReceiver>>,
+}
+
+impl DelegatingGraphInconsistencyReceiver {
+    // Java: com/google/devtools/build/skyframe/DelegatingGraphInconsistencyReceiver.java:28 DelegatingGraphInconsistencyReceiver.<init>
+    pub fn new(
+        delegate: std::sync::Arc<dyn GraphInconsistencyReceiver>,
+    ) -> DelegatingGraphInconsistencyReceiver {
+        DelegatingGraphInconsistencyReceiver {
+            delegate: parking_lot::RwLock::new(delegate),
+        }
+    }
+
+    // Java: com/google/devtools/build/skyframe/DelegatingGraphInconsistencyReceiver.java:32 DelegatingGraphInconsistencyReceiver.setDelegate
+    pub fn set_delegate(&self, delegate: std::sync::Arc<dyn GraphInconsistencyReceiver>) {
+        *self.delegate.write() = delegate;
+    }
+}
+
+impl GraphInconsistencyReceiver for DelegatingGraphInconsistencyReceiver {
+    // Java: com/google/devtools/build/skyframe/DelegatingGraphInconsistencyReceiver.java:37 DelegatingGraphInconsistencyReceiver.noteInconsistencyAndMaybeThrow
+    fn note_inconsistency_and_maybe_throw(
+        &self,
+        key: &SkyKey,
+        other_keys: Option<&[SkyKey]>,
+        inconsistency: Inconsistency,
+    ) {
+        // The delegate is copied out so that it does not run under the lock.
+        let delegate = self.delegate.read().clone();
+        delegate.note_inconsistency_and_maybe_throw(key, other_keys, inconsistency);
+    }
+
+    // Java: com/google/devtools/build/skyframe/DelegatingGraphInconsistencyReceiver.java:48 DelegatingGraphInconsistencyReceiver.reset
+    fn reset(&self) {
+        let delegate = self.delegate.read().clone();
+        delegate.reset();
+    }
+}

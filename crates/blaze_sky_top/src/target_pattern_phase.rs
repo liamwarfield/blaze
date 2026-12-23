@@ -65,7 +65,7 @@ pub const TARGET_PATTERN_ERROR: SkyFunctionName = SkyFunctionName("TARGET_PATTER
 ///
 /// PORT: the size and timeout filter sets are also kept in their option string form, which is
 /// what `toString` prints (`ImmutableSet.copyOf` of an `EnumSet`: enum order).
-// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:37 TestFilter
+// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:40 TestFilter
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TestFilter {
     test_size_filter_set: String,
@@ -101,7 +101,7 @@ impl TestFilter {
     // Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:85 TestFilter.apply
     pub fn apply(&self, input: &Target) -> bool {
         // The predicates are and-ed in the order the constructor composes them.
-        // Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:58 TestFilter.<init>
+        // Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:59 TestFilter.<init>
         if !self.test_sizes.is_empty() && !test_size_filter(&self.test_sizes)(input) {
             return false;
         }
@@ -124,7 +124,7 @@ impl TestFilter {
 
 /// Returns a predicate to be used for test size filtering, i.e., that only accepts tests of the
 /// given size.
-// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:122 TestFilter.testSizeFilter
+// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:124 TestFilter.testSizeFilter
 pub fn test_size_filter(allowed_sizes: &BTreeSet<TestSize>) -> impl Fn(&Target) -> bool + '_ {
     move |target| match target.as_rule() {
         Some(rule) => test_size(rule).is_some_and(|size| allowed_sizes.contains(&size)),
@@ -143,7 +143,7 @@ fn test_size(test_target: &blaze_packages::target::rule::Rule) -> Option<TestSiz
 
 /// Returns a predicate to be used for test timeout filtering, i.e., that only accepts tests of
 /// the given timeout.
-// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:131 TestFilter.testTimeoutFilter
+// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:134 TestFilter.testTimeoutFilter
 pub fn test_timeout_filter(
     allowed_timeouts: &BTreeSet<TestTimeout>,
 ) -> impl Fn(&Target) -> bool + '_ {
@@ -157,7 +157,7 @@ pub fn test_timeout_filter(
 
 /// Returns a predicate to be used for test language filtering, i.e., that only accepts tests of
 /// the specified languages.
-// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:140 TestFilter.testLangFilter
+// Java: com/google/devtools/build/lib/pkgcache/TestFilter.java:143 TestFilter.testLangFilter
 fn test_lang_filter(lang_filter_list: &[String]) -> impl Fn(&Target) -> bool + use<> {
     let mut required_langs: HashSet<String> = HashSet::new();
     let mut excluded_langs: HashSet<String> = HashSet::new();
@@ -246,7 +246,7 @@ fn test_matches_filters_rule(
 // Java: com/google/devtools/build/lib/skyframe/TargetPatternErrorFunction.java:44 TargetPatternErrorFunction.Key
 // PORT: the derived equality compares the exception's message, code and detailed exit code (Java:
 // the message and the detailed exit code, which the code determines when none was given).
-// Java: com/google/devtools/build/lib/skyframe/TargetPatternErrorFunction.java:73 TargetPatternErrorFunction.Key.equals
+// Java: com/google/devtools/build/lib/skyframe/TargetPatternErrorFunction.java:74 TargetPatternErrorFunction.Key.equals
 // PORT: skipped, a key (Key::FUNCTION; no interning): TargetPatternErrorFunction.Key.create, TargetPatternErrorFunction.Key.intern, TargetPatternErrorFunction.Key.functionName, TargetPatternErrorFunction.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq)]
 pub struct TargetPatternErrorKey {
@@ -254,7 +254,7 @@ pub struct TargetPatternErrorKey {
 }
 
 impl Hash for TargetPatternErrorKey {
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternErrorFunction.java:67 TargetPatternErrorFunction.Key.hashCode
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternErrorFunction.java:69 TargetPatternErrorFunction.Key.hashCode
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.exception.get_message().hash(state);
         self.exception.get_code().hash(state);
@@ -308,8 +308,8 @@ fn target_pattern_error_function(
 
 /// Key of `TestExpansionValue`: a test_suite label and whether expansion is strict.
 // Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:60 TestExpansionValue.TestExpansionKey
-// Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:85 TestExpansionValue.TestExpansionKey.hashCode
-// Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:90 TestExpansionValue.TestExpansionKey.equals
+// Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:86 TestExpansionValue.TestExpansionKey.hashCode
+// Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:91 TestExpansionValue.TestExpansionKey.equals
 // PORT: skipped, the function name is `Key::FUNCTION` (TESTS_IN_SUITE): TestExpansionValue.TestExpansionKey.functionName
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TestExpansionKey {
@@ -345,7 +345,7 @@ impl fmt::Debug for TestExpansionKey {
 }
 
 /// The tests a test_suite expands to.
-// Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:33 TestExpansionValue
+// Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:34 TestExpansionValue
 #[derive(Clone, Debug)]
 pub struct TestExpansionValue {
     labels: ResolvedTargets<Label>,
@@ -393,7 +393,7 @@ fn test_expansion_function(
 /// Populates the result with all the tests associated with the specified `rule`.
 ///
 /// CAUTION! Keep this logic consistent with `TestSuite`!
-// Java: com/google/devtools/build/lib/skyframe/TestExpansionFunction.java:75 TestExpansionFunction.computeExpandedTests
+// Java: com/google/devtools/build/lib/skyframe/TestExpansionFunction.java:77 TestExpansionFunction.computeExpandedTests
 fn compute_expanded_tests(
     env: &mut Environment<'_>,
     rule: &Arc<blaze_packages::target::rule::Rule>,
@@ -540,9 +540,9 @@ fn get_prerequisites(
 // TEST_SUITE_EXPANSION.
 
 /// Key of `TestsForTargetPatternValue`: the targets of a pattern whose test suites to expand.
-// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:52 TestsForTargetPatternValue.TestsForTargetPatternKey
+// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:59 TestsForTargetPatternValue.TestsForTargetPatternKey
 // PORT: IndexSet equality ignores order, as ImmutableSet.equals does.
-// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:85 TestsForTargetPatternValue.TestsForTargetPatternKey.equals
+// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:86 TestsForTargetPatternValue.TestsForTargetPatternKey.equals
 // PORT: skipped, the function name is `Key::FUNCTION` (TEST_SUITE_EXPANSION): TestsForTargetPatternValue.TestsForTargetPatternKey.functionName
 #[derive(Clone, PartialEq, Eq)]
 pub struct TestsForTargetPatternKey {
@@ -551,7 +551,7 @@ pub struct TestsForTargetPatternKey {
 
 impl Hash for TestsForTargetPatternKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:80 TestsForTargetPatternValue.TestsForTargetPatternKey.hashCode
+        // Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:81 TestsForTargetPatternValue.TestsForTargetPatternKey.hashCode
         // Java ImmutableSet.hashCode: order-insensitive.
         let mut sum: u64 = 0;
         for t in &self.targets {
@@ -564,7 +564,7 @@ impl Hash for TestsForTargetPatternKey {
 }
 
 impl TestsForTargetPatternKey {
-    // Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:47 TestsForTargetPatternValue.key
+    // Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:53 TestsForTargetPatternValue.key
     pub fn key(targets: IndexSet<Label>) -> TestsForTargetPatternKey {
         TestsForTargetPatternKey { targets }
     }
@@ -590,7 +590,7 @@ impl fmt::Debug for TestsForTargetPatternKey {
 }
 
 /// The tests of the targets of a pattern (test suites expanded).
-// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:32 TestsForTargetPatternValue
+// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:36 TestsForTargetPatternValue
 #[derive(Clone, Debug)]
 pub struct TestsForTargetPatternValue {
     labels: ResolvedTargets<Label>,
@@ -612,7 +612,7 @@ impl Key for TestsForTargetPatternKey {
     // Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:36 TestsForTargetPatternValue
 }
 
-// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternFunction.java:45 TestsForTargetPatternFunction.compute
+// Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternFunction.java:46 TestsForTargetPatternFunction.compute
 fn tests_for_target_pattern_function(
     expansion: &TestsForTargetPatternKey,
     env: &mut Environment<'_>,
@@ -860,17 +860,17 @@ pub struct TargetPatternPhaseValue {
 }
 
 impl TargetPatternPhaseValue {
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:110 TargetPatternPhaseValue.getTargetLabels
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:100 TargetPatternPhaseValue.getTargetLabels
     pub fn get_target_labels(&self) -> &IndexSet<Label> {
         &self.target_labels
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:115 TargetPatternPhaseValue.getTestsToRunLabels
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:105 TargetPatternPhaseValue.getTestsToRunLabels
     pub fn get_tests_to_run_labels(&self) -> Option<&IndexSet<Label>> {
         self.tests_to_run_labels.as_ref()
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:96 TargetPatternPhaseValue.getNonExpandedLabels
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:90 TargetPatternPhaseValue.getNonExpandedLabels
     pub fn get_non_expanded_labels(&self) -> &IndexSet<Label> {
         &self.non_expanded_labels
     }
@@ -903,12 +903,12 @@ impl TargetPatternPhaseValue {
         )
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:119 TargetPatternPhaseValue.hasError
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:109 TargetPatternPhaseValue.hasError
     pub fn has_error(&self) -> bool {
         self.has_error
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:123 TargetPatternPhaseValue.hasPostExpansionError
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:113 TargetPatternPhaseValue.hasPostExpansionError
     pub fn has_post_expansion_error(&self) -> bool {
         self.has_post_expansion_error
     }

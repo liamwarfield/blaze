@@ -2109,10 +2109,6 @@ fn run_partial_result_on_interruption() {
 /// restart. Such behavior from a SkyFunction isn't desired, but Bazel-on-Skyframe does indeed do
 /// this.
 #[test]
-#[ignore = "restart model (lib.rs `Model`): the test's function declares a dep, expects it \
-            missing (`checkState(env.valuesMissing())`) and returns null, three runs in a row; \
-            the blocking engine computes the dep in the request (values are not missing) and \
-            never restarts a function"]
 fn declares_different_deps_after_restart() {
     let tester = new_tester();
     tester.set("grandChild1", "grandChild1");
@@ -2141,7 +2137,7 @@ fn declares_different_deps_after_restart() {
             }
         });
     }
-    let ev = tester_evaluator(tester);
+    let ev = super::restartable_tester::restartable_tester_evaluator(tester);
     // Java: DeterministicHelper.DeterministicProcessableGraph.
     ev.deterministic_for_testing.store(true, Ordering::SeqCst);
     let r = eval(&ev, false, 8, &[k("parent")]);

@@ -3,8 +3,7 @@
 //!
 //! PORT: `copyTool` / `copyDirectory` read from the prepared test dependencies
 //! (`test_deps.rs`) where Java reads from the runfiles. Java's tests run on an in-memory file
-//! system, so `isRealFileSystem()` is false for them. `linkTool` is not ported: the one caller
-//! on a real file system links nothing in Bazel (BazelMockCcSupport.java:53).
+//! system, so `isRealFileSystem()` is false for them.
 
 use blaze_vfs::{Path, PathFragment};
 
@@ -114,6 +113,54 @@ impl MockToolsConfig {
     // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:62 MockToolsConfig.isRealFileSystem
     pub fn is_real_file_system(&self) -> bool {
         self.real_file_system
+    }
+
+    /// `linkTool(relativePath)`: [`link_tool`](Self::link_tool) to the same relative path in
+    /// the workspace as in the runfiles tree.
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:129 MockToolsConfig.linkTool
+    pub fn link_tool_same_path(&self, relative_path: &str) {
+        blaze_util::check_state!(self.real_file_system);
+        self.link_tool(relative_path, relative_path);
+    }
+
+    /// `linkTool(relativePath, dest)`: makes `dest` in the workspace a symbolic link to
+    /// `relative_path` of the main repository in the runfiles tree, or, when that does not exist,
+    /// in `../READONLY/` next to the workspace.
+    ///
+    /// PORT: Java's constructor fixes the runfiles directory (on a real file system and with
+    /// none passed in, `rootDirectory.getRelative(BlazeTestUtils.runfilesDir())`); the Rust
+    /// constructors keep none, so it is computed here the same way.
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:141 MockToolsConfig.linkTool
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:48 MockToolsConfig.<init>
+    pub fn link_tool(&self, relative_path: &str, dest: &str) {
+        blaze_util::check_state!(self.real_file_system);
+        let runfiles_directory = self
+            .root_directory
+            .get_relative(&PathFragment::create(&blaze_test_utils_runfiles_dir()));
+        let in_repository = format!(
+            "{}/{relative_path}",
+            crate::testing::test_constants::WORKSPACE_NAME
+        );
+        let mut target = runfiles_directory.get_relative(&PathFragment::create(&in_repository));
+        if !target.exists() {
+            let read_only_client_path = self.get_path(&format!("../READONLY/{in_repository}"));
+            if !read_only_client_path.exists() {
+                panic!(
+                    "IOException: target does not exist {}",
+                    target.get_path_string()
+                );
+            } else {
+                target = read_only_client_path;
+            }
+        }
+        let path = self.get_path(dest);
+        path.get_parent_directory()
+            .expect("a mock file has a parent")
+            .create_directory_and_parents()
+            .unwrap_or_else(|e| panic!("IOException: {e}"));
+        path.delete().unwrap_or_else(|e| panic!("IOException: {e}"));
+        path.create_symbolic_link(&target)
+            .unwrap_or_else(|e| panic!("IOException: {e}"));
     }
 
     /// `copyTool(rlocationPath, dest)`: overwrites `dest` with the lines of `source` (read as
@@ -269,4 +316,32 @@ fn directory_files(
         .unwrap_or_else(|e| e.into_inner())
         .insert(key, files.clone());
     files
+}
+
+/// `BlazeTestUtils.runfilesDir()`: the absolute form of `TEST_SRCDIR`, which must be set and not
+/// empty.
+// Java: src/test/java/com/google/devtools/build/lib/testutil/BlazeTestUtils.java:57 BlazeTestUtils.runfilesDir
+fn blaze_test_utils_runfiles_dir() -> String {
+    let runfiles_dir_str = test_utils_get_user_value("TEST_SRCDIR");
+    blaze_util::check_state!(
+        runfiles_dir_str.as_deref().is_some_and(|s| !s.is_empty()),
+        "TEST_SRCDIR unset or empty"
+    );
+    let runfiles_dir_str = runfiles_dir_str.expect("checked above");
+    // `new File(s).getAbsolutePath()`: a relative path is resolved against the working
+    // directory, without normalization.
+    if runfiles_dir_str.starts_with('/') {
+        runfiles_dir_str
+    } else {
+        let cwd = std::env::current_dir().expect("the working directory");
+        format!("{}/{runfiles_dir_str}", cwd.display())
+    }
+}
+
+/// `TestUtils.getUserValue(key)`: the system property, else the environment variable.
+///
+/// PORT: there are no JVM system properties, so only the environment is read.
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestUtils.java:49 TestUtils.getUserValue
+fn test_utils_get_user_value(key: &str) -> Option<String> {
+    std::env::var(key).ok()
 }

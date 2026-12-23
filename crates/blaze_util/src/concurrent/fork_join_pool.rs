@@ -293,6 +293,9 @@ pub(crate) struct TestHooks {
     /// Runs on the next parked frame that finds its slot lent, before it takes the slot, with
     /// the pool's lock released.
     pub(crate) before_take_lent: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs on the next taker that finds a resume pushed before its park began, before it
+    /// waits for the park, with the pool's lock released.
+    pub(crate) resume_before_park: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 thread_local! {
@@ -352,6 +355,11 @@ fn current_push_target(pool_id: u64) -> Option<Arc<WorkQueue>> {
 
 /// The state of a park's ticket.
 enum TicketState {
+    /// Made by [`managed_block_parked_with`]; its park has not begun yet.
+    BeforePark,
+    /// Its resume task is queued, pushed before its park began: a taker waits for the park to
+    /// begin, which turns this into `ResumePushed`.
+    PushedBeforePark,
     /// Parked; no resume pushed.
     Waiting,
     /// Its resume task is queued.
@@ -409,13 +417,15 @@ impl ResumeTicket {
         let mut st = pool.state.lock();
         {
             let mut state = ticket.state.lock();
-            if !matches!(*state, TicketState::Waiting) {
-                return false;
-            }
+            let next = match *state {
+                TicketState::Waiting => TicketState::ResumePushed,
+                TicketState::BeforePark => TicketState::PushedBeforePark,
+                _ => return false,
+            };
             if target.is_none() && st.run_state != RunState::Running {
                 return false;
             }
-            *state = TicketState::ResumePushed;
+            *state = next;
         }
         let task = Task::Resume(ResumeTask {
             ticket: Arc::clone(ticket),
@@ -448,7 +458,10 @@ impl Drop for ResumeTask {
         };
         let _st = pool.state.lock();
         let mut state = self.ticket.state.lock();
-        if matches!(*state, TicketState::ResumePushed) {
+        if matches!(
+            *state,
+            TicketState::ResumePushed | TicketState::PushedBeforePark
+        ) {
             *state = TicketState::Dropped;
             pool.work.notify_all();
         }
@@ -805,6 +818,67 @@ pub fn managed_block_parked<T>(force: bool, f: impl FnOnce(&ResumeTicket) -> T) 
     })
 }
 
+/// [`managed_block_parked`], with `before` run first, while the calling thread still holds its
+/// slot and runs: it gets the park's ticket, and a resume it pushes with it goes where the
+/// thread pushes now, in the order of its other pushes, before any continuer can take from the
+/// deque. A taker that finds such a resume before the park has begun waits for the park to
+/// begin. If `before` panics, the ticket ends (a resume it pushed does nothing) and no park
+/// begins. Where [`managed_block_parked`] gives an inert ticket, `before` and `f` get one too.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+/// N-29, and erratum 10 E3): Java pushes the inline parent at its place among the reverse deps
+/// of the commit (ParallelEvaluatorContext.java:120-127); here the stack that would return into
+/// that parent parks after its resume is pushed at that place.
+pub fn managed_block_parked_with<B, T>(
+    force: bool,
+    before: impl FnOnce(&ResumeTicket) -> B,
+    f: impl FnOnce(&ResumeTicket, B) -> T,
+) -> T {
+    let slot = if BLOCKED.with(|b| b.get()) {
+        None
+    } else {
+        WorkerSlot::current()
+    };
+    let Some(slot) = slot else {
+        let ticket = ResumeTicket::inert();
+        let b = before(&ticket);
+        return f(&ticket, b);
+    };
+    let Some(stack) = slot.stack else {
+        let ticket = ResumeTicket::inert();
+        let b = before(&ticket);
+        return managed_block(force, || f(&ticket, b));
+    };
+    let pool = slot.pool;
+    let ticket = Arc::new(TicketInner {
+        id: NEXT_TICKET_ID.fetch_add(1, Ordering::SeqCst),
+        pool: Arc::downgrade(&pool),
+        state: Mutex::new(TicketState::BeforePark),
+    });
+    let handle = ResumeTicket {
+        inner: Some(Arc::clone(&ticket)),
+    };
+    let b = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| before(&handle))) {
+        Ok(b) => b,
+        Err(payload) => {
+            let st = pool.state.lock();
+            *ticket.state.lock() = TicketState::Ended;
+            pool.work.notify_all();
+            drop(st);
+            std::panic::resume_unwind(payload);
+        }
+    };
+    pool.begin_block(force, Some(&stack), Some(&ticket));
+    BLOCKED.with(|b| b.set(true));
+    let _end = EndBlock {
+        pool: &pool,
+        force,
+        stack: Some(&stack),
+        ticket: Some(&ticket),
+    };
+    f(&handle, b)
+}
+
 impl Inner {
     fn push_own(self: &Arc<Inner>, queue: &Arc<WorkQueue>, task: Task) {
         queue.tasks.lock().push_back(task);
@@ -865,6 +939,23 @@ impl Inner {
         ticket: Option<&Arc<TicketInner>>,
     ) {
         let mut st = self.state.lock();
+        // A ticket of `managed_block_parked_with`: its park begins now.
+        let mut made_before = false;
+        if let Some(ticket) = ticket {
+            let mut state = ticket.state.lock();
+            match *state {
+                TicketState::BeforePark => {
+                    *state = TicketState::Waiting;
+                    made_before = true;
+                }
+                TicketState::PushedBeforePark => {
+                    *state = TicketState::ResumePushed;
+                    made_before = true;
+                    self.work.notify_all();
+                }
+                _ => {}
+            }
+        }
         let lending = stack.and_then(|stack| stack.lent.lock().take());
         let gave_back = match &lending {
             Some(lending) => {
@@ -928,6 +1019,11 @@ impl Inner {
                 if force {
                     st.forced_blocks -= 1;
                 }
+                // No park began: a resume pushed before it does nothing.
+                if made_before {
+                    *ticket.expect("made before with a ticket").state.lock() = TicketState::Ended;
+                    self.work.notify_all();
+                }
                 match lending {
                     Some(lending) => {
                         // Lent again: nobody saw the give-back, which needs the state's lock.
@@ -972,6 +1068,9 @@ impl Inner {
                         TicketState::Waiting | TicketState::Dropped => None,
                         TicketState::Returned | TicketState::Ended => {
                             unreachable!("a park's ticket ended twice")
+                        }
+                        TicketState::BeforePark | TicketState::PushedBeforePark => {
+                            unreachable!("a park's ticket ends before its park began")
                         }
                     };
                     if next.is_none() {
@@ -1087,6 +1186,16 @@ impl Inner {
     /// interrupt flag, as `end_block`'s does: an interrupt is the frame's to see.
     fn run_resume(self: &Arc<Inner>, ticket: &Arc<TicketInner>, taker_deque: Arc<WorkQueue>) {
         let mut st = self.state.lock();
+        // A resume pushed before its park began: the parking thread is between its pushes and
+        // `begin_block`, which it reaches without waiting for anything.
+        while matches!(*ticket.state.lock(), TicketState::PushedBeforePark) {
+            #[cfg(test)]
+            if let Some(hook) = self.test_hooks.resume_before_park.lock().take() {
+                MutexGuard::unlocked(&mut st, hook);
+                continue;
+            }
+            self.work.wait(&mut st);
+        }
         {
             let mut state = ticket.state.lock();
             if !matches!(*state, TicketState::ResumePushed) {

@@ -121,7 +121,7 @@ impl<E: Send + 'static> Elements<E> {
 }
 
 /// `java.util.concurrent.LinkedBlockingQueue<E>`, unbounded (`new LinkedBlockingQueue<>()`):
-/// first in, first out.
+/// elements are taken in the order they were put.
 // PORT: JDK class LinkedBlockingQueue, behaviour from its documented contract; not a port of its source
 pub struct LinkedBlockingQueue<E> {
     elements: Elements<E>,

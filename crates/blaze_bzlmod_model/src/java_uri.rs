@@ -738,7 +738,8 @@ impl<'a> Parser<'a> {
         q
     }
 
-    /// Scans an IPv4 address. With `strict` the interval holds nothing else; without it, it
+    /// Reads dotted-decimal IPv4 text from `start`. With `strict` the interval holds nothing
+    /// else; without it, it
     /// starts with one. `None` is Java's -1.
     // Java (JDK): java/net/URI.java:3469 URI.Parser.scanIPv4Address
     fn scan_ipv4_address(

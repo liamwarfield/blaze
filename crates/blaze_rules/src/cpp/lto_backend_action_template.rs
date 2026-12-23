@@ -17,6 +17,7 @@ use blaze_cc_features::cc_toolchain_variables::CcToolchainVariablesRef;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_events::handler::EventHandler;
 use blaze_exec::actions::{ActionExecutionException, ActionTemplate, ActionTemplateError};
+use blaze_packages::types::FileType;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
 use blaze_util::Fingerprint;
 use blaze_vfs::PathFragment;
@@ -192,8 +193,8 @@ impl LtoBackendActionTemplate {
         artifact_owner: &ActionLookupKeyRef,
     ) -> Result<Vec<ActionRef>, ActionExecutionException> {
         let mut expanded_actions: Vec<ActionRef> = Vec::new();
-        let thinlto_bc_source_type = &cpp_file_types::LTO_INDEXING_ANALYSIS_FILE;
-        let imports_type = &cpp_file_types::LTO_IMPORTS_FILE;
+        let thinlto_bc_source_type: &FileType = &cpp_file_types::LTO_INDEXING_ANALYSIS_FILE;
+        let imports_type: &FileType = &cpp_file_types::LTO_IMPORTS_FILE;
 
         let mut imports_builder: Vec<Artifact> = Vec::new();
         // ImmutableMap.Builder: insertion order, buildOrThrow on a duplicate key.
@@ -206,8 +207,8 @@ impl LtoBackendActionTemplate {
 
         for input_tree_file_artifact in index_and_imports_tree_file_artifacts {
             let path = input_tree_file_artifact.get_exec_path();
-            let is_thin_lto = thinlto_bc_source_type.matches_path(path);
-            let is_import = imports_type.matches_path(path);
+            let is_thin_lto = thinlto_bc_source_type.matches_item(path);
+            let is_import = imports_type.matches_item(path);
             if is_thin_lto {
                 let thin_lto_no_extension = Self::remove_thinlto_bc_extension(
                     &Self::path_fragment_to_relative_path(index_and_import_parent_path, path),

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_protos::failure_details::execution::Code;
 use blaze_protos::failure_details::failure_detail::Category;
-use blaze_runtime::module::BlazeModule;
+use blaze_runtime::module::{BlazeModule, OptionsSupplier};
 use blaze_vfs::syscall_cache::{
     DelegatingSyscallCache, DirentTypeWithSkip, NoCache, SyscallCache, XattrProvider,
 };
@@ -96,6 +96,8 @@ impl SyscallCache for SpySyscallCache {
 
 /// The test's module: `builder.setSyscallCache(delegatingSyscallCache)`.
 struct SyscallCacheModule(Arc<DelegatingSyscallCache>);
+
+impl OptionsSupplier for SyscallCacheModule {}
 
 impl BlazeModule for SyscallCacheModule {
     fn name(&self) -> &'static str {

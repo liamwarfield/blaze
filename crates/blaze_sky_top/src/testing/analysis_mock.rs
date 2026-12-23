@@ -994,7 +994,7 @@ def xcode_configure(*args, **kwargs):
 }
 
 /// `LocalPathRepoSpecs.create(path)`.
-// Java: com/google/devtools/build/lib/bazel/bzlmod/LocalPathRepoSpecs.java:31 LocalPathRepoSpecs.create
+// Java: com/google/devtools/build/lib/bazel/bzlmod/LocalPathRepoSpecs.java:32 LocalPathRepoSpecs.create
 pub fn local_path_repo_spec(path: &str) -> RepoSpec {
     RepoSpec::new(
         LOCAL_REPOSITORY.clone(),
@@ -1018,10 +1018,456 @@ impl MockGenruleSupport {
     }
 }
 
-/// Java `MockProtoSupport` (the `setupWorkspace` part).
+/// Java `MockProtoSupport`.
 pub struct MockProtoSupport;
 
 impl MockProtoSupport {
+    /// Sets up the support for building `proto_library`; each language a test uses needs its
+    /// own support as well. Not for integration tests that run protoc.
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockProtoSupport.java:40 MockProtoSupport.setup
+    pub fn setup(config: &MockToolsConfig) {
+        Self::create_net_proto2(config);
+        Self::setup_workspace(config);
+        Self::register_proto_toolchain(config);
+        // copybara:strip_begin(internal-only)
+        Self::create_proto_flags(config);
+        // copybara:strip_end
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockProtoSupport.java:49 MockProtoSupport.registerProtoToolchain
+    fn register_proto_toolchain(config: &MockToolsConfig) {
+        config.append(
+            "MODULE.bazel",
+            &["register_toolchains('//tools/proto/toolchains:all')"],
+        );
+        let proto_toolchain = format!(
+            "proto_toolchain(name = 'protoc_sources',proto_compiler = '{}')",
+            blaze_optdefs::fragment::proto_constants::DEFAULT_PROTOC_LABEL
+        );
+        config.create(
+            "tools/proto/toolchains/BUILD",
+            &[
+                "load('@com_google_protobuf//bazel/toolchains:proto_toolchain.bzl', 'proto_toolchain')",
+                crate::testing::test_constants::LOAD_PROTO_LANG_TOOLCHAIN,
+                proto_toolchain.as_str(),
+            ],
+        );
+    }
+
+    // copybara:strip_begin(internal-only)
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockProtoSupport.java:62 MockProtoSupport.createProtoFlags
+    fn create_proto_flags(config: &MockToolsConfig) {
+        config.create(
+            "third_party/protobuf/bazel/flags/java/mutable/BUILD",
+            &[r#"label_flag(
+    name = "proto_toolchain_for_javamutable",
+    build_setting_default = "//tools/proto/toolchains:javamutable",
+)
+
+label_flag(
+    name = "proto_toolchain_for_javamutable_with_stubby1",
+    build_setting_default = "//tools/proto/toolchains:javamutable_with_stubby1",
+)
+
+label_flag(
+    name = "proto_toolchain_for_javamutable_with_stubby3",
+    build_setting_default = "//tools/proto/toolchains:javamutable_with_stubby3",
+)
+
+label_flag(
+    name = "proto_toolchain_for_javamutable_with_stubby13",
+    build_setting_default = "//tools/proto/toolchains:javamutable_with_stubby13",
+)
+"#],
+        );
+        config.create(
+            "third_party/protobuf/bazel/flags/BUILD",
+            &[
+                r#"load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
+cc_binary(
+    name = "empty",
+    srcs = ["empty_cc_plugin.cc"],
+)
+
+bool_flag(
+    name = "emit_proto_annotation_metadata",
+    build_setting_default = False,
+)
+"#,
+            ],
+        );
+        config.create(
+            "third_party/protobuf/bazel/flags/cc/BUILD",
+            &[
+                r#"load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
+bool_flag(
+    name = "dual_proto_modules",
+    build_setting_default = False,
+)
+
+label_flag(
+    name = "protoc_cc_lib",
+    build_setting_default = ":empty",
+)
+
+label_flag(
+    name = "protoc_cc_plugin",
+    build_setting_default = ":empty",
+)
+
+bool_flag(
+    name = "experimental_proto_static_reflection_h",
+    build_setting_default = False,
+)
+
+sh_binary(
+    name = "empty",
+    srcs = ["empty.sh"],
+)
+"#,
+            ],
+        );
+    }
+
+    // copybara:strip_end
+    /// Creates a dummy net/proto2 compiler, a dummy protoc_minimal and proto APIs for all
+    /// languages and versions.
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockProtoSupport.java:138 MockProtoSupport.createNetProto2
+    fn create_net_proto2(config: &MockToolsConfig) {
+        use crate::testing::mock_java_python_support::get_py_load;
+        config.create(
+            "net/proto2/compiler/public/BUILD",
+            &[r#"load("//test_defs:foo_binary.bzl", "foo_binary")
+package(default_visibility = ["//visibility:public"])
+
+foo_binary(
+    name = "protocol_compiler",
+    srcs = ["protocol_compiler.sh"],
+)
+"#],
+        );
+        // TODO: b/305068148 - Remove this after blaze is released with protoc_minimal.
+        config.create(
+            "third_party/protobuf/compiler/release/BUILD",
+            &[r#"load('//test_defs:foo_binary.bzl', 'foo_binary')
+package(default_visibility = ["//visibility:public"])
+
+foo_binary(
+    name = "protoc_minimal",
+    srcs = ["protoc_minimal.sh"],
+)
+"#],
+        );
+        if config.is_real_file_system() {
+            // when using a "real" file system, import the jars and link to ensure compilation
+            config.create(
+                "java/com/google/io/protocol/BUILD",
+                &[r#"load("@rules_java//java:defs.bzl", "java_import")
+package(default_visibility = ["//visibility:public"])
+
+java_import(
+    name = "protocol",
+    jars = ["protocol.jar"],
+)
+"#],
+            );
+            config.create(
+                "java/com/google/io/protocol2/BUILD",
+                &[r#"load("@rules_java//java:defs.bzl", "java_import")
+package(default_visibility = ["//visibility:public"])
+
+java_import(
+    name = "protocol2",
+    jars = ["protocol2.jar"],
+)
+"#],
+            );
+            config.link_tool(
+                "javatests/com/google/devtools/build/lib/prepackaged_protocol_deploy.jar",
+                "java/com/google/io/protocol/protocol.jar",
+            );
+            config.link_tool(
+                "javatests/com/google/devtools/build/lib/prepackaged_protocol2_deploy.jar",
+                "java/com/google/io/protocol2/protocol2.jar",
+            );
+        } else {
+            // for "fake" file systems, provide stub rules. This is different from the "real" filesystem,
+            // as it produces the interface jars that the production environment has.
+            config.create(
+                "java/com/google/io/protocol/BUILD",
+                &[r#"load("@rules_java//java:defs.bzl", "java_library")
+package(default_visibility = ["//visibility:public"])
+
+java_library(
+    name = "protocol",
+    srcs = ["Protocol.java"],
+)
+"#],
+            );
+            config.create("java/com/google/io/protocol/Protocol.java", &[]);
+            config.create(
+                "java/com/google/io/protocol2/BUILD",
+                &[r#"load("@rules_java//java:defs.bzl", "java_library")
+package(default_visibility = ["//visibility:public"])
+
+java_library(
+    name = "protocol2",
+    srcs = ["Protocol2.java"],
+)
+"#],
+            );
+            config.create("java/com/google/io/protocol/Protocol2.java", &[]);
+        }
+        config.create(
+            "java/com/google/protobuf/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+proto_library(
+    name = "protobuf_proto_sources",
+    srcs = [],
+)
+"#],
+        );
+        // RPC generator plugins.
+        config.create(
+            "net/rpc/compiler/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "proto2_py_plugin",
+    srcs = ["proto2_py_plugin.cc"],
+)
+
+cc_binary(
+    name = "proto2_java_plugin",
+    srcs = ["proto2_java_plugin.cc"],
+)
+"#],
+        );
+        config.create(
+            "net/grpc/compiler/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "composite_cc_plugin",
+    srcs = ["composite_cc_plugin.cc"],
+)
+"#],
+        );
+        // Fake targets for proto API libs of all languages and versions.
+        config.create(
+            "net/proto2/public/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "cc_proto_library_blaze_internal_deps",
+    srcs = ["cc_proto_library_blaze_internal_deps.cc"],
+)
+"#],
+        );
+        config.create(
+            "net/proto2/python/public/BUILD",
+            &[
+                get_py_load("py_library").as_str(),
+                "package(default_visibility=['//visibility:public'])",
+                "py_library(name = 'public',",
+                "           srcs = [ 'pyproto2.py' ])",
+            ],
+        );
+        config.create(
+            "net/proto2/bridge/public/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "compatibility_mode_support",
+    srcs = ["compatibility.cc"],
+)
+"#],
+        );
+        config.create(
+            "net/proto/BUILD",
+            &[
+                get_py_load("py_library").as_str(),
+                "package(default_visibility=['//visibility:public'])",
+                "cc_library(name = 'proto',",
+                "           srcs = [ 'proto.cc' ])",
+                "py_library(name = 'pyproto',",
+                "           srcs = [ 'pyproto.py' ])",
+            ],
+        );
+        config.create(
+            "net/proto/python/BUILD",
+            &[
+                get_py_load("py_library").as_str(),
+                "package(default_visibility=['//visibility:public'])",
+                "py_library(name = 'proto1',",
+                "           srcs = [ 'pyproto.py' ])",
+            ],
+        );
+        config.create(
+            "net/rpc/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_library(name = "stubby12_proto_rpc_libs")
+"#],
+        );
+        config.create(
+            "net/rpc4/public/core/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_library(name = "stubby4_rpc_libs")
+"#],
+        );
+        config.create(
+            "net/grpc/BUILD",
+            &[r#"package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "grpc++_codegen_lib",
+    srcs = ["grpc++_codegen_lib.cc"],
+)
+"#],
+        );
+        config.create(
+            "net/rpc/python/BUILD",
+            &[
+                get_py_load("py_library").as_str(),
+                "py_library(name = 'proto_python_api_2_stub',",
+                "           srcs = [ 'test_only_prefix_proto_python_api_2_stub.py' ],",
+                "           visibility = ['//visibility:public'],",
+                ")",
+            ],
+        );
+        config.create(
+            "java/com/google/net/rpc/BUILD",
+            &[r#"load("@rules_java//java:defs.bzl", "java_library")
+package(default_visibility = ["//visibility:public"])
+
+java_library(
+    name = "rpc",
+    srcs = ["Rpc.java"],
+)
+
+java_library(
+    name = "rpc_noloas_internal",
+    srcs = ["RpcNoloas.java"],
+)
+"#],
+        );
+        config.create(
+            "java/com/google/net/rpc3/BUILD",
+            &[r#"load("@rules_java//java:defs.bzl", "java_library")
+package(default_visibility = ["//visibility:public"])
+
+java_library(
+    name = "rpc3_proto_runtime",
+    srcs = ["Rpc3.java"],
+    deps = [":rpc3_noloas_internal"],
+)
+
+java_library(
+    name = "rpc3_noloas_internal",
+    srcs = ["Rpc3Noloas.java"],
+    deps = ["//java/com/google/net/rpc:rpc_noloas_internal"],
+)
+"#],
+        );
+        config.create(
+            "net/proto2/proto/BUILD",
+            &[
+                "load('@com_google_protobuf//bazel:proto_library.bzl', 'proto_library')",
+                "package(default_visibility=['//visibility:public'])",
+                "genrule(name = 'go_internal_bootstrap_hack',",
+                "        srcs = [ 'descriptor.pb.go-prebuilt' ],",
+                "        outs = [ 'descriptor.pb.go' ],",
+                "        cmd = '')",
+                "proto_library(name='descriptor',",
+                "              srcs=['descriptor.proto'])",
+            ],
+        );
+        config.create(
+            "net/proto2/go/BUILD",
+            &[
+                r#"load("//tools/build_defs/go:go_library.bzl", "go_library")
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "protodeps",
+    srcs = ["protodeps.go"],
+)
+"#,
+            ],
+        );
+        config.create(
+            "net/proto2/compiler/go/BUILD",
+            &[r#"load("//tools/build_defs/go:go_binary.bzl", "go_binary")
+package(default_visibility = ["//visibility:public"])
+
+go_binary(
+    name = "protoc-gen-go",
+    srcs = ["main.go"],
+)
+"#],
+        );
+        config.create(
+            "net/rpc/go/BUILD",
+            &[
+                r#"load("//tools/build_defs/go:go_library.bzl", "go_library")
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "rpc",
+    srcs = ["rpc.go"],
+)
+"#,
+            ],
+        );
+        config.create(
+            "go/context/BUILD",
+            &[
+                r#"load("//tools/build_defs/go:go_library.bzl", "go_library")
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "context",
+    srcs = ["context.go"],
+)
+"#,
+            ],
+        );
+        // TODO(b/77901188): remove once j_p_l migration is complete
+        config.create(
+            "third_party/java/jsr250_annotations/BUILD",
+            &[r#"load("@rules_java//java:defs.bzl", "java_library")
+package(default_visibility = ["//visibility:public"])
+
+licenses(["notice"])
+
+java_library(
+    name = "jsr250_source_annotations",
+    srcs = ["Generated.java"],
+)
+"#],
+        );
+        config.create(
+            "third_party/golang/grpc/metadata/BUILD",
+            &[
+                r#"load("//tools/build_defs/go:go_library.bzl", "go_library")
+package(default_visibility = ["//visibility:public"])
+
+licenses(["notice"])
+
+go_library(
+    name = "metadata",
+    srcs = ["metadata.go"],
+)
+"#,
+            ],
+        );
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockProtoSupport.java:450 MockProtoSupport.setupWorkspace
     pub fn setup_workspace(config: &MockToolsConfig) {
         // TODO - ilist@: Remove after Google proto_library doesn't depend on rules_proto

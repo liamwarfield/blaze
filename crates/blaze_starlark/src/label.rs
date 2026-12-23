@@ -57,16 +57,37 @@ fn eval_err(e: impl fmt::Display) -> starlark::Error {
     starlark::Error::new_other(anyhow::anyhow!("{e}"))
 }
 
+/// `--incompatible_enable_deprecated_label_apis` of the evaluation running on this thread
+/// (starlark-rust BLAZE PATCH 0064); outside an evaluation the flag's default, true
+/// (BuildLanguageOptions.java:733).
+fn deprecated_label_apis_enabled() -> bool {
+    starlark::eval::with_current_extra(|extra| {
+        extra
+            .and_then(|e| e.downcast_ref::<ThreadContext>())
+            .map(|cx| cx.semantics.incompatible_enable_deprecated_label_apis)
+    })
+    .unwrap_or(true)
+}
+
+/// Every Starlark method of Label: the members the flag gates and the rest.
+fn label_methods_with_deprecated(builder: &mut MethodsBuilder) {
+    label_methods(builder);
+    label_deprecated_methods(builder);
+}
+
 impl LabelValue {
     /// The fields of `Label` that read the semantics; `Ok(None)` for any other name.
     fn get_field(
         &self,
         attribute: &str,
         sibling_repository_layout: bool,
+        deprecated_label_apis: bool,
     ) -> starlark::Result<Option<String>> {
         match attribute {
             // Java: com/google/devtools/build/lib/cmdline/Label.java:392 Label.getWorkspaceRootForStarlarkOnly
-            "workspace_root" => self
+            // (enableOnlyWithFlag INCOMPATIBLE_ENABLE_DEPRECATED_LABEL_APIS, Label.java:389: no
+            // such field when the flag is off).
+            "workspace_root" if deprecated_label_apis => self
                 .0
                 .get_workspace_root_for_starlark_only(sibling_repository_layout)
                 .map(Some)
@@ -84,9 +105,18 @@ impl LabelValue {
 
 #[starlark_value(type = "Label")]
 impl<'v> StarlarkValue<'v> for LabelValue {
+    // Java: net/starlark/java/eval/CallUtils.java:137 CallUtils.getAnnotatedMethods leaves out a
+    // member whose enableOnlyWithFlag is off in the semantics. starlark-rust asks for the table
+    // at each lookup, so the table follows the running evaluation's semantics.
     fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("Label", label_methods);
-        Some(RES.methods())
+        static ALL: MethodsStatic = MethodsStatic::new("Label", label_methods_with_deprecated);
+        static WITHOUT_DEPRECATED: MethodsStatic =
+            MethodsStatic::new("Label without deprecated APIs", label_methods);
+        Some(if deprecated_label_apis_enabled() {
+            ALL.methods()
+        } else {
+            WITHOUT_DEPRECATED.methods()
+        })
     }
 
     fn collect_repr(&self, collector: &mut String) {
@@ -113,7 +143,7 @@ impl<'v> StarlarkValue<'v> for LabelValue {
     /// Rust callers without an evaluator: the default semantics (no sibling repository
     /// layout), `None` where Java throws.
     fn get_attr(&self, attribute: &str, heap: starlark::values::Heap<'v>) -> Option<Value<'v>> {
-        self.get_field(attribute, false)
+        self.get_field(attribute, false, deprecated_label_apis_enabled())
             .ok()
             .flatten()
             .map(|s| heap.alloc_str(&s).to_value())
@@ -127,20 +157,38 @@ impl<'v> StarlarkValue<'v> for LabelValue {
         attribute: starlark::collections::Hashed<&str>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Option<Value<'v>>> {
-        let sibling_repository_layout = crate::thread::ThreadContext::get(eval)
-            .map(|ctx| ctx.semantics.experimental_sibling_repository_layout)
-            .unwrap_or(false);
+        let (sibling_repository_layout, deprecated_label_apis) =
+            crate::thread::ThreadContext::get(eval)
+                .map(|ctx| {
+                    (
+                        ctx.semantics.experimental_sibling_repository_layout,
+                        ctx.semantics.incompatible_enable_deprecated_label_apis,
+                    )
+                })
+                .unwrap_or((false, true));
         Ok(self
-            .get_field(attribute.key(), sibling_repository_layout)?
+            .get_field(
+                attribute.key(),
+                sibling_repository_layout,
+                deprecated_label_apis,
+            )?
             .map(|s| eval.heap().alloc_str(&s).to_value()))
     }
 
     fn has_attr(&self, attribute: &str, _heap: starlark::values::Heap<'v>) -> bool {
-        matches!(attribute, "workspace_root" | "repo_root")
+        match attribute {
+            "repo_root" => true,
+            "workspace_root" => deprecated_label_apis_enabled(),
+            _ => false,
+        }
     }
 
     fn dir_attr(&self) -> Vec<String> {
-        vec!["repo_root".to_owned(), "workspace_root".to_owned()]
+        let mut names = vec!["repo_root".to_owned()];
+        if deprecated_label_apis_enabled() {
+            names.push("workspace_root".to_owned());
+        }
+        names
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
@@ -190,14 +238,6 @@ fn label_methods(builder: &mut MethodsBuilder) {
         Ok(this.0.get_package_name().to_owned())
     }
 
-    /// Java: Label.getWorkspaceName (Label.java:543)
-    #[starlark(attribute)]
-    fn workspace_name(this: &LabelValue) -> starlark::Result<String> {
-        this.0
-            .get_workspace_name()
-            .map_err(|e| eval_err(e.get_message()))
-    }
-
     /// Java: Label.getRepoName (Label.java:560)
     #[starlark(attribute)]
     fn repo_name(this: &LabelValue) -> starlark::Result<String> {
@@ -213,8 +253,22 @@ fn label_methods(builder: &mut MethodsBuilder) {
             .map(LabelValue)
             .map_err(|e| eval_err(e.get_message()))
     }
+}
 
-    /// Java: Label.getRelative (Label.java:594); needs
+/// The members of Label with `enableOnlyWithFlag = INCOMPATIBLE_ENABLE_DEPRECATED_LABEL_APIS`
+/// that live in the methods table (`workspace_root` reads the semantics and is served by
+/// `get_attr_fallible`). Present only while the flag is on (see `get_methods`).
+#[starlark_module]
+fn label_deprecated_methods(builder: &mut MethodsBuilder) {
+    /// Java: Label.getWorkspaceName (Label.java:553; enableOnlyWithFlag at :551)
+    #[starlark(attribute)]
+    fn workspace_name(this: &LabelValue) -> starlark::Result<String> {
+        this.0
+            .get_workspace_name()
+            .map_err(|e| eval_err(e.get_message()))
+    }
+
+    /// Java: Label.getRelative (Label.java:629; enableOnlyWithFlag at :626); needs
     /// --incompatible_enable_deprecated_label_apis (default true).
     fn relative<'v>(
         this: &LabelValue,
@@ -222,8 +276,20 @@ fn label_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<LabelValue> {
         let cx = ThreadContext::get(eval)?;
+        // PORT: Java reads `L.relative` at run time under the thread's semantics
+        // (Starlark.getattr), so a disabled `relative` is never bound. starlark-rust may bind a
+        // method of a frozen constant at compile time (compile_time_getattr), outside an
+        // evaluation, where the table holds every member; such a call fails here with the text
+        // of Java's attribute read (Starlark.java:1015), as an error of the call.
         if !cx.semantics.incompatible_enable_deprecated_label_apis {
-            return Err(eval_err("'Label' value has no field or method 'relative'"));
+            let dir = eval.heap().alloc(this.clone()).dir_attr();
+            return Err(eval_err(format!(
+                "'Label' value has no field or method 'relative'{}",
+                starlark::errors::spell_checker::did_you_mean(
+                    "relative",
+                    dir.iter().map(|s| s.as_str())
+                )
+            )));
         }
         // Java: BazelModuleContext.ofInnermostBzlOrThrow(thread).repoMapping(): the repository
         // mapping of the .bzl module of the innermost Starlark function, whatever thread runs

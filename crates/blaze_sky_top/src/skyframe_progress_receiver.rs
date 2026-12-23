@@ -18,13 +18,13 @@ use parking_lot::RwLock;
 /// one, so the `dirtied` of a command's sync and the `evaluated` of a `query` or `cquery` reach
 /// the next build's decision, as in Java), or the executor's own without a server.
 ///
-/// PORT: Java also tells the `SkyKeyStateReceiver` about computations, drops nodes for
-/// `--heuristically_drop_nodes` and interns labels; none of those is ported.
+/// PORT: Java also tells the `SkyKeyStateReceiver` about computations and interns labels;
+/// neither is ported.
 /// `ignoreInvalidations` is set only by `dropConfiguredTargetsNow`, around the empty evaluation
 /// that applies the analysis-cache delete (SequencedSkyframeExecutor.java:741 and :756); Blaze
 /// keeps it with the server's [`ActionLookupValueProgressState`] (see the field).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3493 SkyframeExecutor.SkyframeProgressReceiver
-// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:243 SequencedSkyframeExecutor.newSkyframeProgressReceiver
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:244 SequencedSkyframeExecutor.newSkyframeProgressReceiver
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:249 SequencedSkyframeExecutor.SequencedSkyframeProgressReceiver
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1171 SkyframeExecutor.newSkyframeProgressReceiver
 pub struct SkyframeProgressReceiver {
@@ -39,6 +39,16 @@ pub struct SkyframeProgressReceiver {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:448 SkyframeExecutor.incrementalBuildMonitor
     incremental_build_monitor:
         crate::skyframe_incremental_build_monitor::IncrementalBuildMonitorCell,
+    /// The executor's `heuristicallyDropNodes` (see [`SkyframeProgressReceiver::with_node_dropping`]).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:503 SkyframeExecutor.heuristicallyDropNodes
+    heuristically_drop_nodes: bool,
+    /// The executor's `getGlobbingStrategy()`, read by the GLOBS removal.
+    globbing_strategy: blaze_sky_loading::package_function::GlobbingStrategy,
+    /// `memoizingEvaluator.getInMemoryGraph()`: the graph of the evaluator this receiver is
+    /// installed in, given once the evaluator is built
+    /// ([`SkyframeProgressReceiver::set_in_memory_graph`]). The handle does not keep the graph
+    /// alive.
+    in_memory_graph: RwLock<Option<blaze_skyframe::InMemoryGraphHandle>>,
 }
 
 impl Default for SkyframeProgressReceiver {
@@ -49,6 +59,9 @@ impl Default for SkyframeProgressReceiver {
             action_lookup_state: Arc::default(),
             incremental_build_monitor:
                 crate::skyframe_incremental_build_monitor::new_incremental_build_monitor_cell(),
+            heuristically_drop_nodes: false,
+            globbing_strategy: blaze_sky_loading::package_function::GlobbingStrategy::default(),
+            in_memory_graph: RwLock::default(),
         }
     }
 }
@@ -117,6 +130,81 @@ impl SkyframeProgressReceiver {
     ) -> SkyframeProgressReceiver {
         self.incremental_build_monitor = incremental_build_monitor;
         self
+    }
+
+    /// This receiver with the executor's `heuristicallyDropNodes` (as
+    /// `decideKeepIncrementalState` set it for the command) and its globbing strategy.
+    pub fn with_node_dropping(
+        mut self,
+        heuristically_drop_nodes: bool,
+        globbing_strategy: blaze_sky_loading::package_function::GlobbingStrategy,
+    ) -> SkyframeProgressReceiver {
+        self.heuristically_drop_nodes = heuristically_drop_nodes;
+        self.globbing_strategy = globbing_strategy;
+        self
+    }
+
+    /// Gives the receiver the graph of the evaluator it is installed in. Called right after the
+    /// evaluator is built, before it evaluates anything (the sync's evaluations included); a
+    /// later evaluator of the same executor (a fallback to a new graph) replaces it.
+    pub fn set_in_memory_graph(&self, graph: blaze_skyframe::InMemoryGraphHandle) {
+        *self.in_memory_graph.write() = Some(graph);
+    }
+
+    /// `memoizingEvaluator.getInMemoryGraph()` for a removal while `evaluated` handles
+    /// `sky_key`. A graph that was given and is gone since (the executor dropped its evaluator)
+    /// makes the removal a no-op ([`blaze_skyframe::InMemoryGraphHandle`]).
+    /// No graph ever given is a build site that forgot [`Self::set_in_memory_graph`]: Java's
+    /// receiver always has its evaluator (SkyframeExecutor.java:1127-1129), so this panics.
+    fn in_memory_graph(&self, sky_key: &SkyKey) -> blaze_skyframe::InMemoryGraphHandle {
+        self.in_memory_graph.read().clone().unwrap_or_else(|| {
+            panic!(
+                "SkyframeProgressReceiver: --heuristically_drop_nodes removal while evaluating a \
+                 {} key, but no graph was given to this receiver (set_in_memory_graph)",
+                sky_key.function_name()
+            )
+        })
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3646 SkyframeProgressReceiver.maybeDropGenQueryDep
+    fn maybe_drop_gen_query_dep(
+        &self,
+        sky_key: &SkyKey,
+        new_value: Option<&SkyValue>,
+        direct_deps: &GroupedDeps,
+    ) {
+        // `newValue instanceof RuleConfiguredTargetValue`.
+        let Some(value) = new_value.and_then(|v| {
+            v.clone()
+                .downcast::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
+                .ok()
+        }) else {
+            return;
+        };
+        let blaze_analysis::configured_target::ConfiguredTarget::Rule(t) =
+            value.get_configured_target()
+        else {
+            return;
+        };
+        if t.get_rule_class_string() != "genquery" {
+            return;
+        }
+        for key in direct_deps.get_all_elements_as_iterable() {
+            if key
+                .downcast::<blaze_rules::genquery::gen_query_package_provider::GenQueryScopeKey>()
+                .is_some()
+            {
+                // The following call can occur several times for the same GENQUERY_SCOPE key in
+                // a single Skyframe evaluation, because multiple genquery configured targets may
+                // have deps on the same GENQUERY_SCOPE node. It is #removeIfDone and not merely
+                // #remove because not-done nodes cannot be removed from the graph, because they
+                // may own state which the Skyframe evaluation depends on for its completion,
+                // namely, the list of rdeps which must be signaled when the node finishes
+                // evaluation.
+                self.in_memory_graph(sky_key).remove_if_done(key);
+                return;
+            }
+        }
     }
 
     /// The executor's incremental build monitor (see the field).
@@ -255,8 +343,47 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
         new_error: Option<&ErrorInfo>,
         direct_deps: Option<&GroupedDeps>,
     ) {
-        // PORT: the `--heuristically_drop_nodes` removals and the `SkyKeyStateReceiver` call
-        // that Java makes before this check are not ported (type documentation).
+        if self.heuristically_drop_nodes {
+            let function_name = sky_key.function_name();
+            if function_name == blaze_sky_loading::sky_functions::FILE {
+                let argument = sky_key
+                    .downcast::<blaze_sky_loading::file::FileKey>()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "IllegalArgumentException: FILE SkyKey ({sky_key:?}) does not have a \
+                             RootedPath typed argument ({sky_key:?})"
+                        )
+                    });
+                // The RootedPath is the FILE_STATE key (FileStateKey).
+                self.in_memory_graph(sky_key).remove(&SkyKey::new(
+                    blaze_sky_loading::file_state::FileStateKey::key(argument.0.clone()),
+                ));
+            } else if function_name == blaze_sky_loading::sky_functions::DIRECTORY_LISTING {
+                let argument = sky_key
+                    .downcast::<blaze_sky_loading::directory_listing::DirectoryListingKey>()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "IllegalArgumentException: DIRECTORY_LISTING SkyKey ({sky_key:?}) does \
+                             not have a RootedPath typed argument ({sky_key:?})"
+                        )
+                    });
+                let directory_listing_state_key = SkyKey::new(
+                    blaze_sky_loading::directory_listing::DirectoryListingStateKey::key(
+                        argument.0.clone(),
+                    ),
+                );
+                self.in_memory_graph(sky_key)
+                    .remove(&directory_listing_state_key);
+            } else if let Some(direct_deps) = direct_deps
+                && function_name.get_name()
+                    == blaze_actions::actions::action_lookup::CONFIGURED_TARGET
+            {
+                self.maybe_drop_gen_query_dep(sky_key, new_value, direct_deps);
+            }
+        }
+
+        // PORT: the `SkyKeyStateReceiver` call that Java makes before this check is not ported
+        // (type documentation).
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3578 SkyframeProgressReceiver.evaluated
         if self.ignore_invalidations() {
             return;
@@ -299,6 +426,33 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
                 direct_deps,
             );
         }
+
+        // `--heuristically_drop_nodes` is only meaningful when this is a non-incremental build
+        // with SINGLE_GLOBS_HYBRID strategy.
+        let Some(direct_deps) = direct_deps else {
+            return;
+        };
+        if !self.heuristically_drop_nodes
+            || self.globbing_strategy
+                != blaze_sky_loading::package_function::GlobbingStrategy::SingleGlobsHybrid
+        {
+            return;
+        }
+
+        // PORT: no build at the pin reaches this: `heuristicallyDropNodes` is true only when
+        // `trackIncrementalState` is false (SequencedSkyframeExecutor.java:433-443), and then
+        // `getGlobbingStrategy()` is NON_SKYFRAME (SkyframeExecutor.java:1261-1267). Ported as
+        // Java has it.
+        // With non-incremental build, edges are not stored. So GLOBS node will not be useful
+        // anymore after PACKAGE evaluation completes, making it safe to be removed.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3630 SkyframeProgressReceiver.evaluated
+        if sky_key.function_name() == blaze_sky_loading::sky_functions::PACKAGE {
+            for dep in direct_deps.get_all_elements_as_iterable() {
+                if dep.function_name() == blaze_sky_loading::sky_functions::GLOBS {
+                    self.in_memory_graph(sky_key).remove(dep);
+                }
+            }
+        }
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3640 SkyframeProgressReceiver.changePruned
@@ -316,7 +470,7 @@ pub struct AnalysisProgressReceiverView(
 );
 
 impl blaze_buildtool::runtime::ui_state_tracker::AnalysisProgress for AnalysisProgressReceiverView {
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiver.java:67 AnalysisProgressReceiver.getProgressString
+    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiver.java:68 AnalysisProgressReceiver.getProgressString
     fn get_progress_string(&self) -> String {
         self.0.get_progress_string()
     }
@@ -412,5 +566,157 @@ mod tests {
         assert_eq!(*execution.enqueueing.lock(), vec![key("OUT")]);
         assert_eq!(*execution.evaluated.lock(), vec![key("OUT")]);
         assert_eq!(*execution.change_pruned.lock(), vec![key("IN")]);
+    }
+}
+
+/// Blaze-only tests of the `--heuristically_drop_nodes` removals in `evaluated` (no JUnit test
+/// of `SkyframeProgressReceiver` at the pin). The genquery case (`maybeDropGenQueryDep`) needs a
+/// rule's configured target value, which only an analysis builds; the genquery tests and the
+/// brotli probe cover it.
+#[cfg(test)]
+mod node_dropping_tests {
+    use std::sync::Arc;
+
+    use blaze_sky_loading::actions::FileStateValue;
+    use blaze_sky_loading::directory_listing::{
+        DirectoryListingKey, DirectoryListingStateKey, DirectoryListingStateValue,
+    };
+    use blaze_sky_loading::file::FileKey;
+    use blaze_sky_loading::file_state::FileStateKey;
+    use blaze_sky_loading::package_function::GlobbingStrategy;
+    use blaze_skyframe::SkyKey;
+    use blaze_skyframe::{
+        EvaluationProgressReceiver, EvaluationState, Evaluator, EvaluatorBuilder,
+    };
+    use blaze_vfs::{
+        DigestHashFunction, FileSystemRef, InMemoryFileSystem, Path, PathFragment, Root, RootedPath,
+    };
+
+    use super::SkyframeProgressReceiver;
+
+    struct Fixture {
+        evaluator: Evaluator,
+        a: RootedPath,
+        b: RootedPath,
+        dir: RootedPath,
+    }
+
+    fn fixture() -> Fixture {
+        let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
+        let root = Root::from_path(Path::create_from_str("/ws", &fs));
+        let a = RootedPath::to_rooted_path(root.clone(), &PathFragment::create("a"));
+        let b = RootedPath::to_rooted_path(root.clone(), &PathFragment::create("b"));
+        let dir = RootedPath::to_rooted_path(root, &PathFragment::create("dir"));
+        let evaluator = EvaluatorBuilder::new()
+            .inject(
+                FileStateKey::key(a.clone()),
+                FileStateValue::NONEXISTENT_FILE_STATE_NODE,
+            )
+            .inject(
+                FileStateKey::key(b.clone()),
+                FileStateValue::NONEXISTENT_FILE_STATE_NODE,
+            )
+            .inject(
+                DirectoryListingStateKey::key(dir.clone()),
+                DirectoryListingStateValue::create(Vec::new()),
+            )
+            .build();
+        Fixture {
+            evaluator,
+            a,
+            b,
+            dir,
+        }
+    }
+
+    fn has(evaluator: &Evaluator, key: SkyKey) -> bool {
+        evaluator.get_all_keys().contains(&key)
+    }
+
+    fn evaluated(receiver: &SkyframeProgressReceiver, key: SkyKey) {
+        receiver.evaluated(
+            &key,
+            EvaluationState::SuccessVersionChanged,
+            None,
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    fn blaze_only_file_drops_its_file_state_node() {
+        let f = fixture();
+        let receiver = SkyframeProgressReceiver::default()
+            .with_node_dropping(true, GlobbingStrategy::NonSkyframe);
+        receiver.set_in_memory_graph(f.evaluator.in_memory_graph_handle());
+        evaluated(&receiver, SkyKey::new(FileKey(f.a.clone())));
+        assert!(!has(
+            &f.evaluator,
+            SkyKey::new(FileStateKey::key(f.a.clone()))
+        ));
+        assert!(has(
+            &f.evaluator,
+            SkyKey::new(FileStateKey::key(f.b.clone()))
+        ));
+        assert!(has(
+            &f.evaluator,
+            SkyKey::new(DirectoryListingStateKey::key(f.dir.clone()))
+        ));
+    }
+
+    #[test]
+    fn blaze_only_directory_listing_drops_its_state_node() {
+        let f = fixture();
+        let receiver = SkyframeProgressReceiver::default()
+            .with_node_dropping(true, GlobbingStrategy::NonSkyframe);
+        receiver.set_in_memory_graph(f.evaluator.in_memory_graph_handle());
+        evaluated(&receiver, SkyKey::new(DirectoryListingKey(f.dir.clone())));
+        assert!(!has(
+            &f.evaluator,
+            SkyKey::new(DirectoryListingStateKey::key(f.dir.clone()))
+        ));
+        assert!(has(
+            &f.evaluator,
+            SkyKey::new(FileStateKey::key(f.a.clone()))
+        ));
+    }
+
+    #[test]
+    fn blaze_only_nothing_is_dropped_without_the_flag() {
+        let f = fixture();
+        let receiver = SkyframeProgressReceiver::default()
+            .with_node_dropping(false, GlobbingStrategy::NonSkyframe);
+        receiver.set_in_memory_graph(f.evaluator.in_memory_graph_handle());
+        evaluated(&receiver, SkyKey::new(FileKey(f.a.clone())));
+        evaluated(&receiver, SkyKey::new(DirectoryListingKey(f.dir.clone())));
+        assert!(has(
+            &f.evaluator,
+            SkyKey::new(FileStateKey::key(f.a.clone()))
+        ));
+        assert!(has(
+            &f.evaluator,
+            SkyKey::new(DirectoryListingStateKey::key(f.dir.clone()))
+        ));
+    }
+
+    /// A graph that was given and is gone since: the removal does nothing.
+    #[test]
+    fn blaze_only_removal_is_skipped_once_the_graph_is_gone() {
+        let f = fixture();
+        let receiver = SkyframeProgressReceiver::default()
+            .with_node_dropping(true, GlobbingStrategy::NonSkyframe);
+        receiver.set_in_memory_graph(f.evaluator.in_memory_graph_handle());
+        drop(f.evaluator);
+        evaluated(&receiver, SkyKey::new(FileKey(f.a.clone())));
+    }
+
+    /// No graph ever given while a removal is due: a wiring fault, which panics.
+    #[test]
+    #[should_panic(expected = "while evaluating a FILE key, but no graph was given")]
+    fn blaze_only_removal_without_a_graph_ever_given_panics() {
+        let f = fixture();
+        let receiver = SkyframeProgressReceiver::default()
+            .with_node_dropping(true, GlobbingStrategy::NonSkyframe);
+        evaluated(&receiver, SkyKey::new(FileKey(f.a.clone())));
     }
 }

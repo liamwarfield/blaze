@@ -55,8 +55,13 @@ parking_lot.workspace = true
 libc.workspace = true
 uuid.workspace = true
 
+[features]
+# Test support (`testing::new_command`) for this crate's integration tests and other crates.
+testing = []
+
 [dev-dependencies]
 tempfile.workspace = true
+blaze_runtime = { path = ".", features = ["testing"] }
 # Several commands on one in-process runtime (Java BuildIntegrationTestCase): ConfigCommandTest,
 # DumpCommandTest (tests/).
 blaze_buildtool_testing = { path = "../blaze_buildtool_testing" }

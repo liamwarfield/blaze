@@ -135,12 +135,13 @@ impl DataInput {
             let c = bytes[count] as u16;
             match c >> 4 {
                 0..=7 => {
-                    // 0xxxxxxx
+                    // One byte: the high bit is clear and the byte is the character.
                     count += 1;
                     chars.push(c);
                 }
                 12 | 13 => {
-                    // 110x xxxx   10xx xxxx
+                    // Two bytes: a lead byte tagged 110 carrying five bits, then a
+                    // continuation byte tagged 10 carrying six.
                     count += 2;
                     if count > utflen {
                         return Err(malformed(count));
@@ -152,7 +153,8 @@ impl DataInput {
                     chars.push(((c & 0x1F) << 6) | (char2 & 0x3F));
                 }
                 14 => {
-                    // 1110 xxxx  10xx xxxx  10xx xxxx
+                    // Three bytes: a lead byte tagged 1110 carrying four bits, then two
+                    // continuation bytes tagged 10 carrying six each.
                     count += 3;
                     if count > utflen {
                         return Err(malformed(count));
@@ -165,7 +167,8 @@ impl DataInput {
                     chars.push(((c & 0x0F) << 12) | ((char2 & 0x3F) << 6) | (char3 & 0x3F));
                 }
                 _ => {
-                    // 10xx xxxx,  1111 xxxx
+                    // A continuation byte (tag 10) where a character should start, or a
+                    // lead byte tagged 1111: malformed.
                     return Err(malformed(count));
                 }
             }

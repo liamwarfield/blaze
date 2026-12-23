@@ -30,7 +30,7 @@ use crate::custom_exit_code_publisher::{
 };
 use crate::dispatcher::{BlazeCommandDispatcher, LockingMode, UiVerbosity};
 use crate::exit_code::{DetailedExitCode, ExitCode};
-use crate::module::{AbruptExitException, BlazeModule, ServerBuilder};
+use crate::module::{AbruptExitException, BlazeModule, OptionsSupplier, ServerBuilder};
 use crate::options_result::OptionsParsingResult;
 use crate::runtime::BlazeRuntime;
 
@@ -219,6 +219,8 @@ struct TestModule {
     after_command: Option<Box<dyn Fn() -> Result<(), AbruptExitException> + Send + Sync>>,
     blaze_shutdown_on_crash: Option<Box<dyn Fn(&DetailedExitCode) + Send + Sync>>,
 }
+
+impl OptionsSupplier for TestModule {}
 
 impl BlazeModule for TestModule {
     fn name(&self) -> &'static str {
@@ -2293,6 +2295,263 @@ mod embedded_binaries_enumeration_failure_test {
                         as i32,
                 })),
             })
+        );
+    }
+}
+
+mod package_metrics_module_test {
+    //! Port of `PackageMetricsModuleTest`.
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:30 PackageMetricsModuleTest
+    use super::*;
+    use crate::bazel_modules::PackageMetricsModule;
+    use crate::package_metrics::{
+        PackageMetricsPackageLoadingListener, PackageMetricsRecorder, RecorderType,
+    };
+    use blaze_cmdline::PackageIdentifier;
+    use blaze_protos::devtools::build::lib::packages::metrics::PackageLoadMetrics;
+    use std::sync::atomic::AtomicUsize;
+
+    /// `listener` and `setUp`: the process-wide listener with no recorder. The listener's own
+    /// tests (package_metrics.rs) share it, so these take the same lock.
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:38 PackageMetricsModuleTest.setUp
+    fn set_up() -> (
+        MutexGuard<'static, ()>,
+        Arc<PackageMetricsPackageLoadingListener>,
+    ) {
+        let serial = crate::package_metrics::tests::SERIAL.lock();
+        let listener = PackageMetricsPackageLoadingListener::get_instance();
+        listener.set_package_metrics_recorder(None);
+        (serial, listener)
+    }
+
+    /// `underTest.beforeCommand(commandEnv(options))`.
+    // PORT: Java hands beforeCommand a mocked CommandEnvironment whose getOptions() parses
+    // `options` with PackageMetricsModule.Options only. A CommandEnvironment here comes from the
+    // dispatcher, so the module's beforeCommand runs in a command of a runtime that has the
+    // module, with `options` on its command line (the module's options are common command
+    // options).
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:83 PackageMetricsModuleTest.commandEnv
+    fn before_command(options: &[&str]) {
+        let fixture = initialize_runtime(vec![
+            Arc::new(PackageMetricsModule::default()),
+            commands(vec![bar()]),
+        ]);
+        let dispatch = dispatcher(&fixture, BlazeCommandDispatcher::UNKNOWN_SERVER_PID);
+        let out_err = RecordingOutErr::new();
+        let mut args = vec!["bar"];
+        args.extend_from_slice(options);
+        let result = exec(&dispatch, &args, "test", &out_err);
+        assert_eq!(
+            result.get_exit_code(),
+            ExitCode::SUCCESS,
+            "{}",
+            out_err.err_as_latin1()
+        );
+    }
+
+    /// `assertThat(listener.getPackageMetricsRecorder()).isInstanceOf(...)`.
+    // PORT: the recorders are trait objects; the two implementations are told apart by
+    // getRecorderType (Extrema: ONLY_EXTREMES, Complete: ALL).
+    fn recorder_type(listener: &PackageMetricsPackageLoadingListener) -> RecorderType {
+        listener
+            .get_package_metrics_recorder()
+            .expect("a recorder")
+            .get_recorder_type()
+    }
+
+    fn num_packages_to_track(listener: &PackageMetricsPackageLoadingListener) -> i32 {
+        listener
+            .get_package_metrics_recorder()
+            .expect("a recorder")
+            .as_extrema()
+            .expect("an ExtremaPackageMetricsRecorder")
+            .get_num_packages_to_track()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:44 PackageMetricsModuleTest.testBeforeCommandConfiguresNumberOfPackagesToTrack
+    #[test]
+    fn test_before_command_configures_number_of_packages_to_track() {
+        let (_serial, listener) = set_up();
+        before_command(&["--log_top_n_packages=100"]);
+        assert_eq!(recorder_type(&listener), RecorderType::OnlyExtremes);
+        assert_eq!(num_packages_to_track(&listener), 100);
+        listener.set_package_metrics_recorder(None);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:54 PackageMetricsModuleTest.testBeforeCommandConfiguresNumberOfPackagesToTrackTreatsNegativeAsZero
+    #[test]
+    fn test_before_command_configures_number_of_packages_to_track_treats_negative_as_zero() {
+        let (_serial, listener) = set_up();
+        before_command(&["--log_top_n_packages=-100"]);
+        assert_eq!(recorder_type(&listener), RecorderType::OnlyExtremes);
+        assert_eq!(num_packages_to_track(&listener), 0);
+        listener.set_package_metrics_recorder(None);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:65 PackageMetricsModuleTest.testBeforeCommandConfiguresNumberOfPackagesToTrackButRequestsComplete
+    #[test]
+    fn test_before_command_configures_number_of_packages_to_track_but_requests_complete() {
+        let (_serial, listener) = set_up();
+        before_command(&[
+            "--log_top_n_packages=100",
+            "--record_metrics_for_all_packages=1",
+        ]);
+        assert_eq!(recorder_type(&listener), RecorderType::All);
+        listener.set_package_metrics_recorder(None);
+    }
+
+    /// `mock(PackageMetricsRecorder.class)`: counts loadingFinished calls.
+    // PORT: a hand-written recorder in place of the Mockito mock; afterCommand calls only
+    // loadingFinished, so the other methods are not reached.
+    #[derive(Default)]
+    struct RecordingRecorder {
+        loading_finished_calls: AtomicUsize,
+    }
+
+    impl PackageMetricsRecorder for RecordingRecorder {
+        fn record_metrics(&self, _pkg_id: &PackageIdentifier, _metrics: PackageLoadMetrics) {
+            unreachable!("afterCommand does not record metrics")
+        }
+        fn get_load_times(
+            &self,
+        ) -> Vec<(PackageIdentifier, blaze_protos::google::protobuf::Duration)> {
+            unreachable!("afterCommand does not read load times")
+        }
+        fn get_glob_filesystem_operation_cost(&self) -> Vec<(PackageIdentifier, u64)> {
+            unreachable!("afterCommand does not read glob costs")
+        }
+        fn get_computation_steps(&self) -> Vec<(PackageIdentifier, u64)> {
+            unreachable!("afterCommand does not read computation steps")
+        }
+        fn get_num_targets(&self) -> Vec<(PackageIdentifier, u64)> {
+            unreachable!("afterCommand does not read target counts")
+        }
+        fn get_num_transitive_loads(&self) -> Vec<(PackageIdentifier, u64)> {
+            unreachable!("afterCommand does not read transitive loads")
+        }
+        fn get_package_overhead(&self) -> Vec<(PackageIdentifier, u64)> {
+            unreachable!("afterCommand does not read package overheads")
+        }
+        fn clear(&self) {
+            unreachable!("afterCommand does not clear the recorder")
+        }
+        fn loading_finished(&self) {
+            self.loading_finished_calls.fetch_add(1, Ordering::SeqCst);
+        }
+        fn get_recorder_type(&self) -> RecorderType {
+            unreachable!("afterCommand does not read the recorder type")
+        }
+        fn get_package_load_metrics(&self) -> Vec<PackageLoadMetrics> {
+            unreachable!("afterCommand does not read package load metrics")
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsModuleTest.java:74 PackageMetricsModuleTest.testAfterCommandGetsAndResetsMetrics
+    #[test]
+    fn test_after_command_gets_and_resets_metrics() {
+        let (_serial, listener) = set_up();
+        let under_test = PackageMetricsModule::default();
+        let mock_recorder = Arc::new(RecordingRecorder::default());
+        listener.set_package_metrics_recorder(Some(mock_recorder.clone()));
+
+        under_test.after_command().unwrap();
+        // verify(mockRecorder).loadingFinished(): exactly once.
+        assert_eq!(
+            mock_recorder.loading_finished_calls.load(Ordering::SeqCst),
+            1
+        );
+        listener.set_package_metrics_recorder(None);
+    }
+}
+
+mod blaze_runtime_commands_from_modules {
+    use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlazeRuntimeTest.java:328 BlazeRuntimeTest.addsCommandsFromModules
+    // PORT: Java's FooCommandModule and BarCommandModule are test modules that add one command
+    // each in serverInit (`commands`); `isInstanceOf(FooCommand.class)` is the identity of the
+    // command each module added.
+    #[test]
+    fn adds_commands_from_modules() {
+        let foo_command = command(annotation("foo", no_options, &[]), |_, _| {
+            unreachable!("FooCommand.exec is not called")
+        });
+        let bar_command = command(annotation("bar", no_options, &[]), |_, _| {
+            unreachable!("BarCommand.exec is not called")
+        });
+        let fixture = initialize_runtime(vec![
+            commands(vec![foo_command.clone()]),
+            commands(vec![bar_command.clone()]),
+        ]);
+        let command_map = fixture.runtime.get_command_map();
+
+        assert_eq!(
+            command_map.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["foo", "bar"]
+        );
+        assert!(Arc::ptr_eq(&command_map["foo"], &foo_command));
+        assert!(Arc::ptr_eq(&command_map["bar"], &bar_command));
+    }
+}
+
+mod blaze_runtime_crash {
+    use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/BlazeRuntimeTest.java:138 BlazeRuntimeTest.crashTest
+    // PORT: Java calls beforeCommand, cleanUpForCrash and afterCommand on a hand-made
+    // CommandEnvironment with a mock command thread. Blaze's beforeCommand and afterCommand are
+    // the dispatcher's (dispatcher.rs, BlazeRuntime.afterCommand), so a command run through the
+    // dispatcher has another thread call cleanUpForCrash and then returns its own crash; the
+    // command thread's interrupt is read with `interrupted()`, and the shutdown reason through
+    // the next command's refusal.
+    #[test]
+    fn crash_test() {
+        let oom = DetailedExitCode::of(FailureDetail {
+            message: String::new(),
+            category: Some(Category::Crash(failure_details::Crash {
+                code: failure_details::crash::Code::CrashOom as i32,
+                ..Default::default()
+            })),
+        });
+        let main_thread_crash = FailureDetail {
+            message: String::new(),
+            category: Some(Category::Crash(failure_details::Crash {
+                code: failure_details::crash::Code::CrashUnknown as i32,
+                ..Default::default()
+            })),
+        };
+        let command_thread_interrupted = Arc::new(AtomicBool::new(false));
+        let crash_command = {
+            let oom = oom.clone();
+            let command_thread_interrupted = command_thread_interrupted.clone();
+            command(annotation("crash", no_options, &[]), move |env, _| {
+                let runtime = env.get_runtime().clone();
+                let oom = oom.clone();
+                std::thread::spawn(move || runtime.clean_up_for_crash(&oom))
+                    .join()
+                    .unwrap();
+                // verify(commandThread).interrupt()
+                command_thread_interrupted.store(
+                    blaze_shell::thread_interrupt::interrupted(),
+                    Ordering::SeqCst,
+                );
+                BlazeCommandResult::failure_detail(main_thread_crash.clone())
+            })
+        };
+        let fixture = initialize_runtime(vec![commands(vec![crash_command])]);
+        let dispatch = dispatcher(&fixture, BlazeCommandDispatcher::UNKNOWN_SERVER_PID);
+
+        let result = exec(&dispatch, &["crash"], "test", &RecordingOutErr::new());
+        assert_eq!(result.get_detailed_exit_code(), &oom);
+        assert!(command_thread_interrupted.load(Ordering::SeqCst));
+
+        // shutdownReason: "<product> is crashing: " (the crash has no message).
+        let next = exec(&dispatch, &["crash"], "test", &RecordingOutErr::new());
+        assert_eq!(
+            next.get_detailed_exit_code()
+                .get_failure_detail()
+                .map(|f| f.message.as_str()),
+            Some("bazel is crashing: ")
         );
     }
 }

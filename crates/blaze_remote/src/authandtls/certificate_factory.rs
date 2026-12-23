@@ -323,8 +323,8 @@ fn check_certificate(cert: &Certificate, encoded: &[u8]) -> Result<(), Certifica
             "Empty subject DN not allowed in v1 certificate",
         ));
     }
-    // public key: CertificateX509Key → X509Key.parse → AlgorithmId.parse, then the key
-    // factory of the algorithm (buildX509Key).
+    // X509CertInfo.java:358: CertificateX509Key → X509Key.parse → AlgorithmId.parse, then the
+    // key factory of the algorithm (buildX509Key).
     check_algorithm_id(&tbs.subject_public_key_info.algorithm).map_err(|m| io_in_info(&m))?;
     check_subject_key(&tbs.subject_public_key_info).map_err(|m| {
         io_in_info(&format!(

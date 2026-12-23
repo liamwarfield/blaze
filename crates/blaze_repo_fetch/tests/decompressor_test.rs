@@ -646,7 +646,9 @@ mod gz_function_test {
         compressed_file
     }
 
-    /// `FileNameTest.uncompressesOriginalFilename`, observed through `decompress`.
+    /// `FileNameTest.uncompressesOriginalFilename`, observed through `decompress`; the five
+    /// tests below are the class's five parameter rows.
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/repository/decompressor/GzFunctionTest.java:112 GzFunctionTest.FileNameTest.uncompressesOriginalFilename
     fn uncompresses_original_filename(metadata_file_name: Option<&str>, expected: &str) {
         let tmp = tempfile::tempdir().unwrap();
         let fs = fs();

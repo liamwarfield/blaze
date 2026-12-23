@@ -7,8 +7,8 @@ mod common;
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::error::EvalErrorKind;
 use blaze_starlark::loader::LoadMap;
-use common::exec;
 use common::exec_with;
+use common::java_default::exec;
 
 /// Renders the error of `src` (file "test.bzl"); returns (traceback without the last line, last
 /// line).
@@ -19,81 +19,129 @@ fn stack(src: &str) -> (String, String) {
     (head.to_owned(), last.to_owned())
 }
 
+// Java: src/test/java/net/starlark/java/eval/MethodLibraryTest.java:55 MethodLibraryTest.testStackTrace
 #[test]
 fn test_stack_trace() {
-    let (head, last) = stack(
-        "def foo():\n  bar(1)\ndef bar(x):\n  if x == 1:\n    a = x\n    b = 2\n    'test'.index(x) # hello\nfoo()",
-    );
+    // PORT: the harness (common::exec) names the file "test.bzl" where Java's is "".
     assert_eq!(
-        head,
-        "Traceback (most recent call last):\n\
+        stack("def foo():\n  bar(1)\ndef bar(x):\n  if x == 1:\n    a = x\n    b = 2\n    'test'.index(x) # hello\nfoo()"),
+        (
+            "Traceback (most recent call last):\n\
 \tFile \"test.bzl\", line 8, column 4, in <toplevel>\n\
 \t\tfoo()\n\
 \tFile \"test.bzl\", line 2, column 6, in foo\n\
 \t\tbar(1)\n\
 \tFile \"test.bzl\", line 7, column 17, in bar\n\
 \t\t'test'.index(x) # hello"
+            .to_owned(),
+            "Error in index: in call to index(), parameter 'sub' got value of type 'int', want 'string'".to_owned()
+        )
     );
-    assert!(last.starts_with("Error in index: "), "{last}");
 }
 
+// Java: src/test/java/net/starlark/java/eval/MethodLibraryTest.java:79 MethodLibraryTest.testStackTraceWithIf
 #[test]
 fn test_stack_trace_with_if() {
-    let (head, last) = stack("def foo():\n  s = []\n  if s[0] == 1:\n    x = 1\nfoo()");
+    // PORT: the harness (common::exec) names the file "test.bzl" where Java's is "".
     assert_eq!(
-        head,
-        "Traceback (most recent call last):\n\
+        stack("def foo():\n  s = []\n  if s[0] == 1:\n    x = 1\nfoo()"),
+        (
+            "Traceback (most recent call last):\n\
 \tFile \"test.bzl\", line 5, column 4, in <toplevel>\n\
 \t\tfoo()\n\
 \tFile \"test.bzl\", line 3, column 7, in foo\n\
 \t\tif s[0] == 1:"
+                .to_owned(),
+            "Error: index out of range (index is 0, but sequence has 0 elements)".to_owned()
+        )
     );
-    assert!(last.starts_with("Error: "), "{last}");
 }
 
+// Java: src/test/java/net/starlark/java/eval/MethodLibraryTest.java:97 MethodLibraryTest.testStackTraceWithAugmentedAssignment
 #[test]
 fn test_stack_trace_with_augmented_assignment() {
-    let (head, last) = stack("def foo():\n  s = 1\n  s += '2'\nfoo()");
+    // PORT: the harness (common::exec) names the file "test.bzl" where Java's is "".
     assert_eq!(
-        head,
-        "Traceback (most recent call last):\n\
+        stack("def foo():\n  s = 1\n  s += '2'\nfoo()"),
+        (
+            "Traceback (most recent call last):\n\
 \tFile \"test.bzl\", line 4, column 4, in <toplevel>\n\
 \t\tfoo()\n\
 \tFile \"test.bzl\", line 3, column 5, in foo\n\
 \t\ts += '2'"
+                .to_owned(),
+            "Error: unsupported binary operation: int + string".to_owned()
+        )
     );
-    assert!(last.starts_with("Error: "), "{last}");
 }
 
+// Java: src/test/java/net/starlark/java/eval/MethodLibraryTest.java:124 MethodLibraryTest.testStackErrorInBuiltinFunction
 #[test]
 fn test_stack_error_in_builtin_function() {
-    let (head, last) = stack("len(1)");
+    // PORT: the harness (common::exec) names the file "test.bzl" where Java's is "".
     assert_eq!(
-        head,
-        "Traceback (most recent call last):\n\tFile \"test.bzl\", line 1, column 4, in <toplevel>\n\t\tlen(1)"
+        stack("len(1)"),
+        (
+            "Traceback (most recent call last):\n\
+\tFile \"test.bzl\", line 1, column 4, in <toplevel>\n\
+\t\tlen(1)"
+            .to_owned(),
+            "Error in len: in call to len(), parameter 'x' got value of type 'int', want 'iterable or string'".to_owned()
+        )
     );
-    assert!(last.starts_with("Error in len: "), "{last}");
-
-    let (head, last) = stack("def f():\n  len(1)\nf()");
     assert_eq!(
-        head,
-        "Traceback (most recent call last):\n\
+        stack("def f():\n  len(1)\nf()"),
+        (
+            "Traceback (most recent call last):\n\
 \tFile \"test.bzl\", line 3, column 2, in <toplevel>\n\
 \t\tf()\n\
 \tFile \"test.bzl\", line 2, column 6, in f\n\
 \t\tlen(1)"
+            .to_owned(),
+            "Error in len: in call to len(), parameter 'x' got value of type 'int', want 'iterable or string'".to_owned()
+        )
     );
-    assert!(last.starts_with("Error in len: "), "{last}");
 }
 
+// Java: src/test/java/net/starlark/java/eval/MethodLibraryTest.java:152 MethodLibraryTest.testStackErrorInOperator
 #[test]
 fn test_stack_error_in_operator() {
-    let (head, last) = stack("x = 1//0");
+    // PORT: the harness (common::exec) names the file "test.bzl" where Java's is "".
     assert_eq!(
-        head,
-        "Traceback (most recent call last):\n\tFile \"test.bzl\", line 1, column 6, in <toplevel>\n\t\tx = 1//0"
+        stack("1//0"),
+        (
+            "Traceback (most recent call last):\n\
+\tFile \"test.bzl\", line 1, column 2, in <toplevel>\n\
+\t\t1//0"
+                .to_owned(),
+            "Error: integer division by zero".to_owned()
+        )
     );
-    assert!(last.starts_with("Error: "), "{last}");
+    assert_eq!(
+        stack("def f():\n  1//0\nf()"),
+        (
+            "Traceback (most recent call last):\n\
+\tFile \"test.bzl\", line 3, column 2, in <toplevel>\n\
+\t\tf()\n\
+\tFile \"test.bzl\", line 2, column 4, in f\n\
+\t\t1//0"
+                .to_owned(),
+            "Error: integer division by zero".to_owned()
+        )
+    );
+    assert_eq!(
+        stack("def id(x): return 1//x\nsorted([2, 1, 0], key=id)"),
+        (
+            "Traceback (most recent call last):\n\
+\tFile \"test.bzl\", line 2, column 7, in <toplevel>\n\
+\t\tsorted([2, 1, 0], key=id)\n\
+\tFile \"<builtin>\", in sorted\n\
+\tFile \"test.bzl\", line 1, column 20, in id\n\
+\t\tdef id(x): return 1//x"
+                .to_owned(),
+            "Error: integer division by zero".to_owned()
+        )
+    );
 }
 
 #[test]
@@ -122,7 +170,7 @@ fn fail_keyword_arguments() {
     assert_eq!(e.message_with_stack(), "quiet");
     let sem = StarlarkSemantics {
         force_starlark_stack_trace: true,
-        ..Default::default()
+        ..StarlarkSemantics::java_default()
     };
     let (r, _) = exec_with("fail('loud', stack_trace = False)", sem, LoadMap::new());
     assert!(
@@ -136,7 +184,7 @@ fn fail_keyword_arguments() {
 fn print_event_format() {
     let (r, events) = exec_with(
         "def g():\n    print(\"analyzing\", \"t\", sep = \"|\")\n\ng()\nprint(Label('@foo//x:y'), [1])\n",
-        StarlarkSemantics::default(),
+        StarlarkSemantics::java_default(),
         LoadMap::new(),
     );
     r.unwrap();
@@ -191,7 +239,7 @@ fn native_call_has_no_builtin_toplevel_frame() {
         let events = std::sync::Arc::new(blaze_starlark::thread::CollectingEvents::default());
         let ctx = common::context(
             blaze_starlark::Phase::Analysis,
-            StarlarkSemantics::default(),
+            StarlarkSemantics::java_default(),
             events,
         );
         blaze_starlark::eval::call_frozen(
@@ -236,7 +284,7 @@ fn argument_error_is_in_the_callee_frame() {
 /// identifier (net/starlark/java/syntax/Resolver.java:941).
 #[test]
 fn resolve_reports_every_undefined_name() {
-    let semantics = StarlarkSemantics::default();
+    let semantics = StarlarkSemantics::java_default();
     let globals = blaze_starlark::env::NativeRegistry::with_blaze_starlark_builtins()
         .build(blaze_starlark::FileKind::Bzl, &semantics);
     let src = "x = y\ndef f():\n    return zz + w\nq = len(x)\n";

@@ -38,6 +38,8 @@ fn native_lib_rule() -> blaze_sky_top::testing::test_rule_class_provider::MockRu
 /// The module that adds [`native_lib_rule`] to the server's rule class provider.
 struct NativeLibRuleModule;
 
+impl blaze_runtime::module::OptionsSupplier for NativeLibRuleModule {}
+
 impl blaze_runtime::module::BlazeModule for NativeLibRuleModule {
     fn name(&self) -> &'static str {
         "TrimTestConfigurationTest.NativeLibRuleModule"
@@ -798,7 +800,6 @@ fn flag_on_non_test_target_with_test_suite_dependencies_is_permitted() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:893 TrimTestConfigurationTest.flagOnNonTestTargetWithJavaTestDependencies_IsPermitted
 #[test]
-#[ignore = "needs AnalysisMock's builtin modules in the integration harness, or @remote_java_tools; root 2026-12-12 (the analysis_common workspace has no @rules_java: No repository visible as '@rules_java' from main repository)"]
 fn flag_on_non_test_target_with_java_test_dependencies_is_permitted() {
     let mut t = set_up();
     t.write(

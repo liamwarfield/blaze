@@ -426,7 +426,9 @@ fn successful_factory_creation(
     } else {
         assert!(warning_events.is_empty(), "{case}: {warning_events:?}");
     }
-    // PORT: the uploader argument is not taken (see the factory's method).
-    let _bep_output =
-        output_factory.create_build_event_artifact_instrumentation_output(/* name= */ "bep");
+    // mock(BuildEventArtifactUploader.class): any uploader; the local one.
+    let _bep_output = output_factory.create_build_event_artifact_instrumentation_output(
+        /* name= */ "bep",
+        Arc::new(blaze_bep::buildeventstream::LocalFilesArtifactUploader::new()),
+    );
 }

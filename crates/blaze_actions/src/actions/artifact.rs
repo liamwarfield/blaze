@@ -1038,6 +1038,14 @@ impl blaze_collect::command_line_item::CommandLineItem for Artifact {
     }
 }
 
+// Java: com/google/devtools/build/lib/actions/Artifact.java:120 Artifact
+impl blaze_packages::types::file_type::HasFileType for Artifact {
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:426 Artifact.filePathForFileTypeMatcher
+    fn file_path_for_file_type_matcher(&self) -> &str {
+        Artifact::file_path_for_file_type_matcher(self)
+    }
+}
+
 /// A utility class that compares Artifacts without taking their owners into account. Should only
 /// be used for detecting action conflicts and merging shared action data.
 ///

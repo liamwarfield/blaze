@@ -1,11 +1,10 @@
 //! `src/test/java/com/google/devtools/common/options/GenericTypeHelperTest.java`.
 //!
-//! PORT: not applicable, 2026-12-04 (root's ruling; docs/not-ported.md): GenericTypeHelperTest
-//! (getConverterType, getConverterTypeForGenericExtension,
-//! getConverterTypeForGenericExtensionSecondGrade, getConverterTypeForParameterizedType,
-//! assignableFromPrimitive, assignableFromSuper, assignableFromSuperSecondGrade) tests
-//! `GenericTypeHelper`, which resolves Java generic type parameters by reflection so that
-//! `OptionsData` can check that a converter's type matches its `@Option` field. The `options!`
-//! macro types each converter and field at compile time, so that check is the Rust compiler's and
-//! these tests have no Rust counterpart.
+//! PORT: not ported, dead at the pin (docs/not-ported.md, paragraph "Changed on 2026-12-23,
+//! 01:57", which supersedes the row of 2026-12-04): GenericTypeHelperTest (getConverterType,
+//! getConverterTypeForGenericExtension, getConverterTypeForGenericExtensionSecondGrade,
+//! getConverterTypeForParameterizedType, assignableFromPrimitive, assignableFromSuper,
+//! assignableFromSuperSecondGrade) tests `GenericTypeHelper`, which resolves Java generic type
+//! parameters by reflection. Nothing at the pin calls `GenericTypeHelper`: a bare-name grep over
+//! `src`, `tools` and `third_party` finds only `GenericTypeHelper.java` and this test.
 // Java: src/test/java/com/google/devtools/common/options/GenericTypeHelperTest.java

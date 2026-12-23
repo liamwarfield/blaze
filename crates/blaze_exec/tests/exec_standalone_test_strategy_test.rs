@@ -650,6 +650,7 @@ fn read(p: &Path) -> String {
 // Tests
 // ------------------------------------------------------------------------------------------
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:265 StandaloneTestStrategyTest.testCreateTmpDirForTest
 #[test]
 fn test_create_tmp_dir_for_test() {
     let f = Fixture::new();
@@ -662,6 +663,7 @@ fn test_create_tmp_dir_for_test() {
     assert_eq!(tmp_dir_name.len(), 32);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:288 StandaloneTestStrategyTest.testRunTestOnce
 #[test]
 fn test_run_test_once() {
     let f = Fixture::new();
@@ -710,6 +712,7 @@ fn test_run_test_once() {
     assert_eq!(attempts[0].get_execution_info().hostname, "");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:346 StandaloneTestStrategyTest.testRunFlakyTest
 #[test]
 fn test_run_flaky_test() {
     let f = Fixture::new();
@@ -789,6 +792,7 @@ fn test_run_flaky_test() {
     assert_eq!(ok_attempt.get_execution_info().hostname, "");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:434 StandaloneTestStrategyTest.testRunTestRemotely
 #[test]
 fn test_run_test_remotely() {
     let f = Fixture::new();
@@ -840,6 +844,7 @@ fn test_run_test_remotely() {
     assert_eq!(attempts[0].get_execution_info().hostname, "a-remote-host");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:496 StandaloneTestStrategyTest.testRunRemotelyCachedTest
 #[test]
 fn test_run_remotely_cached_test() {
     let f = Fixture::new();
@@ -937,6 +942,7 @@ fn check_test_log_and_output(action: &TestRunnerAction, out_err: &FileOutErr) {
     assert!(!out_err.get_error_path().exists());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:557 StandaloneTestStrategyTest.testThatTestLogAndOutputAreReturned
 #[test]
 fn test_that_test_log_and_output_are_returned() {
     let f = Fixture::new();
@@ -965,6 +971,7 @@ fn test_that_test_log_and_output_are_returned() {
     check_test_log_and_output(&action, &out_err);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:632 StandaloneTestStrategyTest.testThatTestLogAndOutputAreReturnedWithSplitXmlGeneration
 #[test]
 fn test_that_test_log_and_output_are_returned_with_split_xml_generation() {
     let f = Fixture::new();
@@ -1091,6 +1098,7 @@ fn xml_generating_spawn_does_not_inherit_test_resource_declarations() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:771 StandaloneTestStrategyTest.testEmptyOutputCreatesEmptyLogFile
 #[test]
 fn test_empty_output_creates_empty_log_file() {
     let f = Fixture::new();
@@ -1127,6 +1135,7 @@ fn test_empty_output_creates_empty_log_file() {
     assert!(!out_err.get_error_path().exists());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:820 StandaloneTestStrategyTest.testAppendStdErrDoesNotBusyLoop
 #[test]
 fn test_append_std_err_does_not_busy_loop() {
     let f = Fixture::new();
@@ -1264,11 +1273,13 @@ fn cancel_concurrent_tests_case(cancel_concurrent_tests: CancelConcurrentTests) 
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:862 StandaloneTestStrategyTest.testExperimentalCancelConcurrentTests
 #[test]
 fn test_experimental_cancel_concurrent_tests_on_passed() {
     cancel_concurrent_tests_case(CancelConcurrentTests::ON_PASSED);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:862 StandaloneTestStrategyTest.testExperimentalCancelConcurrentTests
 #[test]
 fn test_experimental_cancel_concurrent_tests_on_failed() {
     cancel_concurrent_tests_case(CancelConcurrentTests::ON_FAILED);
@@ -1382,26 +1393,31 @@ fn does_not_trigger_case(cancel_concurrent_tests: CancelConcurrentTests, all_une
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:954 StandaloneTestStrategyTest.testExperimentalCancelConcurrentTestsDoesNotTriggerOnUnexpectedResult
 #[test]
 fn test_experimental_cancel_concurrent_tests_does_not_trigger_on_unexpected_result_on_passed() {
     does_not_trigger_case(CancelConcurrentTests::ON_PASSED, false);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:954 StandaloneTestStrategyTest.testExperimentalCancelConcurrentTestsDoesNotTriggerOnUnexpectedResult
 #[test]
 fn test_experimental_cancel_concurrent_tests_does_not_trigger_on_unexpected_result_on_failed() {
     does_not_trigger_case(CancelConcurrentTests::ON_FAILED, false);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:1066 StandaloneTestStrategyTest.testExperimentalCancelConcurrentTestsAllUnexpected
 #[test]
 fn test_experimental_cancel_concurrent_tests_all_unexpected_on_passed() {
     does_not_trigger_case(CancelConcurrentTests::ON_PASSED, true);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:1066 StandaloneTestStrategyTest.testExperimentalCancelConcurrentTestsAllUnexpected
 #[test]
 fn test_experimental_cancel_concurrent_tests_all_unexpected_on_failed() {
     does_not_trigger_case(CancelConcurrentTests::ON_FAILED, true);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/StandaloneTestStrategyTest.java:1167 StandaloneTestStrategyTest.missingTestLogSpawnTestResultIsIncomplete
 #[test]
 fn missing_test_log_spawn_test_result_is_incomplete() {
     let f = Fixture::new();

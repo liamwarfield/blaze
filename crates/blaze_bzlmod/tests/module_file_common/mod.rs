@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use blaze_bzlmod::module_file::{CompiledModuleFile, exec_module_file};
+use blaze_bzlmod::skyframe::keys::ModuleFileKey;
 use blaze_bzlmod_model::{
     DepSpec, ExternalDepsCode, ExternalDepsException, InterimModule,
     InterimModuleBuilder as Builder, ModuleExtensionUsage, ModuleFile, ModuleKey, ModuleOverride,
@@ -14,6 +15,7 @@ use blaze_bzlmod_model::{
 use blaze_cmdline::Label;
 use blaze_events::{Event, EventHandler, StoredEventHandler};
 use blaze_starlark::StarlarkSemantics;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
 
@@ -213,6 +215,10 @@ impl ModuleFileHarness {
             /* print_is_noop= */ false,
             &Arc::new(self.semantics.clone()),
             &self.events,
+            SymbolOwner::keyed(
+                "ModuleFileValue.Key",
+                format!("{:?}", ModuleFileKey::key_for_root_module()),
+            ),
         )
         .map_err(exec_error)?;
         let module = match context.build_module(None) {
@@ -252,6 +258,10 @@ impl ModuleFileHarness {
             /* print_is_noop= */ true,
             &Arc::new(self.semantics.clone()),
             &self.events,
+            SymbolOwner::keyed(
+                "ModuleFileValue.Key",
+                format!("{:?}", ModuleFileKey::key(key.clone())),
+            ),
         )
         .map_err(exec_error)?;
         match context.build_module(None) {

@@ -6,6 +6,7 @@
 use std::io;
 use std::sync::Arc;
 
+use blaze_bep::buildeventstream::{BuildEventArtifactUploader, LocalFileType};
 use blaze_events::Clock as _;
 use blaze_optdefs::command::common_command_options::CommonCommandOptions;
 use blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions;
@@ -116,50 +117,72 @@ impl LocalInstrumentationOutput {
 /// Used when instrumentation output is uploaded as a build event artifact while it is written
 /// (`--experimental_stream_log_file_uploads`).
 ///
-/// The uploader is `newUploader(env, bepOptions.buildEventUploadStrategy)`: when the profiler
-/// starts, before the modules' `beforeCommand`, every strategy gives a
+/// The uploader at Bazel's two sites is `newUploader(env, bepOptions.buildEventUploadStrategy)`:
+/// when the profiler starts, before the modules' `beforeCommand`, every strategy gives a
 /// `LocalFilesArtifactUploader` (RemoteModule's "remote" factory delegates to it until its
 /// `beforeCommand` sets the remote one; an unknown strategy selects the local factory), whose
 /// `startUpload` is the interface default, `EMPTY_UPLOAD`: a null output stream and a URI future
 /// that failed with `IOException("No available uploader")`.
 // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:30 BuildEventArtifactInstrumentationOutput
-// Java: com/google/devtools/build/lib/buildeventstream/BuildEventArtifactUploader.java:64 BuildEventArtifactUploader.startUpload
 pub struct BuildEventArtifactInstrumentationOutput {
     name: String,
+    build_event_artifact_uploader: Arc<dyn BuildEventArtifactUploader>,
+    /// `uploadContext.uriFuture()` once `createOutputStream` started the upload (`None` until
+    /// then): the URI, or the text of the exception the future failed with. The context's
+    /// output stream goes to the caller of `createOutputStream`.
+    upload_uri: Mutex<Option<Result<String, String>>>,
 }
 
 impl BuildEventArtifactInstrumentationOutput {
     // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:35 BuildEventArtifactInstrumentationOutput.<init>
-    // The uploader is EMPTY_UPLOAD at every site (see the struct).
-    pub fn new(name: impl Into<String>) -> Self {
-        BuildEventArtifactInstrumentationOutput { name: name.into() }
+    pub fn new(
+        name: impl Into<String>,
+        build_event_artifact_uploader: Arc<dyn BuildEventArtifactUploader>,
+    ) -> Self {
+        BuildEventArtifactInstrumentationOutput {
+            name: name.into(),
+            build_event_artifact_uploader,
+            upload_uri: Mutex::new(None),
+        }
     }
 
-    /// `buildToolLogCollection.addUriFuture(name, uploadContext.uriFuture())`.
+    /// `buildToolLogCollection.addUriFuture(name, uploadContext.uriFuture())`; panics as Java's
+    /// `checkNotNull` throws when the upload never started.
     // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:42 BuildEventArtifactInstrumentationOutput.publish
     pub fn publish(
         &self,
         build_tool_log_collection: &mut blaze_buildtool::buildtool::build_result::BuildToolLogCollection,
     ) {
-        // EMPTY_UPLOAD.uriFuture(): Futures.immediateFailedFuture(new IOException("No available
-        // uploader")).
-        build_tool_log_collection.add_failed_uri_future(&self.name, "No available uploader");
+        let Some(uri) = self.upload_uri.lock().clone() else {
+            panic!(
+                "NullPointerException: Cannot publish to buildToolLogCollection if upload never \
+                 starts."
+            )
+        };
+        // addUriFuture of the context's (already resolved) future.
+        match uri {
+            Ok(uri) => build_tool_log_collection.add_uri(&self.name, &uri),
+            Err(failure) => build_tool_log_collection.add_failed_uri_future(&self.name, &failure),
+        };
     }
 
-    /// `uploadContext = uploader.startUpload(LocalFileType.LOG, null)`; its output stream
-    /// (`ByteStreams.nullOutputStream()`).
+    /// `uploadContext = uploader.startUpload(LocalFileType.LOG, null)`; its output stream.
     // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:48 BuildEventArtifactInstrumentationOutput.createOutputStream
     pub fn create_output_stream(&self) -> io::Result<Box<dyn io::Write + Send>> {
-        Ok(Box::new(io::sink()))
+        let upload_context = self
+            .build_event_artifact_uploader
+            .start_upload(LocalFileType::Log, None);
+        *self.upload_uri.lock() = Some(upload_context.uri.map_err(|e| e.to_string()));
+        Ok(upload_context.output_stream)
     }
 }
 
 /// Builder for [`BuildEventArtifactInstrumentationOutput`].
 // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:54 BuildEventArtifactInstrumentationOutput.Builder
-// PORT: skipped, Blaze has no uploader type and every uploader at the pin starts this output as EMPTY_UPLOAD: BuildEventArtifactInstrumentationOutput.Builder.setUploader
 #[derive(Default)]
 pub struct BuildEventArtifactInstrumentationOutputBuilder {
     name: Option<String>,
+    uploader: Option<Arc<dyn BuildEventArtifactUploader>>,
 }
 
 impl BuildEventArtifactInstrumentationOutputBuilder {
@@ -174,13 +197,20 @@ impl BuildEventArtifactInstrumentationOutputBuilder {
         self
     }
 
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:66 BuildEventArtifactInstrumentationOutput.Builder.setUploader
+    pub fn set_uploader(mut self, uploader: Arc<dyn BuildEventArtifactUploader>) -> Self {
+        self.uploader = Some(uploader);
+        self
+    }
+
     /// A no-op: the output is never written to a local path.
     // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:79 BuildEventArtifactInstrumentationOutput.Builder.setCreateParent
     pub fn set_create_parent(self, _create_parent: bool) -> Self {
         self
     }
 
-    /// Panics as Java's `checkNotNull` throws when the name is unset.
+    /// Panics as Java's `checkNotNull` throws when the name or the uploader is unset (the name is
+    /// checked first).
     // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:84 BuildEventArtifactInstrumentationOutput.Builder.build
     pub fn build(self) -> BuildEventArtifactInstrumentationOutput {
         let Some(name) = self.name else {
@@ -188,7 +218,12 @@ impl BuildEventArtifactInstrumentationOutputBuilder {
                 "NullPointerException: Cannot create BuildEventArtifactInstrumentationOutput without name"
             )
         };
-        BuildEventArtifactInstrumentationOutput::new(name)
+        let Some(uploader) = self.uploader else {
+            panic!(
+                "NullPointerException: Cannot create BuildEventArtifactInstrumentationOutput without bepUploader"
+            )
+        };
+        BuildEventArtifactInstrumentationOutput::new(name, uploader)
     }
 }
 
@@ -196,10 +231,10 @@ impl BuildEventArtifactInstrumentationOutputBuilder {
 /// ([`crate::instrumentation_output_factory::InstrumentationOutputBuilder`]); no Bazel module has one.
 // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:22 InstrumentationOutput
 pub trait RedirectedInstrumentationOutput: Send + Sync {
-    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:24 InstrumentationOutput.createOutputStream
+    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:25 InstrumentationOutput.createOutputStream
     fn create_output_stream(&self) -> io::Result<Box<dyn io::Write + Send>>;
 
-    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:27 InstrumentationOutput.publish
+    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:28 InstrumentationOutput.publish
     fn publish(
         &self,
         build_tool_log_collection: &mut blaze_buildtool::buildtool::build_result::BuildToolLogCollection,
@@ -220,7 +255,7 @@ pub enum InstrumentationOutput {
 }
 
 impl InstrumentationOutput {
-    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:24 InstrumentationOutput.publish
+    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:28 InstrumentationOutput.publish
     pub fn publish(
         &self,
         build_tool_log_collection: &mut blaze_buildtool::buildtool::build_result::BuildToolLogCollection,
@@ -232,7 +267,7 @@ impl InstrumentationOutput {
         }
     }
 
-    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:27 InstrumentationOutput.createOutputStream
+    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:25 InstrumentationOutput.createOutputStream
     pub fn create_output_stream(&self) -> io::Result<Box<dyn io::Write + Send>> {
         match self {
             InstrumentationOutput::Local(o) => o.create_output_stream(),
@@ -502,11 +537,15 @@ pub fn init_profiler(
                         .as_ref()
                         .is_some_and(|o| o.streaming_log_file_uploads)
                     {
-                        // newUploader(env, bepOptions.buildEventUploadStrategy): see
-                        // BuildEventArtifactInstrumentationOutput.
+                        // newUploader(env, bepOptions.buildEventUploadStrategy): the local
+                        // uploader at this point (see BuildEventArtifactInstrumentationOutput).
                         profile = Some(Arc::new(InstrumentationOutput::BuildEventArtifact(
-                            factory
-                                .create_build_event_artifact_instrumentation_output(profile_name),
+                            factory.create_build_event_artifact_instrumentation_output(
+                                profile_name,
+                                Arc::new(
+                                    blaze_bep::buildeventstream::LocalFilesArtifactUploader::new(),
+                                ),
+                            ),
                         )));
                     } else if command_options.redirect_local_instrumentation_output_writes {
                         profile = Some(Arc::new(factory.create_instrumentation_output(

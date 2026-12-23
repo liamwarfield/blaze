@@ -1934,6 +1934,57 @@ impl UiStateTracker {
         self.state.lock().build_status = new_status;
     }
 
+    /// Java tests assign the protected field `ok`.
+    pub fn set_ok_for_testing(&self, ok: bool) {
+        self.state.lock().ok = ok;
+    }
+
+    /// Java tests assign the protected field `packageProgressReceiver`.
+    pub fn set_package_progress_receiver_for_testing(
+        &self,
+        package_progress_receiver: Option<Arc<dyn PackageProgress>>,
+    ) {
+        self.state.lock().package_progress_receiver = package_progress_receiver;
+    }
+
+    /// Java tests assign the protected field `analysisProgressReceiver`.
+    pub fn set_analysis_progress_receiver_for_testing(
+        &self,
+        analysis_progress_receiver: Option<Arc<dyn AnalysisProgress>>,
+    ) {
+        self.state.lock().analysis_progress_receiver = analysis_progress_receiver;
+    }
+
+    /// Java tests call the package-private `SkymeldUiStateTracker.writeBaseProgress`.
+    pub fn write_base_progress_for_testing(
+        &self,
+        status: &str,
+        message: &str,
+        terminal_writer: &mut PositionAwareAnsiTerminalWriter<'_>,
+    ) -> io::Result<()> {
+        let st = self.state.lock();
+        Self::write_base_progress(&st, status, message, terminal_writer)
+    }
+
+    /// Java tests call the package-private
+    /// `SkymeldUiStateTracker.writeLoadingAnalysisPhaseProgress`.
+    pub fn write_loading_analysis_phase_progress_for_testing(
+        &self,
+        status: &str,
+        message: &str,
+        terminal_writer: &mut PositionAwareAnsiTerminalWriter<'_>,
+        short_version: bool,
+    ) -> io::Result<()> {
+        let st = self.state.lock();
+        Self::write_loading_analysis_phase_progress(
+            &st,
+            status,
+            message,
+            terminal_writer,
+            short_version,
+        )
+    }
+
     /// Main method that writes the progress of the build. `timestamp` is `None` if the
     /// `UiOptions` specifies not to show timestamps.
     // Java: com/google/devtools/build/lib/runtime/UiStateTracker.java:1362 UiStateTracker.writeProgressBar

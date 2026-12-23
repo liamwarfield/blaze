@@ -43,7 +43,8 @@ use blaze_actions::analysis::source_manifest_action::{ManifestType, SourceManife
 use blaze_actions::rules::cpp::solib_symlink_action::get_dynamic_library_symlink_internal;
 use blaze_actions::{ActionLookupData, ActionLookupKeyRef, Artifact, SpecialArtifactType};
 use blaze_buildtool::buildtool::execution_tool::{
-    ExecutionEventCollector, ExecutionToolConfig, evaluate_build_driver_keys, prepare_for_execution,
+    ExecutionEventCollector, ExecutionToolConfig, PerBuildRegistration, evaluate_build_driver_keys,
+    prepare_for_execution, workspace_status_context_type,
 };
 use blaze_cmdline::Label;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
@@ -841,29 +842,53 @@ fn main() -> ExitCode {
         bug_reporter: None,
     };
     let ws_for_status = workspace.clone();
-    let prepared = match prepare_for_execution(&config, reporter.clone(), None, &|contexts, env| {
-        for (type_id, ctx) in blaze_exec::analysis::actions::default_action_contexts("_main") {
-            contexts.register_raw(type_id, ctx);
-        }
-        use blaze_exec::analysis::actions::bazel_workspace_status_module as ws;
-        let status: Arc<dyn ws::WorkspaceStatusActionContext> =
-            Arc::new(ws::BazelWorkspaceStatusActionContext::new(
-                ws::WorkspaceStatusOptions {
-                    embed_label: String::new(),
-                    workspace_status_command: PathFragment::empty_fragment(),
-                },
-                env.client_env.clone(),
-                ws_for_status.clone(),
-            ));
-        let (type_id, ctx) = ws::workspace_status_context_entry(status);
-        contexts.register_raw(type_id, ctx);
-    }) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("ERROR: {e}");
-            return ExitCode::from(37);
-        }
-    };
+    // The Bazel modules' registerActionContexts the replay needs: BazelWorkspaceStatusModule's
+    // and StandaloneModule's (without its C++ dummies, which are blaze_rules types; the replay
+    // executes no C++ action).
+    let ws_for_standalone = workspace.clone();
+    let per_build_registrations = vec![
+        // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java:337 BazelWorkspaceStatusModule.registerActionContexts
+        PerBuildRegistration::new(
+            "BazelWorkspaceStatusModule",
+            move |registry_builder, env| {
+                use blaze_exec::analysis::actions::bazel_workspace_status_module as ws;
+                use blaze_exec::exec::module_action_context_registry::RegisteredContext;
+                let status: Arc<dyn ws::WorkspaceStatusActionContext> =
+                    Arc::new(ws::BazelWorkspaceStatusActionContext::new(
+                        ws::WorkspaceStatusOptions {
+                            embed_label: String::new(),
+                            workspace_status_command: PathFragment::empty_fragment(),
+                        },
+                        env.client_env.clone(),
+                        ws_for_status.clone(),
+                    ));
+                registry_builder.register(
+                    workspace_status_context_type(),
+                    RegisteredContext::new(Arc::new(status), "BazelWorkspaceStatusActionContext"),
+                    &[],
+                );
+                Ok(())
+            },
+        ),
+        // Java: com/google/devtools/build/lib/standalone/StandaloneModule.java:50 StandaloneModule.registerActionContexts
+        PerBuildRegistration::new("StandaloneModule", move |registry_builder, env| {
+            blaze_buildtool::runtime::standalone_module::register_action_contexts(
+                registry_builder,
+                env,
+                &ws_for_standalone,
+                None,
+            );
+            Ok(())
+        }),
+    ];
+    let prepared =
+        match prepare_for_execution(&config, reporter.clone(), None, per_build_registrations) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                return ExitCode::from(37);
+            }
+        };
     let mut prepared = prepared;
     let seam_targets = targets.clone();
     let seam: Arc<dyn AnalysisSeam> = Arc::new(ReplaySeam { targets });

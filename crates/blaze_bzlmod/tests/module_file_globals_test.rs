@@ -520,14 +520,6 @@ fn test_registry_module_dev_include_is_ignored() {
     assert_eq!(module.name, "foo");
 }
 
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
-fn test_local_path_override() {}
-
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
-fn test_command_line_module_overrides() {}
-
 // Java: ModuleFileFunctionTest.testRegistryOverride runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
@@ -927,10 +919,6 @@ fn test_builtin_modules_for_root() {
         .collect();
     assert_eq!(result.overrides, expected);
 }
-
-#[test]
-#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
-fn test_builtin_modules_for_builtin_modules() {}
 
 #[test]
 fn module_repo_name() {

@@ -52,6 +52,7 @@ fn read(p: &Path) -> String {
 
 // CpuTest
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:37 CpuTest.setCpuLimit_v1
 #[test]
 fn set_cpu_limit_v1() {
     let s = Scratch::new();
@@ -62,6 +63,7 @@ fn set_cpu_limit_v1() {
     assert_eq!(read(&quota), "3000");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:46 CpuTest.getCpuLimit_v1
 #[test]
 fn get_cpu_limit_v1() {
     let s = Scratch::new();
@@ -70,6 +72,7 @@ fn get_cpu_limit_v1() {
     assert_eq!(LegacyCpu::new(s.path("cgroup/cpu")).get_cpus().unwrap(), 4);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:54 CpuTest.setCpuLimit_v2
 #[test]
 fn set_cpu_limit_v2() {
     let s = Scratch::new();
@@ -80,6 +83,7 @@ fn set_cpu_limit_v2() {
     assert_eq!(read(&limit), "500000 100000");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:62 CpuTest.setCpuLimitNewLine_v2
 #[test]
 fn set_cpu_limit_new_line_v2() {
     let s = Scratch::new();
@@ -88,6 +92,7 @@ fn set_cpu_limit_new_line_v2() {
     assert_eq!(read(&limit), "500000 100000");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:70 CpuTest.getCpuLimit_v2
 #[test]
 fn get_cpu_limit_v2() {
     let s = Scratch::new();
@@ -96,6 +101,7 @@ fn get_cpu_limit_v2() {
     assert_eq!(UnifiedCpu::new(s.path("cgroup/cpu")).get_cpus().unwrap(), 6);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:77 CpuTest.getCpuLimitNewLine_v2
 #[test]
 fn get_cpu_limit_new_line_v2() {
     let s = Scratch::new();
@@ -103,6 +109,7 @@ fn get_cpu_limit_new_line_v2() {
     assert_eq!(UnifiedCpu::new(s.path("cgroup/cpu")).get_cpus().unwrap(), 6);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/CpuTest.java:84 CpuTest.getCpuLimitMax_v2
 #[test]
 fn get_cpu_limit_max_v2() {
     let s = Scratch::new();
@@ -115,6 +122,7 @@ fn get_cpu_limit_max_v2() {
 
 // MemoryTest
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MemoryTest.java:36 MemoryTest.setMemoryLimit_v1
 #[test]
 fn set_memory_limit_v1() {
     let s = Scratch::new();
@@ -125,6 +133,7 @@ fn set_memory_limit_v1() {
     assert_eq!(read(&limit), "1000");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MemoryTest.java:44 MemoryTest.getMemoryLimit_v1
 #[test]
 fn get_memory_limit_v1() {
     let s = Scratch::new();
@@ -137,6 +146,7 @@ fn get_memory_limit_v1() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MemoryTest.java:51 MemoryTest.getMemoryUsage_v1
 #[test]
 fn get_memory_usage_v1() {
     let s = Scratch::new();
@@ -149,6 +159,7 @@ fn get_memory_usage_v1() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MemoryTest.java:58 MemoryTest.setMemoryLimit_v2
 #[test]
 fn set_memory_limit_v2() {
     let s = Scratch::new();
@@ -161,6 +172,7 @@ fn set_memory_limit_v2() {
     assert_eq!(read(&swap), "0");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MemoryTest.java:68 MemoryTest.getMemoryLimit_v2
 #[test]
 fn get_memory_limit_v2() {
     let s = Scratch::new();
@@ -173,6 +185,7 @@ fn get_memory_limit_v2() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MemoryTest.java:75 MemoryTest.getMemoryUsage_v2
 #[test]
 fn get_memory_usage_v2() {
     let s = Scratch::new();
@@ -187,6 +200,7 @@ fn get_memory_usage_v2() {
 
 // HierarchyTest
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/HierarchyTest.java:32 HierarchyTest.testParse
 #[test]
 fn hierarchy_test_parse() {
     let s = Scratch::new();
@@ -209,6 +223,7 @@ fn hierarchy_test_parse() {
 
 // MountTest
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/MountTest.java:32 MountTest.testParse
 #[test]
 fn mount_test_parse() {
     let s = Scratch::new();
@@ -293,6 +308,7 @@ fn limits(entries: &[(&str, f64)]) -> IndexMap<String, f64> {
     entries.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:58 VirtualCgroupFactoryTest.testCreateNoLimits
 #[test]
 fn test_create_no_limits() {
     let s = Scratch::new();
@@ -300,6 +316,7 @@ fn test_create_no_limits() {
     assert!(f.create(1, &limits(&[])).unwrap().paths().is_empty());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:68 VirtualCgroupFactoryTest.testForceCreateNoLimits
 #[test]
 fn test_force_create_no_limits() {
     let s = Scratch::new();
@@ -310,6 +327,7 @@ fn test_force_create_no_limits() {
     assert!(vcg.memory().is_some());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:80 VirtualCgroupFactoryTest.testCreateWithDefaultLimits
 #[test]
 fn test_create_with_default_limits() {
     let s = Scratch::new();
@@ -328,6 +346,7 @@ fn test_create_with_default_limits() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:93 VirtualCgroupFactoryTest.testCreateWithCustomLimits
 #[test]
 fn test_create_with_custom_limits() {
     let s = Scratch::new();
@@ -348,6 +367,7 @@ fn test_create_with_custom_limits() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:108 VirtualCgroupFactoryTest.testCreateNull
 #[test]
 fn test_create_null() {
     let f = VirtualCgroupFactory::new(
@@ -362,6 +382,7 @@ fn test_create_null() {
     assert!(vcg.memory().is_none());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:121 VirtualCgroupFactoryTest.testGet
 #[test]
 fn test_get() {
     let s = Scratch::new();
@@ -370,6 +391,7 @@ fn test_get() {
     assert!(Arc::ptr_eq(&f.get(1).unwrap(), &vcg));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupFactoryTest.java:131 VirtualCgroupFactoryTest.testRemove
 #[test]
 fn test_remove() {
     let s = Scratch::new();
@@ -468,6 +490,7 @@ fn create_hybrid(s: &Scratch) -> VirtualCgroup {
     VirtualCgroup::create_root_from_files(&mounts, &hierarchies).unwrap()
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:121 VirtualCgroupTest.testGetRootCgroup_v1
 #[test]
 fn test_get_root_cgroup_v1() {
     let s = Scratch::new();
@@ -484,6 +507,7 @@ fn test_get_root_cgroup_v1() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:134 VirtualCgroupTest.testGetRootCgroup_v2
 #[test]
 fn test_get_root_cgroup_v2() {
     let s = Scratch::new();
@@ -497,6 +521,7 @@ fn test_get_root_cgroup_v2() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:147 VirtualCgroupTest.testGetRootCgroup_mixed
 #[test]
 fn test_get_root_cgroup_mixed() {
     let s = Scratch::new();
@@ -513,6 +538,7 @@ fn test_get_root_cgroup_mixed() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:160 VirtualCgroupTest.testCreateChild
 #[test]
 fn test_create_child() {
     let s = Scratch::new();
@@ -534,6 +560,7 @@ fn test_create_child() {
     assert_eq!(read(&subtree), "+memory +pids ");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:174 VirtualCgroupTest.testNullCgroupCreatesNullChild
 #[test]
 fn test_null_cgroup_creates_null_child() {
     let child = VirtualCgroup::null().create_child("foo").unwrap();
@@ -541,6 +568,7 @@ fn test_null_cgroup_creates_null_child() {
     assert!(child.memory().is_none());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:181 VirtualCgroupTest.testAddProcess_v1
 #[test]
 fn test_add_process_v1() {
     let s = Scratch::new();
@@ -556,6 +584,7 @@ fn test_add_process_v1() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:194 VirtualCgroupTest.testAddProcess_v2
 #[test]
 fn test_add_process_v2() {
     let s = Scratch::new();
@@ -571,6 +600,7 @@ fn test_add_process_v2() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:207 VirtualCgroupTest.testCgroupInvalidMounts
 #[test]
 fn test_cgroup_invalid_mounts() {
     let s = Scratch::new();
@@ -581,6 +611,7 @@ fn test_cgroup_invalid_mounts() {
     assert!(vcg.memory().is_none());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:217 VirtualCgroupTest.testCgroupInvalidHierarchies
 #[test]
 fn test_cgroup_invalid_hierarchies() {
     let s = Scratch::new();
@@ -595,6 +626,7 @@ fn test_cgroup_invalid_hierarchies() {
     assert!(vcg.memory().is_none());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:232 VirtualCgroupTest.testCgroupOnlyMemory
 #[test]
 fn test_cgroup_only_memory() {
     let s = Scratch::new();
@@ -617,6 +649,7 @@ fn test_cgroup_only_memory() {
     assert!(vcg.memory().is_some());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:254 VirtualCgroupTest.testCgroupOnlyCpu
 #[test]
 fn test_cgroup_only_cpu() {
     let s = Scratch::new();
@@ -647,6 +680,7 @@ fn info(path: PathBuf, version: CgroupControllerVersion) -> CgroupControllerInfo
     }
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:273 VirtualCgroupTest.validCgroupV1_cgroupsInfo_returnsCorrectInfo
 #[test]
 fn valid_cgroup_v1_cgroups_info_returns_correct_info() {
     let s = Scratch::new();
@@ -666,6 +700,7 @@ fn valid_cgroup_v1_cgroups_info_returns_correct_info() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroupTest.java:314 VirtualCgroupTest.validCgroupV2_cgroupsInfo_returnsCorrectInfo
 #[test]
 fn valid_cgroup_v2_cgroups_info_returns_correct_info() {
     let s = Scratch::new();

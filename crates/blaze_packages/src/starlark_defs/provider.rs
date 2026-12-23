@@ -23,6 +23,8 @@ use blaze_starlark::Location;
 use blaze_starlark::ThreadContext;
 use blaze_starlark::structs::ProviderInfo;
 use blaze_starlark::structs::StarlarkInfo;
+use blaze_starlark::symbol_generator::Symbol;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use starlark::any::ProvidesStaticType;
 use starlark::codemap::FileSpan;
 use starlark::coerce::Coerce;
@@ -88,11 +90,12 @@ pub fn provider_view(v: Value) -> Option<ProviderView> {
 // -------------------------------------------------------------------------------------------
 // StarlarkProvider
 
-/// Java `SymbolGenerator.Symbol`: the identity of an unexported provider (the evaluation's owner
-/// and a per-evaluation counter, `StarlarkThread.getNextIdentityToken`).
+/// Java `SymbolGenerator.Symbol`: the identity of an unexported provider (the thread's symbol
+/// owner and a per-thread counter, `StarlarkThread.getNextIdentityToken`). Equal when owner and
+/// index are (SymbolGenerator.java:137-144).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IdentityToken {
-    pub owner: String,
+    pub owner: SymbolOwner,
     pub index: u64,
 }
 
@@ -104,19 +107,16 @@ impl fmt::Display for IdentityToken {
 
 impl IdentityToken {
     /// Java `thread.getNextIdentityToken()`.
-    // Java: net/starlark/java/eval/StarlarkThread.java StarlarkThread.getNextIdentityToken
+    // Java: net/starlark/java/eval/StarlarkThread.java:658 StarlarkThread.getNextIdentityToken
     pub fn next(eval: &Evaluator) -> starlark::Result<IdentityToken> {
         let cx = ThreadContext::get(eval)?;
-        Ok(IdentityToken {
-            // PORT: Java's owner is the thread's owner (a BzlLoadValue.Key during .bzl
-            // evaluation); Blaze uses the label of the evaluated file.
-            owner: cx
-                .file_label
-                .as_ref()
-                .map(|l| l.get_canonical_form())
-                .unwrap_or_default(),
-            index: cx.next_symbol(),
-        })
+        match cx.next_identity_token() {
+            Symbol::Local(token) => Ok(IdentityToken {
+                owner: token.get_owner().clone(),
+                index: token.index(),
+            }),
+            Symbol::Global(_) => unreachable!("SymbolGenerator.generate gives a local symbol"),
+        }
     }
 }
 
@@ -1158,9 +1158,10 @@ mod tests {
     use super::test_support::string_global;
     use super::*;
 
+    /// Java: StarlarkProviderTest.java:50 `SymbolGenerator.create("test")`'s tokens.
     fn token(i: u64) -> IdentityToken {
         IdentityToken {
-            owner: "test".to_owned(),
+            owner: SymbolOwner::keyed("String", "test"),
             index: i,
         }
     }
@@ -2088,14 +2089,17 @@ result = "|".join([
         assert_eq!(m.get("y").unwrap().value().unpack_i32(), Some(2));
     }
 
+    /// Java checks the text of the error event that `BzlLoadFunction.execAndExport` reports for
+    /// the EvalException: its `getMessageWithStack()` (BzlLoadFunction.java:1438), where the
+    /// message follows "Error: ".
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:3100 StarlarkRuleClassFunctionsTest.providerWithFieldsOptionalError
     #[test]
-    #[ignore = "needs blaze_starlark StarlarkInfo to report Bazel's unknown-field message; starlark-rust reports its own"]
     fn provider_with_fields_optional_error() {
         let src = "p = provider(fields = ['x', 'y'])\np1 = p(y = 2)\nx = p1.x\n";
-        let e = error_message(exec_bzl(
-            "srcf_provider_with_fields_optional_error.bzl",
-            src,
-        ));
+        let e = match exec_bzl("srcf_provider_with_fields_optional_error.bzl", src) {
+            Ok(_) => panic!("evaluation succeeded"),
+            Err(e) => e.message_with_stack(),
+        };
         assert!(e.contains(" 'p' value has no field or method 'x'"), "{e}");
     }
 

@@ -61,5 +61,9 @@ pub mod starlark_options_parser;
 mod unported_options;
 pub mod version_info;
 
+/// Test support (`new_command`); for other crates' tests through the feature `testing`.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
 #[cfg(test)]
 mod dispatcher_tests;

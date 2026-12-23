@@ -177,6 +177,17 @@ impl EvaluationResultBuilder {
         self.result.has_error()
     }
 
+    /// Whether an error of the result has a cycle.
+    ///
+    /// PORT: no Java counterpart (the engine's check after a cycle release, erratum 13 section
+    /// 5).
+    pub(crate) fn has_cycle_error(&self) -> bool {
+        self.result
+            .errors
+            .iter()
+            .any(|(_, error)| !error.get_cycle_info().is_empty())
+    }
+
     // Java: com/google/devtools/build/skyframe/EvaluationResult.java:205 EvaluationResult.Builder.build
     pub(crate) fn build(self) -> EvaluationResult {
         self.result

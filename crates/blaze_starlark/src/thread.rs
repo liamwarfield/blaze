@@ -12,7 +12,6 @@
 
 use std::any::Any;
 use std::any::TypeId;
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::cell::RefMut;
 use std::sync::Arc;
@@ -33,6 +32,9 @@ use starlark::eval::Evaluator;
 
 use crate::error::Location;
 use crate::semantics::StarlarkSemantics;
+use crate::symbol_generator::Symbol;
+use crate::symbol_generator::SymbolGenerator;
+use crate::symbol_generator::SymbolOwner;
 
 /// Which Bazel evaluation this is (Java `BazelStarlarkContext.Phase` plus the thread owners).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -157,8 +159,9 @@ pub struct ThreadContext {
     /// Main repository mapping, for `print()` of labels (Java `StarlarkThreadContext`).
     pub main_repo_mapping: Option<RepositoryMapping>,
     pub events: Arc<dyn StarlarkEvents>,
-    /// Java `SymbolGenerator`: identity tokens for unexported providers, rules, aspects.
-    next_symbol: Cell<u64>,
+    /// Identity tokens for unexported providers, rules, aspects and macros.
+    // Java: net/starlark/java/eval/StarlarkThread.java:67 StarlarkThread.symbolGenerator
+    symbol_generator: SymbolGenerator<SymbolOwner>,
     payload: RefCell<Option<Box<dyn Any>>>,
     /// Java: the other thread-locals of the `StarlarkThread`, keyed by class (see
     /// [`ThreadContext::set_thread_local`]).
@@ -229,7 +232,9 @@ impl ThreadContext {
             file_package_contexts: HashMap::new(),
             main_repo_mapping: None,
             events,
-            next_symbol: Cell::new(0),
+            // A transient owner unless a builder below names one (Java
+            // `StarlarkThread.createTransient`, StarlarkThread.java:477).
+            symbol_generator: SymbolGenerator::create_transient(),
             payload: RefCell::new(None),
             thread_locals: RefCell::new(HashMap::new()),
             repo_mapping_recorder: RefCell::new(None),
@@ -349,8 +354,20 @@ impl ThreadContext {
         }
     }
 
+    /// Sets the evaluated file's label; the thread's identity tokens are then owned by it (see
+    /// [`SymbolOwner::Label`]). A later [`ThreadContext::with_symbol_owner`] replaces that.
     pub fn with_file_label(mut self, label: Label) -> Self {
+        self.symbol_generator = SymbolGenerator::create(SymbolOwner::Label(label.clone()));
         self.file_label = Some(label);
+        self
+    }
+
+    /// Gives the thread's identity tokens a keyed owner (Java
+    /// `StarlarkThread.create(mu, semantics, description, SymbolGenerator.create(owner))`).
+    /// The index starts again at 0.
+    // Java: net/starlark/java/eval/StarlarkThread.java:463 StarlarkThread.create
+    pub fn with_symbol_owner(mut self, owner: SymbolOwner) -> Self {
+        self.symbol_generator = SymbolGenerator::create(owner);
         self
     }
 
@@ -465,11 +482,24 @@ impl ThreadContext {
         }
     }
 
-    /// Next identity token (Java `SymbolGenerator.generate`).
+    /// The index of the next identity token, for values that keep only the index (rules,
+    /// aspects, subrules, macros); it takes the token from the same generator as
+    /// [`ThreadContext::next_identity_token`], as Java's callers do.
     pub fn next_symbol(&self) -> u64 {
-        let n = self.next_symbol.get();
-        self.next_symbol.set(n + 1);
-        n
+        match self.next_identity_token() {
+            Symbol::Local(s) => s.index(),
+            Symbol::Global(_) => unreachable!("SymbolGenerator.generate gives a local symbol"),
+        }
+    }
+
+    // Java: net/starlark/java/eval/StarlarkThread.java:658 StarlarkThread.getNextIdentityToken
+    pub fn next_identity_token(&self) -> Symbol<SymbolOwner> {
+        self.symbol_generator.generate()
+    }
+
+    // Java: net/starlark/java/eval/StarlarkThread.java:662 StarlarkThread.getSymbolGenerator
+    pub fn get_symbol_generator(&self) -> &SymbolGenerator<SymbolOwner> {
+        &self.symbol_generator
     }
 
     /// The context of the running evaluation.

@@ -257,16 +257,15 @@ impl InstrumentationOutputFactory {
         )
     }
 
-    /// PORT: Java's second parameter, the `BuildEventArtifactUploader`, is not taken: Blaze has
-    /// no uploader type, and every uploader at the pin starts this output's upload as
-    /// `EMPTY_UPLOAD` (see [`crate::profiler_init::BuildEventArtifactInstrumentationOutput`]).
     // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:180 InstrumentationOutputFactory.createBuildEventArtifactInstrumentationOutput
     pub fn create_build_event_artifact_instrumentation_output(
         &self,
         name: &str,
+        uploader: Arc<dyn blaze_bep::buildeventstream::BuildEventArtifactUploader>,
     ) -> BuildEventArtifactInstrumentationOutput {
         (self.build_event_artifact_instrumentation_output_builder_supplier)()
             .set_name(name)
+            .set_uploader(uploader)
             .build()
     }
 }

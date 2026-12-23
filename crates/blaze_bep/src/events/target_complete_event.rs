@@ -26,6 +26,12 @@ use crate::events::completion_context::{ArtifactReceiver, CompletionContext};
 use crate::util::duration_from_seconds;
 
 /// The artifacts of one output group, and whether they are important and complete.
+///
+/// PORT: this is a copy of the value class `TopLevelArtifactHelper.ArtifactsInOutputGroup`
+/// (TopLevelArtifactHelper.java:51) only. The shared port of the class, and the logic around it
+/// (`ArtifactsToBuild`, `get_all_artifacts_to_build`), live in `blaze_sky_exec::events`.
+/// blaze_bep keeps its own copy because blaze_sky_exec sits above it in the build order:
+/// blaze_bep would need blaze_sky_exec as a normal dependency.
 // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:51 TopLevelArtifactHelper.ArtifactsInOutputGroup
 #[derive(Clone, Debug)]
 pub struct ArtifactsInOutputGroup {

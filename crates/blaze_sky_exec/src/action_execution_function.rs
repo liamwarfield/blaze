@@ -154,8 +154,15 @@ impl AllInputs {
 
 /// The state of one `ActionExecutionFunction` evaluation.
 ///
-/// PORT: Java keeps it across Skyframe restarts (`env.getState`); Blaze's evaluator does not
-/// restart, so it lives for one `compute` call. The metadata of inputs discovered after execution
+/// PORT: Java keeps it across Skyframe restarts (`env.getState`, ActionExecutionFunction.java:265)
+/// and drops it after a SkyFunctionException, a `Reset`, a returned value and a previously
+/// requested dep that is no longer done (AbstractParallelEvaluator.java:480, :576, :605, :797),
+/// and on error bubbling (ParallelEvaluator.java:295). ACTION_EXECUTION runs in the evaluator's
+/// blocking mode, where a request evaluates a dep that is not done instead of restarting the
+/// function, so no restart keeps the state and every rerun of this function follows one of those
+/// drops: the state lives for one `compute` call. Owed with ACTION_EXECUTION's move into the
+/// restartable mode: keep it in the function's `SkyKeyComputeState` with those drops. The
+/// metadata of inputs discovered after execution
 /// (Java's separate `lateDiscoveredInputArtifactData`, kept apart only because the action file
 /// system reads `inputArtifactData` concurrently) goes into the same map.
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:1190 ActionExecutionFunction.InputDiscoveryState
@@ -163,7 +170,7 @@ impl AllInputs {
 // `inputMetadataProviderIncludingLateDiscoveredInputs` are `input_artifact_data` itself.)
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:1264 ActionExecutionFunction.InputDiscoveryState.getOrCreateLateDiscoveredInputArtifactData
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:1277 ActionExecutionFunction.InputDiscoveryState.inputMetadataProviderIncludingLateDiscoveredInputs
-// PORT: skipped, a state that lives for one compute call has collected its inputs and artifact data and checked the action cache by construction (Java asks after a restart): ActionExecutionFunction.InputDiscoveryState.hasCollectedInputs ActionExecutionFunction.InputDiscoveryState.hasArtifactData ActionExecutionFunction.InputDiscoveryState.hasCheckedActionCache
+// PORT: skipped, a state that lives for one compute call (the blocking mode, see the type's note) has collected its inputs and artifact data and checked the action cache by construction (Java asks after a restart): ActionExecutionFunction.InputDiscoveryState.hasCollectedInputs ActionExecutionFunction.InputDiscoveryState.hasArtifactData ActionExecutionFunction.InputDiscoveryState.hasCheckedActionCache
 // PORT: skipped, remote analysis caching retrieval stops with unported!: ActionExecutionFunction.InputDiscoveryState.getRetrievalContext
 // PORT: skipped, debugging text: ActionExecutionFunction.InputDiscoveryState.toString
 // PORT: skipped, the post-processing is a closure (execute_action's `postprocessing`) and the input check returns its input map directly (check_inputs): ActionExecutionFunction.ActionPostprocessingImpl.<init> ActionExecutionFunction.CheckInputResults.<init>
@@ -2233,7 +2240,10 @@ mod timestamp_builder_tests {
                 .is_some_and(|p| p.rewinding_enabled)
             {
                 builder = builder.graph_inconsistency_receiver(Arc::new(
-                    crate::rewinding::rewindable_graph_inconsistency_receiver::RewindableGraphInconsistencyReceiver::new(),
+                    crate::rewinding::rewindable_graph_inconsistency_receiver::RewindableGraphInconsistencyReceiver::new(
+                        /* heuristically_drop_nodes= */ false,
+                        /* skymeld_inconsistencies_expected= */ false,
+                    ),
                 ));
             }
             // Java's TimestampBuilderTestCase registers FILE_STATE and FILE with ARTIFACT, which

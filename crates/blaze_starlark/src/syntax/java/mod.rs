@@ -120,7 +120,7 @@ pub fn parse_file(file: &str, source: &str, options: JavaOptions) -> ParsedFile 
     }
     let lexer = lexer::Lexer::new(&chars, &line_starts, options);
     let mut p = parser::Parser::new(lexer, options);
-    let statements = p.parse_file_input();
+    let statements = p.parse_file_input(file);
     let doc_comment_lines = p.doc_comment_lines().to_vec();
     let errors = p
         .errors
@@ -143,6 +143,27 @@ pub fn parse_file(file: &str, source: &str, options: JavaOptions) -> ParsedFile 
 /// scanner's and parser's errors (Java throws `SyntaxError.Exception` when there is any).
 // Java: net/starlark/java/syntax/Parser.java:248 Parser.parseExpression
 pub fn parse_expression(file: &str, source: &str, options: JavaOptions) -> Vec<SyntaxError> {
+    parse_value_or_type_expr(file, source, options, /* is_type_expr= */ false)
+}
+
+/// Java `Expression.parseTypeExpression(input, options)`: scans and parses `source` as one type
+/// expression (type syntax needs no option here); the scanner's and parser's errors (Java throws
+/// `SyntaxError.Exception` when there is any). Java's overload without options passes
+/// `FileOptions.DEFAULT`: `JavaOptions::DEFAULT` here.
+// Java: net/starlark/java/syntax/Expression.java:87 Expression.parseTypeExpression
+// Java: net/starlark/java/syntax/Expression.java:93 Expression.parseTypeExpression
+// Java: net/starlark/java/syntax/Parser.java:254 Parser.parseTypeExpression
+pub fn parse_type_expression(file: &str, source: &str, options: JavaOptions) -> Vec<SyntaxError> {
+    parse_value_or_type_expr(file, source, options, /* is_type_expr= */ true)
+}
+
+// Java: net/starlark/java/syntax/Parser.java:259 Parser.parseValueOrTypeExpr
+fn parse_value_or_type_expr(
+    file: &str,
+    source: &str,
+    options: JavaOptions,
+    is_type_expr: bool,
+) -> Vec<SyntaxError> {
     let chars: Vec<char> = source.chars().collect();
     let locs = FileLocations::new(file, &chars);
     let mut line_starts = vec![0];
@@ -153,7 +174,7 @@ pub fn parse_expression(file: &str, source: &str, options: JavaOptions) -> Vec<S
     }
     let lexer = lexer::Lexer::new(&chars, &line_starts, options);
     let mut p = parser::Parser::new(lexer, options);
-    let _ = p.parse_expression_input();
+    let _ = p.parse_value_or_type_expr_input(is_type_expr);
     p.errors
         .into_iter()
         .map(|e| SyntaxError {
@@ -276,9 +297,9 @@ mod doc_comments_tests {
             .collect()
     }
 
-    // Java: src/test/java/net/starlark/java/syntax/ProgramTest.java:33 ProgramTest.docComments
+    // Java: src/test/java/net/starlark/java/syntax/ProgramTest.java:33 ProgramTest.docComments_basicFunctionality
     #[test]
-    fn doc_comments() {
+    fn doc_comments_basic_functionality() {
         let program = compile_doc_comments(
             "#: Doc comment for A\n#: multiline\nFOO = 1\nBAR, BAZ = (2, 3)  #: Applies to LHS list\n",
             JavaOptions::DEFAULT,

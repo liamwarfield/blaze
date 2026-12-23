@@ -112,25 +112,39 @@ impl AbruptExitException {
 // PORT: skipped, dispatched statically: BlazeModule.coverageArtifactsKnown, BlazeModule.getCoverageReportFactory
 // PORT: skipped, dispatched statically: BlazeModule.postsBuildMetricsEvent, BlazeModule.getQueryRuntimeHelperFactory
 // PORT: skipped, dispatched statically: BlazeModule.toString
-/// `Any` lets the runtime find a module by its type (`BlazeRuntime::get_blaze_module`).
-pub trait BlazeModule: std::any::Any + Send + Sync {
-    /// The Java class name (used in `toString()` and logs).
-    fn name(&self) -> &'static str;
-
+/// What contributes command-line options: the modules and the services.
+///
+/// PORT: Java's interface declares the three methods without bodies; `BlazeModule`
+/// (BlazeModule.java:72/:243/:248) and `BlazeService` (BlazeService.java:34/:39/:44) each give the
+/// same empty defaults. Rust cannot give a supertrait's methods defaults in a subtrait, so the
+/// shared defaults sit here, and each implementor writes `impl OptionsSupplier for X {}` when it
+/// keeps them.
+// Java: com/google/devtools/build/lib/runtime/OptionsSupplier.java:19 OptionsSupplier
+pub trait OptionsSupplier {
+    // Java: com/google/devtools/build/lib/runtime/OptionsSupplier.java:26 OptionsSupplier.getStartupOptions
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:72 BlazeModule.getStartupOptions
     fn get_startup_options(&self) -> Vec<OptionsClassRef> {
         Vec::new()
     }
 
+    // Java: com/google/devtools/build/lib/runtime/OptionsSupplier.java:54 OptionsSupplier.getCommandOptions
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:243 BlazeModule.getCommandOptions
     fn get_command_options(&self, _command_name: &str) -> Vec<OptionsClassRef> {
         Vec::new()
     }
 
+    // Java: com/google/devtools/build/lib/runtime/OptionsSupplier.java:57 OptionsSupplier.getCommonCommandOptions
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:248 BlazeModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         Vec::new()
     }
+}
+
+/// `Any` lets the runtime find a module by its type (`BlazeRuntime::get_blaze_module`).
+// Java: com/google/devtools/build/lib/runtime/BlazeModule.java:69 BlazeModule
+pub trait BlazeModule: OptionsSupplier + std::any::Any + Send + Sync {
+    /// The Java class name (used in `toString()` and logs).
+    fn name(&self) -> &'static str;
 
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:83 BlazeModule.globalInit
     fn global_init(
@@ -236,23 +250,19 @@ pub trait BlazeModule: std::any::Any + Send + Sync {
     }
 
     /// Registers any action contexts this module provides with the execution phase. They will be
-    /// available for [`ActionContext.getContext`] calls; the last context registered for a type
-    /// is the one actions get.
+    /// available for [`ActionContext.getContext`] calls.
     ///
-    /// PORT: Java's `ModuleActionContextRegistry.Builder.register(identifyingType, context)` is
-    /// `register(TypeId::of::<identifying type>(), context)` here (the executor's type-erased
-    /// registry); Java passes the `CommandEnvironment` and the `BuildRequest`, the execution tool
-    /// hands the command's execution environment. Bazel's own modules register theirs in the
-    /// execution tool, not through this method.
+    /// PORT: Java passes the `CommandEnvironment` and the `BuildRequest`; the execution tool
+    /// (blaze_buildtool) hands the command's execution environment. The registrations of
+    /// Bazel's own modules that need the command's state are run by the execution tool at their
+    /// module's place (blaze_buildtool `PerBuildRegistration`), not through this method.
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:314 BlazeModule.registerActionContexts
     fn register_action_contexts(
         &self,
-        _register: &mut dyn FnMut(
-            std::any::TypeId,
-            blaze_exec::actions::action_execution::ActionContextRef,
-        ),
+        _registry_builder: &mut blaze_exec::exec::module_action_context_registry::Builder,
         _env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment,
-    ) {
+    ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException> {
+        Ok(())
     }
 
     /// Registers any spawn strategies this module provides with the execution phase. Invoked

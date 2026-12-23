@@ -126,10 +126,10 @@ fn parse_uuid(s: &str) -> (i64, i64) {
 pub fn name_uuid_from_bytes(name: &[u8]) -> (i64, i64) {
     use md5::Digest as _;
     let mut md5_bytes = md5::Md5::digest(name).to_vec();
-    md5_bytes[6] &= 0x0f; /* clear version        */
-    md5_bytes[6] |= 0x30; /* set to version 3     */
-    md5_bytes[8] &= 0x3f; /* clear variant        */
-    md5_bytes[8] |= 0x80; /* set to IETF variant  */
+    md5_bytes[6] &= 0x0f; // keep only the low nibble of byte 6
+    md5_bytes[6] |= 0x30; // high nibble 3: the MD5 name-based kind
+    md5_bytes[8] &= 0x3f; // drop the two top bits of byte 8
+    md5_bytes[8] |= 0x80; // top bits 10: the RFC 4122 layout
     let most = i64::from_be_bytes(md5_bytes[0..8].try_into().unwrap());
     let least = i64::from_be_bytes(md5_bytes[8..16].try_into().unwrap());
     (least, most)

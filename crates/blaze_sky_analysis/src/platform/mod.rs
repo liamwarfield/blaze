@@ -7,4 +7,4 @@ pub mod platform_function;
 pub mod platform_producer;
 
 pub use platform_function::{PlatformFunction, platform_function};
-pub use platform_producer::{PlatformProducerError, produce_platform};
+pub use platform_producer::{PlatformProducerError, platform_info_of, produce_platform};

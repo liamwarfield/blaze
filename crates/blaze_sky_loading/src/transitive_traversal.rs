@@ -16,8 +16,8 @@ use blaze_packages::rule_class::advertised_provider_set::AdvertisedProviderSet;
 use blaze_packages::target::Target;
 use blaze_packages::target::label_visitation_utils;
 use blaze_skyframe::{
-    ComputeError, Environment, FunctionHermeticity, Key, SkyFunctionException, SkyFunctionName,
-    SkyKey, SkyframeLookupResult,
+    ComputeError, Environment, FunctionHermeticity, Interrupted, Key, SkyFunctionException,
+    SkyFunctionName, SkyKey, SkyframeLookupResult,
 };
 use indexmap::IndexSet;
 
@@ -184,6 +184,26 @@ fn no_such_thing_message(e: &blaze_skyframe::SkyError) -> Option<String> {
 pub fn transitive_traversal_function(
     key: &TransitiveTraversalKey,
     env: &mut Environment<'_>,
+) -> Result<Option<TransitiveTraversalValue>, ComputeError> {
+    transitive_traversal_function_with_load_target(key, env, &load_target)
+}
+
+/// How TRANSITIVE_TRAVERSAL loads its target: Java's package-private `loadTarget`, which
+/// delegates to `TargetLoadingUtil.loadTarget` ([`load_target`]) and which tests override.
+// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:222 TransitiveBaseTraversalFunction.loadTarget
+pub type LoadTarget =
+    dyn Fn(
+        &mut Environment<'_>,
+        &Label,
+    ) -> Result<Result<Option<TargetAndErrorIfAny>, LoadTargetError>, Interrupted>;
+
+/// [`transitive_traversal_function`] with the target loaded by `load_target` (Java: a subclass
+/// overriding `loadTarget`).
+// Java: com/google/devtools/build/lib/skyframe/TransitiveBaseTraversalFunction.java:92 TransitiveBaseTraversalFunction.compute
+pub fn transitive_traversal_function_with_load_target(
+    key: &TransitiveTraversalKey,
+    env: &mut Environment<'_>,
+    load_target: &LoadTarget,
 ) -> Result<Option<TransitiveTraversalValue>, ComputeError> {
     let label = key.get_label();
     let target_and_error_if_any = match load_target(env, label)? {

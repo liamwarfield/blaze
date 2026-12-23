@@ -58,6 +58,12 @@ impl BlazeCommand for AqueryCommand {
                 options,
                 &collector,
                 skyframe_executor.get_walkable_graph(),
+                // env.getSkyframeBuildView().getArtifactFactory().
+                skyframe_executor
+                    .get_analysis_services()
+                    .expect("analysis services after analysis")
+                    .artifact_factory
+                    .clone(),
             )
         };
         // BuildRequest.getOptionsDescription(): the command's options.

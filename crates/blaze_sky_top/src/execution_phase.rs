@@ -15,22 +15,18 @@ use std::sync::Arc;
 
 use blaze_analysis::analysis_services::AnalysisServices;
 use blaze_buildtool::buildtool::execution_tool::{
-    ActionCacheOptions, ExecutionToolConfig, PreparedExecution, create_execution,
+    ActionCacheOptions, ExecutionToolConfig, PerBuildRegistration, PreparedExecution,
+    create_execution, workspace_status_context_type,
 };
 use blaze_events::ExtendedEventHandler;
-use blaze_exec::exec::exec_command_environment::ExecCommandEnvironment;
+use blaze_exec::exec::module_action_context_registry::RegisteredContext;
 use blaze_exec::exec::single_build_file_cache::SingleBuildFileCache;
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
-use blaze_sky_exec::skyframe_action_executor::ActionContexts;
+use blaze_optdefs::command::test_summary_options::TestSummaryOptions;
 use blaze_skyframe::EvaluatorBuilder;
 use blaze_vfs::Path;
 
 use crate::execution_seam::SkyframeAnalysisSeam;
-
-/// Registers the action contexts the command's modules contribute (Java
-/// `BlazeModule.registerActionContexts`); errors are `AbruptExitException` messages.
-pub type RegisterContexts =
-    Box<dyn Fn(&mut ActionContexts, &ExecCommandEnvironment) -> Result<(), String> + Send + Sync>;
 
 /// What a command that executes actions hands the executor.
 pub struct ExecutionSetup {
@@ -41,8 +37,9 @@ pub struct ExecutionSetup {
     pub explain: bool,
     /// The `SpawnLogModule`'s context (`--execution_log_*_file`).
     pub spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
-    /// The command modules' contexts beyond the ones registered here (test strategy, ...).
-    pub register_contexts: RegisterContexts,
+    /// The command's `TestSummaryOptions` (`StandaloneModule`'s test strategy), `None` when the
+    /// command has none.
+    pub test_summary_options: Option<Arc<TestSummaryOptions>>,
     /// `--embed_label`, `--workspace_status_command` (`BazelWorkspaceStatusModule`).
     pub embed_label: String,
     pub workspace_status_command: blaze_vfs::PathFragment,
@@ -67,8 +64,9 @@ pub struct ExecutionState {
 
 impl ExecutionState {
     /// `new ExecutionTool(env, request)` and `init()` (see
-    /// [`PreparedExecution::construct_execution_tool`]); an `Err` is an `AbruptExitException`
-    /// message.
+    /// [`PreparedExecution::construct_execution_tool`]); an `Err` is the exec root's creation
+    /// failure (`AbruptExitException` message). The constructor's own `AbruptExitException`s
+    /// come from [`PreparedExecution::check_execution_tool_created`].
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
     pub fn construct_execution_tool(&self) -> Result<(), String> {
         let mut sandbox_module = self.sandbox_module.lock();
@@ -81,7 +79,8 @@ impl ExecutionState {
             .create_directory_and_parents()
             .map_err(|e| format!("Execroot creation failed: {e}"))?;
         self.prepared
-            .construct_execution_tool(&self.config, sandbox_module)
+            .construct_execution_tool(&self.config, sandbox_module);
+        Ok(())
     }
 
     /// `ExecutionTool.prepareForExecution` (see
@@ -128,6 +127,133 @@ impl ExecutionState {
     }
 }
 
+/// What the Bazel modules' `registerActionContexts` read from the command (see
+/// [`bazel_per_build_registrations`]).
+pub struct BazelActionContextInputs {
+    /// `env.getSkyframeBuildView().getArtifactFactory()`.
+    pub artifact_factory: Arc<blaze_actions::actions::artifact_factory::ArtifactFactory>,
+    pub exec_root: Path,
+    /// `runtime.getProductName()` (the output path is `<exec root>/<product name>-out`).
+    pub product_name: String,
+    /// `--embed_label`, `--workspace_status_command` (`BazelWorkspaceStatusModule`).
+    pub embed_label: String,
+    pub workspace_status_command: blaze_vfs::PathFragment,
+    /// `env.getWorkspace()`.
+    pub workspace: Path,
+    /// `--experimental_sibling_repository_layout`.
+    pub sibling_repository_layout: bool,
+    /// The command's `TestSummaryOptions`, `None` when the command has none.
+    pub test_summary_options: Option<Arc<TestSummaryOptions>>,
+    /// `IncludeScanningModule`'s lifecycle manager of this build (its `executorInit`).
+    pub include_scanner_lifecycle_manager:
+        Arc<blaze_rules::includescanning::IncludeScannerLifecycleManager>,
+}
+
+/// The `registerActionContexts` of the Bazel modules whose contexts need the command's state:
+/// BazelWorkspaceStatusModule, StandaloneModule, BazelRulesModule, BazelStrategyModule and
+/// IncludeScanningModule (see [`PerBuildRegistration`]). Every command that constructs an
+/// `ExecutionTool` (build, and cquery and aquery after analysis) registers this set.
+// Java: com/google/devtools/build/lib/bazel/Bazel.java:41 Bazel.BAZEL_MODULES
+pub fn bazel_per_build_registrations(
+    inputs: BazelActionContextInputs,
+) -> Vec<PerBuildRegistration> {
+    let BazelActionContextInputs {
+        artifact_factory,
+        exec_root,
+        product_name,
+        embed_label,
+        workspace_status_command,
+        workspace,
+        sibling_repository_layout,
+        test_summary_options,
+        include_scanner_lifecycle_manager,
+    } = inputs;
+    // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:257 BlazeDirectories.getRelativeOutputPath
+    let output_path = exec_root.get_relative_str(&format!("{product_name}-out"));
+    let status_workspace = workspace.clone();
+    let standalone_artifact_factory = artifact_factory.clone();
+    let (cpp_options_type_id, cpp_options) =
+        blaze_rules::cpp::cpp_include_extraction_context::cpp_execution_options_context(
+            sibling_repository_layout,
+        );
+    vec![
+        // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java:337 BazelWorkspaceStatusModule.registerActionContexts
+        PerBuildRegistration::new(
+            "BazelWorkspaceStatusModule",
+            move |registry_builder, env| {
+                use blaze_exec::analysis::actions::bazel_workspace_status_module as ws;
+                let status: Arc<dyn ws::WorkspaceStatusActionContext> =
+                    Arc::new(ws::BazelWorkspaceStatusActionContext::new(
+                        ws::WorkspaceStatusOptions {
+                            embed_label: embed_label.clone(),
+                            workspace_status_command: workspace_status_command.clone(),
+                        },
+                        env.client_env.clone(),
+                        status_workspace.clone(),
+                    ));
+                registry_builder.register(
+                    workspace_status_context_type(),
+                    RegisteredContext::new(Arc::new(status), "BazelWorkspaceStatusActionContext"),
+                    &[],
+                );
+                Ok(())
+            },
+        ),
+        // Java: com/google/devtools/build/lib/standalone/StandaloneModule.java:50 StandaloneModule.registerActionContexts
+        // PORT: the BuildLanguageOptions seam CppCompileAction reads (blaze_rules
+        // CppExecutionOptions) goes to the executor with this module's registration.
+        PerBuildRegistration::new("StandaloneModule", move |registry_builder, env| {
+            blaze_rules::cpp::cpp_include_extraction_context::register_standalone_cpp_contexts(
+                registry_builder,
+                standalone_artifact_factory.clone(),
+            );
+            blaze_buildtool::runtime::standalone_module::register_action_contexts(
+                registry_builder,
+                env,
+                &workspace,
+                test_summary_options.clone(),
+            );
+            Ok(())
+        })
+        .with_executor_context(cpp_options_type_id, cpp_options),
+        // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:975 BazelRulesModule.registerActionContexts
+        PerBuildRegistration::new("BazelRulesModule", |registry_builder, _env| {
+            blaze_rules::executable_actions::register_bazel_rules_contexts(registry_builder);
+            Ok(())
+        }),
+        // Java: com/google/devtools/build/lib/bazel/rules/BazelStrategyModule.java:49 BazelStrategyModule.registerActionContexts
+        PerBuildRegistration::new("BazelStrategyModule", |registry_builder, _env| {
+            use blaze_buildtool::runtime::standalone_module::{
+                file_write_action_context_type, template_expansion_context_type,
+            };
+            use blaze_rules::cpp::cpp_include_extraction_context::{
+                cpp_include_extraction_context_type, cpp_include_scanning_context_type,
+            };
+            registry_builder
+                .restrict_to(cpp_include_extraction_context_type(), "")
+                .restrict_to(cpp_include_scanning_context_type(), "")
+                .restrict_to(file_write_action_context_type(), "")
+                .restrict_to(template_expansion_context_type(), "")
+                .restrict_to(
+                    blaze_exec::exec::executor_setup::spawn_cache_context_type(),
+                    "",
+                );
+            Ok(())
+        }),
+        // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:96 IncludeScanningModule.registerActionContexts
+        PerBuildRegistration::new("IncludeScanningModule", move |registry_builder, _env| {
+            blaze_rules::executable_actions::register_include_scanning_contexts(
+                registry_builder,
+                artifact_factory.clone(),
+                exec_root.clone(),
+                output_path.clone(),
+                &include_scanner_lifecycle_manager,
+            );
+            Ok(())
+        }),
+    ]
+}
+
 /// Registers the `ExecutableAction` implementations of every crate that defines action classes
 /// (Java: virtual dispatch on `Action.execute`). Idempotent.
 pub fn register_executable_actions() {
@@ -143,7 +269,7 @@ pub fn register_executable_actions() {
 /// `ExecutionTool.<init>` + `prepareForExecution` and the registration of the execution
 /// SkyFunctions on `builder`.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:600 SkyframeExecutor.skyFunctions
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1027 SkyframeExecutor.configureActionExecutor
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1978 SkyframeExecutor.prepareSkyframeActionExecutorForExecution
 pub fn prepare_execution(
@@ -153,7 +279,6 @@ pub fn prepare_execution(
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<(EvaluatorBuilder, ExecutionState), String> {
     register_executable_actions();
-    let workspace_name = services.directories.workspace_name.clone();
     let artifact_factory = services.artifact_factory.clone();
     let product_name = services.directories.product_name.clone();
     let ExecutionSetup {
@@ -161,16 +286,13 @@ pub fn prepare_execution(
         use_action_cache,
         explain,
         spawn_log_context,
-        register_contexts,
+        test_summary_options,
         embed_label,
         workspace_status_command,
         workspace,
         sibling_repository_layout,
         remote_include_extraction_size_threshold,
     } = setup;
-    let exec_root = config.exec_root.clone();
-    let registration_artifact_factory = artifact_factory.clone();
-    let registration_product_name = product_name.clone();
     // IncludeScanningModule.executorInit: `lifecycleManager = new IncludeScannerLifecycleManager(
     // ...)`, added as an executor lifecycle listener (below, once the execution exists).
     // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:112 IncludeScanningModule.executorInit
@@ -183,100 +305,24 @@ pub fn prepare_execution(
             config.remote.output_checker.is_none(),
         ),
     );
-    let registration_lifecycle_manager = include_scanner_lifecycle_manager.clone();
-    // Runs when the ExecutionTool is constructed (ExecutionState::construct_execution_tool).
-    let register = move |contexts: &mut ActionContexts,
-                         env: &ExecCommandEnvironment|
-          -> Result<(), String> {
-        let artifact_factory = &registration_artifact_factory;
-        // Java: the Bazel modules' registerActionContexts (BazelRulesModule / StandaloneModule
-        // FileWriteStrategy, LocalTemplateExpansionStrategy, SymlinkTreeStrategy, ...).
-        for (type_id, ctx) in
-            blaze_exec::analysis::actions::default_action_contexts(&workspace_name)
-        {
-            contexts.register_raw(type_id, ctx);
-        }
-        // The Java names of those registrations (ExecutionTool's SpawnStrategyResolver and
-        // SymlinkTreeStrategy, StandaloneModule's FileWriteStrategy and
-        // LocalTemplateExpansionStrategy), for ModuleActionContextRegistry.logActionContexts.
-        for (identifying_type, context) in [
-            (
-                "class com.google.devtools.build.lib.exec.SpawnStrategyResolver",
-                "SpawnStrategyResolver",
-            ),
-            (
-                "interface com.google.devtools.build.lib.analysis.actions.FileWriteActionContext",
-                "FileWriteStrategy",
-            ),
-            (
-                "interface com.google.devtools.build.lib.analysis.actions.TemplateExpansionContext",
-                "LocalTemplateExpansionStrategy",
-            ),
-            (
-                "interface com.google.devtools.build.lib.analysis.actions.SymlinkTreeActionContext",
-                "SymlinkTreeStrategy",
-            ),
-        ] {
-            contexts.note_java_registration(identifying_type, context);
-        }
-        // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java BazelWorkspaceStatusModule.registerActionContexts
-        use blaze_exec::analysis::actions::bazel_workspace_status_module as ws;
-        let status: Arc<dyn ws::WorkspaceStatusActionContext> =
-            Arc::new(ws::BazelWorkspaceStatusActionContext::new(
-                ws::WorkspaceStatusOptions {
-                    embed_label: embed_label.clone(),
-                    workspace_status_command: workspace_status_command.clone(),
-                },
-                env.client_env.clone(),
-                workspace.clone(),
-            ));
-        let (type_id, ctx) = ws::workspace_status_context_entry(status);
-        contexts.register_raw(type_id, ctx);
-        contexts.note_java_registration(
-            "interface com.google.devtools.build.lib.analysis.WorkspaceStatusAction$Context",
-            "BazelWorkspaceStatusActionContext",
-        );
-        // Java: CppIncludeExtractionContext / CppIncludeScanningContext (BazelRulesModule).
-        for (type_id, ctx) in blaze_rules::executable_actions::executable_action_contexts(
-            artifact_factory.clone(),
-            sibling_repository_layout,
-            exec_root.clone(),
-            // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:257 BlazeDirectories.getRelativeOutputPath
-            exec_root.get_relative_str(&format!("{registration_product_name}-out")),
-            &registration_lifecycle_manager,
-        ) {
-            contexts.register_raw(type_id, ctx);
-        }
-        // IncludeScanningModule's CppIncludeExtractionContextImpl, SwigIncludeScanningContextImpl
-        // and CppIncludeScanningContextImpl, BazelRulesModule's JavaCompileActionContext.
-        // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:96 IncludeScanningModule.registerActionContexts
-        for (identifying_type, context) in [
-            (
-                "interface com.google.devtools.build.lib.rules.cpp.CppIncludeExtractionContext",
-                "CppIncludeExtractionContextImpl",
-            ),
-            (
-                "interface com.google.devtools.build.lib.rules.cpp.SwigIncludeScanningContext",
-                "SwigIncludeScanningContextImpl",
-            ),
-            (
-                "interface com.google.devtools.build.lib.rules.cpp.CppIncludeScanningContext",
-                "CppIncludeScanningContextImpl",
-            ),
-            (
-                "class com.google.devtools.build.lib.rules.java.JavaCompileActionContext",
-                "JavaCompileActionContext",
-            ),
-        ] {
-            contexts.note_java_registration(identifying_type, context);
-        }
-        register_contexts(contexts, env)
-    };
+    // The Bazel modules' registerActionContexts, run when the ExecutionTool is constructed
+    // (ExecutionState::construct_execution_tool).
+    let per_build_registrations = bazel_per_build_registrations(BazelActionContextInputs {
+        artifact_factory: artifact_factory.clone(),
+        exec_root: config.exec_root.clone(),
+        product_name: product_name.clone(),
+        embed_label,
+        workspace_status_command,
+        workspace,
+        sibling_repository_layout,
+        test_summary_options,
+        include_scanner_lifecycle_manager: include_scanner_lifecycle_manager.clone(),
+    });
     let mut prepared = create_execution(
         &config,
         reporter,
         spawn_log_context,
-        Box::new(register),
+        per_build_registrations,
         ActionCacheOptions {
             use_action_cache,
             explain,
@@ -299,19 +345,8 @@ pub fn prepare_execution(
         include_scanner_lifecycle_manager,
     )));
     let seam = Arc::new(SkyframeAnalysisSeam::new(services.clone()));
-    // SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand: a
-    // RewindableGraphInconsistencyReceiver with --rewind_lost_inputs, else THROWING.
-    // PORT: the executor answers `rewindingEnabled()` only when the remote module gave it a
-    // lost-inputs policy; without one no input can be lost, so no inconsistency can arise from
-    // rewinding and THROWING behaves the same.
-    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:321 SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand
-    let builder = if prepared.executor.rewinding_enabled() {
-        builder.graph_inconsistency_receiver(Arc::new(
-            blaze_sky_exec::rewinding::rewindable_graph_inconsistency_receiver::RewindableGraphInconsistencyReceiver::new(),
-        ))
-    } else {
-        builder
-    };
+    // The command's graph inconsistency receiver is set by the executor (skyframe_executor.rs
+    // `get_graph_inconsistency_receiver_for_command`), for every command.
     let builder = blaze_sky_exec::register_execution_functions(
         builder,
         prepared.executor.clone(),

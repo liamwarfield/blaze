@@ -9,6 +9,7 @@ use super::lexer::OffsetError;
 use super::lexer::TokenKind;
 use super::lexer::TokenKind as T;
 use super::lexer::TokenValue;
+use blaze_util::java_stack::JavaStack;
 
 const STATEMENT_TERMINATOR_SET: &[TokenKind] =
     &[T::Eof, T::Newline, T::DocCommentTrailing, T::Semi];
@@ -109,6 +110,54 @@ fn token_string(kind: TokenKind, value: &TokenValue) -> String {
     }
 }
 
+/// The stack a parse may use below its entry point before it fails as Java's parser does on
+/// `StackOverflowError` (Parser.java:278 `parseValueOrTypeExpr`, :1371 `parseFileInput`).
+///
+/// PORT: Java's parser has no depth limit; it recurses until the JVM throws StackOverflowError
+/// on a thread of HotSpot's default 1 MiB stack (no `-Xss`: blaze.cc:371-455, startup_options.cc
+/// :597, :657; Skyframe's threads are NamedForkJoinPool.java:43-46 workers, which ask for no
+/// stack size). Where that happens depends on the JIT's state, not only on the input: on the
+/// oracle's JDK with Bazel's jar (2026-12-23, `debugger-fix/sd1/depth.txt`) the largest nesting
+/// that parses without the error is, cold then warm (after 300 parses), for file and expression
+/// alike within a few levels: `{`×N 415-510 / 1175; `[`×N`]`×N 539-543 / 1402; `(`×N`)`×N 805 /
+/// 1635; `-`×N 1399-4096 / 9808; `not `×N 2063-19611 / 19617; `{1: `×N 1025-1176 / 1176;
+/// `f(`×N`)`×N 143-256 / 1201; `lambda: `×N 2055-19615 / 16815; `1 if x else `×N
+/// 3711-16810 / 16812. Blaze measures its own stack instead ([`JavaStack`]): a parse fails when
+/// the thread's real stack runs out (HotSpot's guard zone left) or once it has used this budget
+/// below its entry. The budget sits above Java's warm column for every shape: in the dev profile
+/// the parser takes per nesting level about 15.7 KB (`{`, `{1: `), 15.1 KB (`[`), 14.5 KB (`(`),
+/// 14.7 KB (`f(`), 1.2 KB (`-`), 192 B (`not`), 896 B (`lambda:`) and 608 B (`if`/`else`)
+/// (`debugger-fix/sd2`, largest N on a 64 MiB thread), so Java's deepest warm parse (1635
+/// parentheses) needs about 23.7 MB, and 32 MiB leaves the 256 MiB evaluation threads
+/// (`blaze_starlark::eval::EVAL_STACK_SIZE`) room for what runs above the parse. The known
+/// differences: on such a thread Blaze parses deeper than Java's warm limit, up to about
+/// `{` 2141, `[` 2221, `(` 2311, `-` 27200, `not` 174700, `{1: ` 2141, `f(` 2286, `lambda:`
+/// 37400 and `if`/`else` 55100 levels, where Java reports the stack overflow error; and on a
+/// thread with less than the budget left (a 2 MiB test thread) Blaze fails earlier than Java,
+/// where the real stack ends. Java's 5,000 `{` (ParserTest.java:2206, :2215) fail on both.
+/// The figures are the dev profile's, the profile of the binary every guard, suite and probe
+/// judges (`target/debug/blaze`); the parser's frames are blaze_starlark's own code, built at
+/// opt-level 0 there (`[profile.dev]`; only dependencies get opt-level 1), so a change of that
+/// profile moves them as a release build would. If the shipped binary becomes a release build,
+/// sd2 is rerun on it and the budget set again; with frames under about 6.7 KB per `{` level,
+/// 5,000 `{` would parse and Java's test input would stop failing.
+const PARSER_STACK_BUDGET_BYTES: usize = 32 << 20;
+
+/// Java's StackOverflowError on its way from the recursion to the catch of the entry point
+/// (`parseFileInput`, `parseValueOrTypeExpr`). It travels by `resume_unwind`, which runs no panic
+/// hook, so nothing is printed.
+struct ParserStackOverflow;
+
+/// Runs `f`; Java's `catch (StackOverflowError ex)` around it: `Err(())` when the parse ran out of
+/// stack. Any other panic goes on.
+fn catch_stack_overflow<R>(f: impl FnOnce() -> R) -> Result<R, ()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => Ok(r),
+        Err(payload) if payload.is::<ParserStackOverflow>() => Err(()),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 // Java: net/starlark/java/syntax/Parser.java:33 Parser
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
@@ -120,6 +169,8 @@ pub struct Parser<'a> {
     /// Java `mostRecentDocCommentBlock`: the last doc comment block, so that it may be attached
     /// to the next assignment.
     most_recent_doc_comment_block: Option<super::ast::DocComments>,
+    /// The stack measure taken at the entry point (see [`PARSER_STACK_BUDGET_BYTES`]).
+    stack: JavaStack,
 }
 
 impl<'a> Parser<'a> {
@@ -132,6 +183,7 @@ impl<'a> Parser<'a> {
             recovery_mode: false,
             inside_type_expr: false,
             most_recent_doc_comment_block: None,
+            stack: JavaStack::enter(PARSER_STACK_BUDGET_BYTES),
         };
         p.next_token();
         p
@@ -139,6 +191,14 @@ impl<'a> Parser<'a> {
 
     fn kind(&self) -> TokenKind {
         self.lexer.kind
+    }
+
+    /// Where Java's recursion would throw StackOverflowError: unwinds to the entry point's catch
+    /// when the parse has used its stack (see [`PARSER_STACK_BUDGET_BYTES`]).
+    fn check_stack(&self) {
+        if self.stack.overflows() {
+            std::panic::resume_unwind(Box::new(ParserStackOverflow));
+        }
     }
 
     // Java: net/starlark/java/syntax/Parser.java:321 Parser.reportError
@@ -473,6 +533,7 @@ impl<'a> Parser<'a> {
 
     // Java: net/starlark/java/syntax/Parser.java:690 Parser.parsePrimary
     fn parse_primary(&mut self) -> Expr {
+        self.check_stack();
         match self.kind() {
             T::Int => {
                 let value = match std::mem::replace(&mut self.lexer.value, TokenValue::None) {
@@ -809,6 +870,7 @@ impl<'a> Parser<'a> {
         None
     }
 
+    // Java: net/starlark/java/syntax/Parser.java:1084 Parser.parseTypeExprWithFallback
     fn parse_type_expr_with_fallback(&mut self) -> Expr {
         self.inside_type_expr = true;
         let r = if self.options.tolerate_invalid_type_expressions {
@@ -852,6 +914,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_argument(&mut self) -> Expr {
+        self.check_stack();
         match self.kind() {
             T::LBracket => return self.parse_type_list(),
             T::LBrace => return self.parse_type_dict(),
@@ -993,6 +1056,7 @@ impl<'a> Parser<'a> {
 
     // Java: net/starlark/java/syntax/Parser.java:1295 Parser.parseTest
     fn parse_test(&mut self) -> Expr {
+        self.check_stack();
         let start = self.lexer.start;
         if self.kind() == T::Lambda {
             return self.parse_lambda(true);
@@ -1020,6 +1084,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_test_prec(&mut self, prec: usize) -> Expr {
+        self.check_stack();
         if prec >= OPERATOR_PRECEDENCE.len() {
             return self.parse_primary_with_suffix();
         }
@@ -1072,42 +1137,83 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The body of `Parser.parseValueOrTypeExpr` for a value expression: an expression,
-    /// possibly preceded or followed by comments or whitespace, then end of input.
+    /// The body of `Parser.parseValueOrTypeExpr`: an expression (a type expression when
+    /// `is_type_expr`), possibly preceded or followed by comments or whitespace, then end of
+    /// input. `None` (Java's `null`) when the parse ran out of stack; the error is then reported.
     // Java: net/starlark/java/syntax/Parser.java:259 Parser.parseValueOrTypeExpr
-    pub fn parse_expression_input(&mut self) -> Expr {
-        // Skip preceding doc comments (no-ops for an expression).
-        while self.kind() == T::DocCommentBlock {
-            self.next_token();
+    pub fn parse_value_or_type_expr_input(&mut self, is_type_expr: bool) -> Option<Expr> {
+        self.stack = JavaStack::enter(PARSER_STACK_BUDGET_BYTES);
+        let parsed = catch_stack_overflow(|| {
+            // Skip preceding doc comments (no-ops for an expression).
+            while self.kind() == T::DocCommentBlock {
+                self.next_token();
+            }
+            let result = if is_type_expr {
+                self.parse_type_expr_with_fallback()
+            } else {
+                self.parse_expr()
+            };
+            // Skip following doc comments and newlines (no-ops for an expression).
+            while self.kind() == T::Newline
+                || self.kind() == T::DocCommentBlock
+                || self.kind() == T::DocCommentTrailing
+            {
+                self.next_token();
+            }
+            self.expect(T::Eof);
+            result
+        });
+        match parsed {
+            Ok(result) => Some(result),
+            Err(()) => {
+                // Java: catch (StackOverflowError ex), Parser.java:278. The JVM stack trace that
+                // follows the text in Java (`"\n%s"`, Throwables.getStackTraceAsString) has no
+                // counterpart.
+                let content = self.lexer.content();
+                self.report_error(
+                    self.lexer.end,
+                    format!(
+                        "internal error: stack overflow while parsing Starlark expression \
+                         <<{content}>>. Please report the bug."
+                    ),
+                );
+                None
+            }
         }
-        let result = self.parse_expr();
-        // Skip following doc comments and newlines (no-ops for an expression).
-        while self.kind() == T::Newline
-            || self.kind() == T::DocCommentBlock
-            || self.kind() == T::DocCommentTrailing
-        {
-            self.next_token();
-        }
-        self.expect(T::Eof);
-        result
     }
 
+    /// The statements of the file `file` (Java `locs.file()`, named in the stack overflow error).
     // Java: net/starlark/java/syntax/Parser.java:1350 Parser.parseFileInput
-    pub fn parse_file_input(&mut self) -> Vec<Stmt> {
+    pub fn parse_file_input(&mut self, file: &str) -> Vec<Stmt> {
         let mut list = Vec::new();
-        while self.kind() != T::Eof {
-            if self.kind() == T::Newline {
-                self.expect_and_recover(T::Newline);
-            } else if self.recovery_mode {
-                self.sync_to(STATEMENT_TERMINATOR_SET);
-                self.recovery_mode = false;
-            } else {
-                self.maybe_parse_doc_comment_block();
-                if self.kind() == T::Eof {
-                    break;
+        self.stack = JavaStack::enter(PARSER_STACK_BUDGET_BYTES);
+        let parsed = catch_stack_overflow(|| {
+            while self.kind() != T::Eof {
+                if self.kind() == T::Newline {
+                    self.expect_and_recover(T::Newline);
+                } else if self.recovery_mode {
+                    self.sync_to(STATEMENT_TERMINATOR_SET);
+                    self.recovery_mode = false;
+                } else {
+                    self.maybe_parse_doc_comment_block();
+                    if self.kind() == T::Eof {
+                        break;
+                    }
+                    self.parse_statement(&mut list);
                 }
-                self.parse_statement(&mut list);
             }
+        });
+        if parsed.is_err() {
+            // Java: catch (StackOverflowError ex), Parser.java:1371; the reason is the comment at
+            // :1372-1382. The JVM stack trace that follows the text in Java (`"\n%s"`,
+            // Throwables.getStackTraceAsString) has no counterpart.
+            self.report_error(
+                self.lexer.end,
+                format!(
+                    "internal error: stack overflow in Starlark parser. Please report the bug \
+                     and include the text of {file}."
+                ),
+            );
         }
         list
     }
@@ -1445,6 +1551,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_statement(&mut self, list: &mut Vec<Stmt>) {
+        self.check_stack();
         match self.kind() {
             T::Def => {
                 let s = self.parse_def_statement();

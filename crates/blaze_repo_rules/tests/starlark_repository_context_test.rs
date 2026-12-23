@@ -75,13 +75,48 @@ fn fetch_ok(s: &Scratch, name: &str, body: &str, env: &[(&str, String)]) -> Path
         .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()))
 }
 
-/// `fetch_rule` that must fail with an error containing `expected` (Java checks the cause's
-/// message of the `RepositoryFunctionException` / `EvalException`; here the fetch's error
-/// text contains it).
+/// `fetch_rule` that must fail with the message `expected`, for a Java test that compares the
+/// message of an `EvalException` cause (`Starlark.errorf`) with `isEqualTo`.
+///
+/// PORT: Java's repository directory is `/outputDir`; the expected texts have this test's
+/// repository directory in its place (and that directory's parent where Java's is `/`), here and
+/// in the helpers below. Java calls the context method directly; a fetch reports a Starlark error
+/// by the `EvalException`'s own message, so the whole error is compared.
 fn fetch_fails_with(s: &Scratch, name: &str, body: &str, expected: &str) {
     match fetch_rule(s, name, body, &java_env(), StarlarkSemantics::default()) {
-        Ok(_) => panic!("expected a failure containing {expected:?}"),
-        Err(e) => assert!(e.contains(expected), "expected {expected:?} in:\n{e}"),
+        Ok(_) => panic!("expected the failure {expected:?}"),
+        Err(e) => assert_eq!(e, expected),
+    }
+}
+
+/// `fetch_rule` that must fail with an `IOException` cause whose message is `expected`, for a
+/// Java test that says `hasCauseThat().hasMessageThat().isEqualTo(...)` of such a cause.
+///
+/// PORT: the fetch's error is the `RepositoryFunctionException`'s message, which for an
+/// `IOException` cause is that cause's `toString()` (the `Throwable(Throwable)` constructor). The
+/// class name `java.io.IOException: ` is required (it stands for the cause's class, which Java's
+/// test does not assert); the text after it is the cause's message.
+fn fetch_fails_with_io_cause(s: &Scratch, name: &str, body: &str, expected: &str) {
+    match fetch_rule(s, name, body, &java_env(), StarlarkSemantics::default()) {
+        Ok(_) => panic!("expected the failure {expected:?}"),
+        Err(e) => {
+            let cause_message = e
+                .strip_prefix("java.io.IOException: ")
+                .unwrap_or_else(|| panic!("expected an IOException cause, got:\n{e}"));
+            assert_eq!(cause_message, expected);
+        }
+    }
+}
+
+/// `fetch_rule` that must fail with a message that starts with `prefix` (Java: the
+/// `EvalException`'s message, `startsWith`).
+fn fetch_fails_starting_with(s: &Scratch, name: &str, body: &str, prefix: &str) {
+    match fetch_rule(s, name, body, &java_env(), StarlarkSemantics::default()) {
+        Ok(_) => panic!("expected a failure starting with {prefix:?}"),
+        Err(e) => assert!(
+            e.starts_with(prefix),
+            "expected {prefix:?} at the start of:\n{e}"
+        ),
     }
 }
 
@@ -224,7 +259,7 @@ fn test_delete() {
     });
     run(|| {
         let s = Scratch::new();
-        fetch_fails_with(
+        fetch_fails_starting_with(
             &s,
             "testDelete",
             &format!(
@@ -643,7 +678,7 @@ fn test_rename_conflict() {
                 repo.display(),
                 repo.display()
             );
-            fetch_fails_with(
+            fetch_fails_with_io_cause(
                 &s,
                 "test",
                 &format!("{create_files}  rctx.rename(rctx.path('foo'), rctx.path('{target}'))"),
@@ -672,14 +707,111 @@ fn test_symlink() {
     })
 }
 
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_no_incompatible_no_implicit_watch_label() {}
+/// The recorded file inputs of the repository `name` (`FILE:` lines of its marker file).
+///
+/// PORT: Java reads `context.getRecordedInputs()`; here they are what the fetch wrote into
+/// `<output base>/external/@<name>.marker` (`DigestWriter`).
+fn recorded_file_inputs(s: &Scratch, name: &str) -> Vec<String> {
+    let marker = s
+        .output_base
+        .join("external")
+        .join(format!("@+my_rule+{name}.marker"));
+    s.read(&marker)
+        .lines()
+        .filter(|line| line.starts_with("FILE:"))
+        .map(str::to_string)
+        .collect()
+}
 
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_incompatible_no_implicit_watch_label() {}
+/// `getPath` and `readFile` of the label `//:foo` with `watch = "no"`, under the given value
+/// of `--incompatible_no_implicit_watch_label`.
+fn read_label_without_watch(s: &Scratch, incompatible_no_implicit_watch_label: bool) {
+    s.file("foo", "");
+    let semantics = StarlarkSemantics {
+        incompatible_no_implicit_watch_label,
+        ..StarlarkSemantics::default()
+    };
+    // PORT: Java calls the implementation directly; a fetch also needs the rule to create its
+    // directory (RepositoryFetchFunction.java:727), hence the `rctx.file`, which records no input.
+    fetch_rule(
+        s,
+        "test",
+        "  unused_path = rctx.path(Label('//:foo'))\n\
+         \x20 unused_read = rctx.read(Label('//:foo'), watch = 'no')\n\
+         \x20 rctx.file('BUILD', '')",
+        &java_env(),
+        semantics,
+    )
+    .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()));
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:641 StarlarkRepositoryContextTest.testNoIncompatibleNoImplicitWatchLabel
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_recorded_file_input_is_locked_in_on_first_access() {}
+fn test_no_incompatible_no_implicit_watch_label() {
+    run(|| {
+        let s = Scratch::new();
+        read_label_without_watch(&s, false);
+        assert!(!recorded_file_inputs(&s, "test").is_empty());
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:657 StarlarkRepositoryContextTest.testIncompatibleNoImplicitWatchLabel
+#[test]
+fn test_incompatible_no_implicit_watch_label() {
+    run(|| {
+        let s = Scratch::new();
+        read_label_without_watch(&s, true);
+        assert_eq!(recorded_file_inputs(&s, "test"), Vec::<String>::new());
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:673 StarlarkRepositoryContextTest.testRecordedFileInputIsLockedInOnFirstAccess
+#[test]
+fn test_recorded_file_input_is_locked_in_on_first_access() {
+    run(|| {
+        let s = Scratch::new();
+        s.file("foo", "original\n");
+        let foo = s.workspace.join("foo");
+        // PORT: Java mocks a file value without fast digests and overwrites the file between the
+        // reads from the test; here the rule itself changes the file with `rctx.execute`, the
+        // case the Java comment describes (#29114), on the real file system.
+        let dir = fetch_ok(
+            &s,
+            "test",
+            &format!(
+                "  r = [rctx.read(Label('//:foo'), watch = 'yes')]\n\
+                 \x20 rctx.execute(['/bin/sh', '-c', 'printf \"modified\\\\n\" > {}'])\n\
+                 \x20 r.append(rctx.read(Label('//:foo'), watch = 'yes'))\n\
+                 \x20 r.append(rctx.read(Label('//:foo'), watch = 'yes'))\n\
+                 \x20 rctx.file('read.txt', repr(r))",
+                foo.display()
+            ),
+            &java_env(),
+        );
+        assert_eq!(
+            s.read(&dir.join("read.txt")),
+            "[\"original\\n\", \"modified\\n\", \"modified\\n\"]"
+        );
+
+        // A single warning is emitted for the change.
+        // PORT: the repository is `@@+my_rule+test` (Java's is `@@test`).
+        let warning = "Warning: file info or contents of @@//foo changed during the evaluation of \
+                       repository @@+my_rule+test, which will cause it to be re-evaluated the \
+                       next time Bazel is run. Report this issue to its maintainers.";
+        assert_eq!(
+            s.events().iter().filter(|e| *e == warning).count(),
+            1,
+            "{:?}",
+            s.events()
+        );
+        // The recorded digest is that of the file as it was before the fetch modified it:
+        // SHA-256 of "original\n" (Java: `fooPath.getDigest()` before the change).
+        assert_eq!(
+            recorded_file_inputs(&s, "test"),
+            vec![
+                "FILE:@@//foo 25718360e05d3c2d0963d1381e9dd4dae5fca789244ee4b9f861adcc0cc96218"
+                    .to_string()
+            ]
+        );
+    })
+}

@@ -35,6 +35,30 @@ const CROSSTOOL_BINARIES: &[&str] = &[
 /// `BazelMockCcSupport.CROSSTOOL_ARCHS`.
 const CROSSTOOL_ARCHS: &[&str] = &["piii", "k8", "armeabi-v7a", "ppc", "darwin_x86_64"];
 
+/// `MockCcSupport.EMPTY_CC_TOOLCHAIN`: a `cc_toolchain_config` rule whose config info has only
+/// the k8 mock identity fields (lines joined by newlines, no trailing newline).
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:95 MockCcSupport.EMPTY_CC_TOOLCHAIN
+pub const EMPTY_CC_TOOLCHAIN: &str = concat!(
+    "load(\"@rules_cc//cc/toolchains:cc_toolchain_config_info.bzl\", \"CcToolchainConfigInfo\")\n",
+    "load('@rules_cc//cc/common:cc_common.bzl', 'cc_common')\n",
+    "def _impl(ctx):\n",
+    "    return cc_common.create_cc_toolchain_config_info(\n",
+    "                ctx = ctx,\n",
+    "                toolchain_identifier = 'mock-llvm-toolchain-k8',\n",
+    "                host_system_name = 'mock-system-name-for-k8',\n",
+    "                target_system_name = 'mock-target-system-name-for-k8',\n",
+    "                target_cpu = 'k8',\n",
+    "                target_libc = 'mock-libc-for-k8',\n",
+    "                compiler = 'mock-compiler-for-k8',\n",
+    "                abi_libc_version = 'mock-abi-libc-for-k8',\n",
+    "                abi_version = 'mock-abi-version-for-k8')\n",
+    "cc_toolchain_config = rule(\n",
+    "    implementation = _impl,\n",
+    "    attrs = {},\n",
+    "    provides = [CcToolchainConfigInfo],\n",
+    ")",
+);
+
 /// Java `Crosstool.CcToolchainConfig`: the fields needed to generate the crosstool BUILD file.
 // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:45 Crosstool.CcToolchainConfig
 #[derive(Clone, Debug)]

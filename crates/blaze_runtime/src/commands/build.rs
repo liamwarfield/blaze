@@ -511,6 +511,8 @@ fn run_build_with_bep(
             .map(|n| n.get())
             .unwrap_or(1)
     };
+    let (module_spawn_strategy_registrations, module_action_context_registrations, module_names) =
+        module_execution_hooks(env);
     let config = ExecutionToolConfig {
         bin_tools: env.get_blaze_workspace().get_bin_tools().clone(),
         persistent_action_cache: env.get_blaze_workspace().persistent_action_cache().clone(),
@@ -594,66 +596,22 @@ fn run_build_with_bep(
                 placeholder.finalize_actions = build_request_options.finalize_actions;
                 placeholder
             }),
-        // ExecutionTool: module.registerSpawnStrategies(builder, env) for each module (Bazel's
-        // own register theirs in executor_setup; their trait method is empty).
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
-        module_spawn_strategy_registrations: env
-            .get_runtime()
-            .get_blaze_modules()
-            .iter()
-            .map(|module| {
-                let module = module.clone();
-                Arc::new(
-                    move |builder: &mut blaze_exec::exec::spawn_strategy_registry::SpawnStrategyRegistryBuilder,
-                          exec_env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment| {
-                        module.register_spawn_strategies(builder, exec_env)
-                    },
-                ) as blaze_exec::exec::executor_setup::ModuleSpawnStrategyRegistration
-            })
-            .collect(),
-        // ExecutionTool: module.registerActionContexts(actionContextRegistryBuilder, env,
-        // request) for each module.
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
-        module_action_context_registrations: env
-            .get_runtime()
-            .get_blaze_modules()
-            .iter()
-            .map(|module| {
-                let module = module.clone();
-                Arc::new(
-                    move |register: &mut dyn FnMut(std::any::TypeId, blaze_exec::actions::action_execution::ActionContextRef),
-                          exec_env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment| {
-                        module.register_action_contexts(register, exec_env)
-                    },
-                ) as blaze_exec::exec::executor_setup::ModuleActionContextRegistration
-            })
-            .collect(),
-        module_names: env
-            .get_runtime()
-            .get_blaze_modules()
-            .iter()
-            .map(|module| module.name())
-            .collect(),
+        // ExecutionTool: each module's registerSpawnStrategies and registerActionContexts (Bazel's
+        // own register theirs in executor_setup and in the execution tool; their trait methods
+        // are empty), see module_execution_hooks.
+        module_spawn_strategy_registrations,
+        module_action_context_registrations,
+        module_names,
         // runtime.getBugReporter(), which SkyframeExecutor hands the SkyframeActionExecutor.
         bug_reporter: Some(env.get_runtime().get_bug_reporter()),
     };
-    let summary_for_contexts = Arc::new(test_summary_options.clone());
-    let workspace_for_contexts = workspace.clone();
     let setup = ExecutionSetup {
         config,
         use_action_cache: build_request_options.use_action_cache,
         explain: build_request_options.explanation_path.is_some(),
         spawn_log_context,
-        register_contexts: Box::new(move |contexts, exec_env| {
-            // Java: StandaloneModule.registerActionContexts (the test strategy).
-            blaze_buildtool::runtime::standalone_module::register_test_action_contexts(
-                contexts,
-                exec_env,
-                &workspace_for_contexts,
-                Some(summary_for_contexts.clone()),
-            )
-            .map_err(|e| e.to_string())
-        }),
+        // StandaloneModule's test strategy reads the command's TestSummaryOptions.
+        test_summary_options: Some(Arc::new(test_summary_options.clone())),
         embed_label: status_options.embed_label.clone(),
         workspace_status_command: status_options.workspace_status_command.0.clone(),
         workspace: workspace.clone(),
@@ -758,14 +716,9 @@ fn run_build_with_bep(
     }
     let project_options_applier = Arc::new(applier);
     request.project_options_applier = Some(project_options_applier.clone());
-    // SkymeldModule.beforeCommand: env.setMergedAnalysisAndExecution(...)
-    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:30 SkymeldModule.beforeCommand
-    let merged_analysis_and_execution = determine_if_merging_analysis_execution(
-        &command_name,
-        options,
-        &build_request_options,
-        skyframe_executor.get_package_path().get_path_entries(),
-    );
+    // The decision of SkymeldModule.beforeCommand (crate::bazel_modules::SkymeldModule).
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:576 CommandEnvironment.withMergedAnalysisAndExecutionSourceOfTruth
+    let merged_analysis_and_execution = env.with_merged_analysis_and_execution_source_of_truth();
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1790 SkyframeExecutor.setMergedSkyframeAnalysisExecutionSupplier
     request.set_merged_analysis_and_execution(merged_analysis_and_execution);
     // ActionExecutionFunction's SkyframeInputMetadataProvider reads done values from the
@@ -792,24 +745,8 @@ fn run_build_with_bep(
     if let Some(bep) = bep {
         bep.set_merged_analysis_and_execution(merged_analysis_and_execution);
     }
-    // BlazeCommandDispatcher.createEventHandler: `new UiEventHandler(...,
-    // env.withMergedAnalysisAndExecutionSourceOfTruth(), newStatsSummary)` picks the
-    // SkymeldUiStateTracker; its @Subscribe methods are the UI subscriber on the event bus.
-    // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:1037 BlazeCommandDispatcher.createEventHandler
-    // PORT: the dispatcher created the handler with a UiStateTracker before this decision; the
-    // tracker is replaced here, and the new one is told the one event the old one received
-    // (MainRepoMappingComputationStartingEvent, posted by the dispatcher).
-    let ui_subscriber = env.get_ui_event_subscriber().cloned().map(|subscriber| {
-        let tracker = Arc::new(crate::dispatcher::new_ui_state_tracker(
-            subscriber.get_handler(),
-            &ui_options,
-            merged_analysis_and_execution,
-            execution_options.stats_summary,
-        ));
-        tracker.main_repo_mapping_computation_started();
-        subscriber.set_state_tracker(tracker);
-        subscriber
-    });
+    // The UI subscriber the dispatcher created (BlazeCommandDispatcher.createEventHandler).
+    let ui_subscriber = env.get_ui_event_subscriber().cloned();
     // ExecutionTool.prepareForExecution: the ExecutionProgressReceiverSetup is registered on the
     // event bus; it creates the build's ExecutionProgressReceiver on the first
     // SomeExecutionStartedEvent.
@@ -1423,6 +1360,47 @@ fn run_build_with_bep(
     BlazeCommandResult::detailed_exit_code(detailed).with_build_failed_message(build_failed_message)
 }
 
+/// The runtime modules' hooks `ExecutionTool.<init>` calls in module order: each module's
+/// `registerSpawnStrategies` and `registerActionContexts`, and the module names their profiler
+/// tasks carry. Every command that constructs an `ExecutionTool` passes them (build; cquery and
+/// aquery after analysis, BuildTool.java:520).
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
+pub(crate) fn module_execution_hooks(
+    env: &CommandEnvironment,
+) -> (
+    Vec<blaze_exec::exec::executor_setup::ModuleSpawnStrategyRegistration>,
+    Vec<blaze_exec::exec::executor_setup::ModuleActionContextRegistration>,
+    Vec<&'static str>,
+) {
+    let modules = env.get_runtime().get_blaze_modules();
+    let spawn = modules
+        .iter()
+        .map(|module| {
+            let module = module.clone();
+            Arc::new(
+                move |builder: &mut blaze_exec::exec::spawn_strategy_registry::SpawnStrategyRegistryBuilder,
+                      exec_env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment| {
+                    module.register_spawn_strategies(builder, exec_env)
+                },
+            ) as blaze_exec::exec::executor_setup::ModuleSpawnStrategyRegistration
+        })
+        .collect();
+    let contexts = modules
+        .iter()
+        .map(|module| {
+            let module = module.clone();
+            Arc::new(
+                move |registry_builder: &mut blaze_exec::exec::module_action_context_registry::Builder,
+                      exec_env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment| {
+                    module.register_action_contexts(registry_builder, exec_env)
+                },
+            ) as blaze_exec::exec::executor_setup::ModuleActionContextRegistration
+        })
+        .collect();
+    let names = modules.iter().map(|module| module.name()).collect();
+    (spawn, contexts, names)
+}
+
 /// `BuildTool.stopRequest` of a request without an execution phase (`cquery`, `aquery`: their
 /// `editOptions` adds `--nobuild`): stops the clock and lets the `BuildCompleteEvent`
 /// subscribers print the build summary. `detailed_exit_code` is the result of
@@ -1792,113 +1770,6 @@ fn new_build_result(
         result.set_stop_on_first_failure(true);
     }
     result
-}
-
-/// Whether Java runs the request with merged analysis and execution (Skymeld), which decides
-/// what `BuildTool.buildTargets` leaves in the `BuildResult` when the analysis fails.
-///
-/// The `logger.atInfo()` lines that say why the flag is ignored go to the server log
-/// (`blaze_util::server_logger`).
-// Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:34 SkymeldModule.determineIfMergingAnalysisExecution
-fn determine_if_merging_analysis_execution(
-    command_name: &str,
-    options: &OptionsParsingResult,
-    build_request_options: &BuildRequestOptions,
-    package_path_entries: &[blaze_vfs::Root],
-) -> bool {
-    let log = |message: &str| {
-        blaze_util::server_logger::info(
-            "com.google.devtools.build.lib.skyframe.SkymeldModule",
-            "determineIfMergingAnalysisExecution",
-            message,
-        )
-    };
-    // SkymeldModule.getPlainValueFromFlag (the options are never null here)
-    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:105 SkymeldModule.getPlainValueFromFlag
-    let mut effective_value =
-        build_request_options.merged_skyframe_analysis_execution_do_not_use_directly;
-
-    // --nobuild means no execution will be carried out, hence it doesn't make sense to interleave
-    // analysis and execution in that case and --experimental_merged_skyframe_analysis_execution
-    // should be ignored.
-    if effective_value && !build_request_options.perform_execution_phase {
-        // Aquery and Cquery implicitly set --nobuild, so there's no need to have a warning here:
-        // it makes no different from the users' perspective.
-        if !(command_name == "aquery" || command_name == "cquery") {
-            log(
-                "--experimental_merged_skyframe_analysis_execution is incompatible with \
-                 --nobuild and will be ignored.",
-            );
-        }
-        effective_value = false;
-    }
-    // TODO(b/245922903): Make --explain compatible with Skymeld.
-    if effective_value && build_request_options.explanation_path.is_some() {
-        log(
-            "--experimental_merged_skyframe_analysis_execution is incompatible with --explain \
-             and will be ignored.",
-        );
-        effective_value = false;
-    }
-
-    let having_multi_package_path = package_path_entries.len() > 1;
-    // TODO(b/246324830): Skymeld and multi-package_path are incompatible.
-    if effective_value && having_multi_package_path {
-        // ImmutableList.toString of the roots.
-        log(&format!(
-            "--experimental_merged_skyframe_analysis_execution is incompatible with multiple \
-             --package_path ( [{}]) and its value will be ignored.",
-            package_path_entries
-                .iter()
-                .map(|root| root.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-        effective_value = false;
-    }
-
-    if effective_value
-        && options
-            .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
-            .is_some_and(|o| o.cpu_heavy_sky_keys_thread_pool_size <= 0)
-    {
-        log(
-            "--experimental_merged_skyframe_analysis_execution is incompatible with a \
-             non-positive --experimental_skyframe_cpu_heavy_skykeys_thread_pool_size and its \
-             value will be ignored.",
-        );
-        effective_value = false;
-    }
-
-    if effective_value
-        && (build_request_options
-            .aquery_dump_after_build_format
-            .is_some()
-            || build_request_options
-                .aquery_dump_after_build_output_file
-                .is_some())
-    {
-        log(
-            "--experimental_merged_skyframe_analysis_execution is incompatible with generating \
-             an aquery dump after builds and its value will be ignored.",
-        );
-        effective_value = false;
-    }
-
-    // TODO(b/245873370) --check_licenses is going away.
-    if effective_value
-        && options
-            .get_options::<blaze_optdefs::fragment::core_options::CoreOptions>()
-            .is_some_and(|o| o.check_licenses)
-    {
-        log(
-            "--experimental_merged_skyframe_analysis_execution is incompatible with \
-             --check_licenses and its value will be ignored.",
-        );
-        effective_value = false;
-    }
-
-    effective_value
 }
 
 /// What `BuildResultPrinter` reads from Java's `BuildRequest`.
@@ -4488,5 +4359,175 @@ pub(crate) fn aquery_dump_after_build(
                 )
             })
         },
+    }
+}
+
+#[cfg(test)]
+mod auto_output_filter_test {
+    //! Port of `AutoOutputFilterTest`: each parameterized class is a module whose `test_filter`
+    //! runs every parameter row in order.
+    // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:40 AutoOutputFilterTest
+    use super::auto_output_filter_get_filter;
+    use blaze_cmdline::Label;
+    use blaze_optdefs::command::auto_output_filter::AutoOutputFilter;
+    use std::sync::Arc;
+
+    // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:173 AutoOutputFilterTest.targets
+    // PORT: Java also groups the names per package in a multimap it never reads; that is left out.
+    fn targets(target_labels: &[&str]) -> Vec<Label> {
+        target_labels
+            .iter()
+            .map(|t| Label::parse_canonical_unchecked(t))
+            .collect()
+    }
+
+    fn get_filter(
+        auto_filter: AutoOutputFilter,
+        targets: &[Label],
+    ) -> Arc<dyn blaze_events::OutputFilter> {
+        let refs: Vec<&Label> = targets.iter().collect();
+        auto_output_filter_get_filter(auto_filter, &refs)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:161 AutoOutputFilterTest.assertFilter
+    fn assert_filter(
+        extracted_regex: &str,
+        auto_filter: AutoOutputFilter,
+        target_labels: &[Label],
+    ) {
+        let filter = get_filter(auto_filter, target_labels);
+        let extra_regex = if auto_filter == AutoOutputFilter::NONE {
+            String::new()
+        } else {
+            format!(
+                "(unknown)|{}|",
+                blaze_actions::actions::platform_info::internal_platform().get_canonical_form()
+            )
+        };
+        // filter.toString(): the regex filter's text.
+        let text = filter
+            .as_regex_output_filter()
+            .unwrap_or_else(|| panic!("output filter {auto_filter:?} is not a regex filter"))
+            .to_string();
+        assert_eq!(
+            text,
+            format!("{extra_regex}{extracted_regex}"),
+            "output filter {auto_filter:?} returned wrong filter:"
+        );
+    }
+
+    mod none_test {
+        use super::*;
+
+        // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:59 AutoOutputFilterTest.NoneTest.testFilter
+        #[test]
+        fn test_filter() {
+            for t in [targets(&[]), targets(&["//a"]), targets(&["//a", "//b"])] {
+                // isEqualTo(OutputFilter.OUTPUT_EVERYTHING): the same object.
+                assert!(Arc::ptr_eq(
+                    &get_filter(AutoOutputFilter::NONE, &t),
+                    &blaze_events::output_everything()
+                ));
+            }
+        }
+    }
+
+    mod all_test {
+        use super::*;
+
+        // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:81 AutoOutputFilterTest.AllTest.testFilter
+        #[test]
+        fn test_filter() {
+            for t in [targets(&[]), targets(&["//a"]), targets(&["//a", "//b"])] {
+                // isEqualTo(OutputFilter.OUTPUT_NOTHING): the same object.
+                assert!(Arc::ptr_eq(
+                    &get_filter(AutoOutputFilter::ALL, &t),
+                    &blaze_events::output_nothing()
+                ));
+            }
+        }
+    }
+
+    mod packages_test {
+        use super::*;
+
+        // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:121 AutoOutputFilterTest.PackagesTest.testFilter
+        #[test]
+        fn test_filter() {
+            let rows: &[(&str, &[&str])] = &[
+                ("^//():", &[]),
+                ("^//(a):", &["//a:b"]),
+                ("^//(a):", &["//a:b", "//a:c"]),
+                ("^//(a|b):", &["//a:a", "//a:b", "//b:c"]),
+                ("^//(a|b):", &["//a:a", "//b:c", "//a:b"]),
+                ("^//(a/b|a/b/c):", &["//a/b:b", "//a/b/c:c"]),
+                ("^//(java(tests)?/a):", &["//java/a"]),
+                ("^//(java(tests)?/a):", &["//javatests/a"]),
+                ("^//(java(tests)?/a):", &["//java/a", "//javatests/a"]),
+                (
+                    "^//(java(tests)?/a|java(tests)?/b):",
+                    &["//java/a", "//javatests/b"],
+                ),
+                ("^//(a/b|a/b/c):", &["//a/b:b", "//a/b/c:c"]),
+                ("^//(a|a/b|a/b/c|b):", &["//a", "//a/b", "//a/b/c", "//b"]),
+                (
+                    "^//(a|a/b/c|b|b/c/d):",
+                    &["//a", "//a/b/c", "//b", "//b/c/d"],
+                ),
+                (
+                    "^//(java(tests)?/a|java(tests)?/a/b):",
+                    &["//java/a", "//javatests/a/b"],
+                ),
+                (
+                    "^//(java(tests)?/a|java(tests)?/a/b/c):",
+                    &["//javatests/a", "//java/a/b/c"],
+                ),
+            ];
+            for (expected_regex, target_labels) in rows {
+                assert_filter(
+                    expected_regex,
+                    AutoOutputFilter::PACKAGES,
+                    &targets(target_labels),
+                );
+            }
+        }
+    }
+
+    mod subpackages_test {
+        use super::*;
+
+        // Java: src/test/java/com/google/devtools/build/lib/outputfilter/AutoOutputFilterTest.java:156 AutoOutputFilterTest.SubpackagesTest.testFilter
+        #[test]
+        fn test_filter() {
+            let rows: &[(&str, &[&str])] = &[
+                ("^//()[/:]", &[]),
+                ("^//(a)[/:]", &["//a:b"]),
+                ("^//(a)[/:]", &["//a:b", "//a:c"]),
+                ("^//(a|b)[/:]", &["//a:a", "//a:b", "//b:c"]),
+                ("^//(a|b)[/:]", &["//a:a", "//b:c", "//a:b"]),
+                ("^//(java(tests)?/a)[/:]", &["//java/a"]),
+                ("^//(java(tests)?/a)[/:]", &["//javatests/a"]),
+                ("^//(java(tests)?/a)[/:]", &["//java/a", "//javatests/a"]),
+                (
+                    "^//(java(tests)?/a|java(tests)?/b)[/:]",
+                    &["//java/a", "//javatests/b"],
+                ),
+                ("^//(a/b)[/:]", &["//a/b:b", "//a/b/c:c"]),
+                ("^//(a|b)[/:]", &["//a", "//a/b", "//a/b/c", "//b"]),
+                ("^//(a|b)[/:]", &["//a", "//a/b/c", "//b", "//b/c/d"]),
+                ("^//(java(tests)?/a)[/:]", &["//java/a", "//javatests/a/b"]),
+                (
+                    "^//(java(tests)?/a)[/:]",
+                    &["//javatests/a", "//java/a/b/c"],
+                ),
+            ];
+            for (expected_regex, target_labels) in rows {
+                assert_filter(
+                    expected_regex,
+                    AutoOutputFilter::SUBPACKAGES,
+                    &targets(target_labels),
+                );
+            }
+        }
     }
 }

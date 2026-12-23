@@ -29,19 +29,9 @@ pub fn write_content_as_latin1(path: &Path, contents: &str) {
     std::fs::write(path.get_path_string(), contents.as_bytes()).unwrap();
 }
 
-/// `FileSystemUtils.writeIsoLatin1(path, lines...)`: every line ends with `\n`, and the parent
-/// directories are created.
+/// `FileSystemUtils.writeIsoLatin1(path, lines...)`.
 pub fn write_iso_latin1(path: &Path, lines: &[&str]) {
-    path.get_parent_directory()
-        .unwrap()
-        .create_directory_and_parents()
-        .unwrap();
-    let mut content = String::new();
-    for line in lines {
-        content.push_str(line);
-        content.push('\n');
-    }
-    write_content_as_latin1(path, &content);
+    blaze_vfs::file_system_utils::write_iso_latin1(path, lines).unwrap();
 }
 
 /// `FileSystemUtils.readContent(path, charset)`.

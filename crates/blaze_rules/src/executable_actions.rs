@@ -5,12 +5,19 @@
 //! implementation through `blaze_exec::actions::as_executable`, which needs each class registered
 //! once (see `blaze_exec::actions::action_execution`).
 
-use std::any::TypeId;
 use std::sync::Arc;
 
 use blaze_actions::actions::artifact_factory::ArtifactFactory;
-use blaze_exec::actions::action_execution::{ActionContextRef, register_executable_action};
+use blaze_exec::actions::action_execution::register_executable_action;
+use blaze_exec::exec::module_action_context_registry::{
+    Builder as ModuleActionContextRegistryBuilder, ContextType, RegisteredContext,
+};
 use blaze_vfs::Path;
+
+use crate::cpp::cpp_include_extraction_context::{
+    CppIncludeExtractionContext, CppIncludeExtractionContextImpl,
+    cpp_include_extraction_context_type, cpp_include_scanning_context_type,
+};
 
 use crate::cpp::cpp_compile_action::CppCompileAction;
 use crate::cpp::cpp_compile_action_template::CppCompileActionTemplate;
@@ -33,31 +40,68 @@ pub fn register_executable_actions() {
     >();
 }
 
-/// The action contexts the C++ actions look up (`CppIncludeExtractionContext`,
-/// `CppIncludeScanningContext` and the `BuildLanguageOptions` seam); register them in the
-/// executor's `ActionContextRegistry::get_context_any`. `artifact_factory` is the command's
-/// `SkyframeBuildView.getArtifactFactory()`; `experimental_sibling_repository_layout` is
-/// `BuildLanguageOptions.experimentalSiblingRepositoryLayout`; `exec_root` is the execution root
-/// and `output_path` `directories.getOutputPath(workspaceName)` (`<exec_root>/bazel-out`).
-pub fn executable_action_contexts(
+/// `IncludeScanningModule.registerActionContexts`: `CppIncludeExtractionContextImpl`, the
+/// lifecycle manager's `SwigIncludeScanningContext` and `CppIncludeScanningContext`, each type
+/// restricted to "" (the last registered wins). `artifact_factory` is the command's
+/// `SkyframeBuildView.getArtifactFactory()`; `exec_root` is the execution root and
+/// `output_path` `directories.getOutputPath(workspaceName)` (`<exec_root>/bazel-out`), with
+/// which the lifecycle manager's `IncludeScannerSupplier` is made (its `executorCreated`).
+// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:96 IncludeScanningModule.registerActionContexts
+pub fn register_include_scanning_contexts(
+    registry_builder: &mut ModuleActionContextRegistryBuilder,
     artifact_factory: Arc<ArtifactFactory>,
-    experimental_sibling_repository_layout: bool,
     exec_root: Path,
     output_path: Path,
     include_scanner_lifecycle_manager: &crate::includescanning::IncludeScannerLifecycleManager,
-) -> Vec<(TypeId, ActionContextRef)> {
-    let mut contexts = crate::cpp::cpp_include_extraction_context::cpp_action_contexts(
-        artifact_factory.clone(),
-        experimental_sibling_repository_layout,
+) {
+    let extraction: Arc<dyn CppIncludeExtractionContext> =
+        Arc::new(CppIncludeExtractionContextImpl::new(artifact_factory));
+    let (swig_type_id, swig) = crate::includescanning::swig_include_scanning_context();
+    let swig_type = ContextType::new(
+        swig_type_id,
+        "interface com.google.devtools.build.lib.rules.cpp.SwigIncludeScanningContext",
+        "SwigIncludeScanningContext",
     );
-    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:96 IncludeScanningModule.registerActionContexts
-    contexts.push(crate::includescanning::swig_include_scanning_context());
-    contexts.push(crate::includescanning::include_scanning_context(
+    // Keyed as `Arc<dyn CppIncludeScanningContext>`, the type of
+    // `cpp_include_scanning_context_type()`.
+    let (_, scanning) = crate::includescanning::include_scanning_context(
         exec_root,
         output_path,
         include_scanner_lifecycle_manager,
-    ));
-    // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:979 BazelRulesModule.registerActionContexts
-    contexts.push(crate::java::java_compile_action_context::java_action_context());
-    contexts
+    );
+    registry_builder
+        .register(
+            cpp_include_extraction_context_type(),
+            RegisteredContext::new(Arc::new(extraction), "CppIncludeExtractionContextImpl"),
+            &[],
+        )
+        .register(
+            swig_type,
+            RegisteredContext::new(swig, "SwigIncludeScanningContextImpl"),
+            &[],
+        )
+        .register(
+            cpp_include_scanning_context_type(),
+            RegisteredContext::new(scanning, "CppIncludeScanningContextImpl"),
+            &[],
+        );
+    registry_builder
+        .restrict_to(cpp_include_extraction_context_type(), "")
+        .restrict_to(swig_type, "")
+        .restrict_to(cpp_include_scanning_context_type(), "");
+}
+
+/// `BazelRulesModule.registerActionContexts`: `JavaCompileActionContext`.
+// Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:975 BazelRulesModule.registerActionContexts
+pub fn register_bazel_rules_contexts(registry_builder: &mut ModuleActionContextRegistryBuilder) {
+    let (type_id, context) = crate::java::java_compile_action_context::java_action_context();
+    registry_builder.register(
+        ContextType::new(
+            type_id,
+            "class com.google.devtools.build.lib.rules.java.JavaCompileActionContext",
+            "JavaCompileActionContext",
+        ),
+        RegisteredContext::new(context, "JavaCompileActionContext"),
+        &[],
+    );
 }

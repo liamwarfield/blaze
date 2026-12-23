@@ -268,8 +268,9 @@ impl HasFileType for blaze_vfs::PathFragment {
     }
 }
 
-// PORT: the C++ file types are ported where the C++ rules use them (blaze_rules
-// `cpp_file_types`, with its own copy of NO_EXTENSION; blaze_actions `solib_symlink_action`).
+// PORT: the C++ file types are ported where the C++ rules use them: blaze_rules
+// `cpp_file_types` builds them on this FileType (NO_EXTENSION included); blaze_actions
+// `solib_symlink_action` matches Link.SHARED_LIBRARY_FILETYPES with its own extension lists.
 
 /// A set of file types (Java `FileTypeSet`).
 // Java: com/google/devtools/build/lib/util/FileTypeSet.java:29 FileTypeSet

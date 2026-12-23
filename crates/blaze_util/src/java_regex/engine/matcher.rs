@@ -1307,7 +1307,8 @@ impl<'p> Matcher<'p> {
         self.m(g.next, i)
     }
 
-    /// `GroupCurly.match1`: reluctant matching.
+    /// `GroupCurly.match1`: the lazy form, which tries the rest of the pattern before each
+    /// further repetition.
     // Java (JDK): java/util/regex/Pattern.java Pattern.GroupCurly.match1
     fn group_curly_match1(&mut self, g: &GroupCurlyNode, i: i32, j: i32) -> bool {
         let (mut i, mut j) = (i, j);
@@ -1333,7 +1334,8 @@ impl<'p> Matcher<'p> {
         }
     }
 
-    /// `GroupCurly.match2`: possessive matching.
+    /// `GroupCurly.match2`: the possessive form, which never gives back a repetition once
+    /// taken.
     // Java (JDK): java/util/regex/Pattern.java Pattern.GroupCurly.match2
     fn group_curly_match2(&mut self, g: &GroupCurlyNode, i: i32, j: i32) -> bool {
         let (mut i, mut j) = (i, j);

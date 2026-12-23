@@ -14,7 +14,7 @@
 //! command's result is checked ([`build_ok`]) and the top-level targets come from
 //! [`BuildIntegrationTestCase::get_actual_targets`].
 
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +31,6 @@ use blaze_build_config::fragment_options_class::{FragmentOptionsClass, FragmentO
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_cmdline::repository_name::MAIN;
 use blaze_events::EventHandler;
-use blaze_exec::actions::action_execution::ActionContextRef;
 use blaze_exec::analysis::actions::file_write_action_context::FileWriteActionContext;
 use blaze_exec::analysis::actions::file_write_strategy::FileWriteStrategy;
 use blaze_exec::exec::exec_command_environment::ExecCommandEnvironment;
@@ -41,7 +40,7 @@ use blaze_packages::attribute::{
     AttributeMap, ImplicitOutputsFunction, NonconfigurableAttributeMapper, TransitionFactory,
 };
 use blaze_packages::types::{AttrValue, FileTypeSet, Type};
-use blaze_runtime::module::BlazeModule;
+use blaze_runtime::module::{BlazeModule, OptionsSupplier};
 use blaze_sky_top::rule_class_providers::ConfiguredRuleClassProviderBuilder;
 use blaze_sky_top::testing::test_rule_class_provider::{MockRule, attribute};
 
@@ -288,25 +287,31 @@ fn bin_output() -> ImplicitOutputsFunction {
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:191 ConvenienceSymlinkTest.PathTestRulesModule
 struct PathTestRulesModule;
 
+impl OptionsSupplier for PathTestRulesModule {}
+
 impl BlazeModule for PathTestRulesModule {
     fn name(&self) -> &'static str {
         "ConvenienceSymlinkTest.PathTestRulesModule"
     }
 
-    /// PORT: Java also calls `registryBuilder.restrictTo(FileWriteActionContext.class, "local")`
-    /// so that the registration takes effect; the Rust registry keeps the last context
-    /// registered for a type without a restriction step.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:193 ConvenienceSymlinkTest.PathTestRulesModule.registerActionContexts
     fn register_action_contexts(
         &self,
-        register: &mut dyn FnMut(TypeId, ActionContextRef),
+        registry_builder: &mut blaze_exec::exec::module_action_context_registry::Builder,
         _env: &ExecCommandEnvironment,
-    ) {
+    ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException> {
+        use blaze_buildtool::runtime::standalone_module::file_write_action_context_type;
         let file_write: Arc<dyn FileWriteActionContext> = Arc::new(FileWriteStrategy::new());
-        register(
-            TypeId::of::<Arc<dyn FileWriteActionContext>>(),
-            Arc::new(file_write) as ActionContextRef,
+        registry_builder.register(
+            file_write_action_context_type(),
+            blaze_exec::exec::module_action_context_registry::RegisteredContext::new(
+                Arc::new(file_write),
+                "FileWriteStrategy",
+            ),
+            &[],
         );
+        registry_builder.restrict_to(file_write_action_context_type(), "local");
+        Ok(())
     }
 
     /// PORT: Java first runs `TestRuleModule.getModule().initializeRuleClasses(builder)`; the

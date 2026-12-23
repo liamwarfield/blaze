@@ -17,7 +17,7 @@ use blaze_actions::analysis::workspace_status_action::{
 use blaze_collect::{NestedSetBuilder, Order};
 use blaze_exec::actions::{ActionExecutionException, ActionResult, ExecutableAction};
 use blaze_exec::exec::action_execution_context::ActionExecutionContext;
-use blaze_runtime::module::BlazeModule;
+use blaze_runtime::module::{BlazeModule, OptionsSupplier};
 use blaze_util::Fingerprint;
 
 /// A workspace status action that writes two empty files.
@@ -168,6 +168,8 @@ impl WorkspaceStatusActionFactory for DummyWorkspaceStatusActionFactory {
 /// and Bazel's context stays registered by the runtime's modules.
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:552 BuildIntegrationTestCase.getBuildInfoModule
 pub struct BuildInfoModule;
+
+impl OptionsSupplier for BuildInfoModule {}
 
 impl BlazeModule for BuildInfoModule {
     fn name(&self) -> &'static str {

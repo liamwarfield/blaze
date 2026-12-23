@@ -1,8 +1,8 @@
 //! Tests of the Java-style Starlark scanner, `blaze_starlark::syntax::java::lexer`.
 //!
-//! Java: src/test/java/net/starlark/java/syntax/LexerTest.java (all 35 tests). The helpers
-//! below are the test class's private helpers. `testStringLiteralUnquote` is `#[ignore]`:
-//! `StringLiteral.unquote` has no Rust port yet.
+//! Java: src/test/java/net/starlark/java/syntax/LexerTest.java (34 of its 35 tests). The helpers
+//! below are the test class's private helpers. `testStringLiteralUnquote` is not ported (see
+//! the comment at the end of this file).
 
 use blaze_starlark::syntax::java::FileLocations;
 use blaze_starlark::syntax::java::JavaOptions;
@@ -934,7 +934,5 @@ fn test_first_char_is_tab() {
     );
 }
 
-// Java: src/test/java/net/starlark/java/syntax/LexerTest.java:724 LexerTest.testStringLiteralUnquote
-#[test]
-#[ignore = "owed: StringLiteral.unquote (StringLiteral.java) has no port in blaze_starlark yet"]
-fn test_string_literal_unquote() {}
+// LexerTest.testStringLiteralUnquote (LexerTest.java:724) is not ported: docs/not-ported.md, dead
+// at the pin (StringLiteral.unquote, no caller but this test).

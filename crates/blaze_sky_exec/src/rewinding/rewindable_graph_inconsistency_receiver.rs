@@ -19,31 +19,30 @@ const LOGGED_CHILDREN_LIMIT: usize = 50;
 
 /// A [`GraphInconsistencyReceiver`] that tolerates inconsistencies resulting from action
 /// rewinding, and fails on all others.
-///
-/// PORT: Java's constructor takes `heuristicallyDropNodes` and `skymeldInconsistenciesExpected`
-/// and tolerates the node-dropping inconsistencies of `NodeDroppingInconsistencyReceiver` with
-/// them (RewindableGraphInconsistencyReceiver.java:67, :126, :151).
-/// `skymeldInconsistenciesExpected` is true under Skymeld when some node dropping is expected:
-/// `--discard_analysis_cache`, `--notrack_incremental_state` or `--heuristically_drop_nodes`
-/// (SequencedSkyframeExecutor.java:323-333). The receiver here is still built without the two
-/// flags (blaze_sky_top execution_phase.rs), so it throws on those inconsistencies where Java
-/// tolerates them. `--heuristically_drop_nodes` drops no node in Blaze yet; Analysis 2's step
-/// ports it with `NodeDroppingInconsistencyReceiver` and the two constructor flags.
-/// `--discard_analysis_cache` does drop analysis nodes in Blaze, as in Java. With
-/// `--notrack_incremental_state` Blaze's nodes keep their edges.
-// PORT: skipped, tolerates inconsistencies only from node dropping, which Blaze does not do: NodeDroppingInconsistencyReceiver.<init> NodeDroppingInconsistencyReceiver.noteInconsistencyAndMaybeThrow NodeDroppingInconsistencyReceiver.isExpectedInconsistency NodeDroppingInconsistencyReceiver.isExpectedInconsistencySkymeld NodeDroppingInconsistencyReceiver.isExpectedInternal
 // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:46 RewindableGraphInconsistencyReceiver
-#[derive(Default)]
 pub struct RewindableGraphInconsistencyReceiver {
     self_counts: Mutex<HashMap<Inconsistency, i64>>,
     child_counts: Mutex<HashMap<Inconsistency, i64>>,
     rewinding_initiated: AtomicBool,
+    // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:55 RewindableGraphInconsistencyReceiver.heuristicallyDropNodes
+    heuristically_drop_nodes: bool,
+    // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:56 RewindableGraphInconsistencyReceiver.skymeldInconsistenciesExpected
+    skymeld_inconsistencies_expected: bool,
 }
 
 impl RewindableGraphInconsistencyReceiver {
     // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:58 RewindableGraphInconsistencyReceiver.<init>
-    pub fn new() -> RewindableGraphInconsistencyReceiver {
-        RewindableGraphInconsistencyReceiver::default()
+    pub fn new(
+        heuristically_drop_nodes: bool,
+        skymeld_inconsistencies_expected: bool,
+    ) -> RewindableGraphInconsistencyReceiver {
+        RewindableGraphInconsistencyReceiver {
+            self_counts: Mutex::default(),
+            child_counts: Mutex::default(),
+            rewinding_initiated: AtomicBool::new(false),
+            heuristically_drop_nodes,
+            skymeld_inconsistencies_expected,
+        }
     }
 
     /// Returns whether this is the first time the inconsistency was noted for a parent.
@@ -137,10 +136,23 @@ impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
         other_keys: Option<&[SkyKey]>,
         inconsistency: Inconsistency,
     ) {
+        if self.heuristically_drop_nodes
+            && crate::node_dropping_inconsistency_receiver::is_expected_inconsistency(
+                key,
+                other_keys,
+                inconsistency,
+            )
+        {
+            // If `--heuristically_drop_nodes` is enabled, check whether the inconsistency is
+            // caused by dropped state node. If so, tolerate the inconsistency and return.
+            return;
+        }
+
         // The following block categorizes inconsistencies that could happen because of
-        // rewinding. RESET_REQUESTED and PARENT_FORCE_REBUILD_OF_CHILD may be the first
-        // inconsistencies seen with rewinding. BUILDING_PARENT_FOUND_UNDONE_CHILD may also be
-        // seen, but it will not be the first.
+        // rewinding or skymeld, or a combination of both. RESET_REQUESTED and
+        // PARENT_FORCE_REBUILD_OF_CHILD may be the first inconsistencies seen with rewinding.
+        // BUILDING_PARENT_FOUND_UNDONE_CHILD may also be seen, but it will not be the first.
+        // ALREADY_DECLARED_CHILD_MISSING is exclusively skymeld.
         match inconsistency {
             Inconsistency::ResetRequested => {
                 check_state!(
@@ -199,8 +211,18 @@ impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
                     .filter(|k| !is_rewindable(k))
                     .cloned()
                     .collect();
-                // PORT: the Skymeld node-dropping case (skymeldInconsistenciesExpected) is not
-                // ported (see the type's note).
+                // The children are not rewindable? Maybe it's a skymeld inconsistency.
+                // If it's not, it's an illegal state.
+                if !unrewindable_undone_children.is_empty()
+                    && self.skymeld_inconsistencies_expected
+                    && crate::node_dropping_inconsistency_receiver::is_expected_inconsistency_skymeld(
+                        key,
+                        Some(other_keys),
+                        inconsistency,
+                    )
+                {
+                    return;
+                }
                 let rewinding_initiated = self.rewinding_initiated.load(Ordering::SeqCst);
                 check_state!(
                     rewinding_initiated
@@ -230,7 +252,19 @@ impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
                     );
                 }
             }
-            // ALREADY_DECLARED_CHILD_MISSING: only expected because of Skymeld (not ported).
+            Inconsistency::AlreadyDeclaredChildMissing => {
+                // Only expected because of skymeld. This has nothing to do with rewinding.
+                if self.skymeld_inconsistencies_expected
+                    && crate::node_dropping_inconsistency_receiver::is_expected_inconsistency_skymeld(
+                        key,
+                        other_keys,
+                        inconsistency,
+                    )
+                {
+                    return;
+                }
+                unexpected_inconsistency(key, other_keys, inconsistency)
+            }
             _ => unexpected_inconsistency(key, other_keys, inconsistency),
         }
     }

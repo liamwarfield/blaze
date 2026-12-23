@@ -2271,15 +2271,25 @@ impl MemoizingTester {
         progress_receiver: Arc<tracking_progress_receiver::TrackingProgressReceiver>,
         event_filter: Arc<dyn EventFilter>,
     ) -> Self {
+        Self::build(progress_receiver, event_filter, |builder| builder)
+    }
+
+    /// The tester with its evaluator, whose builder `configure` may change (the restartable
+    /// forms of `tests/restartable_tester.rs`).
+    fn build(
+        progress_receiver: Arc<tracking_progress_receiver::TrackingProgressReceiver>,
+        event_filter: Arc<dyn EventFilter>,
+        configure: fn(EvaluatorBuilder) -> EvaluatorBuilder,
+    ) -> Self {
         let tester = new_tester();
-        let evaluator = EvaluatorBuilder::new()
+        let builder = EvaluatorBuilder::new()
             .client(tester.clone())
             .function(T::FUNCTION, TestFunction)
             .function(N::FUNCTION, TestFunction)
             .function(NotComparableKey::FUNCTION, TestFunction)
             .progress_receiver(progress_receiver.clone())
-            .event_filter(event_filter)
-            .build();
+            .event_filter(event_filter);
+        let evaluator = configure(builder).build();
         let t = MemoizingTester {
             tester,
             progress_receiver,
@@ -2431,6 +2441,7 @@ mod eager_invalidator_test;
 mod engine_test;
 mod executor_wiring_test;
 mod graph_test;
+mod graph_traversing_helper_test;
 mod grouped_deps_test;
 mod in_memory_graph_test;
 mod in_memory_node_entry_test;
@@ -2443,6 +2454,7 @@ mod not_ported;
 mod parallel_evaluator_test;
 mod progress_receiver_test;
 mod restartable_test;
+mod restartable_tester;
 mod reverse_deps_utility_test;
 mod rewinding_evaluator_test;
 mod stall_gate_test;

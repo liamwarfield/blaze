@@ -251,6 +251,18 @@ impl LoadingFunctionsConfig {
             &workspace,
             self.build_files_by_priority.clone(),
         );
+        self.sync_package_loading_with_locator(pkg_locator, package_options, evaluator);
+    }
+
+    /// [`LoadingFunctionsConfig::sync_package_loading_with_evaluator`] with the command's package
+    /// locator, which the caller made (Java passes the environment's `PathPackageLocator`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3035 SkyframeExecutor.syncPackageLoading
+    pub fn sync_package_loading_with_locator(
+        &mut self,
+        pkg_locator: PathPackageLocator,
+        package_options: &PackageOptions,
+        evaluator: Option<&blaze_skyframe::Evaluator>,
+    ) {
         // Java: SkyframeExecutor.java:1727 setPackageLocator(pkgLocator)
         *self.pkg_locator.write() = pkg_locator;
         // Java: SkyframeExecutor.java:1711 setShowLoadingProgress(packageOptions.showLoadingProgress)

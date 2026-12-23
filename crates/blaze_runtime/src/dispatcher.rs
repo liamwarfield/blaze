@@ -663,9 +663,10 @@ impl BlazeCommandDispatcher {
                 .get_workspace()
                 .map(|w| w.get_path_string().to_string()),
         ));
-        // UiEventHandler.<init>: the state tracker. The build commands replace it with a
-        // SkymeldUiStateTracker when they merge analysis and execution
-        // (env.withMergedAnalysisAndExecutionSourceOfTruth(), decided in build.rs).
+        // UiEventHandler.<init>: the state tracker, a SkymeldUiStateTracker when the command
+        // merges analysis and execution (env.withMergedAnalysisAndExecutionSourceOfTruth(),
+        // decided by SkymeldModule.beforeCommand).
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:1044 BlazeCommandDispatcher.createEventHandler
         // Java: com/google/devtools/build/lib/runtime/UiEventHandler.java:198 UiEventHandler.UiEventHandler
         // newStatsSummary: ExecutionOptions.statsSummary.
         let new_stats_summary = options
@@ -674,7 +675,7 @@ impl BlazeCommandDispatcher {
         let ui_state_tracker = Arc::new(new_ui_state_tracker(
             &handler,
             &event_handler_options,
-            false,
+            env.with_merged_analysis_and_execution_source_of_truth(),
             new_stats_summary,
         ));
         handler.set_state_tracker(ui_state_tracker.clone());

@@ -1254,6 +1254,7 @@ fn relative_path() {
 
 /// Port of `PosixLocalEnvProviderTest.testRewriteEnvWithClientTmpdir`: should use the client
 /// environment's TMPDIR envvar if specified.
+// Java: src/test/java/com/google/devtools/build/lib/exec/local/PosixLocalEnvProviderTest.java:36 PosixLocalEnvProviderTest.testRewriteEnvWithClientTmpdir
 #[test]
 fn test_rewrite_env_with_client_tmpdir() {
     let mut client_env = IndexMap::new();
@@ -1285,6 +1286,7 @@ fn test_rewrite_env_with_client_tmpdir() {
 
 /// Port of `PosixLocalEnvProviderTest.testRewriteEnvWithDefaultTmpdir`: should use the default
 /// temp dir when the client env doesn't define TMPDIR.
+// Java: src/test/java/com/google/devtools/build/lib/exec/local/PosixLocalEnvProviderTest.java:47 PosixLocalEnvProviderTest.testRewriteEnvWithDefaultTmpdir
 #[test]
 fn test_rewrite_env_with_default_tmpdir() {
     let p = local_env_provider::PosixLocalEnvProvider::new(IndexMap::new());

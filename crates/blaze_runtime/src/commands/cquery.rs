@@ -66,6 +66,12 @@ impl BlazeCommand for CqueryCommand {
                 options,
                 &collector,
                 skyframe_executor.get_walkable_graph(),
+                // env.getSkyframeBuildView().getArtifactFactory().
+                skyframe_executor
+                    .get_analysis_services()
+                    .expect("analysis services after analysis")
+                    .artifact_factory
+                    .clone(),
             )
         };
         // BuildRequest.getOptionsDescription(): the command's options.
@@ -230,14 +236,16 @@ fn options_or_default<T: blaze_options::OptionsClass>(options: &OptionsParsingRe
 ///
 /// PORT: blaze_buildtool exposes the constructor only together with `prepareForExecution`
 /// (`prepare_for_execution_with_action_cache`), which also recreates the action log directory
-/// (`<output_base>/action_outs`); the action cache is not loaded. No spawn log context, no
-/// test action context and no output filter are given: none of them takes part in the
-/// constructor's checks. The remote module's contributions are not built (its support is private
-/// to commands/build.rs): its strategy is registered under the same name, "remote", with or
-/// without remote caching or execution (RemoteActionContextProvider.registerRemoteSpawnStrategy),
-/// so the remote options are passed with the cache, executor, output service and downloader
-/// cleared (the placeholder provider) and the remote-local fallback identifier kept; the
-/// validation of strategy names is the same.
+/// (`<output_base>/action_outs`); the action cache is not loaded. No spawn log context and no
+/// output filter are given: neither takes part in the constructor's checks. The Bazel modules'
+/// action contexts are build's (`bazel_per_build_registrations`), so `--test_strategy` and the
+/// other restrictions are checked as for build. `artifact_factory` is
+/// `env.getSkyframeBuildView().getArtifactFactory()`. The remote module's contributions are not
+/// built (its support is private to commands/build.rs): its strategy is registered under the same
+/// name, "remote", with or without remote caching or execution
+/// (RemoteActionContextProvider.registerRemoteSpawnStrategy), so the remote options are passed with
+/// the cache, executor, output service and downloader cleared (the placeholder provider) and the
+/// remote-local fallback identifier kept; the validation of strategy names is the same.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:520 BuildTool.buildTargetsWithoutMergedAnalysisExecution
 pub(crate) fn construct_execution_tool(
@@ -245,10 +253,13 @@ pub(crate) fn construct_execution_tool(
     options: &OptionsParsingResult,
     collector: &blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector,
     graph: std::sync::Arc<dyn blaze_skyframe::WalkableGraph>,
+    artifact_factory: std::sync::Arc<blaze_actions::actions::artifact_factory::ArtifactFactory>,
 ) -> Result<(), blaze_query_engine::DetailedExitCode> {
     let build_request_options: BuildRequestOptions = options_or_default(options);
     let execution_options: ExecutionOptions = options_or_default(options);
     let test_options: TestConfigurationTestOptions = options_or_default(options);
+    let status_options: blaze_optdefs::command::workspace_status_action::WorkspaceStatusActionOptions =
+        options_or_default(options);
     let keep_going = options
         .get_options::<blaze_optdefs::command::keep_going_option::KeepGoingOption>()
         .map(|o| o.keep_going)
@@ -272,6 +283,8 @@ pub(crate) fn construct_execution_tool(
             o.remote_downloader = None;
             o
         });
+    let (module_spawn_strategy_registrations, module_action_context_registrations, module_names) =
+        crate::commands::build::module_execution_hooks(env);
     let config = ExecutionToolConfig {
         bin_tools: env.get_blaze_workspace().get_bin_tools().clone(),
         persistent_action_cache: env.get_blaze_workspace().persistent_action_cache().clone(),
@@ -317,17 +330,52 @@ pub(crate) fn construct_execution_tool(
         output_directory_helper: env.output_directory_helper_holder().clone(),
         output_filter: None,
         remote: Default::default(),
-        // Java's cquery makes no ExecutionTool, so no module's registerSpawnStrategies runs.
-        module_spawn_strategy_registrations: Vec::new(),
-        module_action_context_registrations: Vec::new(),
-        module_names: Vec::new(),
+        // The runtime modules' registerSpawnStrategies and registerActionContexts, as build
+        // passes them (the ExecutionTool runs them in module order).
+        module_spawn_strategy_registrations,
+        module_action_context_registrations,
+        module_names,
         bug_reporter: None,
     };
+    // The Bazel modules' registerActionContexts, as build registers them.
+    let per_build_registrations = blaze_sky_top::execution_phase::bazel_per_build_registrations(
+        blaze_sky_top::execution_phase::BazelActionContextInputs {
+            artifact_factory: artifact_factory.clone(),
+            exec_root: exec_root.clone(),
+            product_name: env.get_runtime().get_product_name().to_owned(),
+            embed_label: status_options.embed_label.clone(),
+            workspace_status_command: status_options.workspace_status_command.0.clone(),
+            workspace: env
+                .get_workspace()
+                .cloned()
+                .expect("the cquery command runs in a workspace"),
+            sibling_repository_layout: options_or_default::<
+                blaze_optdefs::command::build_language_options::BuildLanguageOptions,
+            >(options)
+            .experimental_sibling_repository_layout,
+            test_summary_options: Some(std::sync::Arc::new(options_or_default::<
+                blaze_optdefs::command::test_summary_options::TestSummaryOptions,
+            >(options))),
+            // IncludeScanningModule.executorInit, with LocalOutputService (no remote module
+            // contributions here, see above).
+            // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:112 IncludeScanningModule.executorInit
+            include_scanner_lifecycle_manager: std::sync::Arc::new(
+                blaze_rules::includescanning::IncludeScannerLifecycleManager::new(
+                    artifact_factory,
+                    options_or_default::<
+                        blaze_optdefs::misc::include_scanning_options::IncludeScanningOptions,
+                    >(options)
+                    .experimental_remote_extraction_threshold,
+                    true,
+                ),
+            ),
+        },
+    );
     let prepared = match prepare_for_execution_with_action_cache(
         &config,
         reporter(env),
         None,
-        &|_, _| {},
+        per_build_registrations,
         ActionCacheOptions {
             use_action_cache: false,
             ..ActionCacheOptions::default()

@@ -29,6 +29,7 @@ use blaze_events::{Event, ExtendedEventHandler, Location};
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::error::StackEntry;
 use blaze_starlark::eval::run_on_evaluation_thread;
+use blaze_starlark::symbol_generator::SymbolOwner;
 use blaze_starlark::thread::StarlarkEvents;
 use blaze_starlark::{EvalError, Phase, ThreadContext};
 use blaze_util::profiler::{Profiler, ProfilerTask};
@@ -166,7 +167,7 @@ impl StarlarkEvents for PrintHandler {
 /// `BAD_MODULE "error executing MODULE.bazel file for <key>"`.
 // PORT: `print()` events are buffered during evaluation (the evaluation thread cannot borrow
 // `event_handler`) and replayed, in order, before the warnings or the error; the order of events
-// on `event_handler` is Java's. The `SymbolGenerator` is skipped.
+// on `event_handler` is Java's.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:644 ModuleFileFunction.execModuleFile
 pub fn exec_module_file(
     compiled_root_module_file: &CompiledModuleFile,
@@ -178,6 +179,7 @@ pub fn exec_module_file(
     print_is_noop: bool,
     starlark_semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn ExtendedEventHandler,
+    symbol_owner: SymbolOwner,
 ) -> Result<ModuleThreadContext, ExecModuleFileError> {
     let context = ModuleThreadContext::new(
         builtin_modules.clone(),
@@ -196,7 +198,10 @@ pub fn exec_module_file(
     let events: Arc<dyn StarlarkEvents> = print_handler.clone();
     let semantics = starlark_semantics.clone();
     let (context, result) = run_on_evaluation_thread(move || {
-        let thread = ThreadContext::new(Phase::ModuleFile, semantics, events).with_payload(context);
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:663 ModuleFileFunction.execModuleFile
+        let thread = ThreadContext::new(Phase::ModuleFile, semantics, events)
+            .with_symbol_owner(symbol_owner)
+            .with_payload(context);
         // A cancelled evaluation is Java's InterruptedException, which execModuleFile does not
         // catch.
         let mut result = compiled_root_module_file

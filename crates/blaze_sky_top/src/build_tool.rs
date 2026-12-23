@@ -45,7 +45,7 @@ const INTERRUPTED_EXIT_CODE: i32 = 8;
 // PORT: skipped, always false at the pin and read by no caller: BuildRequest.isMultiConfigBuild
 // PORT: skipped, the build id (the command id) is only logged and passed to OutputService.startBuild, whose implementations at the pin ignore it; the start time and the OutErr are the command's (blaze_runtime new_build_result, RuntimeBuildRequestView): BuildRequest.getId BuildRequest.getStartTime
 // PORT: skipped, the setters of the values above and the startup options, which no reader of BuildRequest takes: Builder.setId Builder.setStartTimeMillis Builder.setOutErr Builder.setStartupOptions
-// Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:57 BuildRequest
+// Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:59 BuildRequest
 pub struct BuildRequest {
     /// `getCommandName()`.
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:301 BuildRequest.getCommandName
@@ -159,13 +159,13 @@ impl BuildRequest {
     /// the command from its options parser.
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:225 BuildRequest.<init>
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:73 BuildRequest.builder
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:99 BuildRequest.Builder.setOptions
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:111 BuildRequest.Builder.setCommandName
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:123 BuildRequest.Builder.setTargets
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:147 BuildRequest.Builder.setCheckforActionConflicts
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:162 BuildRequest.Builder.setReportIncompatibleTargets
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:100 BuildRequest.Builder.setOptions
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:112 BuildRequest.Builder.setCommandName
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:124 BuildRequest.Builder.setTargets
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:148 BuildRequest.Builder.setCheckforActionConflicts
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:163 BuildRequest.Builder.setReportIncompatibleTargets
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:168 BuildRequest.Builder.build
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:327 BuildRequest.getOptions
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:329 BuildRequest.getOptions
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:339 BuildRequest.getPackageOptions
     pub fn new(
         command_name: &str,
@@ -241,7 +241,7 @@ impl BuildRequest {
     /// order (seen in `FlagSetFunction.validateNoExtraFlagsSet`'s "Found [...]" list). Blaze's
     /// `get_user_options` keeps insertion order; it is reordered here.
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:225 BuildRequest.<init>
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:290 BuildRequest.getUserOptions
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:291 BuildRequest.getUserOptions
     fn user_options(options: &OptionsParser) -> IndexMap<String, String> {
         let user_options = options.get_user_options();
         let keys: Vec<String> = user_options.keys().cloned().collect();
@@ -287,7 +287,7 @@ impl BuildRequest {
     }
 
     /// Whether `ValidateTarget` is in use.
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:447 BuildRequest.useValidationAspect
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:448 BuildRequest.useValidationAspect
     fn use_validation_aspect(build_options: &BuildRequestOptions) -> bool {
         // validationMode() == OutputGroupInfo.ValidationMode.ASPECT
         // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:452 BuildRequest.validationMode
@@ -375,7 +375,7 @@ impl BuildRequest {
     }
 
     /// `getBuildOptions()`.
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:330 BuildRequest.getBuildOptions
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:334 BuildRequest.getBuildOptions
     pub fn get_build_options(&self) -> &BuildRequestOptions {
         &self.build_request_options
     }
@@ -393,7 +393,7 @@ impl BuildRequest {
     }
 
     /// `BuildRequest.Builder.setRunTests(true)` (the `test` command).
-    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:190 BuildRequest.Builder.setRunTests
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:142 BuildRequest.Builder.setRunTests
     pub fn set_run_tests(&mut self, run_tests: bool) {
         self.run_tests = run_tests;
     }
@@ -428,7 +428,7 @@ pub enum BuildToolError {
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:51 BuildFailedException.<init>
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:62 BuildFailedException.isCatastrophic
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:66 BuildFailedException.isErrorAlreadyShown
-    // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:70 BuildFailedException.getDetailedExitCode
+    // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:71 BuildFailedException.getDetailedExitCode
     #[error("{}", .message.as_deref().unwrap_or_default())]
     BuildFailed {
         message: Option<String>,
@@ -488,7 +488,7 @@ impl BuildToolError {
 
 /// Something that operates on the results of the analysis phase (Java
 /// `BuildTool.AnalysisPostProcessor`): cquery and aquery.
-// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:198 BuildTool.AnalysisPostProcessor
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:203 BuildTool.AnalysisPostProcessor
 pub trait AnalysisPostProcessor {
     fn process(
         &self,
@@ -690,7 +690,7 @@ pub trait BuildEventHooks {
 
     /// After a successful analysis: the analysis metrics (`AnalysisPhaseRunner`) and a
     /// `TargetConfiguredEvent` per top-level target.
-    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:431 AnalysisPhaseRunner.execute
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:101 AnalysisPhaseRunner.execute
     fn analysis_complete(
         &self,
         _request: &BuildRequest,

@@ -51,6 +51,7 @@ use blaze_exec::exec::action_execution_context::{
 };
 use blaze_exec::exec::evaluation_stack::on_evaluation_stack;
 use blaze_exec::exec::executor_setup::LostInputsPolicy;
+use blaze_exec::exec::module_action_context_registry::ModuleActionContextRegistry;
 use blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem;
 use blaze_exec::exec::single_build_file_cache::SingleBuildFileCache;
 use blaze_exec::exec::spawn_log_context::SpawnLogContext;
@@ -109,85 +110,91 @@ impl OutputPermissions {
     }
 }
 
-/// The action contexts registered for this build (`Executor.getContext`), plus the spawn
-/// strategy registry, spawn log context and spawn cache.
+/// The action contexts of this build (`Executor.getContext`): the build's
+/// `ModuleActionContextRegistry`, plus the spawn strategy registry, spawn log context and spawn
+/// cache.
 // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:39 BlazeExecutor
 // PORT: skipped (dead-at-pin): their only readers through an Executor are ActionExecutionContext.getFileSystem (ActionExecutionContext.java:366) and ActionExecutionContext.getBugReporter (:429), which have no caller at the pin (blaze_exec action_execution_context.rs:86): BlazeExecutor.getFileSystem BlazeExecutor.getBugReporter
 #[derive(Default)]
 pub struct ActionContexts {
     pub spawn_strategy_registry: Option<Arc<SpawnStrategyRegistry>>,
+    /// The `SpawnLogContext` (`SpawnLogModule.registerActionContexts`).
+    ///
+    /// PORT: kept beside the registry, not registered in it, so `logActionContexts` has no record
+    /// for it with an execution log flag (`--execution_log_*`).
     pub spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
+    /// The registry's `SpawnCache` once [`ActionContexts::set_registry`] ran; set directly by
+    /// executors built without an `ExecutionTool` (tests).
     pub spawn_cache: Option<Arc<dyn SpawnCache>>,
+    /// The `ModuleActionContextRegistry` `ExecutionTool.<init>` built, when one did.
+    registry: Option<ModuleActionContextRegistry>,
+    /// Contexts outside the registry, looked up after it: what Java hands the executor through
+    /// `ExecutorBuilder` and the output service (the input prefetcher, the remote output tree,
+    /// the action finalizer, ...), the seams other crates register (option values), and the
+    /// contexts of executors built without an `ExecutionTool` (tests).
+    ///
+    /// PORT: these are no registry entries, so `logActionContexts` does not write them.
     contexts: HashMap<TypeId, ActionContextRef>,
-    /// Java's `ModuleActionContextRegistry.Builder.register` calls, in registration order: the
-    /// identifying type's `Class.toString()` and the context's `getClass().getSimpleName()`.
-    java_registrations: Vec<(String, String)>,
 }
 
 impl ActionContexts {
-    /// Registers `context` as the implementation of `T` (Java `ActionContext.ActionContextRegistry`
-    /// `register(T.class, context)`). For a trait-object context, `T = Arc<dyn Trait>`.
-    // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:133 ModuleActionContextRegistry.Builder.register
-    // (A later registration of a type replaces the earlier one: the last registered context wins,
-    // as `ModuleActionContextRegistry.Builder.build` picks it for an empty restriction.)
+    /// Registers `context` as the implementation of `T` outside the registry (see
+    /// [`ActionContexts::register_raw`]). For a trait-object context, `T = Arc<dyn Trait>`. A later
+    /// registration of a type replaces the earlier one.
     pub fn register<T: Send + Sync + 'static>(&mut self, context: Arc<T>) {
         self.contexts
             .insert(TypeId::of::<T>(), context as ActionContextRef);
     }
 
-    /// Records the Java names of a registration (`register(identifyingType, context)`), for
-    /// [`ActionContexts::log_action_contexts`]: `identifying_type` is the type's
-    /// `Class.toString()` ("interface com...FileWriteActionContext"), `context` the context's
-    /// simple class name.
-    pub fn note_java_registration(&mut self, identifying_type: &str, context: &str) {
-        self.java_registrations
-            .push((identifying_type.to_owned(), context.to_owned()));
-    }
-
-    /// Writes the registry to the server log: one record per identifying type, with the context
-    /// registered last for it (`ModuleActionContextRegistry.Builder.build`; Bazel sets no
-    /// restriction of these types by default).
-    ///
-    /// PORT: Java iterates a `ClassToInstanceMap` built from a `HashMap` keyed by `Class` objects,
-    /// whose hash is the identity hash: the order of the records differs between oracle runs of
-    /// the same session. Blaze writes them in the order of each type's first registration.
-    // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:84 ModuleActionContextRegistry.logActionContexts
-    pub fn log_action_contexts(&self) {
-        let mut last: indexmap::IndexMap<&str, &str> = indexmap::IndexMap::new();
-        for (identifying_type, context) in &self.java_registrations {
-            last.insert(identifying_type, context);
-        }
-        for (identifying_type, context) in last {
-            blaze_util::server_logger::info(
-                "com.google.devtools.build.lib.exec.ModuleActionContextRegistry",
-                "logActionContexts",
-                &format!("IdentifyingTypeToContext: \"{identifying_type}\" = [{context}]"),
-            );
-        }
-    }
-
-    /// Registers a context under an explicit `TypeId` (for crates that hand out
-    /// `(TypeId, ActionContextRef)` pairs).
+    /// Registers a context outside the registry under an explicit `TypeId` (for crates that hand
+    /// out `(TypeId, ActionContextRef)` pairs).
     pub fn register_raw(&mut self, type_id: TypeId, context: ActionContextRef) {
         self.contexts.insert(type_id, context);
+    }
+
+    /// Installs the registry `ExecutionTool.<init>` built (`this.actionContextRegistry`), and takes
+    /// its `SpawnCache` as the executor's spawn cache.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
+    pub fn set_registry(&mut self, registry: ModuleActionContextRegistry) {
+        if let Some(spawn_cache) = registry.get_typed::<Arc<dyn SpawnCache>>() {
+            self.spawn_cache = Some((*spawn_cache).clone());
+        }
+        self.registry = Some(registry);
+    }
+
+    /// The build's `ModuleActionContextRegistry`, if an `ExecutionTool` built one.
+    pub fn registry(&self) -> Option<&ModuleActionContextRegistry> {
+        self.registry.as_ref()
+    }
+
+    /// `actionContextRegistry.logActionContexts()`: writes the registry to the server log (no
+    /// record without one).
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:60 BlazeExecutor.<init>
+    pub fn log_action_contexts(&self) {
+        if let Some(registry) = &self.registry {
+            registry.log_action_contexts();
+        }
     }
 
     // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:66 ModuleActionContextRegistry.getContext
     // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:112 BlazeExecutor.getContext
     pub fn get_any(&self, type_id: TypeId) -> Option<ActionContextRef> {
-        self.contexts.get(&type_id).cloned()
+        self.registry
+            .as_ref()
+            .and_then(|registry| registry.get_context(type_id))
+            .or_else(|| self.contexts.get(&type_id).cloned())
     }
 
     /// The registry notifications of `BlazeExecutor`'s constructor, which follow its two log
-    /// calls: `spawnStrategyRegistry.notifyUsed(actionContextRegistry)`, with these contexts as
-    /// the action context registry (a `DynamicSpawnStrategy` in use looks up the
+    /// calls: `actionContextRegistry.notifyUsed()`, then
+    /// `spawnStrategyRegistry.notifyUsed(actionContextRegistry)`, with these contexts as the
+    /// action context registry (a `DynamicSpawnStrategy` in use looks up the
     /// `DynamicStrategyRegistry` there and notifies the dynamic strategies).
-    ///
-    /// PORT: `actionContextRegistry.notifyUsed()` (BlazeExecutor.java:81), which runs first, is
-    /// not here: it calls `ActionContext.usedContext` on every registered context, which these
-    /// contexts do not carry; the `ModuleActionContextRegistry` port takes it up.
     // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:60 BlazeExecutor.<init>
     pub fn notify_used(&self) {
+        if let Some(registry) = &self.registry {
+            registry.notify_used();
+        }
         if let Some(registry) = &self.spawn_strategy_registry {
             registry.notify_used(Some(self));
         }
@@ -4915,11 +4922,21 @@ pub struct ActionInputMetadata {
     per_build: Option<Arc<SingleBuildFileCache>>,
     /// `SkyframeInputMetadataProvider.allowSkyframe`.
     allow_skyframe: AtomicBool,
-    /// `SkyframeInputMetadataProvider.env == null` after a missing value (see
+    /// `SkyframeInputMetadataProvider.env == null`: outside
+    /// [`ActionInputMetadata::with_skyframe_allowed`], and after a missing value (see
     /// [`ActionInputMetadata::request_through_discovery_env`]).
     skyframe_env_dropped: AtomicBool,
     /// `SkyframeInputMetadataProvider.seen`.
     seen: Mutex<HashMap<PathFragment, ActionInputRef>>,
+    /// `SkyframeInputMetadataProvider.skyframeLookups`: the value each key's first successful
+    /// lookup returned, so that a later lookup of the same key cannot miss (after a rewind) where
+    /// its caller is not prepared for `MissingDepExecException`. The lock is also Java's
+    /// `envMonitor`: it is held over the graph and environment lookups of a miss.
+    ///
+    /// PORT: Java keeps one `SkyframeLookup` per key with a volatile `value`; here the map holds
+    /// only the values found, which is what a lookup returns without touching the graph.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:128 SkyframeInputMetadataProvider.skyframeLookups
+    skyframe_lookups: Mutex<HashMap<blaze_skyframe::SkyKey, blaze_skyframe::SkyValue>>,
     /// `SkyframeInputMetadataProvider.evaluator`.
     evaluator: Option<Arc<dyn blaze_skyframe::WalkableGraph>>,
 }
@@ -4942,8 +4959,9 @@ impl ActionInputMetadata {
             map: RwLock::new(HashMap::new()),
             per_build,
             allow_skyframe: AtomicBool::new(false),
-            skyframe_env_dropped: AtomicBool::new(false),
+            skyframe_env_dropped: AtomicBool::new(true),
             seen: Mutex::new(HashMap::new()),
+            skyframe_lookups: Mutex::new(HashMap::new()),
             evaluator: None,
         }
     }
@@ -5239,6 +5257,9 @@ impl ActionInputMetadata {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:151 SkyframeInputMetadataProvider.withSkyframeAllowed
     pub fn with_skyframe_allowed(&self) -> SkyframeAllowed<'_> {
         self.allow_skyframe.store(true, Ordering::SeqCst);
+        // this.env = env: the environment of this call (lent through
+        // crate::discovery_env::with_discovery_env), not dropped yet.
+        self.skyframe_env_dropped.store(false, Ordering::SeqCst);
         SkyframeAllowed(self)
     }
 
@@ -5280,11 +5301,22 @@ impl ActionInputMetadata {
         // always transitive dependencies.
         if let Some(evaluator) = &self.evaluator {
             let key = crate::keys::artifact_key(blaze_artifact);
-            let value = match evaluator.get_value(&key) {
-                Some(value) => value,
-                // This can only happen if a transitive dependency was rewound but the
-                // re-evaluation resulted in an error or the rewinding is in progress.
-                None => self.request_through_discovery_env(&key)?,
+            // skyframeLookups.computeIfAbsent(key, SkyframeLookup::new).tryLookup()
+            let value = {
+                let mut lookups = self.skyframe_lookups.lock();
+                match lookups.get(&key) {
+                    Some(value) => value.clone(),
+                    None => {
+                        let value = match evaluator.get_value(&key) {
+                            Some(value) => value,
+                            // This can only happen if a transitive dependency was rewound but the
+                            // re-evaluation resulted in an error or the rewinding is in progress.
+                            None => self.request_through_discovery_env(&key)?,
+                        };
+                        lookups.insert(key.clone(), value.clone());
+                        value
+                    }
+                }
             };
             self.seen
                 .lock()
@@ -5367,6 +5399,8 @@ pub struct SkyframeAllowed<'a>(&'a ActionInputMetadata);
 impl Drop for SkyframeAllowed<'_> {
     fn drop(&mut self) {
         self.0.allow_skyframe.store(false, Ordering::SeqCst);
+        // this.env = null
+        self.0.skyframe_env_dropped.store(true, Ordering::SeqCst);
     }
 }
 
@@ -6048,6 +6082,25 @@ mod action_output_metadata_store_tests {
         );
         tree_artifact.set_generating_action_key(ActionLookupData::create(owner, 0));
         tree_artifact
+    }
+
+    /// `DerivedArtifact.create(ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out"),
+    /// "out/" + rootRelativePath, owner)` with `setGeneratingActionKey(ActionLookupData.create(owner,
+    /// 0))`.
+    pub(super) fn create_derived_artifact_with_generating_action(
+        exec_root: &str,
+        root_relative_path: &str,
+    ) -> Artifact {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let exec_root = fs.get_path(exec_root);
+        let output_root = ArtifactRoot::as_derived_root(&exec_root, RootType::OUTPUT, &["out"]);
+        let exec_path = output_root
+            .get_exec_path()
+            .get_relative_str(root_relative_path);
+        let owner = ActionLookupKeyRef::new(Key("//foo:bar".to_string()));
+        let artifact = Artifact::create_derived_artifact(output_root, exec_path, owner.clone());
+        artifact.set_generating_action_key(ActionLookupData::create(owner, 0));
+        artifact
     }
 
     /// `ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "foo/bar")` under a
@@ -6927,6 +6980,23 @@ mod action_input_map_tests {
         assert_contains_file(&map, &artifact_input(&child2), 2);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:132 ActionInputMapTest.putTreeArtifact_mixedTreeAndFiles_addsTreeAndChildren
+    #[test]
+    fn put_tree_artifact_mixed_tree_and_files_adds_tree_and_children() {
+        let map = new_map();
+        let tree = tree_artifact("tree");
+        let child = Artifact::create_tree_output_str(&tree, "child");
+        let file = from_path("file");
+        map.put_input(file.clone(), test_metadata(2));
+        let tree_value = tree_value(&[(&child, test_metadata(1))]);
+
+        map.put_tree_artifact(&tree, tree_value.clone());
+
+        assert_contains_tree(&map, &tree, &tree_value);
+        assert_contains_file(&map, &artifact_input(&child), 1);
+        assert_contains_file(&map, &file, 2);
+    }
+
     #[test]
     fn put_tree_artifact_multiple_trees_adds_all_trees_and_children() {
         let map = new_map();
@@ -6945,6 +7015,25 @@ mod action_input_map_tests {
         assert_contains_file(&map, &artifact_input(&tree1_file), 1);
         assert_contains_tree(&map, &tree2, &tree2_value);
         assert_contains_file(&map, &artifact_input(&tree2_file), 2);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:172 ActionInputMapTest.putTreeArtifact_multipleTreesUnderSameDirectory_addsAllTrees
+    #[test]
+    fn put_tree_artifact_multiple_trees_under_same_directory_adds_all_trees() {
+        let map = new_map();
+        let tree1 = tree_artifact("dir/tree1");
+        let tree2 = tree_artifact("dir/tree2");
+        let tree3 = tree_artifact("dir/tree3");
+        // TreeArtifactValue.empty(): one value.
+        let empty = tree_value(&[]);
+
+        map.put_tree_artifact(&tree1, empty.clone());
+        map.put_tree_artifact(&tree2, empty.clone());
+        map.put_tree_artifact(&tree3, empty.clone());
+
+        assert_contains_tree(&map, &tree1, &empty);
+        assert_contains_tree(&map, &tree2, &empty);
+        assert_contains_tree(&map, &tree3, &empty);
     }
 
     #[test]
@@ -7379,5 +7468,220 @@ mod io_exception_text_tests {
              error' which indicates that /out/f is no longer a file. Did you delete it during \
              the build?"
         );
+    }
+}
+
+/// `SkyframeInputMetadataProviderTest`.
+///
+/// PORT: Java mocks `MemoizingEvaluator` and `SkyFunction.Environment`. The evaluator is a stub
+/// [`WalkableGraph`] with the same answers in the same order; the environment is a real one,
+/// lent (as input discovery lends it) inside the compute of a probe node of a real evaluator in
+/// its blocking mode. There a request evaluates a dependency that is not done (environment.rs,
+/// `Environment::lookup_deferring`), so where Java's dependency is not built yet the probe first
+/// defers it (`lookup_deferring`), and Java's restart is `complete_deferred` followed by the
+/// rest of the body, as blaze_skyframe's StateMachineTest port maps Java's restarts.
+/// `perBuild` (`StaticInputMetadataProvider` of nothing, with `relativeOutputPath` "out") is not
+/// set: the provider reads it only for source artifacts and non-artifact inputs.
+#[cfg(test)]
+mod skyframe_input_metadata_provider_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use blaze_exec::actions::FileArtifactValue;
+    use blaze_exec::actions::action_adapters::artifact_input;
+    use blaze_skyframe::{
+        ComputeError, ComputeResult, Environment, EvaluationContext, EvaluatorBuilder,
+        FunctionHermeticity, Key, SkyError, SkyFunctionName, SkyKey, SkyValue, WalkableGraph,
+    };
+    use indexmap::IndexMap;
+
+    use super::action_output_metadata_store_tests::create_derived_artifact_with_generating_action;
+    use super::{ActionInputMetadata, is_missing_dep_exec_exception};
+    use crate::action_execution_value::ActionExecutionValue;
+    use crate::keys::ActionExecutionKey;
+
+    /// `mock(MemoizingEvaluator.class)` with `getExistingValue(actionKey)` stubbed: the n-th
+    /// lookup answers `answers[n]`, and a lookup past them throws, as
+    /// `thenThrow(IllegalStateException.class)`.
+    struct StubbedEvaluator {
+        answers: Vec<Option<SkyValue>>,
+        lookups: AtomicUsize,
+    }
+
+    impl WalkableGraph for StubbedEvaluator {
+        fn get_value(&self, _key: &SkyKey) -> Option<SkyValue> {
+            let n = self.lookups.fetch_add(1, Ordering::SeqCst);
+            match self.answers.get(n) {
+                Some(answer) => answer.clone(),
+                None => panic!("IllegalStateException"),
+            }
+        }
+        fn get_successful_values(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, SkyValue)> {
+            panic!("UnsupportedOperationException")
+        }
+        fn get_missing_and_exceptions(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, Option<SkyError>)> {
+            panic!("UnsupportedOperationException")
+        }
+        fn get_exception(&self, _key: &SkyKey) -> Option<SkyError> {
+            panic!("UnsupportedOperationException")
+        }
+        fn is_cycle(&self, _key: &SkyKey) -> bool {
+            panic!("UnsupportedOperationException")
+        }
+        fn get_direct_deps(&self, _key: &SkyKey) -> Vec<SkyKey> {
+            panic!("UnsupportedOperationException")
+        }
+        fn get_reverse_deps(&self, _keys: &[SkyKey]) -> Vec<(SkyKey, Vec<SkyKey>)> {
+            panic!("UnsupportedOperationException")
+        }
+    }
+
+    /// The node whose compute stands for the action's: it lends its environment to the provider.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct ProbeKey;
+
+    impl Key for ProbeKey {
+        type Value = ();
+        const FUNCTION: SkyFunctionName = SkyFunctionName("SKYFRAME_INPUT_METADATA_PROVIDER_PROBE");
+        const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Nonhermetic;
+    }
+
+    /// The artifact `out/foo` with content "test" (under `dir`), its metadata
+    /// (`FileArtifactValue.createForTesting(artifact)`) and the value of its generating action.
+    fn artifact_and_value(
+        dir: &tempfile::TempDir,
+    ) -> (blaze_actions::Artifact, FileArtifactValue, SkyValue) {
+        let artifact =
+            create_derived_artifact_with_generating_action(dir.path().to_str().unwrap(), "foo");
+        let path = artifact.get_path().get_path_string().to_string();
+        std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        std::fs::write(&path, "test").unwrap();
+        let metadata = FileArtifactValue::create_for_testing(&artifact.get_path()).unwrap();
+        let mut artifact_data = IndexMap::new();
+        artifact_data.insert(artifact.clone(), metadata.clone());
+        let aev: SkyValue = Arc::new(ActionExecutionValue::create(
+            artifact_data,
+            IndexMap::new(),
+            None,
+        ));
+        (artifact, metadata, aev)
+    }
+
+    /// Evaluates the probe, computed once by `compute`, with the generating action's function
+    /// returning `aev`; returns the graph.
+    fn evaluate_probe(
+        aev: SkyValue,
+        compute: impl Fn(&mut Environment<'_>) -> ComputeResult + Send + Sync + 'static,
+    ) -> blaze_skyframe::Evaluator {
+        let computes = AtomicUsize::new(0);
+        let evaluator = EvaluatorBuilder::new()
+            .function(
+                ProbeKey::FUNCTION,
+                move |_key: &SkyKey, env: &mut Environment<'_>| -> ComputeResult {
+                    assert_eq!(
+                        computes.fetch_add(1, Ordering::SeqCst),
+                        0,
+                        "probe computed again"
+                    );
+                    compute(env)
+                },
+            )
+            .function(
+                ActionExecutionKey::FUNCTION,
+                move |_key: &SkyKey, _env: &mut Environment<'_>| -> ComputeResult {
+                    Ok(Some(aev.clone()))
+                },
+            )
+            .build();
+        let result = evaluator
+            .evaluate(&[SkyKey::new(ProbeKey)], &EvaluationContext::default())
+            .unwrap();
+        assert!(!result.has_error(), "{:?}", result.get_first_error());
+        evaluator
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProviderTest.java:58 SkyframeInputMetadataProviderTest.skyframeLookupsMemoizedOverMultipleRestarts
+    #[test]
+    fn skyframe_lookups_memoized_over_multiple_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (artifact, metadata, aev) = artifact_and_value(&dir);
+        let evaluator = Arc::new(StubbedEvaluator {
+            answers: vec![None, Some(aev.clone())],
+            lookups: AtomicUsize::new(0),
+        });
+        let mut simp = ActionInputMetadata::with_providers(None);
+        simp.evaluator = Some(evaluator.clone());
+        let simp = Arc::new(simp);
+        let input = artifact_input(&artifact);
+
+        let action_key = crate::keys::artifact_key(&artifact);
+        evaluate_probe(aev, move |env| {
+            let lookup = |env: &mut Environment<'_>| {
+                crate::discovery_env::with_discovery_env(env, || {
+                    simp.skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+                })
+            };
+            // On the first iteration, the dependency is not available yet.
+            // getInputMetadataChecked() should accordingly throw.
+            env.lookup_deferring(std::slice::from_ref(&action_key))
+                .map_err(ComputeError::Interrupted)?;
+            {
+                let _unused = simp.with_skyframe_allowed();
+                let e = lookup(env).unwrap_err();
+                assert!(is_missing_dep_exec_exception(&e), "{e:?}");
+            }
+            // The restart. The contract of `lookup_deferring`: `complete_deferred` runs before
+            // the function returns a value or None (and, with keep_going, before it throws).
+            env.complete_deferred().map_err(ComputeError::Interrupted)?;
+
+            // Now the artifact in in Skyframe. Its metadata should be returned.
+            {
+                let _unused = simp.with_skyframe_allowed();
+                assert_eq!(lookup(env).unwrap(), Some(metadata.clone()));
+            }
+
+            // No further methods on env3 or the evaluator should be called and the metadata
+            // should still be returned as normal.
+            {
+                let _unused = simp.with_skyframe_allowed();
+                assert_eq!(lookup(env).unwrap(), Some(metadata.clone()));
+            }
+            Ok(Some(Arc::new(())))
+        });
+
+        // verify(env3, never()).getValue(actionKey): the third lookup reached neither the
+        // evaluator nor (only asked after a miss there) the environment.
+        assert_eq!(evaluator.lookups.load(Ordering::SeqCst), 2);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProviderTest.java:113 SkyframeInputMetadataProviderTest.skyframeLookupsMemoizedWithinASingleRestart
+    #[test]
+    fn skyframe_lookups_memoized_within_a_single_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (artifact, metadata, aev) = artifact_and_value(&dir);
+        // .thenReturn(aev) // first call
+        // .thenThrow(IllegalStateException.class); // Subsequent calls
+        let stub = Arc::new(StubbedEvaluator {
+            answers: vec![Some(aev.clone())],
+            lookups: AtomicUsize::new(0),
+        });
+        let mut simp = ActionInputMetadata::with_providers(None);
+        simp.evaluator = Some(stub);
+        let simp = Arc::new(simp);
+        let input = artifact_input(&artifact);
+
+        let graph = evaluate_probe(aev, move |env| {
+            let _unused = simp.with_skyframe_allowed();
+            for _ in 0..2 {
+                let value = crate::discovery_env::with_discovery_env(env, || {
+                    simp.skyframe_input_metadata_provider_get_input_metadata_checked(&input)
+                });
+                assert_eq!(value.unwrap(), Some(metadata.clone()));
+            }
+            Ok(Some(Arc::new(())))
+        });
+
+        // verify(env, never()).getValue(any()): the probe requested no dependency.
+        assert!(graph.get_direct_deps(&SkyKey::new(ProbeKey)).is_empty());
     }
 }

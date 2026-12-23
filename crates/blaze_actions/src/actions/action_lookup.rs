@@ -11,6 +11,9 @@ use blaze_cmdline::Label;
 pub const ACTION_TEMPLATE_EXPANSION: &str = "ACTION_TEMPLATE_EXPANSION";
 /// Java `SkyFunctions.ACTION_EXECUTION` function name.
 pub const ACTION_EXECUTION: &str = "ACTION_EXECUTION";
+/// Java `SkyFunctions.CONFIGURED_TARGET` function name.
+// Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:95 SkyFunctions.CONFIGURED_TARGET
+pub const CONFIGURED_TARGET: &str = "CONFIGURED_TARGET";
 
 /// Uniquely determines the SkyKey of the value that owns a set of actions (configured targets,
 /// aspects, action templates, the build-info and workspace-status keys...).

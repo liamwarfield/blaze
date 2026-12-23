@@ -730,7 +730,7 @@ impl PackageLoadingListener for PackageMetricsPackageLoadingListener {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Port of `PackageMetricsPackageLoadingListenerTest`. Java mocks `Package`; these tests pass
     //! the mocked parts to [`PackageMetricsPackageLoadingListener::on_loading_complete`].
     // Java: src/test/java/com/google/devtools/build/lib/packages/metrics/PackageMetricsPackageLoadingListenerTest.java

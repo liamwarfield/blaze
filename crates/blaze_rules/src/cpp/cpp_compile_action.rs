@@ -504,7 +504,7 @@ impl CppCompileAction {
         // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:565 CppCompileAction.setTopLevelModules
         let state = self.exec_state();
         *state.top_level_modules.lock() = Some(top_level_modules.clone());
-        if cpp_file_types::CPP_MODULE.matches_artifact(&primary_output)
+        if cpp_file_types::CPP_MODULE.matches_item(&primary_output)
             && !is_cpp20_module_compilation_action(&self.action_name)
         {
             let mut b = NestedSetBuilder::from_nested_set(
@@ -635,7 +635,7 @@ impl CppCompileAction {
     ) -> CcToolchainVariablesRef {
         let mut used_module_paths: Vec<String> = Vec::new();
         for input in potential_modules.to_list().iter() {
-            if cpp_file_types::CPP_MODULE.matches_artifact(input) {
+            if cpp_file_types::CPP_MODULE.matches_item(input) {
                 used_module_paths.push(input.get_exec_path_string().to_owned());
             }
         }
@@ -1036,7 +1036,7 @@ impl Action for CppCompileAction {
     fn update_inputs(&self, inputs: NestedSet<Artifact>) {
         // super.updateInputs(inputs)
         self.abstract_update_inputs(inputs.clone());
-        if cpp_file_types::CPP_MODULE.matches_artifact(&self.get_primary_output())
+        if cpp_file_types::CPP_MODULE.matches_item(&self.get_primary_output())
             && !is_cpp20_module_compilation_action(&self.action_name)
         {
             *self.exec_state().discovered_modules.lock() = Some(NestedSetBuilder::wrap(
@@ -1044,7 +1044,7 @@ impl Action for CppCompileAction {
                 inputs
                     .to_list()
                     .iter()
-                    .filter(|input| cpp_file_types::CPP_MODULE.matches_artifact(input))
+                    .filter(|input| cpp_file_types::CPP_MODULE.matches_item(input))
                     .cloned(),
             ));
         }
@@ -1067,7 +1067,7 @@ impl Action for CppCompileAction {
         // needed ones. However, orphan detection runs before input discovery and thus module
         // files would be discarded as orphans.
         let output_file = self.get_primary_output();
-        if cpp_file_types::CPP_MODULE.matches_artifact(&output_file) {
+        if cpp_file_types::CPP_MODULE.matches_item(&output_file) {
             return vec![output_file];
         }
         Vec::new()
@@ -1304,7 +1304,7 @@ fn compute_transitively_used_modules(
     let mut transitively_used_modules = Vec::with_capacity(used_modules.len());
     for (module, discovered) in used_modules.iter().zip(values) {
         check_state!(
-            cpp_file_types::CPP_MODULE.matches_artifact(module),
+            cpp_file_types::CPP_MODULE.matches_item(module),
             "Non-module? {}",
             module
         );
@@ -1706,11 +1706,11 @@ fn validate_include(
     include: &Artifact,
 ) -> bool {
     // Only declared modules are added to an action and so they are always valid.
-    cpp_file_types::CPP_MODULE.matches_artifact(include)
+    cpp_file_types::CPP_MODULE.matches_item(include)
         ||
         // TODO(b/145253507): Exclude objc module maps from check, due to bad interaction with
         // local_objc_modules feature.
-        cpp_file_types::OBJC_MODULE_MAP.matches_artifact(include)
+        cpp_file_types::OBJC_MODULE_MAP.matches_item(include)
         ||
         // It's a declared include/
         allowed_includes.contains(include)
@@ -1987,7 +1987,7 @@ impl CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:965 CppCompileAction.getIncludeScannerSources
     pub fn get_include_scanner_sources(&self) -> Vec<Artifact> {
-        if cpp_file_types::CPP_MODULE_MAP.matches_artifact(&self.source_file) {
+        if cpp_file_types::CPP_MODULE_MAP.matches_item(&self.source_file) {
             let output_file = self.get_primary_output();
             let is_separate = self
                 .cc_compilation_context
@@ -2425,7 +2425,7 @@ impl CppCompileAction {
             return Ok(Vec::new());
         }
         if !is_cpp20_module_compilation_action(&self.action_name)
-            && !cpp_file_types::CPP_SOURCE.matches_path(self.source_file.get_exec_path())
+            && !cpp_file_types::CPP_SOURCE.matches_item(self.source_file.get_exec_path())
         {
             return Ok(Vec::new());
         }
@@ -2679,7 +2679,7 @@ impl CppCompileAction {
         let Some(gcno_file) = self.get_gcno_file() else {
             return Ok(());
         };
-        if !cpp_file_types::COVERAGE_NOTES.matches_artifact(gcno_file) {
+        if !cpp_file_types::COVERAGE_NOTES.matches_item(gcno_file) {
             // PORT: BugReport.sendNonFatalBugReport is not ported; the non-fatal report is
             // printed to stderr.
             system_err_println(&format!(
@@ -2736,7 +2736,7 @@ impl ExecutableAction for CppCompileAction {
         action_execution_context: &dyn ActionExecutionContext,
     ) -> Result<Option<NestedSet<Artifact>>, ActionExecutionException> {
         check_argument!(
-            !cpp_file_types::CPP_MODULE.matches_artifact(&self.source_file)
+            !cpp_file_types::CPP_MODULE.matches_item(&self.source_file)
                 || is_cpp20_module_compilation_action(&self.action_name)
         );
 
@@ -2843,7 +2843,7 @@ impl ExecutableAction for CppCompileAction {
             builder.build()
         };
         *state.additional_inputs.lock() = Some(additional_inputs.clone());
-        if cpp_file_types::CPP_MODULE.matches_artifact(&self.get_primary_output())
+        if cpp_file_types::CPP_MODULE.matches_item(&self.get_primary_output())
             && !is_cpp20_module_compilation_action(&self.action_name)
         {
             *state.discovered_modules.lock() = Some(required_modules.transitively_used);
@@ -3331,9 +3331,9 @@ impl CppCompileActionBuilder {
             return action_name.clone();
         }
         let source_path = self.source_file().get_exec_path();
-        if cpp_file_types::CPP_MODULE_MAP.matches_path(source_path) {
+        if cpp_file_types::CPP_MODULE_MAP.matches_item(source_path) {
             CppActionNames::CPP_MODULE_COMPILE.to_owned()
-        } else if cpp_file_types::CPP_HEADER.matches_path(source_path) {
+        } else if cpp_file_types::CPP_HEADER.matches_item(source_path) {
             // TODO(bazel-team): Handle C headers that probably don't work in C++ mode.
             if self
                 .feature_configuration()
@@ -3344,21 +3344,21 @@ impl CppCompileActionBuilder {
             // CcCommon.collectCAndCppSources() ensures we do not add headers to
             // the compilation artifacts unless 'parse_headers' is set.
             panic!("IllegalStateException");
-        } else if cpp_file_types::C_SOURCE.matches_path(source_path) {
+        } else if cpp_file_types::C_SOURCE.matches_item(source_path) {
             CppActionNames::C_COMPILE.to_owned()
-        } else if cpp_file_types::CPP_SOURCE.matches_path(source_path) {
+        } else if cpp_file_types::CPP_SOURCE.matches_item(source_path) {
             CppActionNames::CPP_COMPILE.to_owned()
-        } else if cpp_file_types::OBJC_SOURCE.matches_path(source_path) {
+        } else if cpp_file_types::OBJC_SOURCE.matches_item(source_path) {
             CppActionNames::OBJC_COMPILE.to_owned()
-        } else if cpp_file_types::OBJCPP_SOURCE.matches_path(source_path) {
+        } else if cpp_file_types::OBJCPP_SOURCE.matches_item(source_path) {
             CppActionNames::OBJCPP_COMPILE.to_owned()
-        } else if cpp_file_types::ASSEMBLER.matches_path(source_path) {
+        } else if cpp_file_types::ASSEMBLER.matches_item(source_path) {
             CppActionNames::ASSEMBLE.to_owned()
-        } else if cpp_file_types::ASSEMBLER_WITH_C_PREPROCESSOR.matches_path(source_path) {
+        } else if cpp_file_types::ASSEMBLER_WITH_C_PREPROCESSOR.matches_item(source_path) {
             CppActionNames::PREPROCESS_ASSEMBLE.to_owned()
-        } else if cpp_file_types::CLIF_INPUT_PROTO.matches_path(source_path) {
+        } else if cpp_file_types::CLIF_INPUT_PROTO.matches_item(source_path) {
             CppActionNames::CLIF_MATCH.to_owned()
-        } else if cpp_file_types::CPP_MODULE.matches_path(source_path) {
+        } else if cpp_file_types::CPP_MODULE.matches_item(source_path) {
             CppActionNames::CPP_MODULE_CODEGEN.to_owned()
         } else {
             // CcCompilationHelper ensures CppCompileAction only gets instantiated for supported
@@ -3555,9 +3555,9 @@ impl CppCompileActionBuilder {
     fn use_header_modules_for(&self, source_file: &Artifact) -> bool {
         self.feature_configuration()
             .is_enabled(cpp_rule_classes::USE_HEADER_MODULES)
-            && (cpp_file_types::CPP_SOURCE.matches_artifact(source_file)
-                || cpp_file_types::CPP_HEADER.matches_artifact(source_file)
-                || cpp_file_types::CPP_MODULE_MAP.matches_artifact(source_file))
+            && (cpp_file_types::CPP_SOURCE.matches_item(source_file)
+                || cpp_file_types::CPP_HEADER.matches_item(source_file)
+                || cpp_file_types::CPP_MODULE_MAP.matches_item(source_file))
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileActionBuilder.java:409 CppCompileActionBuilder.useHeaderModules
@@ -3573,7 +3573,7 @@ impl CppCompileActionBuilder {
         // USE_HEADER_MODULES.
         self.feature_configuration()
             .is_enabled(cpp_rule_classes::USE_HEADER_MODULES)
-            && cpp_file_types::CPP_MODULE.matches_artifact(self.source_file())
+            && cpp_file_types::CPP_MODULE.matches_item(self.source_file())
     }
 
     /// Set action name that is used to pick the right action_config and features from
@@ -3729,8 +3729,8 @@ impl CppCompileActionBuilder {
                 .get_requested_features()
                 .contains("cc_include_scanning")
             && !module_deps_scanning_action
-            && !cpp_file_types::ASSEMBLER.matches_artifact(self.source_file())
-            && !cpp_file_types::CPP_MODULE.matches_artifact(self.source_file());
+            && !cpp_file_types::ASSEMBLER.matches_item(self.source_file())
+            && !cpp_file_types::CPP_MODULE.matches_item(self.source_file());
         self.should_scan_includes = Some(should_scan_includes);
         should_scan_includes
     }

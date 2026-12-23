@@ -1,41 +1,71 @@
 #!/usr/bin/env python3
-"""usage: scripts/jdk-short-comments [--jdk DIR] [--guava DIR] [--min N] [--all] RUST_FILE_OR_DIR... | help
+"""usage: scripts/jdk-short-comments [--jdk DIR] [--guava DIR] [--bazel DIR] [--min N] [--all] RUST_FILE_OR_DIR... | help
 
-Whole-comment comparison for SHORT comments (re-check 5, N4f): finds Rust comment lines that
-are, word for word, a whole comment line of the JDK or Guava sources. Runs of five or six
-words (scripts/jdk-comment-overlap, scripts/remote/jdk-overlap-sweep) cannot see a comment
-of two to five words; this tool compares whole lines instead.
+Whole-comment comparison for SHORT comments (re-check 5, N4f; widened for re-check 6, N6a):
+finds Rust comments that are, word for word, a whole comment, a whole comment line or a whole
+sentence of the JDK or Guava sources. Runs of five or six words (scripts/jdk-comment-overlap,
+scripts/remote/jdk-overlap-sweep) cannot see a comment of two to five words; this tool compares
+whole units instead.
 
 Java side (every .java file under --jdk, default ~/.cache/blaze/work/jdk-skew-audit/25.0.1,
-and under --guava, default ~/.cache/blaze/work/review-skew-57p/guava): every comment line:
-each `//` comment, and each line of a `/* */` or `/** */` block (Javadoc included) with its
-leading `*` removed; also each whole block comment joined to one line, so a short Javadoc
-that spans lines counts too. Licence headers are included (stricter).
+and under --guava, default ~/.cache/blaze/work/review-skew-57p/guava). Units:
+  - each `//` comment; each run of `//` comment lines joined, and each sentence of the run;
+  - each line of a `/* */` or `/** */` block with its leading `*` removed; the whole block
+    joined; each sentence of the block. Block units are taken twice: with the inline tags as
+    written, and with each inline tag replaced by its text ({@code x} gives `x`, {@link A#b}
+    gives `A b`) and HTML tags removed, so that a Javadoc sentence that spans lines or carries
+    a tag is a unit too. Lines holding a table cell or a heading tag are left out of the
+    second form.
+Licence headers are included (stricter).
 
-Rust side: only .rs files that cite a JDK or Guava source (a path such as
-`java/util/regex/Pattern.java` or `com/google/common/...java`, or a bare `Foo.java` that names
-a JDK or Guava file), unless --all. Comment lines (`//`, `///`, `//!`) and trailing ` // `
-comments; marker lines (`// Java...`, `// Java (JDK):`) and lines that are only a code span
-(`Character.isDigit(int)`.) are skipped; line cites
-(`Foo.java:12`, `(:12)`, `:12-14`) and the words `PORT:`, `Java:` are stripped first.
+Rust side: only .rs files that name a JDK or Guava file (see FOLLOWS), unless --all. Comments
+are found by a small Rust lexer (strings, raw strings, char literals, lifetimes and nested block
+comments are handled). Units:
+  - each `//`, `///`, `//!` comment line and each trailing `//` comment;
+  - each run of whole-line comments of one style joined, and each sentence of the run (so a
+    comment wrapped over lines otherwise than the Java one is still seen);
+  - each line of a `/* */` comment, the whole block, and its sentences;
+  - after a leading code-span label (`` `X.m`: words ``, `` `X.m` - words ``), the words after
+    the label, for a line and for a sentence (a short comment kept after a label);
+  - on a marker line (`// Java...: <path>[:line] <Class.method>...`), the words after the
+    marker's path and member, if any; the marker itself is not part of a run.
+Line cites (`Foo.java:12`, `(:12)`, `:12-14`) and the words `PORT:`, `Java:` are stripped
+first. A unit that is only code (code spans, dotted names, calls such as `Boolean.hashCode.`
+or `// java.util.Random`) is skipped.
 
-A line is a hit when, case and punctuation ignored (words are runs of [a-z0-9_], so an
-identifier such as DEFAULT_INITIAL_CAPACITY is one word):
-  eq      the Rust comment line equals a whole Java comment line or whole block comment,
-          of at least --min words (default 2);
-  within  a whole Java `//` comment of at least 3 words stands inside a longer Rust comment
-          line (the Rust line adds words before or after it);
-  part    the whole Rust comment line, of 3 to 8 words, is a run inside one comment line of a
-          Java file the Rust file cites (a clause of a longer Java comment, e.g. its opening
-          words); shown only for cited files, where it is not a coincidence.
+"Whole" means a whole comment, a whole joined run or block, a sentence (on the Rust side: one
+that fills whole comment lines), as opposed to one line of a wrapped comment. Words are runs of
+[a-z0-9_], case and punctuation ignored. A Rust line is a hit when one of its units is:
+  eq      equal to a Java unit of at least --min words (default 2). A unit of under three
+          words must be whole on both sides; one of three to five words on at least one side;
+          six or more words on neither (two wrapped lines that read alike are not a copy);
+  within  a Rust unit with a whole Java `//` comment inside it, of at least 4 words, or of 3
+          words when the Rust unit has at most eight;
+  part    a Rust unit of 4 to 8 words that is a run inside one comment line or sentence of a
+          Java file the Rust file names by path (a clause of a longer Java comment).
+A unit (or, for within, the Java comment) that is also a comment of the Bazel source (--bazel,
+default ~/.cache/blaze/src/bazel-9.3.2/src; .java, .cc, .h, .c) is the ported Bazel text and
+gives no row; the summary counts these. One row per Rust line, the best of its units (FOLLOWS
+yes first, then eq, then more words).
 
 Output, one row per hit, tab-separated, no comment text (cite file and line only):
   RUST_FILE:LINE  KIND  FOLLOWS  WORDS  JAVA_FILE:LINE  OTHER_JAVA_FILES
-FOLLOWS is `yes` when the Rust file cites one of the Java files that hold that comment (by
-path or by its `Foo.java` name), else `no` (a coincidence by root's ruling of 2026-12-22,
-21:26, unless read otherwise); JAVA_FILE is a cited one when there is one. OTHER_JAVA_FILES
-is the count of further Java files that hold the same comment line. Exit 1 when any row has
-FOLLOWS yes, else 0.
+FOLLOWS is `yes` when the Rust file names one of the Java files that hold the unit, else `no`
+(a coincidence by root's ruling of 2026-12-22, 21:26, unless read otherwise). A Rust file names
+a JDK or Guava file
+  - by path (strong): `java/util/regex/Pattern.java`, `com/google/common/...java`; a dotted
+    name (`java.util.regex.Pattern`, `java.io.DataInputStream`); or a bare `Foo.java` that is a
+    JDK or Guava file name and no Bazel file name;
+  - by class name (weak): a word of its comments (`HtmlEscapers`, `MutableGraph`) that is the
+    name of a JDK or Guava file and of no .java file of the Bazel source. A weak name gives
+    FOLLOWS yes only for eq of 3 or more words and within of 5 or more (a short phrase of a
+    much-used class is common English), and no part rows.
+JAVA_FILE is a named one when there is one. OTHER_JAVA_FILES is the count of further Java files
+that hold the same unit. Exit 1 when any row has FOLLOWS yes, else 0.
+
+Check (re-check 6): over `git archive d371a833` the tool must report, FOLLOWS yes,
+pseudo_action.rs:129-132, platform_configuration.rs:141, html_utils.rs:20, reset.rs:24,
+map_codec.rs:143, 155, 168 (and matcher.rs:1310, 1336 before their rewording).
 """
 import os
 import re
@@ -43,36 +73,88 @@ import sys
 
 JAVA_PATH_RE = re.compile(r"(?:java|javax|sun|jdk|com/sun|com/google/common)/[A-Za-z0-9_/]+\.java")
 BARE_JAVA_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\.java\b")
+DOTTED_RE = re.compile(r"\b((?:java|javax|sun|jdk|com\.sun|com\.google\.common)(?:\.[a-z][a-z0-9_]*)*)\.([A-Z][A-Za-z0-9_]*)")
+CLASS_WORD_RE = re.compile(r"\b([A-Z][A-Za-z0-9]*[a-z0-9][A-Za-z0-9]*|[A-Z]{2,}[A-Za-z0-9]*)\b")
 CITE_RE = re.compile(r"[A-Za-z0-9_/$.]*\.java(?::\d+(?:-\d+)?)?|\(\s*:\d+(?:-\d+)?\s*\)|(?<![A-Za-z0-9]):\d+(?:-\d+)?")
 TAG_RE = re.compile(r"\b(?:PORT|Java)\s*(?:\([^)]*\))?\s*:")
+MARKER_RE = re.compile(r"^\s*Java(?:\s*\([^)]*\))?\s*:\s*(?:java\.\w+\s+)?\S*(?:/|\.java)\S*(?:\s+[A-Za-z0-9_$.<>]+(?:\([^)]*\))?)?(.*)$")
+LABEL_RE = re.compile(r"^\s*`[^`]+`\s*(?::|-|—|,)\s*(.+)$")
+INLINE_TAG_RE = re.compile(r"\{@\w+\s*([^{}]*)\}")
+HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?/?>")
+SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`'\"(\[{])|\n\s*\n|\n\s*(?=@[a-z])")
 
 
 def words(text):
     return re.findall(r"[a-z0-9_]+", text.lower())
 
 
-def java_comment_lines(src):
-    """(line number, kind, normalized words) for every comment line and whole block."""
+def detag(text):
+    text = INLINE_TAG_RE.sub(lambda m: m.group(1).replace("#", " "), text)
+    return HTML_TAG_RE.sub(" ", text)
+
+
+def sentences(text):
+    return [s for s in SENTENCE_RE.split(text) if s and s.strip()]
+
+
+def java_units(src):
+    """(line number, kind, normalized words): kind `line` for a single `//` comment."""
     out = []
+    prev_line_end = None  # (line, column) of the last `//` comment, to join runs
+    run = []  # [(line, text)]
+
+    def flush():
+        if len(run) > 1:
+            text = "\n".join(t for _, t in run)
+            out.append((run[0][0], "para", words(text)))
+            for s in sentences(text):
+                out.append((run[0][0], "para", words(s)))
+        run.clear()
+
     for m in re.finditer(r"/\*.*?\*/|//[^\n]*", src, re.S):
         start = src.count("\n", 0, m.start()) + 1
         body = m.group(0)
         if body.startswith("//"):
             w = words(body[2:])
+            whole_line = src.rfind("\n", 0, m.start()) + 1
+            own_line = not src[whole_line : m.start()].strip()
+            if not (own_line and prev_line_end == start - 1):
+                flush()
+            if own_line:
+                run.append((start, body[2:]))
+                prev_line_end = start
+            else:
+                prev_line_end = None
             if w:
                 out.append((start, "line", w))
             continue
+        flush()
+        prev_line_end = None
         inner = body[2:-2]
         if inner.startswith("*"):
             inner = inner[1:]
-        parts = inner.split("\n")
-        for k, part in enumerate(parts):
-            w = words(re.sub(r"^\s*\*", "", part))
+        parts = [re.sub(r"^\s*\*", "", p) for p in inner.split("\n")]
+        # A table cell or a heading is not a sentence: its detagged text is left out.
+        plain = ["" if re.search(r"<(?:t[dh]|h[1-6])\b", p, re.I) else detag(p) for p in parts]
+        for variant in (parts, plain):
+            for k, part in enumerate(variant):
+                w = words(part)
+                if w:
+                    out.append((start + k, "block" if len(parts) == 1 else "bline", w))
+            joined = "\n".join(variant)
+            w = words(joined)
+            if w and len(parts) > 1:
+                out.append((start, "block", w))
+        # Sentences of the detagged block (a Javadoc sentence over two lines, or with a tag).
+        text = "\n".join(plain)
+        offset = 0
+        for s in sentences(text):
+            k = text.find(s, offset)
+            offset = k + len(s) if k >= 0 else offset
+            w = words(s)
             if w:
-                out.append((start + k, "block", w))
-        w = words(" ".join(re.sub(r"^\s*\*", "", p) for p in parts))
-        if w and len(parts) > 1:
-            out.append((start, "block", w))
+                out.append((start + text.count("\n", 0, max(k, 0)), "block", w))
+    flush()
     return out
 
 
@@ -104,25 +186,160 @@ def rust_files(args):
             yield a
 
 
-def rust_comment_lines(text):
-    for i, line in enumerate(text.split("\n"), 1):
-        s = line.lstrip()
-        if s.startswith("//"):
-            body = re.sub(r"^//[/!]?", "", s)
+def rust_comments(text):
+    """Comments of a Rust source: (kind, start offset, body). Kind `//`, `///`, `//!` (with
+    `own` true for a whole-line comment as a fourth field) or `/*`."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            body = text[i:j]
+            style = "///" if body.startswith("///") and not body.startswith("////") else (
+                "//!" if body.startswith("//!") else "//")
+            line_start = text.rfind("\n", 0, i) + 1
+            own = not text[line_start:i].strip()
+            out.append((style, i, body[len(style):], own))
+            i = j
+        elif c == "/" and text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(("/*", i, text[i + 2 : j - 2], False))
+            i = j
+        elif c == "r" and re.match(r"r#*\"", text[i : i + 300]) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            m = re.match(r"r(#*)\"", text[i:])
+            close = '"' + m.group(1)
+            j = text.find(close, i + len(m.group(0)))
+            i = n if j < 0 else j + len(close)
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+        elif c == "'":
+            m = re.match(r"'(?:\\(?:u\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{2}|.)|[^\\'\n])'", text[i : i + 16])
+            i += len(m.group(0)) if m else 1
         else:
-            m = re.search(r"\s//[/!]?\s(.*)$", line)
-            if not m or line.count('"') % 2 == 1:
+            i += 1
+    return out
+
+
+def clean_rust(body):
+    """Units (strings) of one Rust comment line's text, before word splitting."""
+    units = []
+    m = MARKER_RE.match(body)
+    if m:
+        rest = m.group(1)
+        if words(TAG_RE.sub(" ", CITE_RE.sub(" ", rest))):
+            units.append(rest)
+        return units
+    if re.fullmatch(r"\s*`[^`]*`[.,:;]?\s*", body):
+        return units
+    units.append(body)
+    lm = LABEL_RE.match(body)
+    if lm:
+        units.append(lm.group(1))
+    return units
+
+
+def with_label(text):
+    """The text, and the text after a leading code-span label when it has one."""
+    lm = LABEL_RE.match(text)
+    return [text, lm.group(1)] if lm else [text]
+
+
+WORDY_RE = re.compile(r"[(\[\"']*[A-Za-z][A-Za-z'-]*[)\]\"'.,;:!?]*")
+
+
+def norm(text):
+    """Words of a Rust unit; none when the unit is only code (names, calls, code spans), so
+    that `// java.util.Random` or `// Boolean.hashCode.` is not compared as wording."""
+    text = TAG_RE.sub(" ", CITE_RE.sub(" ", text))
+    if not any(WORDY_RE.fullmatch(t) for t in re.sub(r"`[^`]*`", " ", text).split()):
+        return []
+    return words(text)
+
+
+def rust_units(text):
+    """(line, words, whole) for every unit of the file (see the usage). `whole` is true for a
+    unit that is a whole comment, or a sentence that fills whole comment lines; only such a
+    unit may match with fewer than three words (a fragment of a wrapped line is not one)."""
+    line_of = lambda off: text.count("\n", 0, off) + 1
+    out = []
+    run, run_style, run_last = [], None, None
+
+    def add_sentences(body, lines, base_whole):
+        offset = 0
+        for s in sentences(body):
+            k = body.find(s, offset)
+            offset = k + len(s) if k >= 0 else offset
+            if re.fullmatch(r"\s*`[^`]*`[.,:;]?\s*", s):
                 continue
-            body = m.group(1)
-        if re.match(r"\s*Java\b", body) and re.match(r"\s*Java(?:\s*\([^)]*\))?\s*:", body):
+            k = max(k, 0)
+            idx = body.count("\n", 0, k)
+            starts = k == 0 or body[k - 1] == "\n" or not body[body.rfind("\n", 0, k) + 1 : k].strip()
+            end = k + len(s.rstrip())
+            ends = end >= len(body.rstrip()) or not body[end : (body.find("\n", end) + 1 or len(body))].strip()
+            for v in with_label(s):
+                w = norm(v)
+                if w:
+                    out.append((lines[idx] if idx < len(lines) else lines[-1], w, base_whole and starts and ends))
+
+    def flush():
+        kept = [(ln, b) for ln, b in run if not MARKER_RE.match(b)]
+        for ln, b in run:
+            for u in clean_rust(b):
+                w = norm(u)
+                if w:
+                    out.append((ln, w, len(kept) <= 1))
+        if len(kept) > 1:
+            body = "\n".join(b for _, b in kept)
+            w = norm(body)
+            if w:
+                out.append((kept[0][0], w, True))
+            add_sentences(body, [ln for ln, _ in kept], True)
+        run.clear()
+
+    for style, off, body, own in rust_comments(text):
+        ln = line_of(off)
+        if style == "/*":
+            flush()
+            run_style = None
+            parts = [re.sub(r"^\s*\*", "", p) for p in body.lstrip("*!").split("\n")]
+            for k, p in enumerate(parts):
+                for u in clean_rust(p):
+                    w = norm(u)
+                    if w:
+                        out.append((ln + k, w, len(parts) == 1))
+            if len(parts) > 1:
+                joined = "\n".join(parts)
+                w = norm(joined)
+                if w:
+                    out.append((ln, w, True))
+                add_sentences(joined, [ln + k for k in range(len(parts))], True)
             continue
-        # A comment that is only a code span (`Character.isDigit(int)`.) names an API; not wording.
-        if re.fullmatch(r"\s*`[^`]*`[.,:;]?\s*", body):
+        if not own:
+            flush()
+            for u in clean_rust(body):
+                w = norm(u)
+                if w:
+                    out.append((ln, w, True))
+            run_style, run_last = None, None
             continue
-        body = TAG_RE.sub(" ", CITE_RE.sub(" ", body))
-        w = words(body)
-        if w:
-            yield i, w
+        if not (style == run_style and run_last == ln - 1):
+            flush()
+        run.append((ln, body))
+        run_style, run_last = style, ln
+    flush()
+    return out
 
 
 def main(argv):
@@ -131,9 +348,10 @@ def main(argv):
         return 0
     jdk = os.path.expanduser("~/.cache/blaze/work/jdk-skew-audit/25.0.1")
     guava = os.path.expanduser("~/.cache/blaze/work/review-skew-57p/guava")
+    bazel = os.path.expanduser("~/.cache/blaze/src/bazel-9.3.2/src")
     least = 2
     every = False
-    while argv and argv[0] in ("--jdk", "--guava", "--min", "--all"):
+    while argv and argv[0] in ("--jdk", "--guava", "--bazel", "--min", "--all"):
         if argv[0] == "--all":
             every = True
             argv = argv[1:]
@@ -142,40 +360,59 @@ def main(argv):
             jdk = argv[1]
         elif argv[0] == "--guava":
             guava = argv[1]
+        elif argv[0] == "--bazel":
+            bazel = argv[1]
         else:
             least = int(argv[1])
         argv = argv[2:]
     if not argv:
         print(__doc__.strip())
         return 2
-
-    eq = {}  # normalized line -> {java rel: first line}
+    for top in (jdk, guava, bazel):
+        if not os.path.isdir(top):
+            print(f"jdk-short-comments: no such directory: {top}", file=sys.stderr)
+            return 2
+    bazel_names = {os.path.basename(p) for p in java_files(bazel)}
+    eq = {}  # normalized unit -> {java rel: first line}
+    eq_whole = set()  # units that are somewhere a whole comment or sentence (not a wrapped line)
     inline = {}  # normalized `//` comment of >= 3 words -> {java rel: first line}
     bare = {}  # Foo.java -> set of rel names
     paths = {}  # rel -> path
     for top in (jdk, guava):
-        if not os.path.isdir(top):
-            print(f"jdk-short-comments: no such directory: {top}", file=sys.stderr)
-            return 2
         for path in java_files(top):
             rel = rel_name(path, top)
             bare.setdefault(os.path.basename(rel), set()).add(rel)
             paths.setdefault(rel, path)
             src = open(path, encoding="utf-8", errors="replace").read()
-            for ln, kind, w in java_comment_lines(src):
+            for ln, kind, w in java_units(src):
                 if len(w) < least:
                     continue
                 key = " ".join(w)
                 eq.setdefault(key, {}).setdefault(rel, ln)
+                if kind != "bline":
+                    eq_whole.add(key)
                 if kind == "line" and len(w) >= 3:
                     inline.setdefault(key, {}).setdefault(rel, ln)
-    runs_cache = {}  # rel -> {run of 3..8 words inside one comment line: line}
+    # Comments of the Bazel source itself (.java, .cc, .h, .c): a unit that is also one of them
+    # is the ported Bazel text, which the port may keep, and gives no row.
+    bazel_keys = set()
+    for root, _, names in os.walk(bazel):
+        for name in names:
+            if name.endswith((".java", ".cc", ".h", ".c")):
+                src = open(os.path.join(root, name), encoding="utf-8", errors="replace").read()
+                for _, _, w in java_units(src):
+                    if len(w) >= least:
+                        bazel_keys.add(" ".join(w))
+    bazel_skipped = 0
+    runs_cache = {}  # rel -> {run of 3..8 words inside one Java unit: line}
 
     def runs_of(rel):
         if rel not in runs_cache:
             runs = {}
             src = open(paths[rel], encoding="utf-8", errors="replace").read()
-            for ln, kind, w in java_comment_lines(src):
+            for ln, kind, w in java_units(src):
+                if kind == "para" or (kind == "block" and len(w) > 40):
+                    continue
                 for size in range(3, min(8, len(w)) + 1):
                     for i in range(len(w) - size + 1):
                         runs.setdefault(" ".join(w[i : i + size]), ln)
@@ -188,42 +425,74 @@ def main(argv):
         text = open(rust, encoding="utf-8", errors="replace").read()
         cited = set(JAVA_PATH_RE.findall(text))
         # Bazel's own paths (markers) are not JDK names, even when a basename is shared.
-        for b in BARE_JAVA_RE.findall(re.sub(r"(?:com/google/devtools|src/(?:main|test|tools))/[A-Za-z0-9_/]+\.java", " ", text)):
-            for rel in bare.get(b + ".java", ()):
+        no_bazel = re.sub(r"(?:com/google/devtools|src/(?:main|test|tools))/[A-Za-z0-9_/]+\.java", " ", text)
+        for b in BARE_JAVA_RE.findall(no_bazel):
+            # `Foo.java` alone names a JDK or Guava file only when Bazel has no file of that name.
+            if b + ".java" not in bazel_names:
+                cited |= bare.get(b + ".java", set())
+        for pkg, cls in DOTTED_RE.findall(text):
+            rel = pkg.replace(".", "/") + "/" + cls + ".java"
+            if rel in paths:
                 cited.add(rel)
-        cited_base = {os.path.basename(c) for c in cited}
+        strong = set(cited)
+        comment_text = "\n".join(b for _, _, b, _ in rust_comments(text))
+        weak = set()
+        for cls in set(CLASS_WORD_RE.findall(re.sub(r"(?:com/google/devtools|src/(?:main|test|tools))/[A-Za-z0-9_/]+\.java", " ", comment_text))):
+            name = cls + ".java"
+            if name in bare and name not in bazel_names:
+                weak |= bare[name]
+        weak -= cited
+        cited |= weak
         if not cited and not every:
             continue
+        cited_base = {os.path.basename(c) for c in strong}
 
-        def pick(locs):
-            mine = [r for r in sorted(locs) if r in cited or os.path.basename(r) in cited_base]
+        def pick(locs, kind, n):
+            # A file named only by a class name (weak) needs a longer match than one named by
+            # its path (strong): a short phrase of a much-used class is common English.
+            mine = [r for r in sorted(locs) if r in strong or os.path.basename(r) in cited_base]
+            if not mine and ((kind == "eq" and n >= 3) or (kind == "within" and n >= 5)):
+                mine = [r for r in sorted(locs) if r in weak]
             first = mine[0] if mine else sorted(locs)[0]
             return ("yes" if mine else "no"), first, locs[first], len(locs) - 1
 
-        for ln, w in rust_comment_lines(text):
+        best = {}  # line -> hit
+        for ln, w, whole in rust_units(text):
             key = " ".join(w)
             hit = None
-            if len(w) >= least and key in eq:
-                hit = ("eq", len(w)) + pick(eq[key])
+            if key in bazel_keys:
+                bazel_skipped += 1
+                continue
+            # Two wrapped lines that happen to read alike are not a copy: a unit of under three
+            # words must be whole on both sides, one of three to five words on one side.
+            sides = whole + (key in eq_whole)
+            if len(w) >= least and key in eq and sides >= (2 if len(w) < 3 else 1 if len(w) < 6 else 0):
+                hit = ("eq", len(w)) + pick(eq[key], "eq", len(w))
             else:
-                for size in range(3, len(w)):
+                # A three-word Java comment counts inside a Rust unit of at most eight words.
+                for size in range(3 if len(w) <= 8 else 4, len(w)):
                     for i in range(len(w) - size + 1):
                         cand = " ".join(w[i : i + size])
-                        if cand in inline:
-                            h = ("within", size) + pick(inline[cand])
+                        if cand in inline and cand not in bazel_keys:
+                            h = ("within", size) + pick(inline[cand], "within", size)
                             if hit is None or (h[2] == "yes" and hit[2] == "no") or (h[2] == hit[2] and h[1] > hit[1]):
                                 hit = h
-            if (hit is None or hit[2] == "no") and 3 <= len(w) <= 8:
-                for rel in sorted(r for r in cited if r in paths):
+            if (hit is None or hit[2] == "no") and 4 <= len(w) <= 8:
+                for rel in sorted(r for r in strong if r in paths):
                     if key in runs_of(rel):
                         hit = ("part", len(w), "yes", rel, runs_of(rel)[key], 0)
                         break
             if hit:
-                kind, n, fol, jf, jl, more = hit
-                rows += 1
-                follows_rows += fol == "yes"
-                print(f"{rust}:{ln}\t{kind}\t{fol}\t{n}\t{jf}:{jl}\t{more}")
-    print(f"jdk-short-comments: {rows} row(s), {follows_rows} in a file that cites the Java file", file=sys.stderr)
+                old = best.get(ln)
+                rank = lambda h: (h[2] == "yes", h[0] == "eq", h[1])
+                if old is None or rank(hit) > rank(old):
+                    best[ln] = hit
+        for ln in sorted(best):
+            kind, n, fol, jf, jl, more = best[ln]
+            rows += 1
+            follows_rows += fol == "yes"
+            print(f"{rust}:{ln}\t{kind}\t{fol}\t{n}\t{jf}:{jl}\t{more}")
+    print(f"jdk-short-comments: {rows} row(s), {follows_rows} in a file that names the Java file; {bazel_skipped} unit(s) left out as Bazel's own comments", file=sys.stderr)
     return 1 if follows_rows else 0
 
 

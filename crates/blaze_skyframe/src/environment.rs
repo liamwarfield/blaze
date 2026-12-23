@@ -1084,16 +1084,19 @@ impl<'a> Environment<'a> {
             }
         }
         self.run.register_done_deps(&requester, &done_in_group);
-        if defer {
-            // A blocking function's deferring lookup of a restartable dep is the blocking
-            // request of state 1 (restart plan r9 section 6, state 8): such deps are not
-            // deferred but enqueued and waited for by one park, after the blocking deps of the
-            // call are deferred as below. The park runs the informees, as the blocking branch
-            // does.
-            // PORT: blocking engine (deleted in stage 7).
-            let (restartable_undone, undone): (Vec<usize>, Vec<usize>) = undone
+        // A blocking function's deferring lookup with a restartable dep among the undone ones is
+        // the blocking request of state 1 (restart plan r9 section 6, state 8): none of the
+        // call's undone deps is deferred; all are handed out in the call's order and waited for
+        // by one park (`eval_keys`), as Java's function gets null for each, returns, and the
+        // evaluator enqueues them in that order (`enqueueChild`).
+        // PORT: blocking engine (deleted in stage 7). The plan deferred the blocking deps of
+        // such a call and parked on the restartable ones alone, which ran the restartable deps
+        // first (review (b) of 2026-12-22).
+        let defers = defer
+            && !undone
                 .iter()
-                .partition(|&&i| self.run.ev.is_restartable(&canonical_keys[i]));
+                .any(|&i| self.run.ev.is_restartable(&canonical_keys[i]));
+        if defers {
             // Java: the function got null for these and its run ends when it returns; the
             // evaluator then registers the node with them and enqueues them (`enqueueChild`).
             let undone_deps: Vec<PendingDep> = undone
@@ -1114,27 +1117,6 @@ impl<'a> Environment<'a> {
             }
             for &i in &undone {
                 entries[i] = Some(PENDING.clone());
-            }
-            if !restartable_undone.is_empty() {
-                let keys: Vec<SkyKey> = restartable_undone
-                    .iter()
-                    .map(|&i| canonical_keys[i].clone())
-                    .collect();
-                if let Some(pre_fetch) = &mut self.pre_fetch {
-                    pre_fetch()?;
-                }
-                let results = self.run.eval_keys(&keys, Some(&requester));
-                for (&i, r) in restartable_undone.iter().zip(results) {
-                    let entry = self.run.entry_seen_in_normal_evaluation(r);
-                    if entry.kind == DoneKind::Rewound {
-                        // As in the blocking branch below.
-                        self.node.lock().set_restart_requested(true);
-                    }
-                    entries[i] = Some(entry);
-                }
-                if let Some(post_fetch) = &mut self.post_fetch {
-                    post_fetch()?;
-                }
             }
             return Ok(entries.into_iter().map(|e| e.expect("filled")).collect());
         }

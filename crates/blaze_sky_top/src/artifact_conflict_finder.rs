@@ -24,7 +24,7 @@ pub enum RegisterActionError {
 }
 
 /// An action graph that resolves generating actions by looking them up in a map.
-// Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:24 MapBasedActionGraph
+// Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:25 MapBasedActionGraph
 // Java: com/google/devtools/build/lib/actions/MutableActionGraph.java:22 MutableActionGraph
 pub struct MapBasedActionGraph<'a> {
     action_key_context: &'a ActionKeyContext,
@@ -32,7 +32,7 @@ pub struct MapBasedActionGraph<'a> {
 }
 
 impl<'a> MapBasedActionGraph<'a> {
-    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:29 MapBasedActionGraph.<init>
+    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:30 MapBasedActionGraph.<init>
     pub fn new(action_key_context: &'a ActionKeyContext) -> Self {
         Self::with_size_hint(action_key_context, /* size_hint= */ 16)
     }
@@ -64,7 +64,7 @@ impl<'a> MapBasedActionGraph<'a> {
         )
     }
 
-    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:65 MapBasedActionGraph.getSize
+    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:66 MapBasedActionGraph.getSize
     pub fn get_size(&self) -> i32 {
         self.generating_action_map.len() as i32
     }
@@ -441,7 +441,7 @@ pub fn is_runfiles_artifact_pair(runfiles_tree: &Artifact, runfiles_manifest: &A
 ///
 /// Returns a map between actions that generated the conflicting artifacts and their associated
 /// `ActionConflictException`.
-// Java: com/google/devtools/build/lib/actions/Actions.java:320 Actions.findArtifactPrefixConflicts
+// Java: com/google/devtools/build/lib/actions/Actions.java:321 Actions.findArtifactPrefixConflicts
 pub fn find_artifact_prefix_conflicts(
     action_graph: &MapBasedActionGraph<'_>,
     artifacts: &[Artifact],

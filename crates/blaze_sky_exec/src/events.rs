@@ -207,12 +207,145 @@ impl AspectCompleteEvent {
 }
 
 /// `TargetCompleteEvent.ArtifactsInOutputGroup`: an output group's artifacts.
-// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:85 TopLevelArtifactHelper.ArtifactsInOutputGroup
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:51 TopLevelArtifactHelper.ArtifactsInOutputGroup
 #[derive(Clone, Debug)]
 pub struct ArtifactsInOutputGroup {
     pub artifacts: blaze_collect::NestedSet<Artifact>,
     pub important: bool,
     pub incomplete: bool,
+}
+
+/// `TopLevelArtifactHelper.ArtifactsToBuild`: the artifacts to build for a top-level target or
+/// aspect, by output group. Groups whose name starts with [`HIDDEN_OUTPUT_GROUP_PREFIX`] hold
+/// artifacts the user is not told about (for example baseline coverage); they are built but not
+/// listed in console output.
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:86 TopLevelArtifactHelper.ArtifactsToBuild
+#[derive(Clone, Debug)]
+pub struct ArtifactsToBuild {
+    artifacts: indexmap::IndexMap<String, ArtifactsInOutputGroup>,
+    all_output_groups_important: bool,
+}
+
+impl ArtifactsToBuild {
+    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:90 ArtifactsToBuild.<init>
+    fn new(
+        artifacts: indexmap::IndexMap<String, ArtifactsInOutputGroup>,
+        all_output_groups_important: bool,
+    ) -> ArtifactsToBuild {
+        ArtifactsToBuild {
+            artifacts,
+            all_output_groups_important,
+        }
+    }
+
+    /// The artifacts of the important groups, in group order.
+    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:97 ArtifactsToBuild.getImportantArtifacts
+    pub fn get_important_artifacts(&self) -> blaze_collect::NestedSet<Artifact> {
+        let mut builder = blaze_collect::NestedSetBuilder::stable_order();
+        for artifacts_in_output_group in self.artifacts.values() {
+            if artifacts_in_output_group.important {
+                builder.add_transitive(&artifacts_in_output_group.artifacts);
+            }
+        }
+        builder.build()
+    }
+
+    /// The artifacts of every group, in group order.
+    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:108 ArtifactsToBuild.getAllArtifacts
+    pub fn get_all_artifacts(&self) -> blaze_collect::NestedSet<Artifact> {
+        let mut builder = blaze_collect::NestedSetBuilder::stable_order();
+        for artifacts_in_output_group in self.artifacts.values() {
+            builder.add_transitive(&artifacts_in_output_group.artifacts);
+        }
+        builder.build()
+    }
+
+    /// Each group with its artifacts; an artifact in several groups is listed under each.
+    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:122 ArtifactsToBuild.getAllArtifactsByOutputGroup
+    pub fn get_all_artifacts_by_output_group(
+        &self,
+    ) -> &indexmap::IndexMap<String, ArtifactsInOutputGroup> {
+        &self.artifacts
+    }
+
+    /// Whether every group of [`Self::get_all_artifacts_by_output_group`] is important, so that
+    /// every artifact is reported in BEP events.
+    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:130 ArtifactsToBuild.areAllOutputGroupsImportant
+    pub fn are_all_output_groups_important(&self) -> bool {
+        self.all_output_groups_important
+    }
+}
+
+/// `OutputGroupInfo.DEFAULT`.
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:148 OutputGroupInfo.DEFAULT
+pub const DEFAULT_OUTPUT_GROUP: &str = "default";
+
+/// `OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX`.
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:85 OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX
+pub const HIDDEN_OUTPUT_GROUP_PREFIX: &str = "_";
+
+/// All artifacts to build when `target` is requested at top level, by requested output group.
+///
+/// PORT: Java reads `OutputGroupInfo.get(target)` and `getFilesToBuild(target)` from a
+/// `ProviderCollection`. Here the target is the analysis seam's view: its
+/// [`ConfiguredTargetView::get_output_groups`] is the `OutputGroupInfo` with the `default` group
+/// already holding the files to build, so no separate files to build are passed. Java's
+/// `TopLevelArtifactContext` is read only for `outputGroups()`, and that type lives above this
+/// crate, so the caller passes the groups.
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:199 TopLevelArtifactHelper.getAllArtifactsToBuild
+pub fn get_all_artifacts_to_build_for_target<'a>(
+    target: &dyn ConfiguredTargetView,
+    output_groups: impl IntoIterator<Item = &'a String>,
+) -> ArtifactsToBuild {
+    get_all_artifacts_to_build(Some(&target.get_output_groups()), None, output_groups)
+}
+
+/// All artifacts to build for `output_groups` from a target's `OutputGroupInfo` and files to
+/// build. Requested groups with no artifacts are left out.
+///
+/// PORT: `output_groups` stands for Java's `TopLevelArtifactContext`, of which only
+/// `outputGroups()` is read (see [`get_all_artifacts_to_build_for_target`]).
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:204 TopLevelArtifactHelper.getAllArtifactsToBuild
+pub fn get_all_artifacts_to_build<'a>(
+    output_group_info: Option<&indexmap::IndexMap<String, blaze_collect::NestedSet<Artifact>>>,
+    files_to_build: Option<&blaze_collect::NestedSet<Artifact>>,
+    output_groups: impl IntoIterator<Item = &'a String>,
+) -> ArtifactsToBuild {
+    let mut all_output_groups = indexmap::IndexMap::new();
+    let mut all_output_groups_important = true;
+    for output_group in output_groups {
+        let mut results = blaze_collect::NestedSetBuilder::stable_order();
+
+        if output_group == DEFAULT_OUTPUT_GROUP
+            && let Some(files_to_build) = files_to_build
+        {
+            results.add_transitive(files_to_build);
+        }
+
+        // OutputGroupInfo.getOutputGroup returns an empty set for a group it does not have.
+        if let Some(group) = output_group_info.and_then(|info| info.get(output_group)) {
+            results.add_transitive(group);
+        }
+
+        // Ignore output groups that have no artifacts.
+        if results.is_empty() {
+            continue;
+        }
+
+        let is_important_group = !output_group.starts_with(HIDDEN_OUTPUT_GROUP_PREFIX);
+
+        all_output_groups_important &= is_important_group;
+
+        let artifacts = ArtifactsInOutputGroup {
+            artifacts: results.build(),
+            important: is_important_group,
+            incomplete: false,
+        };
+
+        all_output_groups.insert(output_group.clone(), artifacts);
+    }
+
+    ArtifactsToBuild::new(all_output_groups, all_output_groups_important)
 }
 
 /// A root cause of a failed top-level target (Java `Cause`: `ActionFailed` or `LabelCause`).

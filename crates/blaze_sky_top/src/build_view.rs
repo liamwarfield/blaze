@@ -115,7 +115,7 @@ impl AnalysisResult {
         self.build_graph_metrics.as_ref()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:92 AnalysisResult.getConfiguration
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:77 AnalysisResult.getConfiguration
     pub fn get_configuration(&self) -> &Arc<BuildConfigurationValue> {
         &self.configuration
     }
@@ -128,23 +128,23 @@ impl AnalysisResult {
     }
 
     /// Returns the configured targets to build.
-    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:100 AnalysisResult.getTargetsToBuild
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:84 AnalysisResult.getTargetsToBuild
     pub fn get_targets_to_build(&self) -> &[ConfiguredTarget] {
         &self.targets_to_build
     }
 
     /// Returns the configured targets to run as tests, or `None` if testing was not requested.
-    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:133 AnalysisResult.getTargetsToTest
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:103 AnalysisResult.getTargetsToTest
     pub fn get_targets_to_test(&self) -> Option<&[ConfiguredTarget]> {
         self.targets_to_test.as_deref()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:141 AnalysisResult.getTargetsToSkip
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:113 AnalysisResult.getTargetsToSkip
     pub fn get_targets_to_skip(&self) -> &[ConfiguredTarget] {
         &self.targets_to_skip
     }
 
-    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:162 AnalysisResult.getFailureDetail
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:135 AnalysisResult.getFailureDetail
     pub fn get_failure_detail(&self) -> Option<&FailureDetail> {
         self.failure_detail.as_ref()
     }
@@ -173,7 +173,7 @@ impl AnalysisResult {
     ///
     /// If this list is empty, build the targets returned by `getTargetsToBuild()`. Otherwise,
     /// only build these aspects of the targets returned by `getTargetsToBuild()`.
-    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:116 AnalysisResult.getAspectsMap
+    // Java: com/google/devtools/build/lib/analysis/AnalysisResult.java:94 AnalysisResult.getAspectsMap
     pub fn get_aspects_map(&self) -> &IndexMap<AspectKey, Arc<AspectValue>> {
         &self.aspects
     }
@@ -820,7 +820,7 @@ pub fn construct_label_to_target_map(
 }
 
 /// `createAnalysisFailureDetail(String errorMessage, Analysis.Code code)`.
-// Java: com/google/devtools/build/lib/analysis/BuildView.java:740 BuildView.createAnalysisFailureDetail
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:761 BuildView.createAnalysisFailureDetail
 fn create_analysis_failure_detail_with_code(
     error_message: &str,
     code: failure_details::analysis::Code,
@@ -1214,7 +1214,7 @@ fn filter_transitive_extra_actions(
 }
 
 /// Returns the collection of configured targets corresponding to any of the provided targets.
-// Java: com/google/devtools/build/lib/analysis/BuildView.java:207 BuildView.filterTestsByTargets
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:208 BuildView.filterTestsByTargets
 pub fn filter_tests_by_targets(
     targets: &[ConfiguredTarget],
     allowed_target_labels: &IndexSet<Label>,
@@ -1228,7 +1228,7 @@ pub fn filter_tests_by_targets(
 
 /// Check for errors in "chronological" order (acknowledge that loading and analysis are
 /// interleaved, but sequential on the single target scale).
-// Java: com/google/devtools/build/lib/analysis/BuildView.java:752 BuildView.createAnalysisFailureDetail
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:761 BuildView.createAnalysisFailureDetail
 pub fn create_analysis_failure_detail(
     loading_result: &TargetPatternPhaseValue,
     skyframe_analysis_result: Option<&SkyframeAnalysisResult>,

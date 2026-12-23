@@ -407,15 +407,9 @@ mod tests {
         ));
     }
 
-    // PORT: skipped (serialization): CallStackTest.java:169-183 round-trips two rules' full call
-    // stacks (CallStack.getFullCallStack) through ObjectCodecs' memoizing serialization and
-    // deserialization contexts (the CallStack.Node codec), Skyframe serialization used only by
-    // remote analysis caching
-    // (not ported, ruling 2026-11-19 (1); docs/not-ported.md, the `serialization` row).
-    // Java: src/test/java/com/google/devtools/build/lib/packages/CallStackTest.java:138 CallStackTest.serialization
-    #[test]
-    #[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization codecs (not ported)"]
-    fn serialization() {}
+    // serialization (CallStackTest.java:137): not ported, docs/not-ported.md, the
+    // `serialization` row (it round-trips two full call stacks through ObjectCodecs' memoizing
+    // contexts, the CallStack.Node codec; ruling 2026-11-19 (1)).
 
     // Java: src/test/java/com/google/devtools/build/lib/packages/CallStackTest.java:197 CallStackTest.concatenate
     #[test]

@@ -1,5 +1,6 @@
 //! Tests of the fork-join pool's blocking support ([`managed_block`], [`WorkerSlot`],
-//! [`SpareThreadBudget`], [`managed_block_parked`], [`ResumeTicket`]).
+//! [`SpareThreadBudget`], [`managed_block_parked`], [`managed_block_parked_with`],
+//! [`ResumeTicket`]).
 //!
 //! PORT: no Java counterpart (blocking engine, deleted in stage 7): Bazel never blocks a pool
 //! thread, and these pieces exist for Blaze's blocking Skyframe engine. Each test names the
@@ -14,7 +15,7 @@ use parking_lot::{Condvar, Mutex};
 use super::executor::{Executor, ExecutorService, Runnable};
 use super::fork_join_pool::{
     ForkJoinPool, PoolMeasurements, ResumeTicket, SpareThreadBudget, WorkerSlot, managed_block,
-    managed_block_parked,
+    managed_block_parked, managed_block_parked_with,
 };
 use super::named_fork_join_pool::{new_named_pool, new_named_pool_with_stack_size};
 use super::throwable::JavaError;
@@ -1393,4 +1394,111 @@ fn a_thread_holding_a_slot_as_the_worker_pushes_onto_the_workers_deque() {
         }
         await_terminated(&*pool);
     }
+}
+
+/// Restart plan r9 N-29 and erratum 10 E3 (`managed_block_parked_with`): a worker pushes `u`, its
+/// own resume, then `x1` and `x2`, all before its park begins, and parks. At one thread the
+/// worker in its place continues the parked deque from its newest end: `x2`, `x1`, then the
+/// resume, which runs the frame on its slot; the frame's task ends and the taker goes on with
+/// `u` and `a`, as Java's one worker pops its deque with the parent pushed at its place.
+#[test]
+fn a_resume_pushed_before_the_park_runs_after_the_tasks_pushed_above_it_at_one_thread() {
+    let pool = new_named_pool("park-before", 1);
+    let log = new_log();
+    {
+        let log = Arc::clone(&log);
+        run_on(&pool, move |pool| {
+            pool.execute(logging(&log, "a"));
+            managed_block_parked_with(
+                true,
+                |ticket| {
+                    pool.execute(logging(&log, "u"));
+                    assert!(ticket.push_resume(), "the resume is pushed before the park");
+                    pool.execute(logging(&log, "x1"));
+                    pool.execute(logging(&log, "x2"));
+                },
+                |_, ()| (),
+            );
+            log.lock().push("frame".to_string());
+        });
+    }
+    wait_until("a ran", || log.lock().iter().any(|l| l == "a"));
+    assert_eq!(*log.lock(), ["x2", "x1", "frame", "u", "a"]);
+    wait_until("the counts back", || {
+        pool.lent_and_parked_for_testing() == (0, 0)
+    });
+    await_terminated(&*pool);
+}
+
+/// `managed_block_parked_with` at two threads: an idle worker steals the resume before the park
+/// has begun; it waits for the park, then lends its slot, and the frame goes on on it. The
+/// counts are as before afterwards.
+#[test]
+fn a_resume_taken_before_its_park_began_waits_for_the_park() {
+    let pool = new_named_pool("park-before-thief", 2);
+    let stolen = Arc::new(Flag::default());
+    {
+        let stolen = Arc::clone(&stolen);
+        *pool.test_hooks().resume_before_park.lock() = Some(Box::new(move || stolen.set()));
+    }
+    let log = new_log();
+    {
+        let (log, stolen) = (Arc::clone(&log), Arc::clone(&stolen));
+        run_on(&pool, move |_pool| {
+            // The push starts the second worker, which finds the resume and steals it.
+            managed_block_parked_with(
+                true,
+                |ticket| {
+                    assert!(ticket.push_resume(), "the resume is pushed before the park");
+                    assert!(
+                        stolen.wait(Duration::from_secs(30)),
+                        "a thief took the resume before the park began"
+                    );
+                },
+                |_, ()| (),
+            );
+            log.lock().push(format!("frame on {}", thread_name()));
+        });
+    }
+    assert_eq!(log.lock().len(), 1);
+    wait_until("the counts back", || {
+        pool.lent_and_parked_for_testing() == (0, 0) && {
+            let (_, running, blocked) = pool.thread_counts_for_testing();
+            running == 0 && blocked == 0
+        }
+    });
+    await_terminated(&*pool);
+}
+
+/// `managed_block_parked_with`: a panic in `before` after the resume was pushed ends the ticket
+/// and begins no park; the queued resume does nothing, and the pool's counts are as before.
+#[test]
+fn a_panic_before_the_park_ends_the_ticket() {
+    let pool = new_named_pool("park-before-panic", 1);
+    let log = new_log();
+    {
+        let (pool2, log) = (Arc::clone(&pool), Arc::clone(&log));
+        pool.execute(Box::new(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                managed_block_parked_with(
+                    true,
+                    |ticket| {
+                        assert!(ticket.push_resume(), "the resume is pushed");
+                        panic!("a panic before the park");
+                    },
+                    |_, ()| (),
+                )
+            }));
+            assert!(r.is_err());
+            pool2.execute(logging(&log, "after"));
+        }));
+    }
+    wait_until("after ran", || log.lock().len() == 1);
+    wait_until("the counts back", || {
+        pool.lent_and_parked_for_testing() == (0, 0) && {
+            let (_, running, blocked) = pool.thread_counts_for_testing();
+            running == 0 && blocked == 0
+        }
+    });
+    await_terminated(&*pool);
 }

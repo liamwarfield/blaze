@@ -115,7 +115,7 @@ impl RuleClassProviders {
 
 /// A Starlark bootstrap (Java `Bootstrap`): adds its symbols to the registrations the .bzl
 /// environment is built from.
-// Java: com/google/devtools/build/lib/starlarkbuildapi/core/Bootstrap.java:24 Bootstrap
+// Java: com/google/devtools/build/lib/starlarkbuildapi/core/Bootstrap.java:27 Bootstrap
 pub type StarlarkBootstrap = Arc<dyn Fn(&mut RuleClassProviderRegistrations) + Send + Sync>;
 
 // ---------------------------------------------------------------------------------------------
@@ -135,7 +135,7 @@ pub struct FactoryClass {
 /// with that class's instance (Java's reflective `createFactory`).
 pub trait NativeRuleDefinition: RuleDefinition {
     /// The instance of `get_metadata().factory_class` (`None` for an abstract rule).
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:507 ConfiguredRuleClassProvider.Builder.createFactory
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:445 ConfiguredRuleClassProvider.Builder.createFactory
     fn create_factory(&self) -> Option<Arc<dyn RuleConfiguredTargetFactory>>;
 }
 
@@ -332,7 +332,7 @@ impl ConfiguredRuleClassProviderBuilder {
         &mut self.analysis
     }
 
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:525 ConfiguredRuleClassProvider.Builder.build
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:526 ConfiguredRuleClassProvider.Builder.build
     pub fn build(self) -> RuleClassProviders {
         RuleClassProviders::new(
             Arc::new(self.loading.build()),

@@ -175,7 +175,7 @@ impl Key for ActionLookupConflictFindingKey {
 ///
 /// PORT: of `TopLevelArtifactContext` only `outputGroups` is kept (see
 /// `execution_seam::top_level_output_groups`).
-// Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:70 TopLevelActionLookupConflictFindingFunction.Key
+// Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:72 TopLevelActionLookupConflictFindingFunction.Key
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TopLevelActionLookupConflictFindingKey {
     /// `actionLookupKey()`.
@@ -185,7 +185,7 @@ pub struct TopLevelActionLookupConflictFindingKey {
 }
 
 impl TopLevelActionLookupConflictFindingKey {
-    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:72 TopLevelActionLookupConflictFindingFunction.Key.create
+    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:73 TopLevelActionLookupConflictFindingFunction.Key.create
     pub fn create(action_lookup_key: ActionLookupKeyRef, output_groups: &[String]) -> Self {
         TopLevelActionLookupConflictFindingKey {
             action_lookup_key,
@@ -223,7 +223,7 @@ impl Key for TopLevelActionLookupConflictFindingKey {
 }
 
 /// `TopLevelActionLookupConflictFindingFunction.keys`.
-// Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:64 TopLevelActionLookupConflictFindingFunction.keys
+// Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:66 TopLevelActionLookupConflictFindingFunction.keys
 pub fn keys(
     keys: &[ActionLookupKeyRef],
     output_groups: &[String],
@@ -382,7 +382,7 @@ impl SkyFunction for ActionLookupConflictFindingFunction {
         Ok(Some(Arc::new(ActionLookupConflictFindingValue) as SkyValue))
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingFunction.java:86 ActionLookupConflictFindingFunction.extractTag
+    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingFunction.java:90 ActionLookupConflictFindingFunction.extractTag
     fn extract_tag(&self, sky_key: &SkyKey) -> Option<String> {
         // Label.print(((ConfiguredTargetKey) skyKey.argument()).getLabel())
         let key = sky_key.downcast::<ActionLookupConflictFindingKey>()?;
@@ -393,7 +393,7 @@ impl SkyFunction for ActionLookupConflictFindingFunction {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingFunction.java:78 ActionLookupConflictFindingFunction.convertArtifacts
+// Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingFunction.java:81 ActionLookupConflictFindingFunction.convertArtifacts
 fn convert_artifacts(artifacts: &NestedSet<Artifact>) -> Vec<ActionLookupConflictFindingKey> {
     artifacts
         .to_list()
@@ -406,11 +406,11 @@ fn convert_artifacts(artifacts: &NestedSet<Artifact>) -> Vec<ActionLookupConflic
 /// Checks to see if any artifacts to be built by this `ActionLookupKey` transitively depend on
 /// actions from an `ActionLookupValue` that has an action in conflict with another. If so, none
 /// of this key's artifacts will be built.
-// Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:39 TopLevelActionLookupConflictFindingFunction
+// Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:40 TopLevelActionLookupConflictFindingFunction
 pub struct TopLevelActionLookupConflictFindingFunction;
 
 impl SkyFunction for TopLevelActionLookupConflictFindingFunction {
-    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:42 TopLevelActionLookupConflictFindingFunction.compute
+    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:43 TopLevelActionLookupConflictFindingFunction.compute
     fn compute(
         &self,
         sky_key: &SkyKey,
@@ -452,7 +452,7 @@ impl SkyFunction for TopLevelActionLookupConflictFindingFunction {
         Ok(Some(Arc::new(ActionLookupConflictFindingValue) as SkyValue))
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:60 TopLevelActionLookupConflictFindingFunction.extractTag
+    // Java: com/google/devtools/build/lib/skyframe/TopLevelActionLookupConflictFindingFunction.java:62 TopLevelActionLookupConflictFindingFunction.extractTag
     fn extract_tag(&self, sky_key: &SkyKey) -> Option<String> {
         let key = sky_key.downcast::<TopLevelActionLookupConflictFindingKey>()?;
         Some(match key.action_lookup_key.get_label() {

@@ -468,7 +468,7 @@ pub fn apply_rule_transition(
         )? {
             None => return Ok(None),
             // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:314 RuleTransitionApplier.acceptPlatformValue
-            Some(Ok(info)) => Some(info),
+            Some(Ok(value)) => Some(crate::platform::platform_producer::platform_info_of(&value)),
             // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:319 RuleTransitionApplier.acceptPlatformInfoError
             // (`platformInfo` stays null).
             Some(Err(e)) => {

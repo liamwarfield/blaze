@@ -2,12 +2,14 @@
 
 use std::io::{self, BufWriter, Write};
 use std::marker::PhantomData;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
 use blaze_protos::JavaMessage;
+use blaze_util::uncaught_exception::panic_message;
 use blaze_vfs::Path;
 use parking_lot::Mutex;
 
@@ -19,8 +21,24 @@ struct Shared {
     close_done: AtomicBool,
     /// `exception.get() != null`.
     exception_set: AtomicBool,
-    /// The outcome of `closeFuture` (an `io::Error` is not `Clone`, so kind and message).
-    close_result: Mutex<Option<Result<(), (io::ErrorKind, String)>>>,
+    /// The outcome of `closeFuture`; the first failure wins (`SettableFuture.setException` on a
+    /// done future is a no-op).
+    close_result: Mutex<Option<Result<(), Failure>>>,
+}
+
+/// The cause of a failed `closeFuture`. An `io::Error` and a panic payload are not `Clone`, so
+/// each keeps what `close` needs to raise it again on every call.
+enum Failure {
+    /// An `IOException`: its kind and message.
+    Io(io::ErrorKind, String),
+    /// A `RuntimeException`: a panic of the stream, with its message.
+    Unchecked(String),
+}
+
+impl Failure {
+    fn of_io(e: io::Error) -> Failure {
+        Failure::Io(e.kind(), e.to_string())
+    }
 }
 
 /// An output stream supporting asynchronous writes of length-delimited protocol buffer messages,
@@ -63,22 +81,38 @@ impl<T: JavaMessage> AsynchronousMessageOutputStream<T> {
         let writer_thread = thread::Builder::new()
             .name(format!("async-file-writer:{name}"))
             .spawn(move || {
-                let mut write_error: Option<io::Error> = None;
-                while let Ok(data) = receiver.recv() {
-                    if let Err(e) = out.write_all(&data) {
-                        thread_shared.exception_set.store(true, Ordering::SeqCst);
-                        write_error = Some(e);
-                        break;
+                let write_loop = panic::catch_unwind(AssertUnwindSafe(|| -> io::Result<()> {
+                    while let Ok(data) = receiver.recv() {
+                        out.write_all(&data)?;
                     }
-                }
-                // finally: out.close(). A write failure completes the future first.
-                let close_result = out.close();
-                let result = match write_error {
-                    Some(e) => Err(e),
-                    None => close_result,
+                    Ok(())
+                }));
+                // catch (Exception e): exception.set(e); closeFuture.setException(e).
+                // Java: com/google/devtools/build/lib/util/io/AsynchronousMessageOutputStream.java:70 AsynchronousMessageOutputStream.<init>
+                let write_failure = match write_loop {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(Failure::of_io(e)),
+                    Err(payload) => Some(Failure::Unchecked(panic_message(&*payload))),
                 };
-                *thread_shared.close_result.lock() =
-                    Some(result.map_err(|e| (e.kind(), e.to_string())));
+                if let Some(failure) = write_failure {
+                    thread_shared.exception_set.store(true, Ordering::SeqCst);
+                    *thread_shared.close_result.lock() = Some(Err(failure));
+                    thread_shared.close_done.store(true, Ordering::SeqCst);
+                }
+                // finally: out.close(), then closeFuture.set(null) or setException(e); both are
+                // no-ops when a write failure completed the future already.
+                // Java: com/google/devtools/build/lib/util/io/AsynchronousMessageOutputStream.java:73 AsynchronousMessageOutputStream.<init>
+                let close_outcome = match panic::catch_unwind(AssertUnwindSafe(move || out.close()))
+                {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(e)) => Err(Failure::of_io(e)),
+                    Err(payload) => Err(Failure::Unchecked(panic_message(&*payload))),
+                };
+                let mut close_result = thread_shared.close_result.lock();
+                if close_result.is_none() {
+                    *close_result = Some(close_outcome);
+                }
+                drop(close_result);
                 thread_shared.close_done.store(true, Ordering::SeqCst);
             })
             .expect("failed to start the async-file-writer thread");
@@ -121,7 +155,8 @@ impl<T: JavaMessage> AsynchronousMessageOutputStream<T> {
 
     /// Closes the stream and blocks until all pending writes are completed.
     ///
-    /// Returns an error if any of the writes or the close itself have failed.
+    /// Returns an error if any of the writes or the close itself have failed with an I/O error;
+    /// a panic of the stream (Java's `RuntimeException`) is raised again here.
     // Java: com/google/devtools/build/lib/util/io/AsynchronousMessageOutputStream.java:129 AsynchronousMessageOutputStream.close
     pub fn close(&self) -> io::Result<()> {
         // closeAsync(): the poison pill (the close future is the writer thread joined below; no
@@ -134,10 +169,16 @@ impl<T: JavaMessage> AsynchronousMessageOutputStream<T> {
         {
             return Err(io::Error::other("async-file-writer thread panicked"));
         }
-        match &*self.shared.close_result.lock() {
-            Some(Err((kind, message))) => Err(io::Error::new(*kind, message.clone())),
-            _ => Ok(()),
-        }
+        // Throwables.throwIfInstanceOf(cause, IOException.class), then RuntimeException.class.
+        // Java: com/google/devtools/build/lib/util/io/AsynchronousMessageOutputStream.java:134 AsynchronousMessageOutputStream.close
+        let unchecked = match &*self.shared.close_result.lock() {
+            Some(Err(Failure::Io(kind, message))) => {
+                return Err(io::Error::new(*kind, message.clone()));
+            }
+            Some(Err(Failure::Unchecked(message))) => message.clone(),
+            _ => return Ok(()),
+        };
+        panic::resume_unwind(Box::new(unchecked))
     }
 }
 

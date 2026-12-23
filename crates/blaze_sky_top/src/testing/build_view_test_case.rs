@@ -261,6 +261,40 @@ fn replace_first_after_out(s: &str, match_len: impl Fn(&str) -> Option<usize>) -
     s.to_string()
 }
 
+/// A generating action known to be a `SpawnAction` (Java's `(SpawnAction)` cast of
+/// `getGeneratingAction`): dereferences to the `SpawnAction`.
+pub struct SpawnActionRef(blaze_actions::ActionRef);
+
+impl SpawnActionRef {
+    /// Java `(SpawnAction) action`.
+    fn cast(action: blaze_actions::ActionRef) -> SpawnActionRef {
+        if action
+            .as_any()
+            .downcast_ref::<blaze_actions::analysis::actions::spawn_action::SpawnAction>()
+            .is_none()
+        {
+            panic!("java.lang.ClassCastException: {action:?} is not a SpawnAction");
+        }
+        SpawnActionRef(action)
+    }
+
+    /// The action itself.
+    pub fn action(&self) -> &blaze_actions::ActionRef {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for SpawnActionRef {
+    type Target = blaze_actions::analysis::actions::spawn_action::SpawnAction;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_any()
+            .downcast_ref()
+            .expect("checked in SpawnActionRef::cast")
+    }
+}
+
 /// `BuildViewTestCase.findArtifactNamed(name, artifacts, context)`.
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1027 BuildViewTestCase.findArtifactNamed
 fn find_artifact_named(
@@ -292,6 +326,13 @@ pub const LOADING_PHASE_THREADS: usize = 20;
 
 /// Test SkyFunctions added to the harness's executor ([`BuildViewTestCase::set_extra_sky_functions`]).
 pub type ExtraSkyFunctions = Arc<dyn Fn(EvaluatorBuilder) -> EvaluatorBuilder + Send + Sync>;
+
+/// A test's builtin modules ([`BuildViewTestCase::set_builtin_modules`]).
+pub type BuiltinModules = Arc<
+    dyn Fn(&Path) -> IndexMap<String, blaze_bzlmod_model::module::NonRegistryOverride>
+        + Send
+        + Sync,
+>;
 
 /// A `PrecomputedValue.injected(...)` of `injectExtraPrecomputedValues` (the values tests inject).
 #[derive(Clone, Debug)]
@@ -552,7 +593,7 @@ impl blaze_util::profiler::Clock for HarnessClock {
 /// field until the next `update` (AnalysisTestCase.java:157, :419). Blaze's next command reuses
 /// the kept graph only when nothing else holds its evaluator (`check_kept_graph_unshared`), so
 /// the stored result holds the server state instead and finds the graph on each read.
-// Java: com/google/devtools/build/lib/analysis/BuildView.java:713 BuildView.update
+// Java: com/google/devtools/build/lib/analysis/BuildView.java:216 BuildView.update
 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:186 AbstractInMemoryMemoizingEvaluator.evaluate
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:157 AnalysisTestCase.analysisResult
 ///
@@ -691,6 +732,8 @@ pub struct BuildViewTestCase {
     precomputed_args: Vec<String>,
     /// `AnalysisMock.getSkyFunctions`: test SkyFunctions registered in the executor.
     extra_sky_functions: Option<ExtraSkyFunctions>,
+    /// `AnalysisMock.getBuiltinModules` when a test replaced it; `None` is the mock's.
+    builtin_modules: Option<BuiltinModules>,
     /// `ruleClassProvider` when a test replaced it (`useRuleClassProvider`); `None` is Bazel's.
     rule_class_providers: Option<Arc<RuleClassProviders>>,
     /// The analysis services of the current executor, for `RULE_CONTEXT_FOR_TESTING`.
@@ -851,6 +894,7 @@ impl BuildViewTestCase {
             repo_precomputed: Default::default(),
             precomputed_args: Vec::new(),
             extra_sky_functions: None,
+            builtin_modules: None,
             rule_class_providers: None,
             rule_context_services: Default::default(),
             rule_context_nonce: 0,
@@ -1160,6 +1204,24 @@ impl BuildViewTestCase {
         self.extra_sky_functions = Some(Arc::new(f));
         // Java passes them to the builder of a new executor only (initializeSkyframeExecutor,
         // AnalysisTestCase.createSkyframeExecutor): a new graph.
+        self.reset_graph();
+    }
+
+    /// Replaces the builtin modules of the harness's executor (Java: a test's
+    /// `AnalysisMock.Delegate` overriding `getBuiltinModules`, as RepositoryMappingFunctionTest
+    /// .java:58 does). `f` gets the workspace directory, as the mock's method does. The next
+    /// executor is built with them.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java:318 AnalysisMock.Delegate.getBuiltinModules
+    pub fn set_builtin_modules(
+        &mut self,
+        f: impl Fn(&Path) -> IndexMap<String, blaze_bzlmod_model::module::NonRegistryOverride>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.builtin_modules = Some(Arc::new(f));
+        // Java hands them to the builder of a new executor only (initializeSkyframeExecutor):
+        // a new graph.
         self.reset_graph();
     }
 
@@ -1944,6 +2006,9 @@ impl BuildViewTestCase {
             top_level_build_options: Some((**build_options).clone()),
             execution: None,
             syscall_cache: Some(self.executor_syscall_cache()),
+            // BuildViewTestCase sets no supplier: isMergedSkyframeAnalysisExecution is false.
+            merged_skyframe_analysis_execution: false,
+            package_locator: None,
         };
         // The harness's own test function (`getRuleContextForTesting`), then the test's.
         let slot = self.rule_context_services.clone();
@@ -1958,7 +2023,10 @@ impl BuildViewTestCase {
         let executor = SkyframeExecutor::create_with_rule_class_providers(
             inputs,
             None,
-            Some(self.analysis_mock.get_builtin_modules(&self.root_directory)),
+            Some(match &self.builtin_modules {
+                Some(f) => f(&self.root_directory),
+                None => self.analysis_mock.get_builtin_modules(&self.root_directory),
+            }),
             Some(&extra_sky_functions),
             self.rule_class_providers.as_deref(),
         )
@@ -2824,6 +2892,31 @@ impl BuildViewTestCase {
         let files_to_build = get_files_to_build(target);
         let artifact = find_artifact_named(output_name, &files_to_build, "filesToBuild");
         self.get_generating_action(&artifact)
+    }
+
+    /// `getGeneratingSpawnAction(artifact)`: the generating action of `artifact`, which must be
+    /// a `SpawnAction` (Java's cast; `None` where Java's `getGeneratingAction` gives null).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1049 BuildViewTestCase.getGeneratingSpawnAction
+    pub fn get_generating_spawn_action(&mut self, artifact: &Artifact) -> Option<SpawnActionRef> {
+        self.get_generating_action(artifact)
+            .map(SpawnActionRef::cast)
+    }
+
+    /// `getGeneratingSpawnAction(target, outputName)`: the spawn action generating the file to
+    /// build of `target` named `output_name`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1053 BuildViewTestCase.getGeneratingSpawnAction
+    pub fn get_generating_spawn_action_for_output(
+        &mut self,
+        target: &ConfiguredTarget,
+        output_name: &str,
+    ) -> Option<SpawnActionRef> {
+        let files_to_build = get_files_to_build(target);
+        let artifact = find_artifact_named(
+            output_name,
+            &files_to_build,
+            &target.get_label().to_string(),
+        );
+        self.get_generating_spawn_action(&artifact)
     }
 
     // -----------------------------------------------------------------------------------------

@@ -7,7 +7,8 @@
 //! cancellation of this future forwarded to the future it was set from), `cancel`, `addListener`
 //! with `directExecutor()`, `isDone`, `isCancelled`, `get`, `Futures.getDone`,
 //! `Futures.immediateFuture` and `Futures.immediateCancelledFuture`, and `Awaited`, the Rust glue that
-//! awaits a future. Left out: `get` with a
+//! awaits a future. A `setFuture` on a future that was cancelled first cancels the future it is
+//! given, with the flag of that first cancel. Left out: `get` with a
 //! timeout, listeners on an executor other than the direct one, `wasInterrupted`,
 //! `interruptTask` (a Rust thread cannot be interrupted) and `toString` with its
 //! `pendingToString` hook. `get` does not throw `InterruptedException`: a Rust thread cannot be
@@ -77,6 +78,8 @@ pub trait ListenableFuture<V>: Send + Sync {
 pub fn get_done<V>(future: &dyn ListenableFuture<V>) -> Result<V, FutureError> {
     match future.outcome_if_done() {
         Some(outcome) => outcome,
+        // PORT: Guava ends this message with the future's `toString()`, which is not ported; the
+        // tail ": not done" is Blaze's own.
         None => panic!("IllegalStateException: Future was expected to be done: not done"),
     }
 }
@@ -106,7 +109,9 @@ enum Outcome<V> {
     SetFuture(Arc<dyn ListenableFuture<V>>),
     Value(V),
     Failure(Cause),
-    Cancelled,
+    /// Cancelled, with the `mayInterruptIfRunning` of the cancel that did it (handed on to a
+    /// future given to `setFuture` afterwards).
+    Cancelled(bool),
 }
 
 struct State<V> {
@@ -175,20 +180,32 @@ impl<V: Clone + Send + Sync + 'static> AbstractFuture<V> {
 
     /// `setFuture(future)`: completes this future with the outcome of `future` once that is done,
     /// and forwards a cancellation of this future to `future`. `false` if this future is done or
-    /// was already given a future.
+    /// was already given a future; when this future was cancelled, `future` is cancelled too,
+    /// with the same `mayInterruptIfRunning`.
     pub fn set_future(self: &Arc<Self>, future: Arc<dyn ListenableFuture<V>>) -> bool {
         if future.is_done() {
+            // A cancel of a done `future` would change nothing, so a cancelled `self` only
+            // returns `false` here.
             let outcome = outcome_of(future.as_ref());
             return self
                 .complete_if(|o| matches!(o, Outcome::Pending), outcome)
                 .0;
         }
-        {
+        let cancelled_with = {
             let mut state = self.state.lock();
-            if !matches!(state.outcome, Outcome::Pending) {
-                return false;
+            let cancelled_with = match &state.outcome {
+                Outcome::Pending => None,
+                Outcome::Cancelled(may_interrupt_if_running) => Some(*may_interrupt_if_running),
+                _ => return false,
+            };
+            if cancelled_with.is_none() {
+                state.outcome = Outcome::SetFuture(future.clone());
             }
-            state.outcome = Outcome::SetFuture(future.clone());
+            cancelled_with
+        };
+        if let Some(may_interrupt_if_running) = cancelled_with {
+            future.cancel(may_interrupt_if_running);
+            return false;
         }
         let owner = self.clone();
         let source = future.clone();
@@ -208,7 +225,7 @@ fn outcome_of<V>(future: &dyn ListenableFuture<V>) -> Outcome<V> {
     match get_done(future) {
         Ok(value) => Outcome::Value(value),
         Err(FutureError::Execution(cause)) => Outcome::Failure(cause),
-        Err(FutureError::Cancelled) => Outcome::Cancelled,
+        Err(FutureError::Cancelled) => Outcome::Cancelled(false),
     }
 }
 
@@ -222,7 +239,7 @@ impl<V: Clone + Send + Sync + 'static> ListenableFuture<V> for AbstractFuture<V>
     fn cancel(&self, may_interrupt_if_running: bool) -> bool {
         let (cancelled, propagate_to) = self.complete_if(
             |o| matches!(o, Outcome::Pending | Outcome::SetFuture(_)),
-            Outcome::Cancelled,
+            Outcome::Cancelled(may_interrupt_if_running),
         );
         if let Some(future) = propagate_to {
             future.cancel(may_interrupt_if_running);
@@ -249,7 +266,7 @@ impl<V: Clone + Send + Sync + 'static> ListenableFuture<V> for AbstractFuture<V>
     }
 
     fn is_cancelled(&self) -> bool {
-        matches!(self.state.lock().outcome, Outcome::Cancelled)
+        matches!(self.state.lock().outcome, Outcome::Cancelled(_))
     }
 
     fn get(&self) -> Result<V, FutureError> {
@@ -259,7 +276,7 @@ impl<V: Clone + Send + Sync + 'static> ListenableFuture<V> for AbstractFuture<V>
                 Outcome::Pending | Outcome::SetFuture(_) => self.done.wait(&mut state),
                 Outcome::Value(value) => return Ok(value.clone()),
                 Outcome::Failure(cause) => return Err(FutureError::Execution(cause.clone())),
-                Outcome::Cancelled => return Err(FutureError::Cancelled),
+                Outcome::Cancelled(_) => return Err(FutureError::Cancelled),
             }
         }
     }
@@ -269,7 +286,7 @@ impl<V: Clone + Send + Sync + 'static> ListenableFuture<V> for AbstractFuture<V>
             Outcome::Pending | Outcome::SetFuture(_) => None,
             Outcome::Value(value) => Some(Ok(value.clone())),
             Outcome::Failure(cause) => Some(Err(FutureError::Execution(cause.clone()))),
-            Outcome::Cancelled => Some(Err(FutureError::Cancelled)),
+            Outcome::Cancelled(_) => Some(Err(FutureError::Cancelled)),
         }
     }
 }

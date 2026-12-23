@@ -51,6 +51,12 @@ struct CcCompilationContextData {
     framework_include_dirs: NestedSet<String>,
     external_include_dirs: NestedSet<String>,
     include_dir_errors: Option<Box<IncludeDirErrors>>,
+    /// `defines` read when the context is made (module PORT note); a failed read is kept and
+    /// thrown by [`CcCompilationContext::get_defines`], as Java throws only when it is called.
+    defines: Result<NestedSet<String>, String>,
+    /// `local_defines` read when the context is made, kept like `defines`; thrown by
+    /// [`CcCompilationContext::get_non_transitive_defines`].
+    local_defines: Result<NestedSet<String>, String>,
 }
 
 impl CcCompilationContextData {
@@ -70,6 +76,14 @@ impl CcCompilationContextData {
             && same_set(&self.external_include_dirs, &other.external_include_dirs)
             && self.include_dir_errors.is_none()
             && other.include_dir_errors.is_none()
+            && match (&self.defines, &other.defines) {
+                (Ok(a), Ok(b)) => same_set(a, b),
+                _ => false,
+            }
+            && match (&self.local_defines, &other.local_defines) {
+                (Ok(a), Ok(b)) => same_set(a, b),
+                _ => false,
+            }
     }
 }
 
@@ -143,6 +157,25 @@ fn artifact_set_checked(info: &StarlarkInfo, field: &str) -> Result<NestedSet<Ar
         return Err(field_type_error(field, v, "depset").to_string());
     }
     depset_get_set_artifacts(v)
+}
+
+/// Java `starlarkInfo.getValue(field, Depset.class).getSet(String.class)`, with the exception a
+/// getter throws (`IllegalStateException` wrapping the cast's error, or the
+/// `NullPointerException` of an unset field) as the `Err` text.
+fn string_set(info: &StarlarkInfo, field: &str) -> Result<NestedSet<String>, String> {
+    let Some(v) = info.get_field(field) else {
+        // Java: getValue returns null, then `.getSet` throws NullPointerException.
+        return Err(format!(
+            "NullPointerException: CcCompilationContext field '{field}'"
+        ));
+    };
+    if Depset::from_value(v).is_none() {
+        return Err(format!(
+            "IllegalStateException: {}",
+            field_type_error(field, v, "depset")
+        ));
+    }
+    depset_get_set_strings(v).map_err(|e| format!("IllegalStateException: {e}"))
 }
 
 /// Java `getPathFragmentList(fieldName)`: keeps the shared `NestedSet<String>` during analysis
@@ -233,6 +266,8 @@ impl CcCompilationContext {
             framework_include_dirs,
             external_include_dirs,
             include_dir_errors,
+            defines: string_set(info, "defines"),
+            local_defines: string_set(info, "local_defines"),
         }))
     }
 
@@ -504,6 +539,25 @@ impl CcCompilationContext {
         set.extend(header_info.separate_module_headers.iter().cloned());
         set.into_iter().collect()
     }
+
+    /// The defines needed to compile this target, those of its transitive deps included, in a
+    /// deterministic order.
+    // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:524 CcCompilationContext.getDefines
+    pub fn get_defines(&self) -> Vec<String> {
+        match &self.0.defines {
+            Ok(defines) => defines.to_list().to_vec(),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// The defines needed to compile this target, without those of its transitive deps.
+    // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:536 CcCompilationContext.getNonTransitiveDefines
+    pub fn get_non_transitive_defines(&self) -> Vec<String> {
+        match &self.0.local_defines {
+            Ok(local_defines) => local_defines.to_list().to_vec(),
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
 
 // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:222 IncludeScanningHeaderDataHelper.handleArtifact
@@ -685,6 +739,8 @@ mod tests {
             framework_include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
             external_include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
             include_dir_errors: None,
+            defines: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
+            local_defines: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
         }))
     }
 
@@ -753,6 +809,8 @@ mod same_as_tests {
             framework_include_dirs: empty_strings.clone(),
             external_include_dirs: empty_strings.clone(),
             include_dir_errors: None,
+            defines: Ok(empty_strings.clone()),
+            local_defines: Ok(empty_strings.clone()),
         }
     }
 

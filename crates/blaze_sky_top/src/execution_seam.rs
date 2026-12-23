@@ -74,18 +74,18 @@ impl ActionLookupValue for ConfiguredTargetActionLookupValue {
 pub struct AspectActionLookupValue(pub Arc<AspectValue>);
 
 impl ActionLookupValue for AspectActionLookupValue {
-    // Java: com/google/devtools/build/lib/actions/BasicActionLookupValue.java:33 BasicActionLookupValue.getActions
+    // Java: com/google/devtools/build/lib/actions/BasicActionLookupValue.java:34 BasicActionLookupValue.getActions
     fn get_actions(&self) -> &[ActionRef] {
         self.0.get_actions()
     }
 }
 
 /// `TopLevelAspectsValue` as an `ActionLookupValue`: it owns no actions.
-// Java: com/google/devtools/build/lib/skyframe/TopLevelAspectsValue.java:28 TopLevelAspectsValue
+// Java: com/google/devtools/build/lib/skyframe/TopLevelAspectsValue.java:30 TopLevelAspectsValue
 pub struct TopLevelAspectsActionLookupValue(pub Arc<TopLevelAspectsValue>);
 
 impl ActionLookupValue for TopLevelAspectsActionLookupValue {
-    // Java: com/google/devtools/build/lib/skyframe/TopLevelAspectsValue.java:40 TopLevelAspectsValue.getActions
+    // Java: com/google/devtools/build/lib/skyframe/TopLevelAspectsValue.java:42 TopLevelAspectsValue.getActions
     fn get_actions(&self) -> &[ActionRef] {
         self.0.get_actions()
     }
@@ -655,7 +655,7 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
         conflict_checking_mode_in_this_build() == ConflictCheckingMode::WITH_TRAVERSAL
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:661 BuildDriverFunction.checkActionConflicts
+    // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:662 BuildDriverFunction.checkActionConflicts
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:197 BuildDriverFunction.compute
     fn check_action_conflicts(&self, key: &BuildDriverKey) -> Result<(), ComputeError> {
         // incrementalArtifactConflictFinder.get(): a null value means that the conflict checker
@@ -909,7 +909,7 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TargetCompletor.java:66 TargetCompletor.getValueAndArtifactsToBuild
+    // Java: com/google/devtools/build/lib/skyframe/CompletionFunction.java:365 CompletionFunction.getValueAndArtifactsToBuild
     fn get_configured_target(
         &self,
         key: &ActionLookupKeyRef,
@@ -1209,7 +1209,7 @@ impl ConfiguredTargetView for SkyframeConfiguredTargetView {
         self
     }
 
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:37 ConfiguredTarget.getLabel
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:52 ConfiguredTarget.getLabel
     fn get_label(&self) -> Label {
         self.configured_target.get_label()
     }
@@ -1240,7 +1240,7 @@ impl ConfiguredTargetView for SkyframeConfiguredTargetView {
             })
     }
 
-    // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:176 AliasConfiguredTarget.getOriginalLabel
+    // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:236 AliasConfiguredTarget.getOriginalLabel
     fn get_original_label(&self) -> Label {
         self.configured_target.get_original_label()
     }
@@ -1259,7 +1259,7 @@ impl ConfiguredTargetView for SkyframeConfiguredTargetView {
         }))
     }
 
-    // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:55 AbstractConfiguredTarget.getConfigurationChecksum
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:58 ConfiguredTarget.getConfigurationChecksum
     fn get_configuration_checksum(&self) -> Option<String> {
         self.configured_target.get_configuration_checksum()
     }
@@ -1364,7 +1364,7 @@ impl SkyframeConfiguredAspectView {
     }
 
     /// `AspectKey.getLabel() + ", aspect " + getAspectClass().getName()`.
-    // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:88 AspectCompletor.getLocationIdentifier
+    // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:79 AspectCompletor.getLocationIdentifier
     pub fn get_location_identifier(&self) -> String {
         format!(
             "{}, aspect {}",
@@ -1381,7 +1381,7 @@ impl fmt::Debug for SkyframeConfiguredAspectView {
 }
 
 impl ConfiguredAspectView for SkyframeConfiguredAspectView {
-    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:171 AspectKeyCreator.AspectKey.getLabel
+    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:172 AspectKeyCreator.AspectKey.getLabel
     fn get_label(&self) -> Label {
         self.key.get_label().clone()
     }
@@ -1397,12 +1397,12 @@ impl ConfiguredAspectView for SkyframeConfiguredAspectView {
         self.value.get_transitive_packages()
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:185 AspectKeyCreator.AspectKey.getAspectClass
+    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:186 AspectKeyCreator.AspectKey.getAspectClass
     fn get_aspect_class_name(&self) -> String {
         self.key.get_aspect_class().get_name().to_owned()
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:79 AspectKeyCreator.AspectBaseKey.getBaseConfiguredTargetKey
+    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:80 AspectKeyCreator.AspectBaseKey.getBaseConfiguredTargetKey
     fn get_base_configured_target_key(&self) -> ActionLookupKeyRef {
         ActionLookupKeyRef::new(self.key.get_base_configured_target_key().clone())
     }
@@ -1416,7 +1416,7 @@ impl ConfiguredAspectView for SkyframeConfiguredAspectView {
         ActionLookupKeyRef::new(self.key.clone())
     }
 
-    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:105 AspectValue.getWritesOutputToMasterLog
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:100 AspectValue.getWritesOutputToMasterLog
     fn get_writes_output_to_master_log(&self) -> bool {
         self.value.get_writes_output_to_master_log()
     }
@@ -1737,7 +1737,7 @@ pub fn build_driver_aspect_keys(
 /// evaluation (`RemoteLeaseExtension.getActionFromSkyKey`); the keys and values of
 /// [`SkyframeAnalysisSeam::get_action_lookup_value`]. `None` when the graph has no done value.
 // Java: com/google/devtools/build/lib/remote/RemoteLeaseExtension.java:230 RemoteLeaseExtension.getActionFromSkyKey
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4439 SkyframeExecutor.getExistingActionLookupValue
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4440 SkyframeExecutor.getExistingActionLookupValue
 pub fn get_existing_action_lookup_value(
     evaluator: &blaze_skyframe::Evaluator,
     key: &ActionLookupKeyRef,

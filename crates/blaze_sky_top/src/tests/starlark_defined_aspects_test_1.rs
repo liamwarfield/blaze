@@ -204,7 +204,7 @@ fn string_of(v: Value) -> String {
 }
 
 /// `OutputGroupInfo.get(configuredAspect)`.
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:137 OutputGroupInfo.get
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:173 OutputGroupInfo.get
 fn output_group_info_of_aspect(aspect: &AspectValue) -> Option<OutputGroupInfo> {
     let providers = aspect.get_providers();
     let info = providers.get(&OUTPUT_GROUP_INFO.key())?;
@@ -216,7 +216,7 @@ fn output_group_info_of_aspect(aspect: &AspectValue) -> Option<OutputGroupInfo> 
 }
 
 /// `OutputGroupInfo.get(configuredTarget)`.
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:132 OutputGroupInfo.get
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:173 OutputGroupInfo.get
 fn output_group_info_of_target(target: &ConfiguredTarget) -> Option<OutputGroupInfo> {
     let info = target.get(&OUTPUT_GROUP_INFO.key())?;
     Some(

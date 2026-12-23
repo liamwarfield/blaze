@@ -1564,16 +1564,12 @@ mod tests {
         }
     }
 
-    /// `TreeFileArtifact.createTreeOutput(tree, path)` with `contents` written (Java
-    /// `FileSystemUtils.writeIsoLatin1`).
+    /// `TreeFileArtifact.createTreeOutput(tree, path)` with the line `contents` written by
+    /// `FileSystemUtils.writeIsoLatin1` (through `writeFile`, FilesystemValueCheckerTest.java:211).
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:496 FilesystemValueCheckerTest.createTreeFileArtifactWithContent
     fn tree_file(tree: &Artifact, rel: &str, contents: &str) -> Artifact {
         let file = Artifact::create_tree_output_str(tree, rel);
-        let path = file.get_path();
-        path.get_parent_directory()
-            .unwrap()
-            .create_directory_and_parents()
-            .unwrap();
-        write(&path, contents);
+        blaze_vfs::file_system_utils::write_iso_latin1(&file.get_path(), &[contents]).unwrap();
         file
     }
 

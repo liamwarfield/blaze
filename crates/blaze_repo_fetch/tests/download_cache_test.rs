@@ -64,11 +64,13 @@ fn external_target(f: &Fixture) -> Path {
     target_directory.get_child(f.downloaded_file.get_base_name())
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:111 DownloadCacheTest.testNonExistentCacheValue
 fn test_non_existent_cache_value(f: Fixture) {
     let fake_hash = "a".repeat(64);
     assert!(!f.download_cache.exists(&fake_hash, f.key_type));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:118 DownloadCacheTest.testPutCacheValue
 fn test_put_cache_value(f: Fixture) {
     f.download_cache
         .put(f.hash, &f.downloaded_file, f.key_type, None)
@@ -76,6 +78,7 @@ fn test_put_cache_value(f: Fixture) {
     assert_eq!(read(&f.downloaded_file), read(&cache_value(&f)));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:132 DownloadCacheTest.testPutCacheValueWithoutHash
 fn test_put_cache_value_without_hash(f: Fixture) {
     let cache_key = f
         .download_cache
@@ -85,6 +88,7 @@ fn test_put_cache_value_without_hash(f: Fixture) {
     assert_eq!(read(&f.downloaded_file), read(&cache_value(&f)));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:148 DownloadCacheTest.testPutCacheValueIdempotent
 fn test_put_cache_value_idempotent(f: Fixture) {
     f.download_cache
         .put(f.hash, &f.downloaded_file, f.key_type, None)
@@ -95,6 +99,7 @@ fn test_put_cache_value_idempotent(f: Fixture) {
     assert_eq!(read(&f.downloaded_file), read(&cache_value(&f)));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:162 DownloadCacheTest.testPutCacheValueConcurrent
 fn test_put_cache_value_concurrent(f: Fixture) {
     let f = Arc::new(f);
     let handles: Vec<_> = (0..100)
@@ -118,6 +123,7 @@ fn test_put_cache_value_concurrent(f: Fixture) {
     assert_eq!(read(&f.downloaded_file), read(&cache_value(&f)));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:194 DownloadCacheTest.testGetCacheValue
 fn test_get_cache_value(f: Fixture) {
     f.download_cache
         .put(f.hash, &f.downloaded_file, f.key_type, None)
@@ -132,6 +138,7 @@ fn test_get_cache_value(f: Fixture) {
     assert_eq!(actual_target_path, target_path);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:214 DownloadCacheTest.testGetNullCacheValue
 fn test_get_null_cache_value(f: Fixture) {
     let target_path = external_target(&f);
     let actual = f
@@ -141,6 +148,7 @@ fn test_get_null_cache_value(f: Fixture) {
     assert!(actual.is_none());
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:225 DownloadCacheTest.testInvalidSha256Throws
 fn test_invalid_sha256_throws(f: Fixture) {
     let e = f
         .download_cache
@@ -152,6 +160,7 @@ fn test_invalid_sha256_throws(f: Fixture) {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:233 DownloadCacheTest.testPoisonedCache
 fn test_poisoned_cache(f: Fixture) {
     let poisoned_value = cache_value(&f);
     poisoned_value
@@ -169,6 +178,7 @@ fn test_poisoned_cache(f: Fixture) {
     assert!(e.get_message().contains("Please delete the directory"));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:249 DownloadCacheTest.testGetChecksum
 fn test_get_checksum(f: Fixture) {
     assert_eq!(
         download_cache::get_checksum(f.key_type, &f.downloaded_file).unwrap(),
@@ -176,16 +186,19 @@ fn test_get_checksum(f: Fixture) {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:269 DownloadCacheTest.testAssertFileChecksumPass
 fn test_assert_file_checksum_pass(f: Fixture) {
     download_cache::assert_file_checksum(f.hash, &f.downloaded_file, f.key_type).unwrap();
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:274 DownloadCacheTest.testAssertFileChecksumFail
 fn test_assert_file_checksum_fail(f: Fixture) {
     let e = download_cache::assert_file_checksum(&"a".repeat(64), &f.downloaded_file, f.key_type)
         .unwrap_err();
     assert!(e.get_message().contains("does not match expected"));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:284 DownloadCacheTest.testCanonicalId
 fn test_canonical_id(f: Fixture) {
     f.download_cache
         .put(f.hash, &f.downloaded_file, f.key_type, Some("fooid"))
@@ -213,7 +226,7 @@ const BLAKE3_HASH: &str = "54e00265e2516f168096da17059a6109563d9ba64a0b77cdc4b33
 
 /// The `digestHashFunction` parameter that goes with each key type in the parameter list
 /// (SHA256 with `KeyType.SHA256`, BLAKE3 with `KeyType.BLAKE3`).
-// Java: com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:61 DownloadCacheTest.getKeyType
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:62 DownloadCacheTest.getKeyType
 fn digest_hash_function(key_type: KeyType) -> DigestHashFunction {
     if key_type == KeyType::SHA256 {
         DigestHashFunction::Sha256
@@ -224,7 +237,7 @@ fn digest_hash_function(key_type: KeyType) -> DigestHashFunction {
     }
 }
 
-// Java: com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:254 DownloadCacheTest.testGetChecksumWithFastDigest
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/cache/DownloadCacheTest.java:255 DownloadCacheTest.testGetChecksumWithFastDigest
 fn test_get_checksum_with_fast_digest(f: Fixture) {
     let fast_digest_checksum = "cfe5ed57e6e323555b379c660aa8d35b70c2f8f07cf03ad6747266495ac13be0";
     // PORT: Java spies on the downloaded file's Path so that `getFastDigest` returns the bytes

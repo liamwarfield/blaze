@@ -193,7 +193,7 @@ impl RegisteredToolchainsCycleReporter {
     /// Returns the first `SkyKey` that is an instance of `ConfiguredTargetKey` and follows
     /// `RegisteredToolchainsValue.Key`. This will loop over the cycle in case the
     /// `RegisteredToolchainsValue` is not first in the list.
-    // Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsCycleReporter.java:121 RegisteredToolchainsCycleReporter.findRootConfiguredTarget
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsCycleReporter.java:124 RegisteredToolchainsCycleReporter.findRootConfiguredTarget
     fn find_root_configured_target(cycle: &[SkyKey]) -> Option<&ConfiguredTargetKey> {
         // Loop over the cycle, possibly twice, first looking for RegisteredToolchainsValue, then
         // finding the first ConfiguredTargetKey.
@@ -218,7 +218,7 @@ impl RegisteredToolchainsCycleReporter {
 }
 
 impl SingleCycleReporter for RegisteredToolchainsCycleReporter {
-    // Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsCycleReporter.java:61 RegisteredToolchainsCycleReporter.maybeReportCycle
+    // Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsCycleReporter.java:62 RegisteredToolchainsCycleReporter.maybeReportCycle
     fn maybe_report_cycle(
         &self,
         _top_level_key: &SkyKey,

@@ -289,7 +289,7 @@ impl IncrementalPackageRoots {
 /// `singleSourceRoot`. For external repositories, the lookup consults
 /// `threadSafeExternalRepoPackageRootsMap` and falls back to `fallbackPackageRootLookup` if
 /// present.
-// Java: com/google/devtools/build/lib/skyframe/IncrementalPackageRoots.java:239 IncrementalPackageRoots.getPackageRootLookup
+// Java: com/google/devtools/build/lib/skyframe/IncrementalPackageRoots.java:240 IncrementalPackageRoots.getPackageRootLookup
 impl PackageRootLookup for IncrementalPackageRoots {
     fn get_root_for_package(&self, package_id: &PackageIdentifier) -> Option<Root> {
         if package_id.get_repository().is_main() {

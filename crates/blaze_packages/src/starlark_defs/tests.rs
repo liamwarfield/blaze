@@ -1681,6 +1681,43 @@ fn allowed_file(attr: &Attribute, filename: &str) -> bool {
         .apply(filename)
 }
 
+// Java: StarlarkRuleClassFunctionsTest.testAttrEquality
+// PORT: Guava's EqualsTester also compares `hashCode`; `Attribute.hashCode` is not ported (the
+// skip line at `Attribute`: an Attribute is never a hash key here), so the groups are checked
+// with `equals` only: each member equals every member of its group and no member of another.
+#[test]
+fn test_attr_equality() {
+    let groups: Vec<[Attribute; 2]> = [
+        ("foo", "attr.string_list(default = [])"),
+        ("bar", "attr.string_list(default = [])"),
+        ("bar", "attr.label_list(default = [])"),
+        ("foo", "attr.string_list(default = ['hello'])"),
+        (
+            "foo",
+            "attr.string_list(doc = 'Blah blah blah', default = [])",
+        ),
+        ("foo", "attr.string_list(mandatory = True, default = [])"),
+        ("foo", "attr.string_list(allow_empty = False, default = [])"),
+    ]
+    .iter()
+    .map(|(name, expr)| {
+        [
+            build_attribute("teq.bzl", name, expr),
+            build_attribute("teq.bzl", name, expr),
+        ]
+    })
+    .collect();
+    for (i, group_i) in groups.iter().enumerate() {
+        for (j, group_j) in groups.iter().enumerate() {
+            for a in group_i {
+                for b in group_j {
+                    assert_eq!(a == b, i == j, "group {i} against group {j}");
+                }
+            }
+        }
+    }
+}
+
 // Java: StarlarkRuleClassFunctionsTest.testAttrWithList
 #[test]
 fn test_attr_with_list() {
@@ -3068,4 +3105,138 @@ fn native_aspect_required_by_a_starlark_aspect() {
     b.add_starlark_aspect(super::aspect::aspect_handle_of(&m.get("a").unwrap()).unwrap())
         .unwrap();
     check(&b.build());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testLabelWithStrictVisibility
+// PORT: Java evaluates each expression with `Starlark.eval` in a module made by
+// `Module.withPredeclaredAndData(StarlarkSemantics.DEFAULT, getFixedBzlToplevels(), clientData)`,
+// on the test's thread; here each one is `r = <expr>`, executed as the top level of such a module
+// (its extra value the hand-made BazelModuleContext) on a .bzl initialization thread with the
+// .bzl globals of this file's `registry()`.
+#[test]
+fn test_label_with_strict_visibility() {
+    use blaze_cmdline::PackageIdentifier;
+    use blaze_cmdline::RepositoryMapping;
+    use blaze_cmdline::RepositoryName;
+    use blaze_vfs::PathFragment;
+
+    let current_repo = RepositoryName::create_unvalidated("module+1.2.3");
+    let other_repo = RepositoryName::create_unvalidated("dep+4.5");
+    let bzl_label = Label::create_in_package(
+        &PackageIdentifier::create(current_repo.clone(), PathFragment::create("lib")),
+        "label.bzl",
+    )
+    .unwrap();
+    // BazelModuleContext.create(createFakeModuleKeyForTesting(bzlLabel), mapping, "lib/label.bzl",
+    // no loads, an empty digest, ...)
+    let client_data = Arc::new(BazelModuleContext {
+        label: bzl_label,
+        is_builtins: false,
+        repo_mapping: RepositoryMapping::create(
+            [("my_module", current_repo.clone()), ("dep", other_repo)],
+            current_repo,
+        ),
+        filename: "lib/label.bzl".to_owned(),
+        loads: Vec::new(),
+        bzl_transitive_digest: Vec::new(),
+    });
+    // eval(module, expr): the string value, or the EvalException's message.
+    let eval = |expr: &str| -> Result<String, String> {
+        let src = format!("r = {expr}\n");
+        let client_data = client_data.clone();
+        let m = eval::run_on_evaluation_thread(move || {
+            let semantics = StarlarkSemantics::java_default();
+            let ctx = ThreadContext::new(
+                Phase::BzlLoad,
+                Arc::new(semantics.clone()),
+                Arc::new(CollectingEvents::default()),
+            );
+            let globals = registry().build(FileKind::Bzl, &semantics);
+            eval::compile(FileKind::Bzl, "", src).and_then(|c| {
+                eval::exec_module_with_extra_value(
+                    c,
+                    &globals,
+                    &LoadMap::new(),
+                    &ctx,
+                    &Default::default(),
+                    |module| {
+                        module
+                            .heap()
+                            .alloc(crate::bzl_context::BazelModuleContextValue(client_data))
+                    },
+                )
+            })
+        });
+        m.map(|m| {
+            m.get("r")
+                .unwrap()
+                .value()
+                .to_value()
+                .unpack_str()
+                .expect("a string")
+                .to_owned()
+        })
+        .map_err(|e| e.message)
+    };
+
+    assert_eq!(
+        eval("Label('//foo:bar').workspace_root").unwrap(),
+        "external/module+1.2.3"
+    );
+    assert_eq!(
+        eval("Label('@my_module//foo:bar').workspace_root").unwrap(),
+        "external/module+1.2.3"
+    );
+    assert_eq!(
+        eval("Label('@@module+1.2.3//foo:bar').workspace_root").unwrap(),
+        "external/module+1.2.3"
+    );
+    assert_eq!(
+        eval("Label('@dep//foo:bar').workspace_root").unwrap(),
+        "external/dep+4.5"
+    );
+    assert_eq!(
+        eval("Label('@@dep+4.5//foo:bar').workspace_root").unwrap(),
+        "external/dep+4.5"
+    );
+    assert_eq!(eval("Label('@@//foo:bar').workspace_root").unwrap(), "");
+
+    assert_eq!(
+        eval("Label('//foo:bar').repo_root").unwrap(),
+        "external/module+1.2.3"
+    );
+    assert_eq!(
+        eval("Label('@my_module//foo:bar').repo_root").unwrap(),
+        "external/module+1.2.3"
+    );
+    assert_eq!(
+        eval("Label('@@module+1.2.3//foo:bar').repo_root").unwrap(),
+        "external/module+1.2.3"
+    );
+    assert_eq!(
+        eval("Label('@dep//foo:bar').repo_root").unwrap(),
+        "external/dep+4.5"
+    );
+    assert_eq!(
+        eval("Label('@@dep+4.5//foo:bar').repo_root").unwrap(),
+        "external/dep+4.5"
+    );
+    assert_eq!(eval("Label('@@//foo:bar').repo_root").unwrap(), "");
+
+    assert_eq!(eval("str(Label('@@//foo:bar'))").unwrap(), "@@//foo:bar");
+    assert_eq!(
+        eval("Label('@//foo:bar').workspace_name").unwrap_err(),
+        "'workspace_name' is not allowed on invalid Label @@[unknown repo '' requested from \
+         @@module+1.2.3]//foo:bar"
+    );
+    assert_eq!(
+        eval("Label('@//foo:bar').workspace_root").unwrap_err(),
+        "'workspace_root' is not allowed on invalid Label @@[unknown repo '' requested from \
+         @@module+1.2.3]//foo:bar"
+    );
+    assert_eq!(
+        eval("Label('@//foo:bar').repo_root").unwrap_err(),
+        "'repo_root' is not allowed on invalid Label @@[unknown repo '' requested from \
+         @@module+1.2.3]//foo:bar"
+    );
 }

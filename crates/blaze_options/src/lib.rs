@@ -27,10 +27,10 @@
 // PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.deprecationWarning
 // PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.oldName
 // PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.oldNameWarning
-// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.getRawType
-// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.matchTypeVariable
-// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.getActualReturnType
-// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.isAssignableFrom
+// PORT: skipped (dead-at-pin): no caller at the pin (docs/not-ported.md, "Changed on 2026-12-23, 01:57"): GenericTypeHelper.getRawType
+// PORT: skipped (dead-at-pin): no caller at the pin (docs/not-ported.md, "Changed on 2026-12-23, 01:57"): GenericTypeHelper.matchTypeVariable
+// PORT: skipped (dead-at-pin): no caller at the pin (docs/not-ported.md, "Changed on 2026-12-23, 01:57"): GenericTypeHelper.getActualReturnType
+// PORT: skipped (dead-at-pin): no caller at the pin (docs/not-ported.md, "Changed on 2026-12-23, 01:57"): GenericTypeHelper.isAssignableFrom
 // PORT: skipped (rust-idiom): the opaque holder of OptionsData for other packages (Rust shares OptionsData itself): OpaqueOptionsData.<init>
 // PORT: skipped (rust-idiom): the exception's constructor (its class name is exception::DUPLICATE_OPTION_DECLARATION_EXCEPTION): DuplicateOptionDeclarationException.<init>
 

@@ -7,6 +7,7 @@
 use std::io;
 
 use crate::file_system::{FileSymlinkLoopException, NotASymlinkException};
+use crate::file_system_utils::{LongReadIOException, ShortReadIOException};
 use crate::stream_open::StreamOpenFileNotFoundException;
 use crate::unix_file_system::NioFileSystemException;
 
@@ -30,6 +31,14 @@ pub const FILE_SYMLINK_LOOP_EXCEPTION: &str =
 pub const NOT_A_SYMLINK_EXCEPTION: &str =
     "com.google.devtools.build.lib.vfs.FileSystem$NotASymlinkException";
 
+/// `FileSystemUtils.ShortReadIOException` (`Class.getName()` of a nested class).
+// Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:829 FileSystemUtils.ShortReadIOException
+pub const SHORT_READ_IO_EXCEPTION: &str =
+    "com.google.devtools.build.lib.vfs.FileSystemUtils$ShortReadIOException";
+/// `FileSystemUtils.LongReadIOException` (`Class.getName()` of a nested class).
+// Java: com/google/devtools/build/lib/vfs/FileSystemUtils.java:847 FileSystemUtils.LongReadIOException
+pub const LONG_READ_IO_EXCEPTION: &str =
+    "com.google.devtools.build.lib.vfs.FileSystemUtils$LongReadIOException";
 // Java: com/google/devtools/build/lib/vfs/FileSystem.java:63 FileSystem.ERR_PERMISSION_DENIED
 pub const ERR_PERMISSION_DENIED: &str = " (Permission denied)";
 /// `strerror(EINVAL)` as the native layer appends it.
@@ -62,6 +71,12 @@ pub fn vfs_exception_class_name(e: &io::Error) -> &'static str {
     }
     if NotASymlinkException::is(e) {
         return NOT_A_SYMLINK_EXCEPTION;
+    }
+    if ShortReadIOException::is(e) {
+        return SHORT_READ_IO_EXCEPTION;
+    }
+    if LongReadIOException::is(e) {
+        return LONG_READ_IO_EXCEPTION;
     }
     let message = e.to_string();
     match e.kind() {

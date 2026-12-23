@@ -6000,7 +6000,7 @@ fn ctx_files_case(case: &str) -> BuildViewTestCase {
     t
 }
 
-// Java: com/google/devtools/build/lib/packages/StructImpl.java:97 StructImpl.equals
+// Java: com/google/devtools/build/lib/packages/StructImpl.java:98 StructImpl.equals
 #[test]
 fn ctx_files_equals_hash_repr_dir_type_json_as_struct() {
     let t = ctx_files_case("eq");

@@ -333,9 +333,27 @@ fn test_string_list_bad_elements() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/TypeTest.java:306 TypeTest.testListDepsetConversion
 #[test]
-#[ignore = "needs a depset constructor without the Blaze universe (blaze_starlark depset global)"]
-fn test_list_depset_conversion() {}
+fn test_list_depset_conversion() {
+    with_eval(|eval| {
+        let elements: Vec<starlark::values::Value> = ["a", "b", "c"]
+            .iter()
+            .map(|s| eval.heap().alloc(*s))
+            .collect();
+        // Depset.of(String.class, NestedSetBuilder.create(Order.STABLE_ORDER, "a", "b", "c")):
+        // `Depset.of` makes no immutability check, so not strict.
+        let input = blaze_starlark::depset::Depset::from_direct_and_transitive(
+            blaze_collect::Order::STABLE_ORDER,
+            &elements,
+            &[],
+            /* strict= */ false,
+            eval,
+        )
+        .unwrap();
+        Type::StringList.convert(input, None, None).unwrap();
+    });
+}
 
 #[test]
 fn test_label_list() {

@@ -17,7 +17,7 @@ pub fn html_escaper(s: &str) -> String {
     for c in s.chars() {
         match c {
             '"' => out.push_str("&quot;"),
-            // Note: "&apos;" is not defined in HTML 4.01.
+            // Guava HtmlEscapers.java:62
             '\'' => out.push_str("&#39;"),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),

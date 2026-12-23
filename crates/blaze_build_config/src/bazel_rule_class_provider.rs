@@ -8,7 +8,7 @@ use crate::action_environment::{ActionEnvironment, shell_action_env};
 use crate::build_configuration_value::GlobalStateProvider;
 use crate::build_options::BuildOptions;
 use crate::fragment::FragmentRegistry;
-use crate::fragment_options_class::{CORE_OPTIONS, FragmentOptionsClass};
+use crate::fragment_options_class::FragmentOptionsClass;
 use blaze_optdefs::fragment::fragment_options::java_string_compare;
 
 /// `ConfiguredRuleClassProvider` as `BuildConfigurationValue.GlobalStateProvider`.
@@ -34,17 +34,20 @@ impl BazelRuleClassProvider {
         extra_fragments: Vec<crate::fragment::FragmentClass>,
         extra_options: Vec<FragmentOptionsClass>,
     ) -> Self {
-        let (mut all, universal) = crate::fragments::bazel_fragments();
-        all.extend(extra_fragments);
-        let mut options: Vec<FragmentOptionsClass> = vec![&CORE_OPTIONS];
-        options.extend(extra_options);
+        let mut builder = crate::fragments::bazel_fragment_registrations();
+        for fragment_class in extra_fragments {
+            builder.add_configuration_fragment(fragment_class);
+        }
+        for configuration_options in extra_options {
+            builder.add_configuration_options(configuration_options);
+        }
+        let (all, universal, options) = builder.into_parts();
         BazelRuleClassProvider {
             // The rule sets' `addConfigurationFragment` / `addUniversalConfigurationFragment`
-            // calls (`bazel_fragments`) and BAZEL_SETUP's `addConfigurationOptions`.
+            // and `addConfigurationOptions` calls (`bazel_fragment_registrations`).
             // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:284 ConfiguredRuleClassProvider.Builder.addConfigurationFragment
             // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:296 ConfiguredRuleClassProvider.Builder.addConfigurationOptions
             // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:302 ConfiguredRuleClassProvider.Builder.addUniversalConfigurationFragment
-            // BAZEL_SETUP: builder.addConfigurationOptions(CoreOptions.class)
             fragment_registry: FragmentRegistry::create(all, universal, options),
             // No rule set of Bazel calls addReservedActionMnemonic, so Bazel's set is empty;
             // `add_reserved_action_mnemonic` adds to it.

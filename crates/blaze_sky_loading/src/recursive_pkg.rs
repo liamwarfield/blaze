@@ -43,6 +43,8 @@ pub const PACKAGE_ERROR_MESSAGE: SkyFunctionName = SkyFunctionName("PACKAGE_ERRO
 #[error("{message}")]
 pub struct ProcessPackageDirectoryException {
     message: String,
+    /// The `InconsistentFilesystemException` it wraps (Java passes it as the cause).
+    cause: IOException,
 }
 
 impl ProcessPackageDirectoryException {
@@ -54,11 +56,18 @@ impl ProcessPackageDirectoryException {
                 directory.as_path().get_path_string(),
                 e.get_message()
             ),
+            cause: e.clone(),
         }
     }
 
     pub fn get_message(&self) -> &str {
         &self.message
+    }
+
+    /// The wrapped exception (Java `getCause()`, set by the constructor at
+    /// ProcessPackageDirectoryException.java:31).
+    pub fn get_cause(&self) -> &IOException {
+        &self.cause
     }
 
     // Java: com/google/devtools/build/lib/io/ProcessPackageDirectoryException.java:46 ProcessPackageDirectoryException.getDetailedExitCode

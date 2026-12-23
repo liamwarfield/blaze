@@ -12,6 +12,8 @@
 //! evaluation goes to the executor with its own `StoredEventHandler`, keep_going false and 8
 //! threads, as Java's `EvaluationContext`.
 
+mod common;
+
 use std::sync::Arc;
 
 use blaze_cmdline::RepositoryName;
@@ -107,9 +109,57 @@ fn evaluate_on_harness(
 }
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:250 RepositoryDelegatorTest.testOverride
+//
+// PORT: runs on the scratch fetch evaluator of `tests/common` (`create_evaluator`), which sets
+// REPOSITORY_OVERRIDES from `--override_repository` as Bazel's command setup does; Java sets the
+// precomputed value on its differencer. Java's `overrideDirectory` is `/foo` of its scratch file
+// system with a `REPO.bazel` (setUp, :223-224), here `foo` beside the scratch workspace.
 #[test]
-#[ignore = "needs RepoDefinitionFunction.REPOSITORY_OVERRIDES set on the evaluator (Java's differencer); BuildViewTestCase (blaze_sky_top testing) has no InjectedPrecomputedValue for it and setup_delegator registers only REPOSITORY_DIRECTORY"]
-fn test_override() {}
+fn test_override() {
+    let s = common::Scratch::new();
+    let override_directory = s.workspace.parent().unwrap().join("foo");
+    std::fs::create_dir_all(&override_directory).unwrap();
+    std::fs::write(override_directory.join("REPO.bazel"), "").unwrap();
+    let ev = s.evaluator(&[&format!(
+        "--override_repository=foo={}",
+        override_directory.display()
+    )]);
+
+    let event_handler = Arc::new(StoredEventHandler::new());
+    let key = RepositoryDirectoryKey::key(RepositoryName::create_unvalidated("foo"));
+    let evaluation_context = EvaluationContext {
+        keep_going: false,
+        parallelism: 8,
+        event_handler,
+        ..Default::default()
+    };
+    let result = common::run(|| {
+        ev.evaluator
+            .evaluate(&[SkyKey::new(key.clone())], &evaluation_context)
+            .unwrap()
+    });
+    assert!(
+        !result.has_error(),
+        "{:?}\n{:?}",
+        result.get_error(&SkyKey::new(key.clone())),
+        s.events()
+    );
+    let repository_directory_value = result.get(&key).unwrap();
+    let RepositoryDirectoryValue::Success { root, .. } = &*repository_directory_value else {
+        panic!("ClassCastException: {repository_directory_value:?}");
+    };
+    let expected_path = s.output_base.join("external/foo");
+    let actual_path = root.as_path().unwrap();
+    assert_eq!(
+        actual_path.get_path_string(),
+        expected_path.to_str().unwrap()
+    );
+    assert!(actual_path.is_symbolic_link());
+    assert_eq!(
+        actual_path.read_symbolic_link().unwrap().get_path_string(),
+        override_directory.to_str().unwrap()
+    );
+}
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepositoryDelegatorTest.java:274 RepositoryDelegatorTest.testFetchRepositoryException_eventHandled
 #[test]

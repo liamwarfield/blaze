@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use blaze_actions::{ActionLookupKeyRef, Artifact};
 use blaze_collect::NestedSet;
-use blaze_collect::nestedset::NestedSetBuilder;
 use blaze_events::{Event, EventHandler, OutErr};
 use blaze_optdefs::command::build_request_options::BuildRequestOptions;
 use blaze_optdefs::command::execution_options::ExecutionOptions;
+use blaze_sky_exec::events::get_all_artifacts_to_build;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
@@ -18,12 +18,6 @@ use super::build_result::{BuildResult, ConfiguredTargetRef, contains_target};
 use super::output_directory_links_utils::get_symlink_prefix;
 use super::path_pretty_printer::PathPrettyPrinter;
 
-/// `OutputGroupInfo.DEFAULT`.
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:148 OutputGroupInfo.DEFAULT
-pub const DEFAULT: &str = "default";
-/// `OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX`.
-// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:85 OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX
-pub const HIDDEN_OUTPUT_GROUP_PREFIX: &str = "_";
 /// `OutputGroupInfo.TEMP_FILES`.
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:145 OutputGroupInfo.TEMP_FILES
 pub const TEMP_FILES: &str = "temp_files_INTERNAL_";
@@ -82,45 +76,6 @@ pub trait BuildRequestView {
     fn get_top_level_artifact_context(&self) -> TopLevelArtifactContext;
     /// `getOutErr()`.
     fn get_out_err(&self) -> &OutErr;
-}
-
-/// `TopLevelArtifactHelper.getAllArtifactsToBuild(target, context).getImportantArtifacts()`.
-///
-/// `output_groups` is the target's `OutputGroupInfo`; for a configured target its `default` group
-/// already holds `FileProvider.getFilesToBuild()` (see `ConfiguredTargetView.get_output_groups`),
-/// so `files_to_build` is `None` here.
-// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:204 TopLevelArtifactHelper.getAllArtifactsToBuild
-pub fn get_important_artifacts(
-    output_groups: &IndexMap<String, NestedSet<Artifact>>,
-    files_to_build: Option<&NestedSet<Artifact>>,
-    context: &TopLevelArtifactContext,
-) -> NestedSet<Artifact> {
-    // Java: com/google/devtools/build/lib/analysis/TopLevelArtifactHelper.java:97 ArtifactsToBuild.getImportantArtifacts
-    let mut important = NestedSetBuilder::stable_order();
-    for output_group in &context.output_groups {
-        let mut results = NestedSetBuilder::stable_order();
-
-        if output_group == DEFAULT
-            && let Some(files_to_build) = files_to_build
-        {
-            results.add_transitive(files_to_build);
-        }
-
-        if let Some(group) = output_groups.get(output_group) {
-            results.add_transitive(group);
-        }
-
-        // Ignore output groups that have no artifacts.
-        if results.is_empty() {
-            continue;
-        }
-
-        let is_important_group = !output_group.starts_with(HIDDEN_OUTPUT_GROUP_PREFIX);
-        if is_important_group {
-            important.add_transitive(&results.build());
-        }
-    }
-    important.build()
 }
 
 /// Returns false if the build outputs provided by the target should never be shown to users.
@@ -434,9 +389,11 @@ fn get_artifacts_to_print(
     let mut artifacts = Vec::new();
     // For up-to-date targets report generated artifacts, but only if they have associated action
     // and not runfiles trees.
-    for artifact in get_important_artifacts(output_groups, files_to_build, context)
-        .to_list()
-        .iter()
+    for artifact in
+        get_all_artifacts_to_build(Some(output_groups), files_to_build, &context.output_groups)
+            .get_important_artifacts()
+            .to_list()
+            .iter()
     {
         if should_display(artifact) {
             artifacts.push(artifact.clone());

@@ -40,6 +40,20 @@ impl ContextType {
         }
     }
 
+    /// The identifying type stored under `type_id` (for registrations that hand out
+    /// `(TypeId, ActionContextRef)` pairs), with the class's names as in [`ContextType::of`].
+    pub fn new(
+        type_id: TypeId,
+        class_name: &'static str,
+        simple_name: &'static str,
+    ) -> ContextType {
+        ContextType {
+            type_id,
+            class_name,
+            simple_name,
+        }
+    }
+
     pub fn type_id(&self) -> TypeId {
         self.type_id
     }

@@ -138,7 +138,8 @@ impl PlatformConfiguration {
 }
 
 // PORT: JDK `java.util.regex.Pattern.quote`, ported locally.
-/// Returns a literal pattern String for the specified String.
+/// The regex source that matches `s` character for character: `s` inside `\Q`...`\E`, any
+/// `\E` in `s` split out of the quoted span.
 fn pattern_quote(s: &str) -> String {
     if !s.contains("\\E") {
         return format!("\\Q{}\\E", s);

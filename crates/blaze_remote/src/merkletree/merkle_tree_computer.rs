@@ -87,16 +87,15 @@ enum SubTreeFuture {
 }
 
 impl SubTreeFuture {
-    /// Polls for the root; a failure is unwrapped as `getFromFuture` unwraps it.
+    /// Polls for the root. A failure is returned as the future holds it; `unwrap_failure` turns
+    /// it into the error `getFromFuture` throws.
     fn poll_root(
         &mut self,
         cx: &mut std::task::Context<'_>,
-    ) -> Poll<io::Result<MerkleTreeRootOnly>> {
+    ) -> Poll<Result<MerkleTreeRootOnly, FutureError>> {
         match self {
             SubTreeFuture::Immediate(root) => Poll::Ready(Ok(root.clone())),
-            SubTreeFuture::Computation(awaited) => Pin::new(awaited)
-                .poll(cx)
-                .map(|outcome| outcome.map_err(unwrap_failure)),
+            SubTreeFuture::Computation(awaited) => Pin::new(awaited).poll(cx),
         }
     }
 
@@ -140,7 +139,14 @@ fn root_fake_path_segment() -> PathFragment {
 /// `build_for_files` has its own, of the same size, because the computations borrow that call's
 /// inputs (see `util::scoped_executor`). So, unlike Java, such a call returns only once every
 /// computation it started has finished or was cancelled: an interrupted call waits for the ones
-/// other calls joined, a failed call for the ones it left running. Owned inputs from
+/// other calls joined, a failed call for the ones it left running.
+///
+/// Threads: a call's pool starts a thread only when a computation waits for one, up to the size
+/// below (min(4 under test, available processors)). The calls that run at once are the spawn
+/// runners' remote cache and execution calls, so with `--jobs=N` the process can have up to
+/// N × that size computation threads where Java has one pool of that size; `--jobs` is the bound.
+/// A computation waiting for its children holds no thread, so no bound below that is needed to
+/// avoid a parent starving its own children. Owned inputs from
 /// blaze_exec's spawn runners would give Java's single pool and remove both differences
 /// (option A of the plan of 2026-12-22). MERKLE_TREE_UPLOAD_POOL (Java :161) does not exist: a
 /// computation awaits its upload on its own thread.
@@ -149,7 +155,8 @@ fn merkle_tree_build_pool<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
 ) -> ScopedExecutor<'scope> {
     // Run with reduced parallelism in tests to reproduce potential deadlocks more easily.
-    let available_processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let available_processors =
+        blaze_optdefs::common::local_host_capacity::available_processors().max(1) as usize;
     let threads = std::cmp::min(
         if TestType::is_in_test() {
             4
@@ -771,7 +778,6 @@ impl MerkleTreeComputer {
         let artifact_path_resolver = spawn_path_resolver(spawn_execution_context, &self.exec_root);
         // PORT: Java's private `getFromFuture` (MerkleTreeComputer.java:1048) unwraps the
         // `WrappedException`s of its executor tasks; errors are `io::Error` values here.
-        // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1048 MerkleTreeComputer.getFromFuture
         let result = std::thread::scope(|scope| {
             let executor = merkle_tree_build_pool(scope);
             let _closed_at_end = executor.close_on_drop();
@@ -1253,11 +1259,13 @@ impl MerkleTreeComputer {
             }
         })
         .await;
-        if let Some(e) = failure {
+        if let Some(failure) = failure {
             for (_, future) in &mut sub_tree_futures {
                 future.detach();
             }
-            return Err(e);
+            // After the detach: `unwrap_failure` panics for an unchecked failure, and the
+            // unwinding then drops the other futures without cancelling them.
+            return Err(unwrap_failure(failure));
         }
         Ok(sub_tree_roots)
     }

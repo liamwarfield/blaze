@@ -3,7 +3,8 @@
 //! PORT: no Java counterpart (the pinned tree has no Guava tests); these pin the
 //! documented behaviour the port relies on: dropping an `Awaited` cancels with `true`,
 //! `Futures.submitAsync`'s task is interrupted by `cancel(true)` and not run when cancelled
-//! first, a task waiting for its children frees its thread, and a panic fails the future.
+//! first, a task waiting for its children frees its thread, and a panic fails the future; also
+//! that `setFuture` on a cancelled future cancels the future it is given.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +38,75 @@ fn poll_once<V: Clone + Send + Sync + 'static>(
 }
 
 use std::future::Future;
+
+/// A future that records the `mayInterruptIfRunning` of every `cancel` and otherwise behaves as
+/// the `SettableFuture` it wraps.
+struct RecordingCancelFuture {
+    inner: Arc<SettableFuture<i32>>,
+    cancels: std::sync::Mutex<Vec<bool>>,
+}
+
+impl ListenableFuture<i32> for RecordingCancelFuture {
+    fn cancel(&self, may_interrupt_if_running: bool) -> bool {
+        self.cancels.lock().unwrap().push(may_interrupt_if_running);
+        self.inner.cancel(may_interrupt_if_running)
+    }
+    fn add_listener(&self, listener: blaze_remote::util::listenable_future::Listener) {
+        self.inner.add_listener(listener)
+    }
+    fn is_done(&self) -> bool {
+        self.inner.is_done()
+    }
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+    fn get(&self) -> Result<i32, FutureError> {
+        self.inner.get()
+    }
+    fn outcome_if_done(&self) -> Option<Result<i32, FutureError>> {
+        self.inner.outcome_if_done()
+    }
+}
+
+fn recording_cancel_future() -> Arc<RecordingCancelFuture> {
+    Arc::new(RecordingCancelFuture {
+        inner: SettableFuture::create(),
+        cancels: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
+#[test]
+fn set_future_on_cancelled_future_cancels_supplied_future() {
+    for may_interrupt_if_running in [false, true] {
+        let future = SettableFuture::<i32>::create();
+        assert!(future.cancel(may_interrupt_if_running));
+        let supplied = recording_cancel_future();
+
+        assert!(!future.set_future(supplied.clone() as Arc<dyn ListenableFuture<i32>>));
+
+        assert!(supplied.is_cancelled());
+        assert_eq!(
+            *supplied.cancels.lock().unwrap(),
+            vec![may_interrupt_if_running]
+        );
+        assert!(future.is_cancelled());
+    }
+}
+
+#[test]
+fn set_future_on_set_future_leaves_supplied_future_alone() {
+    let future = SettableFuture::<i32>::create();
+    let first = SettableFuture::<i32>::create();
+    assert!(future.set_future(first.clone() as Arc<dyn ListenableFuture<i32>>));
+    let second = recording_cancel_future();
+
+    assert!(!future.set_future(second.clone() as Arc<dyn ListenableFuture<i32>>));
+
+    assert!(!second.is_done());
+    assert!(second.cancels.lock().unwrap().is_empty());
+    first.set(7);
+    assert_eq!(future.get().unwrap(), 7);
+}
 
 #[test]
 fn awaited_dropped_before_done_cancels_future() {

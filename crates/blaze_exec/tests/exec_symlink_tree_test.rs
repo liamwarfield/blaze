@@ -27,6 +27,7 @@ const WORKSPACE_NAME: &str = "_main";
 // ---------------------------------------------------------------------------------------------
 // SymlinkTreeHelperTest
 
+// Java: src/test/java/com/google/devtools/build/lib/exec/SymlinkTreeHelperTest.java:62 SymlinkTreeHelperTest.processFilesetLinks
 #[test]
 fn process_fileset_links() {
     let dirs = TestDirs::new();

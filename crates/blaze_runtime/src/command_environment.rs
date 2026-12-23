@@ -29,7 +29,7 @@ use crate::workspace::BlazeWorkspace;
 // (`commands::query::create_skyframe_executor`, the build command's execution setup in
 // `commands/build.rs`, the repository setup of `blaze_repo_rules::setup`).
 // PORT: skipped, built per command: CommandEnvironment.getSkyframeExecutor, CommandEnvironment.getPackageManager
-// PORT: skipped, built per command: CommandEnvironment.getSkyframeBuildView, CommandEnvironment.getPackageLocator
+// PORT: skipped, built per command: CommandEnvironment.getSkyframeBuildView
 // PORT: skipped, built per command: CommandEnvironment.getRepoContentsCachePath
 // PORT: skipped, built per command: CommandEnvironment.getActionTempsDirectory, CommandEnvironment.getOutputService
 // PORT: skipped, built per command: CommandEnvironment.getWorkspaceInfoFromDiff, CommandEnvironment.getLocalResourceManager
@@ -94,6 +94,10 @@ pub struct CommandEnvironment {
     /// exception (`pendingException`) and interrupts the command thread.
     blaze_module_environment: BlazeModuleEnvironment,
     has_synced_package_loading: bool,
+    /// Java `packageLocator`, from `BlazeWorkspace.getOrCreatePackageLocatorForCommand`.
+    package_locator: Option<blaze_sky_loading::pkgcache::PathPackageLocator>,
+    /// Java `mergedAnalysisAndExecution`, set by `SkymeldModule.beforeCommand`.
+    merged_analysis_and_execution: bool,
     /// Java `configFlagDefinitions`: the `--config` definitions of the rc files for this
     /// command.
     config_flag_definitions: Arc<blaze_sky_analysis::flag_set_function::ConfigFlagDefinitions>,
@@ -262,6 +266,8 @@ impl CommandEnvironment {
             None => PathFragment::empty_fragment(),
         };
 
+        let package_locator = get_or_create_package_locator_for_command(&directories, &options);
+
         // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:226 CommandEnvironment.<init>
         let wait_time_millis = wait_time_in_ms + command_options.wait_time;
         let command_start_time = command_start_time - command_options.startup_time;
@@ -409,6 +415,8 @@ impl CommandEnvironment {
             visible_test_env,
             blaze_module_environment,
             has_synced_package_loading: false,
+            package_locator,
+            merged_analysis_and_execution: false,
             config_flag_definitions: Arc::default(),
             ui_event_handler: None,
             ui_event_subscriber: None,
@@ -863,6 +871,26 @@ impl CommandEnvironment {
         &self.relative_working_directory
     }
 
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:497 CommandEnvironment.getPackageLocator
+    pub fn get_package_locator(&self) -> Option<&blaze_sky_loading::pkgcache::PathPackageLocator> {
+        self.package_locator.as_ref()
+    }
+
+    /// This should be the source of truth for whether this build should be run with merged
+    /// analysis and execution phases.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:576 CommandEnvironment.withMergedAnalysisAndExecutionSourceOfTruth
+    pub fn with_merged_analysis_and_execution_source_of_truth(&self) -> bool {
+        self.merged_analysis_and_execution
+    }
+
+    /// PORT: Java also gives the server's executor a supplier of this value
+    /// (`SkyframeExecutor.setMergedSkyframeAnalysisExecutionSupplier`); Blaze's command creates
+    /// its executor later and passes the value on (`commands/build.rs`).
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:580 CommandEnvironment.setMergedAnalysisAndExecution
+    pub fn set_merged_analysis_and_execution(&mut self, value: bool) {
+        self.merged_analysis_and_execution = value;
+    }
+
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:878 CommandEnvironment.hasSyncedPackageLoading
     pub fn has_synced_package_loading(&self) -> bool {
         self.has_synced_package_loading
@@ -1315,4 +1343,27 @@ mod tests {
         );
         assert_eq!(decide(false, false, false, true, false), (false, vec![]));
     }
+}
+
+/// The command's package locator: `None` for commands without `PackageOptions` (version, help,
+/// shutdown, ...) and outside a workspace.
+/// PORT: skipped (platform): `virtualPackageLocator` (`createPackageLocatorIfVirtual`, a
+/// Google-internal virtual source root).
+// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:492 BlazeWorkspace.getOrCreatePackageLocatorForCommand
+fn get_or_create_package_locator_for_command(
+    directories: &BlazeDirectories,
+    options: &OptionsParsingResult,
+) -> Option<blaze_sky_loading::pkgcache::PathPackageLocator> {
+    let package_options =
+        options.get_options::<blaze_optdefs::command::package_options::PackageOptions>()?;
+    let workspace = directories.get_workspace()?;
+    Some(blaze_sky_loading::pkgcache::PathPackageLocator::create(
+        Some(directories.get_output_base().clone()),
+        &package_options.package_path,
+        blaze_events::NullEventHandler::INSTANCE,
+        workspace.as_fragment(),
+        &workspace,
+        blaze_sky_loading::skyframe_executor::bazel_skyframe_executor_constants::BUILD_FILES_BY_PRIORITY
+            .to_vec(),
+    ))
 }

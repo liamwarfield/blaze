@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::eval_expr;
-use common::exec_err;
+use common::java_default::eval_expr;
+use common::java_default::exec_err;
 
 #[test]
 fn repr_sorts_fields() {
@@ -21,6 +21,8 @@ fn repr_sorts_fields() {
     );
 }
 
+// The full port of StarlarkInfoTest.equivalence, with real providers, is `equivalence` in
+// crates/blaze_packages/tests/starlark_info_test.rs.
 #[test]
 fn equivalence() {
     assert_eq!(
@@ -41,6 +43,7 @@ fn equivalence() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/StarlarkInfoTest.java:102 StarlarkInfoTest.concatWithOverlappingFieldsFails
 #[test]
 fn concat_with_overlapping_fields_fails() {
     assert_eq!(
@@ -49,6 +52,7 @@ fn concat_with_overlapping_fields_fails() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/StarlarkInfoTest.java:125 StarlarkInfoTest.concatWithDifferentFields
 #[test]
 fn concat_with_different_fields() {
     assert_eq!(
@@ -88,7 +92,7 @@ fn getattr_no_attr() {
 /// Java: StarlarkRuleClassFunctionsTest.testStructsInDicts
 #[test]
 fn structs_in_dicts() {
-    let m = common::exec(
+    let m = common::java_default::exec(
         "d = {struct(a = 1): 'aa', struct(b = 2): 'bb'}\n\
          r1 = d[struct(a = 1)]\n\
          r2 = d[struct(b = 2)]\n\
@@ -110,7 +114,7 @@ fn structs_in_dicts() {
 // This is the case of rules_cc's `depset([linker_input])`, whose list fields are frozen.
 #[test]
 fn struct_with_frozen_list_and_dict_fields_is_hashable() {
-    let a = common::exec(
+    let a = common::java_default::exec(
         "L12 = struct(a = [1, 2])\n\
          L12B = struct(a = [1, 2])\n\
          L21 = struct(a = [2, 1])\n\
@@ -125,7 +129,7 @@ fn struct_with_frozen_list_and_dict_fields_is_hashable() {
          r1 = len(dict([(L12, 1), (L12B, 2)]))\n\
          r2 = len(dict([(L12, 1), (L21, 2)]))\n\
          r3 = len(dict([(DXY, 1), (DYX, 2)]))\n",
-        blaze_starlark::StarlarkSemantics::default(),
+        blaze_starlark::StarlarkSemantics::java_default(),
         loads,
     );
     let m = m.unwrap();

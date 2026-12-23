@@ -238,6 +238,43 @@ fn modified(value: &FileArtifactValue, path: &blaze_vfs::Path) -> bool {
     value.was_modified_since_digest(path).unwrap()
 }
 
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:126 FileArtifactValueTest.testEquality
+#[test]
+fn test_equality() {
+    let (_tmp, root) = scratch_root();
+    let path1 = scratch_file(&root, "dir/artifact1", 0, "content");
+    let path2 = scratch_file(&root, "dir/artifact2", 0, "content");
+    let digest_path = scratch_file(&root, "dir/diffDigest", 0, "1234567");
+    let mtime_path = scratch_file(&root, "dir/diffMtime", 1, "content");
+
+    let empty1 = scratch_file(&root, "dir/empty1", 0, "");
+    let empty2 = scratch_file(&root, "dir/empty2", 1, "");
+    let empty3 = scratch_file(&root, "dir/empty3", 1, "");
+
+    let dir1 = scratch_dir(&root, "dir1", 0);
+    let dir2 = scratch_dir(&root, "dir2", 1);
+    let dir3 = scratch_dir(&root, "dir3", 1);
+
+    test_equals(&[
+        // We check for ctime and inode equality for paths.
+        vec![create(&path1)],
+        vec![create(&path2)],
+        vec![create(&mtime_path)],
+        vec![create(&digest_path)],
+        vec![create(&empty1)],
+        vec![create(&empty2)],
+        vec![create(&empty3)],
+        // We check for mtime equality for directories.
+        vec![create(&dir1)],
+        vec![create(&dir2), create(&dir3)],
+        // A ResolvedSymlinkArtifactValue is not equal to the FileArtifactValue it wraps.
+        vec![FileArtifactValue::create_from_existing_with_resolved_path(
+            create(&path1),
+            PathFragment::create("/some/path"),
+        )],
+    ]);
+}
+
 // Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:160 FileArtifactValueTest.testCtimeInEquality
 #[test]
 fn test_ctime_in_equality() {
@@ -270,6 +307,16 @@ fn test_no_mtime_if_nonempty_file() {
         message.starts_with("UnsupportedOperationException"),
         "{message}"
     );
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:182 FileArtifactValueTest.testDirectory
+#[test]
+fn test_directory() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_dir(&root, "dir", /* mtime= */ 1);
+    let value = create(&path);
+    assert_eq!(value.get_digest(), None);
+    assert_eq!(value.get_modified_time(), 1);
 }
 
 // Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:200 FileArtifactValueTest.testResolvedSymlinkToFile
@@ -320,6 +367,61 @@ fn uptodate_start(root: &blaze_vfs::Path) -> (blaze_vfs::Path, FileArtifactValue
     assert!(!modified(&value, &path));
     advance();
     (path, value)
+}
+
+// Empty files are the same as normal files -- mtime is not stored.
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:226 FileArtifactValueTest.testEmptyFile
+#[test]
+fn test_empty_file() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_file(&root, "root/empty", 1, "");
+    path.set_last_modified_time(1).unwrap();
+    let value = create(&path);
+    assert_eq!(
+        value.get_digest(),
+        Some(path.get_digest().unwrap().as_slice())
+    );
+    assert_eq!(value.get_size(), 0);
+    // "mtime for non-empty file should not be stored."
+    let thrown =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.get_modified_time()))
+            .unwrap_err();
+    let message = thrown.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        message.starts_with("UnsupportedOperationException"),
+        "{message}"
+    );
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:239 FileArtifactValueTest.testIOException
+#[test]
+fn test_io_exception() {
+    use blaze_vfs::testing::{FaultInjectingFileSystem, Hooks};
+    use std::sync::Arc;
+
+    // An InMemoryFileSystem whose getDigest and getFastDigest throw `exception`. PORT: Java
+    // checks that the same instance is thrown; an io::Error is not shared, so the test checks
+    // that the error with the injected message comes back.
+    let exception = || std::io::Error::other("beep");
+    let fs: blaze_vfs::FileSystemRef = FaultInjectingFileSystem::new(
+        Arc::new(blaze_vfs::InMemoryFileSystem::new(
+            DigestHashFunction::Sha256,
+        )),
+        Hooks {
+            get_digest: Some(Box::new(move |_path| Some(Err(exception())))),
+            get_fast_digest: Some(Box::new(move |_path| Some(Err(exception())))),
+            ..Default::default()
+        },
+    );
+    let path = fs.get_path("/some/path");
+    path.get_parent_directory()
+        .unwrap()
+        .create_directory_and_parents()
+        .unwrap();
+    write_content(&path, "content");
+    let e = FileArtifactValue::create_for_testing(&path).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Other);
+    assert_eq!(e.to_string(), "beep");
 }
 
 // Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:262 FileArtifactValueTest.testUptodateCheckChangeMetadata

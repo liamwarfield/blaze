@@ -175,6 +175,8 @@ impl RewindingTest {
 /// see [`OnTargetAnalyzed`] for the symlink made by hand.
 struct NoExternalRepositoriesModule;
 
+impl blaze_runtime::module::OptionsSupplier for NoExternalRepositoriesModule {}
+
 impl blaze_runtime::module::BlazeModule for NoExternalRepositoriesModule {
     fn name(&self) -> &'static str {
         "RewindingTest$1"

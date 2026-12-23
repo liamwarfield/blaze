@@ -16,7 +16,9 @@ use blaze_optdefs::fragment::core_options::CoreOptions;
 use blaze_skyframe::Environment;
 
 use crate::incompatible_target_checker::produce_incompatible_target;
-use crate::platform::platform_producer::{PlatformProducerError, produce_platform};
+use crate::platform::platform_producer::{
+    PlatformProducerError, platform_info_of, produce_platform,
+};
 use crate::producers::config_conditions_producer::produce_config_conditions;
 use crate::producers::errors::{
     ConfiguredValueCreationException, DependencyContextError, TargetAndConfiguration,
@@ -99,7 +101,7 @@ pub fn produce_dependency_context_with_compatibility_check(
     )? {
         None => return Ok(None),
         // Java: com/google/devtools/build/lib/analysis/producers/DependencyContextProducerWithCompatibilityCheck.java:113 DependencyContextProducerWithCompatibilityCheck.acceptPlatformValue
-        Some(Ok(info)) => info,
+        Some(Ok(value)) => platform_info_of(&value),
         // Java: com/google/devtools/build/lib/analysis/producers/DependencyContextProducerWithCompatibilityCheck.java:118 DependencyContextProducerWithCompatibilityCheck.acceptPlatformInfoError
         Some(Err(PlatformProducerError::InvalidPlatform(e))) => {
             return Ok(Some(Err(DependencyContextError::Toolchain(e))));

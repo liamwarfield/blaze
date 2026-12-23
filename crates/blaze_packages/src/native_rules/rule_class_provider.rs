@@ -374,7 +374,7 @@ pub fn bazel_rule_class_provider_setup(builder: &mut RuleClassProviderBuilder) {
 // `builtins::registered::RuleClassProviderRegistrations::bazel`; shell executables, the prerequisite validator, action environment and universal fragments
 // are analysis (W4).
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:224 BazelRuleClassProvider.BAZEL_SETUP
-fn bazel_setup(builder: &mut RuleClassProviderBuilder) {
+pub fn bazel_setup(builder: &mut RuleClassProviderBuilder) {
     builder
         .set_prelude("//tools/build_rules:prelude_bazel")
         .set_runfiles_prefix("_main");
@@ -387,8 +387,9 @@ pub fn core_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(MakeVariableExpandingRule);
 }
 
+/// The rule set `GenericRules`: adds its rule definitions to `builder`.
 // Java: com/google/devtools/build/lib/bazel/rules/GenericRules.java:42 GenericRules.init
-fn generic_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn generic_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(EnvironmentRule);
 
     builder.add_rule_definition(AliasRule);
@@ -417,8 +418,9 @@ pub fn platform_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(ToolchainRule);
 }
 
+/// The rule set `CcRules`: adds its rule definitions to `builder`.
 // Java: com/google/devtools/build/lib/bazel/rules/CcRules.java:39 CcRules.init
-fn cc_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn cc_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(EmptyRule::new("cc_toolchain"));
     builder.add_rule_definition(EmptyRule::new("cc_toolchain_suite"));
     builder.add_rule_definition(CcToolchainAliasRule);
@@ -445,8 +447,9 @@ fn toolchain_bzl_label(rule_name: &str) -> String {
     format!("@rules_java//java/toolchains:{rule_name}.bzl")
 }
 
+/// The rule set `JavaRules`: adds its rule definitions to `builder`.
 // Java: com/google/devtools/build/lib/bazel/rules/JavaRules.java:38 JavaRules.init
-fn java_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn java_rules(builder: &mut RuleClassProviderBuilder) {
     for name in [
         "java_binary",
         "java_library",
@@ -475,14 +478,16 @@ fn java_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(ActionListenerRule);
 }
 
+/// The rule set `ObjcRules`: adds its rule definitions to `builder`.
 // Java: com/google/devtools/build/lib/bazel/rules/ObjcRules.java:36 ObjcRules.init
-fn objc_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn objc_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(EmptyRule::new("objc_import"));
     builder.add_rule_definition(EmptyRule::new("objc_library"));
 }
 
+/// The rule set `ToolchainRules`: adds its rule definitions to `builder`.
 // Java: com/google/devtools/build/lib/bazel/rules/ToolchainRules.java:33 ToolchainRules.init
-fn toolchain_rules(builder: &mut RuleClassProviderBuilder) {
+pub fn toolchain_rules(builder: &mut RuleClassProviderBuilder) {
     builder.add_rule_definition(ToolchainTypeRule);
     builder.add_rule_definition(GenRuleBaseRule);
     builder.add_rule_definition(BazelGenRuleRule);
