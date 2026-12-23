@@ -140,6 +140,15 @@ structures (`QuiescingFuture` 9, `ConcurrentFifo` 6, `PaddedAddresses` 1,
 `SettableFutureKeyedValue` 5, `PooledInterner` 5, `MemoizingInterruptibleSupplier` 8,
 `MultisetSemaphore` 6) are NOT ruled here: they are the engine owner's to classify, and
 `MultisetSemaphore` becomes a port if SkyQuery's port uses it.
+
+Added on 2026-12-22, 19:08 (root; the config owner's read): `BzlLoadThreadOwnerTest` (3) joins
+`serialization` (each test serializes the owner and reads it back; the production side is skipped
+under that ruling in `blaze_sky_loading` `bzl_load.rs:447-449`); `CachedBzlLoadDataTest` (1) falls
+under the bzl-inlining row above (the class it builds by hand has no port);
+`GlobDescriptorTest.testSerialization` (1) joins `serialization`. `StarlarkFileTest` (4) and
+`PrinterTest` (3) are NOT ruled out: they are interpreter tests and go with the other
+`net/starlark` classes to the owner of `blaze_starlark`; only the parts that format raw Java
+objects (`null`, a Java `Integer` or `double` passed to `Starlark.format`) are `jvm`.
 `LineFlushingOutputStream` has no test class at the pin.
 
 Added to the same category on 2026-12-22 (root): the 12 tests of `EvictableSupplierTest`
