@@ -6693,3 +6693,61 @@ Each entry: date, decision, why, who decided.
   runner writes when a cancelled branch's `get()` throws out of the listener (its text holds
   identity hashes).
   (6) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
+
+- 2026-12-23, 08:28. **A census of log calls and the owners' lists; the event bus's queue; the repository recording seam goes; rulings 07:50 to 08:28.**
+  (1) Log calls. Ruled: an unported log call is unported code and is ported, also where the
+  only cost is a parameter (the timestamp monitor's path parameter is ported across three
+  crates). The sweep owner's tool `scripts/logger-census` reads every `logger.at…` call of the
+  pinned Java (460) against the tree and the staged steps: 159 ported in the tree, 84 in
+  staged steps, 170 not ported in crates that have a port, 47 in code with no port (43 in
+  classes with no crate: documentation generator, analysis-cache serialization, macOS-only
+  modules, heap and JNI helpers). The 170 are handed to the owners as lists under
+  `~/.cache/blaze/work/root-runs/logger-census-1223/`: server 53, execution 43, sweep 29,
+  Analysis 2 13, engine 9, patch owner 9, remote 8, query 6 (three of them in `blaze_rules`,
+  by root's grant for those lines). Each call is ported with Java's class, method, level, text
+  and cause; a call with no meaning without a JVM (heap dump, collector notifications, thread
+  dumper) gets `PORT: skipped` with the reason and a row in `docs/not-ported.md`; a call whose
+  branch does not exist in the port is reported as a missing branch, not papered over with a
+  line nothing reaches. The census placed calls by marker and was checked by sampling; owners
+  correct a wrong placement.
+  (2) Log steps read against the Java and approved: the execution owner's steps for the worker
+  pool, the dynamic strategy (its branch's interrupt message is "sleep interrupted" where the
+  interrupt surfaces in the local branch's sleep, measured on the oracle's JDK; this replaces
+  the "null" item of the last entry for that path), the worker protocol lines (a reader's
+  identity is its address cut to 32 bits), the cgroup classes, and the plans for the local
+  runner's interruptible sleep and the worker lifecycle manager (its `ps` output decoded as
+  UTF-8 with replacement only after malformed sequences are measured on the oracle's JDK); the
+  server owner's steps for the build event service module (with the remote owner's yes), the
+  file transports' errors reported before the service transport is made (oracle: the file
+  error first, exit 36; the sweep owner's yes), the external context's and the lockfile
+  module's records, and the dispatcher's encoding warning; the sweep owner's steps for the
+  timestamp monitor (the configuration and execution owners' yeses), the terminal printer and
+  the loading-phase threads option; one query line.
+  (3) The command event bus. Bazel's bus is Guava's plain `EventBus` (BlazeWorkspace.java:328):
+  an event posted while another is being dispatched on the same thread waits until the outer
+  event has reached every subscriber. The port dispatched it at once. The server owner ports
+  the per-thread queue, with five `blaze_only_` tests of the order (three must fail on the
+  tree) and the Skymeld integration test among the judges.
+  (4) The repository recording seam (`OracleRepos`: recordings of the oracle's repository
+  mapping fed to the loader) is dead weight since the module system is ported, and the
+  re-record of the last entry was not needed. It is removed as one cross-crate step at the end of the
+  configuration owner's queue (the seam, its test, a test helper moved to the fake, the
+  development binary of the query crate with its owner's yes); root then deletes the four
+  `scripts/w3` tools that fed it. `blaze_only_brotli_recording_loads` stays ignored until then.
+  (5) Survey rows assigned: 17 with 16 (Analysis 2); 18 and the addition to 13 (the server
+  owner: `sync`'s errors in `query` and `info`); 19 (the server owner: the repository module's
+  checks before every command); 26 (two `ImportantOutputHandler` calls left out on a false
+  "no caller" premise: the too-large stdout/stderr call of the action executor to the
+  execution owner, the coverage report's call to Analysis 2). Row 15 is reclassified: no
+  command line reaches that label text, so it is a fidelity fix, not a wrong result. Listed,
+  no step: a feature set's order by UTF-16 units against the port's UTF-8 bytes; the
+  "Hang on a second..." lines of an interrupt. The survey's second pass (145 firm `PORT:`
+  notes, 51 "no caller" lines) is approved and continues; a "no caller at the pin" note is
+  checked with a grep of the bare method name before it is believed.
+  (6) Cites of JDK native sources are corrected by file name only (checked against the JDK's
+  tag for 25.0.2: the string helper is in `jni_util.c`; the dispatcher's natives are in
+  `UnixFileDispatcherImpl.c`); nothing of those sources is in the repository.
+  (7) C-1: the red run on the tree failed as it must (two tests, the dropped conversion and
+  the held-back guard); the landing step is running. Checkpoint 58c and the re-check follow
+  its report. Disk: 87 GB free at 08:27 (`target/` 99 GB); a clean was started at 08:28.
+  (8) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
