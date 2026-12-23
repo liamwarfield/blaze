@@ -5768,3 +5768,36 @@ Each entry: date, decision, why, who decided.
   (37 dispatcher tests, restored); the engine's step 0b-1b failed its first try at 19:06:24 (restored, cause
   found in the staged copy). The config owner found a missing constructor check in its own crate
   (`RecursivePkgKey.java:44`) while porting the class's tests; it lands with a test that fails first.
+- 2026-12-22, 19:58. **Suite on 57p equal to the baseline; the pause is over; rulings made while it ran.**
+  (1) Server-mode suite on `blaze-d817304` (wrapper `blaze-daemon`, 237 targets, 19:16 to 19:57, the owners
+  paused): targets 220 passed and 17 failed; functions 2,871 passed, 3 skipped, 33 failed; the check line
+  reads "C2 ok, C3 ok, NA ok", as at 57n (`62fa38c`). With both guards (entry of 19:18) 57p is equal to 57n on
+  every root measure. The second reference reads 100% MATCH for brotli and re2, outputs and exec log, in both
+  modes. `target/` cleaned at 19:58 (files unused for 75 minutes): 106 to 132 GB free.
+  (2) Rulings and routes of the pause, all staged without Cargo. `FileType`: the members with test callers
+  only (matches(HasFileType), contains, filter, except, filterList, NO_EXTENSION) are ported by server-5 with
+  the whole `FileTypeTest` (19 methods at the pin, not 18); query-6's seven staged tests are merged into it;
+  the `blaze_actions` impl and the swap in `blaze_rules` go to the patch owner afterwards. server-5 takes
+  `testDuplicatedElementsOf`, `PackageMetricsModuleTest` (4) and `AutoOutputFilterTest` (4) itself; for the
+  last the sweep owner gives `blaze_events` one shared object each for the two constant filters and a way to
+  read the regex filter's text. `RuleClassTest` (17, query-6) runs after server-5 opens the test constructor
+  behind the crate's `testing` feature. `TransitiveTraversalFunctionTest`: three tests through a real
+  evaluator with stubs that throw Java's texts; the fourth needs a restart of a blocking function and stays
+  owed until stage 5 of the restart plan; no fake `Environment` is built (the engine owner's reading: it would
+  put a branch on every `Environment` method). `PlatformProducerTest`: `produce_platform` returns the whole
+  `PlatformValue`, as Java's sink receives it (PlatformProducer.java:76). `RepositoryMappingFunctionTest`: a
+  harness hook `set_builtin_modules` (Java: AnalysisMock.Delegate.getBuiltinModules). The ten consistency
+  tests of `BazelRuleClassProviderTest` are owed, not ruled out: `RuleSet.requires()` has one caller at the
+  pin, that test, so the rule sets are ported as objects later, as one cross-crate step. The skip lines of
+  `TaskDeduplicator.pendingToString`: two are right (one per Java method; my grep check of 19:18 was wrong);
+  remote-9 puts the class names on them first, then the sweep owner removes the stale lines in
+  `concurrent.rs`, so the coverage map never loses the two marks; a skip reason names its own class first.
+  The JDK run for `java_formatter.rs`: the oracle's runtime has no compiler, so the one-class program is
+  compiled with the machine's javac 11 and run once on the oracle's JDK 25, which reprints the whole table.
+  (3) Engine, step 0b-1c: a cycle through a parked blocking frame and a restartable node fails loudly at one
+  more temporary `unported!` site instead of hanging (the engine owner's option 1). The allowed count is 5
+  after 0b-1b and 3 after 0b-1c, under the conditions of the earlier ruling (a PORT line naming the removing
+  step, no `EvaluatorBuilder::restartable` call outside `blaze_skyframe` tests, a test that reaches the site).
+  (4) End lines received late, by the patch owner's report: te2 18:44:49 (6/0/0), fp1 18:49:58 (2/0/0), us1
+  18:54:57 (7/0/0, 4 new). A correction of mine: two messages stamped "19:21 from date" were not from a
+  re-read clock (it was about 19:19); told to both owners.
