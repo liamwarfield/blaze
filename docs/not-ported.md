@@ -304,6 +304,16 @@ forwards to, `FileSystem.getFileSystemType`, is skipped on the same chain in fou
 pin, and four methods stay owed: `getWorkingDirectory`, `readWithKnownFileSize`, `writeIsoLatin1`,
 `appendIsoLatin1`.
 
+Added on 2026-12-22, 23:25 (root; the sweep thread's read of `blaze_build_config`'s test classes, the
+lines checked by root). `java-ignored`, 2 more tests Java does not run at the pin, each
+`@Ignore("https://github.com/bazelbuild/bazel/issues/22453")`:
+`BuildConfigurationKeyMapProducerTest.createKey_platformFlags_accumulate`
+(`BuildConfigurationKeyMapProducerTest.java:244`) and
+`BuildConfigurationKeyProducerTest.createKey_platformFlags_accumulate`
+(`BuildConfigurationKeyProducerTest.java:394`). That makes 27 in the category. The Rust port of the
+first keeps its test with `#[ignore]` carrying Java's reason, as the config owner staged it; the
+second gets the same when its class is ported.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
