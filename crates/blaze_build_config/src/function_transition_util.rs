@@ -624,11 +624,11 @@ pub fn starlark_option_to_java(v: &StarlarkOptionValue) -> JavaObject {
                 JavaCollectionClass::Tuple => JavaObject::Tuple(items),
                 JavaCollectionClass::List => JavaObject::List(items),
                 JavaCollectionClass::StarlarkList => JavaObject::StarlarkList(items),
-                // Starlark.fromJava turns a java.util.Set into a StarlarkSet (a StarlarkSet is
-                // passed through).
-                JavaCollectionClass::Set | JavaCollectionClass::StarlarkSet => {
-                    JavaObject::Set(items)
-                }
+                // A java.util.Set (a string_set setting's command-line or default value) and a
+                // StarlarkSet (stored by a transition) stay apart: Starlark.fromJava copies the
+                // first into a mutable set and passes the second (frozen) through.
+                JavaCollectionClass::Set => JavaObject::JavaSet(items),
+                JavaCollectionClass::StarlarkSet => JavaObject::Set(items),
             }
         }
     }
@@ -730,7 +730,7 @@ pub(crate) fn java_to_starlark_option(
                 .map(java_to_starlark_option)
                 .collect::<Result<_, _>>()?,
         ),
-        JavaObject::Set(l) => StarlarkOptionValue::starlark_set(
+        JavaObject::Set(l) | JavaObject::JavaSet(l) => StarlarkOptionValue::starlark_set(
             l.iter()
                 .map(java_to_starlark_option)
                 .collect::<Result<_, _>>()?,
@@ -1114,6 +1114,7 @@ impl JavaObject {
             | JavaObject::Tuple(_)
             | JavaObject::Map(_)
             | JavaObject::Set(_)
+            | JavaObject::JavaSet(_)
             // A StarlarkFloat, struct, ... is an instance of no option's type.
             | JavaObject::StarlarkObject { .. } => None,
             other => other.to_option_value(),

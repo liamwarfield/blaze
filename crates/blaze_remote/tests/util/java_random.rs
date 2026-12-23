@@ -50,6 +50,13 @@ impl JavaRandom {
         r
     }
 
+    /// `nextBoolean()`.
+    // Not every test file that includes this module calls it.
+    #[allow(dead_code)]
+    pub fn next_boolean(&mut self) -> bool {
+        self.next(1) != 0
+    }
+
     /// `nextBytes(bytes)`.
     pub fn next_bytes(&mut self, bytes: &mut [u8]) {
         let len = bytes.len();

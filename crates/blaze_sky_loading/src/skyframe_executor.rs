@@ -88,6 +88,8 @@ use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
 pub mod bazel_skyframe_executor_constants {
     use super::*;
 
+    // PORT: skipped (rust-idiom): the private constructor of a static-only class: BazelSkyframeExecutorConstants.<init>
+
     // Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:30 BazelSkyframeExecutorConstants.CROSS_REPOSITORY_LABEL_VIOLATION_STRATEGY
     pub const CROSS_REPOSITORY_LABEL_VIOLATION_STRATEGY: CrossRepositoryLabelViolationStrategy =
         CrossRepositoryLabelViolationStrategy::Error;
@@ -156,7 +158,10 @@ pub struct LoadingFunctionsConfig {
 
 impl LoadingFunctionsConfig {
     /// Bazel's configuration (`SequencedSkyframeExecutor` with `BazelSkyframeExecutorConstants`
-    /// and `BazelRuleClassProvider`): one package path entry, the workspace.
+    /// and `BazelRuleClassProvider`): one package path entry, the workspace. The builder settings
+    /// of `newBazelSkyframeExecutorBuilder` that loading reads are fields here (the executor's
+    /// own are blaze_sky_top's `SequencedSkyframeExecutor.Builder` skip).
+    // Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:58 BazelSkyframeExecutorConstants.newBazelSkyframeExecutorBuilder
     pub fn for_bazel(
         directories: LoadingDirectories,
         external_repos: Arc<dyn ExternalRepos>,
@@ -420,6 +425,7 @@ pub fn register_loading_functions(
             }),
             bazel_starlark_environment: config.bazel_starlark_environment.clone(),
             show_loading_progress: config.show_loading_progress,
+            // Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:43 BazelSkyframeExecutorConstants.USE_REPO_DOT_BAZEL
             should_use_repo_dot_bazel: true,
             globbing_strategy: config.globbing_strategy,
             cpu_bound_semaphore: config.cpu_bound_semaphore.clone(),

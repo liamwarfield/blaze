@@ -310,6 +310,10 @@ fn set_up_module(
         clock: Arc::new(JavaClock),
         scrubber,
         hooks: RemoteHooks {
+            // env.getSkyframeExecutor().getEvaluator(), which RemoteModule.beforeCommand passes to
+            // RemoteOutputChecker.maybeInvalidateSkyframeValues for its delete (:393).
+            // Java: com/google/devtools/build/lib/remote/RemoteModule.java:403 RemoteModule.beforeCommand
+            // Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:382 RemoteOutputChecker.maybeInvalidateSkyframeValues
             skyframe_delete_by_function_name: Some({
                 let incremental_state = env.get_blaze_workspace().get_incremental_state().clone();
                 Arc::new(move |predicate: Arc<dyn Fn(&str) -> bool + Send + Sync>| {

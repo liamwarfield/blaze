@@ -401,7 +401,7 @@ impl<'v> StarlarkValue<'v> for PlatformCommon {
 }
 
 /// Registers `platform_common` (Java `PlatformBootstrap`).
-// Java: com/google/devtools/build/lib/starlarkbuildapi/platform/PlatformBootstrap.java:33 PlatformBootstrap.addBindingsToBuilder
+// Java: com/google/devtools/build/lib/starlarkbuildapi/platform/PlatformBootstrap.java:30 PlatformBootstrap.addBindingsToBuilder
 #[starlark_module]
 pub fn register_platform_common(builder: &mut GlobalsBuilder) {
     const platform_common: PlatformCommon = PlatformCommon;

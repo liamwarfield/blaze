@@ -113,4 +113,38 @@ mod tests {
             "Expected even number of comma-separated integer values, could not parse integer in list"
         );
     }
+
+    // Two tests of the JUnit class MemoryProfilerTest (the others are in
+    // blaze_util/src/profiler/memory_profiler.rs). In Java the converter's exception escapes
+    // before `MemoryProfiler.setStableMemoryParameters` is reached, so the converter alone is
+    // the test's subject here.
+
+    // Java: src/test/java/com/google/devtools/build/lib/profiler/MemoryProfilerTest.java:145 MemoryProfilerTest.profilerHasBadInputOddValues
+    #[test]
+    fn profiler_has_bad_input_odd_values() {
+        let e = MemoryProfileStableHeapParametersConverter
+            .convert_parameters("1,10,7")
+            .unwrap_err();
+        assert!(
+            e.get_message()
+                .contains("Expected even number of comma-separated integer values"),
+            "{}",
+            e.get_message()
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/profiler/MemoryProfilerTest.java:160 MemoryProfilerTest.profilerHasBadInputNotInts
+    #[test]
+    fn profiler_has_bad_input_not_ints() {
+        let e = MemoryProfileStableHeapParametersConverter
+            .convert_parameters("1,10,74,22,horse,goat")
+            .unwrap_err();
+        assert!(
+            e.get_message().contains(
+                "Expected even number of comma-separated integer values, could not parse integer in list"
+            ),
+            "{}",
+            e.get_message()
+        );
+    }
 }

@@ -10,16 +10,96 @@ use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_build_config::fragments::test_configuration::TEST_CONFIGURATION;
 use blaze_skyframe::SkyKey;
 
+/// `NATIVE_LIB_RULE`, given to the rule class provider by a test module (Java:
+/// `setRulesAvailableInTests(NATIVE_LIB_RULE)`).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:49 TrimTestConfigurationTest.NATIVE_LIB_RULE
+fn native_lib_rule() -> blaze_sky_top::testing::test_rule_class_provider::MockRule {
+    use blaze_packages::attribute::TransitionFactory;
+    use blaze_packages::native_rules::base_rule_classes::NativeBuildRule;
+    use blaze_packages::types::{FileTypeSet, Type};
+    use blaze_sky_top::testing::test_rule_class_provider::{MockRule, attribute};
+    MockRule::new(|| {
+        MockRule::ancestor(&[NativeBuildRule::CLASS]).define(
+            "native_lib",
+            vec![
+                attribute("deps", Type::LabelList, |a| {
+                    a.allowed_file_types(FileTypeSet::of(Vec::new()));
+                }),
+                attribute("exec_deps", Type::LabelList, |a| {
+                    // ExecutionTransitionFactory.createFactory()
+                    a.cfg(TransitionFactory::Exec { exec_group: None })
+                        .allowed_file_types(FileTypeSet::of(Vec::new()));
+                }),
+            ],
+        )
+    })
+}
+
+/// The module that adds [`native_lib_rule`] to the server's rule class provider.
+struct NativeLibRuleModule;
+
+impl blaze_runtime::module::BlazeModule for NativeLibRuleModule {
+    fn name(&self) -> &'static str {
+        "TrimTestConfigurationTest.NativeLibRuleModule"
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:196 BlazeModule.initializeRuleClasses
+    fn initialize_rule_classes(
+        &self,
+        builder: &mut blaze_sky_top::rule_class_providers::ConfiguredRuleClassProviderBuilder,
+    ) {
+        builder.add_rule_definition(native_lib_rule());
+    }
+}
+
+/// `assertNumberOfConfigurationsOfTargets(keys, targetsWithCounts)`: for each label, how many of
+/// the configured target keys have it.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:99 TrimTestConfigurationTest.assertNumberOfConfigurationsOfTargets
+
+fn assert_number_of_configurations_of_targets(
+    keys: &[SkyKey],
+    targets_with_counts: &[(&str, usize)],
+) {
+    use blaze_analysis::configured_target_key::ConfiguredTargetKey;
+    let actual_set: Vec<blaze_cmdline::Label> = keys
+        .iter()
+        .filter_map(|key| key.downcast::<ConfiguredTargetKey>())
+        .map(|key| key.get_label().clone())
+        .collect();
+    let expected: Vec<(blaze_cmdline::Label, usize)> = targets_with_counts
+        .iter()
+        .map(|(label, count)| {
+            (
+                blaze_cmdline::Label::parse_canonical_unchecked(label),
+                *count,
+            )
+        })
+        .collect();
+    let actual: Vec<(blaze_cmdline::Label, usize)> = expected
+        .iter()
+        .map(|(label, _)| {
+            (
+                label.clone(),
+                actual_set.iter().filter(|l| *l == label).count(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 /// The `@Before` method `setUp`.
 ///
 /// PORT: Java's `setRulesAvailableInTests(NATIVE_LIB_RULE)` adds the native rule `native_lib`
-/// (TrimTestConfigurationTest.java:49) to the rule class provider. The fixture does not add it
-/// yet (a test module's `initialize_rule_classes` can, BlazeRuntime.java:1725), and the tests
-/// that use it also need `getSkyframeEvaluatedTargetKeys`, so they are ignored. The tests here
-/// do not use it.
+/// (TrimTestConfigurationTest.java:49) to the rule class provider; here the fixture's runtime
+/// has a test module that adds it in `initialize_rule_classes` (BlazeRuntime.java:1725).
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:61 TrimTestConfigurationTest.setUp
 fn set_up() -> Fixture {
-    let t = Fixture::new();
+    let mut t = Fixture::new_with_modules(vec![Arc::new(NativeLibRuleModule)]);
+    // setRulesAvailableInTests ends with an update of no labels (AnalysisTestCase.java:693), which
+    // evaluates the build-info key before the test's own updates.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:656 AnalysisTestCase.setRulesAvailableInTests
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:682 AnalysisTestCase.setRulesAndAspectsAvailableInTests
+    update(&mut t, &[]);
     t.write(
         "test/test.bzl",
         &[
@@ -93,45 +173,468 @@ fn get_configuration(t: &Fixture, label: &str) -> Arc<BuildConfigurationValue> {
         .unwrap_or_else(|_| panic!("not a BuildConfigurationValue"))
 }
 
+/// `scratch.file("test/BUILD", ...)` with the diamond under `//test:suite` that seven of the tests
+/// write (each Java test repeats the text).
+fn write_diamond_build(t: &Fixture) {
+    t.write(
+        "test/BUILD",
+        &[
+            "load(\":lib.bzl\", \"starlark_lib\")",
+            "load(\":test.bzl\", \"starlark_test\")",
+            "",
+            "test_suite(",
+            "    name = \"suite\",",
+            "    tests = [",
+            "        \":starlark_test\",",
+            "    ],",
+            ")",
+            "",
+            "starlark_test(",
+            "    name = \"starlark_test\",",
+            "    deps = [",
+            "        \":native_dep\",",
+            "        \":starlark_dep\",",
+            "    ],",
+            ")",
+            "",
+            "native_lib(",
+            "    name = \"native_dep\",",
+            "    deps = [",
+            "        \"starlark_shared_dep\",",
+            "        \":native_shared_dep\",",
+            "    ],",
+            ")",
+            "",
+            "starlark_lib(",
+            "    name = \"starlark_dep\",",
+            "    deps = [",
+            "        \"starlark_shared_dep\",",
+            "        \":native_shared_dep\",",
+            "    ],",
+            ")",
+            "",
+            "native_lib(",
+            "    name = \"native_shared_dep\",",
+            ")",
+            "",
+            "starlark_lib(",
+            "    name = \"starlark_shared_dep\",",
+            ")",
+        ],
+    );
+}
+
+/// `update(labels...)`, which throws when loading or analysis fails.
+fn update(t: &mut Fixture, labels: &[&str]) {
+    t.update(labels)
+        .unwrap_or_else(|()| panic!("update of {labels:?} failed"));
+}
+
+/// `LinkedHashSet.addAll`: appends the keys not yet in the set.
+fn add_all(set: &mut Vec<SkyKey>, keys: Vec<SkyKey>) {
+    for key in keys {
+        if !set.contains(&key) {
+            set.push(key);
+        }
+    }
+}
+
+/// The lookup keys of the configured targets of [`Fixture::get_skyframe_evaluated_target_keys`].
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:369 TrimTestConfigurationTest.getEvaluatedTargetValueKeys
+fn get_evaluated_target_value_keys(t: &Fixture) -> Vec<SkyKey> {
+    use blaze_analysis::configured_target_key::ConfiguredTargetKey;
+    use blaze_analysis::configured_target_value::ConfiguredTargetValue;
+    let keys = t.get_skyframe_evaluated_target_keys();
+    let evaluator = t.t.get_kept_evaluator().expect("a kept graph");
+    let mut result = Vec::new();
+    for key in keys {
+        let value = evaluator
+            .get_existing_value(&key)
+            .unwrap_or_else(|| panic!("no value of {key:?}"))
+            .downcast::<ConfiguredTargetValue>()
+            .unwrap_or_else(|_| panic!("ClassCastException: the value of {key:?}"));
+        let lookup_key = value
+            .get_configured_target()
+            .get_lookup_key()
+            .as_any()
+            .downcast_ref::<ConfiguredTargetKey>()
+            .expect("a configured target's lookup key")
+            .clone();
+        add_all(&mut result, vec![SkyKey::new(lookup_key)]);
+    }
+    result
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:117 TrimTestConfigurationTest.flagOffDifferentTestOptions_ResultsInDifferentCTs
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_off_different_test_options_results_in_different_cts() {}
+fn flag_off_different_test_options_results_in_different_cts() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&[
+        "--notrim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeA",
+    ]);
+    update(
+        &mut t,
+        &[
+            "//test:suite",
+            "//test:starlark_test",
+            "//test:native_dep",
+            "//test:starlark_dep",
+            "//test:native_shared_dep",
+            "//test:starlark_shared_dep",
+        ],
+    );
+    let mut visited_targets = Vec::new();
+    add_all(&mut visited_targets, t.get_skyframe_evaluated_target_keys());
+    // The top-level targets are the ones in the diamond under //test:suite.
+    assert_number_of_configurations_of_targets(
+        &visited_targets,
+        &[
+            ("//test:suite", 1),
+            ("//test:starlark_test", 1),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+
+    t.use_configuration(&[
+        "--notrim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeB",
+    ]);
+    update(
+        &mut t,
+        &[
+            "//test:suite",
+            "//test:starlark_test",
+            "//test:native_dep",
+            "//test:starlark_dep",
+            "//test:native_shared_dep",
+            "//test:starlark_shared_dep",
+        ],
+    );
+    add_all(&mut visited_targets, t.get_skyframe_evaluated_target_keys());
+    // No overlap between the two runs: every target was built in a second version.
+    assert_number_of_configurations_of_targets(
+        &visited_targets,
+        &[
+            ("//test:suite", 2),
+            ("//test:starlark_test", 2),
+            ("//test:native_dep", 2),
+            ("//test:starlark_dep", 2),
+            ("//test:native_shared_dep", 2),
+            ("//test:starlark_shared_dep", 2),
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:210 TrimTestConfigurationTest.flagOffDifferentTestOptions_CacheCleared
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_off_different_test_options_cache_cleared() {}
+fn flag_off_different_test_options_cache_cleared() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&[
+        "--notrim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeA",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&[
+        "--notrim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeB",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&[
+        "--notrim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeA",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    // No overlap between the first and third runs: every target was analyzed again.
+    assert_number_of_configurations_of_targets(
+        &t.get_skyframe_evaluated_target_keys(),
+        &[
+            ("//test:suite", 1),
+            ("//test:starlark_test", 1),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:277 TrimTestConfigurationTest.flagOnDifferentTestOptions_SharesCTsForNonTestRules
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_on_different_test_options_shares_cts_for_non_test_rules() {}
+fn flag_on_different_test_options_shares_cts_for_non_test_rules() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeA",
+    ]);
+    update(
+        &mut t,
+        &[
+            "//test:suite",
+            "//test:starlark_test",
+            "//test:native_dep",
+            "//test:starlark_dep",
+            "//test:native_shared_dep",
+            "//test:starlark_shared_dep",
+        ],
+    );
+    let mut visited_target_keys = Vec::new();
+    add_all(
+        &mut visited_target_keys,
+        get_evaluated_target_value_keys(&t),
+    );
+    // The top-level targets are the ones in the diamond under //test:suite.
+    assert_number_of_configurations_of_targets(
+        &visited_target_keys,
+        &[
+            ("//test:suite", 1),
+            ("//test:starlark_test", 1),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeB",
+    ]);
+    update(
+        &mut t,
+        &[
+            "//test:suite",
+            "//test:starlark_test",
+            "//test:native_dep",
+            "//test:starlark_dep",
+            "//test:native_shared_dep",
+            "//test:starlark_shared_dep",
+        ],
+    );
+    add_all(
+        &mut visited_target_keys,
+        get_evaluated_target_value_keys(&t),
+    );
+    // The non-test rules matched between the two runs: only the test targets were built again.
+    assert_number_of_configurations_of_targets(
+        &visited_target_keys,
+        &[
+            ("//test:suite", 2),
+            ("//test:starlark_test", 2),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:382 TrimTestConfigurationTest.flagOnDifferentTestOptions_CacheKeptBetweenRuns
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_on_different_test_options_cache_kept_between_runs() {}
+fn flag_on_different_test_options_cache_kept_between_runs() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeA",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeB",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    // The non-test rules were cached from the last run and not analyzed again.
+    assert_number_of_configurations_of_targets(
+        &t.get_skyframe_evaluated_target_keys(),
+        &[
+            ("//test:native_dep", 0),
+            ("//test:starlark_dep", 0),
+            ("//test:native_shared_dep", 0),
+            ("//test:starlark_shared_dep", 0),
+        ],
+    );
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--test_arg=TypeA",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    // The test rules were cached from the first run and not analyzed again.
+    assert_number_of_configurations_of_targets(
+        &t.get_skyframe_evaluated_target_keys(),
+        &[("//test:suite", 0), ("//test:starlark_test", 0)],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:454 TrimTestConfigurationTest.flagOnDifferentNonTestOptions_CacheCleared
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_on_different_non_test_options_cache_cleared() {}
+fn flag_on_different_non_test_options_cache_cleared() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--define=Test=TypeA",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--define=Test=TypeB",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&[
+        "--trim_test_configuration",
+        "--noexpand_test_suites",
+        "--define=Test=TypeA",
+    ]);
+    update(&mut t, &["//test:suite"]);
+    // No overlap between the first and third runs: every target was analyzed again.
+    assert_number_of_configurations_of_targets(
+        &t.get_skyframe_evaluated_target_keys(),
+        &[
+            ("//test:suite", 1),
+            ("//test:starlark_test", 1),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:521 TrimTestConfigurationTest.flagOffToOn_CacheCleared
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_off_to_on_cache_cleared() {}
+fn flag_off_to_on_cache_cleared() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&["--notrim_test_configuration", "--noexpand_test_suites"]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&["--trim_test_configuration", "--noexpand_test_suites"]);
+    update(&mut t, &["//test:suite"]);
+    // No overlap between the two runs: every target was analyzed again.
+    assert_number_of_configurations_of_targets(
+        &t.get_skyframe_evaluated_target_keys(),
+        &[
+            ("//test:suite", 1),
+            ("//test:starlark_test", 1),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:586 TrimTestConfigurationTest.flagOnToOff_CacheCleared
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_on_to_off_cache_cleared() {}
+fn flag_on_to_off_cache_cleared() {
+    let mut t = set_up();
+    write_diamond_build(&t);
+    t.use_configuration(&["--trim_test_configuration", "--noexpand_test_suites"]);
+    update(&mut t, &["//test:suite"]);
+    t.use_configuration(&["--notrim_test_configuration", "--noexpand_test_suites"]);
+    update(&mut t, &["//test:suite"]);
+    // No overlap between the two runs: every target was analyzed again.
+    assert_number_of_configurations_of_targets(
+        &t.get_skyframe_evaluated_target_keys(),
+        &[
+            ("//test:suite", 1),
+            ("//test:starlark_test", 1),
+            ("//test:native_dep", 1),
+            ("//test:starlark_dep", 1),
+            ("//test:native_shared_dep", 1),
+            ("//test:starlark_shared_dep", 1),
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TrimTestConfigurationTest.java:651 TrimTestConfigurationTest.flagOnDynamicConfigsNotrimExecDeps_AreNotAnalyzedAnyExtraTimes
 #[test]
-#[ignore = "needs getSkyframeEvaluatedTargetKeys (BuildViewForTesting.java:146: the action lookup keys newly evaluated by the last update, a diff over the kept graph) in the analysis_common fixture, and native_lib (TrimTestConfigurationTest.java:49) added through a test module's initialize_rule_classes (the hook exists since irc)"]
-fn flag_on_dynamic_configs_notrim_exec_deps_are_not_analyzed_any_extra_times() {}
+fn flag_on_dynamic_configs_notrim_exec_deps_are_not_analyzed_any_extra_times() {
+    let mut t = set_up();
+    t.write(
+        "test/BUILD",
+        &[
+            "load(':lib.bzl', 'starlark_lib')",
+            "load(':test.bzl', 'starlark_test')",
+            "",
+            "starlark_test(",
+            "    name = 'starlark_outer_test',",
+            "    exec_deps = [':starlark_test'],",
+            "    deps = [':starlark_test'],",
+            ")",
+            "",
+            "starlark_test(",
+            "    name = 'starlark_test',",
+            "    exec_deps = [':native_dep', ':starlark_dep'],",
+            "    deps = [':native_dep', ':starlark_dep'],",
+            ")",
+            "",
+            "native_lib(",
+            "    name = 'native_dep',",
+            "    exec_deps = [':native_shared_dep', 'starlark_shared_dep'],",
+            "    deps = ['starlark_shared_dep', ':native_shared_dep'],",
+            ")",
+            "",
+            "starlark_lib(",
+            "    name = 'starlark_dep',",
+            "    exec_deps = [':native_shared_dep', 'starlark_shared_dep'],",
+            "    deps = ['starlark_shared_dep', ':native_shared_dep'],",
+            ")",
+            "",
+            "native_lib(",
+            "    name = 'native_shared_dep',",
+            ")",
+            "",
+            "starlark_lib(",
+            "    name = 'starlark_shared_dep',",
+            ")",
+        ],
+    );
+    t.use_configuration(&["--trim_test_configuration"]);
+    update(
+        &mut t,
+        &[
+            "//test:starlark_outer_test",
+            "//test:starlark_test",
+            "//test:native_dep",
+            "//test:starlark_dep",
+            "//test:native_shared_dep",
+            "//test:starlark_shared_dep",
+        ],
+    );
+    let mut visited_targets = Vec::new();
+    add_all(&mut visited_targets, t.get_skyframe_evaluated_target_keys());
+    assert_number_of_configurations_of_targets(
+        &visited_targets,
+        &[
+            // Top-level and exec.
+            ("//test:starlark_test", 2),
+            // Target and exec.
+            ("//test:native_dep", 2),
+            ("//test:starlark_dep", 2),
+            ("//test:native_shared_dep", 2),
+            ("//test:starlark_shared_dep", 2),
+        ],
+    );
+}
 
 /// The `test/BUILD` of the two config_setting tests.
 fn write_config_setting_build(t: &Fixture) {

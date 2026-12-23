@@ -5,6 +5,10 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Test hooks for other crates' test harnesses (`Evaluator::delete_matching_for_testing`).
+testing = []
+
 [dependencies]
 blaze_collect = { path = "../blaze_collect" }
 blaze_events = { path = "../blaze_events" }

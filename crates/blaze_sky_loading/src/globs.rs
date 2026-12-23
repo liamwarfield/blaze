@@ -37,7 +37,9 @@ use crate::sky_functions;
 
 /// An exception that indicates that a glob pattern is syntactically invalid.
 // Java: com/google/devtools/build/lib/skyframe/InvalidGlobPatternException.java:21 InvalidGlobPatternException
+// Java: com/google/devtools/build/lib/skyframe/InvalidGlobPatternException.java:23 InvalidGlobPatternException.<init> (the struct literals of GlobRequest::create)
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+// Java: com/google/devtools/build/lib/skyframe/InvalidGlobPatternException.java:29 InvalidGlobPatternException.getMessage
 #[error("invalid glob pattern '{pattern}': {error}")]
 pub struct InvalidGlobPatternException {
     pattern: String,
@@ -223,9 +225,7 @@ type GlobError = IOException;
 
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:28 GlobException.<init>
 // PORT: the GlobException is `SkyFunctionException::transient/persistent` around the error.
-// PORT: GlobFunction.complete (GlobFunction.java:58) only resets `regexPatternCache`; Blaze's glob
-// matching keeps no such cache (each wildcard is compiled per match, `unix_glob::matches` below),
-// so there is nothing to reset. Its caller is blaze_sky_top `SkyframeExecutor::notify_command_complete`.
+// PORT: skipped (rust-idiom): GlobFunction.complete (GlobFunction.java:58) only resets `regexPatternCache`; Blaze's glob matching keeps no such cache (each wildcard is compiled per match, `unix_glob::matches` below), so there is nothing to reset (its caller is blaze_sky_top `SkyframeExecutor::notify_command_complete`): GlobFunction.complete
 // PORT: skipped (dead-at-pin): Bazel always creates the variant with the recursion in one function (SkyframeExecutor.newGlobFunction passes true): GlobFunction.create
 /// Wraps the first error of a glob computation (Java `GlobException.handleExceptions`).
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:39 GlobException.handleExceptions

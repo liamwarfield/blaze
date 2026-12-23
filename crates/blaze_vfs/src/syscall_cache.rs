@@ -379,6 +379,7 @@ impl FileStatusWithDigestAdapter {
     /// non-null status is adapted.
     // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:27 FileStatusWithDigestAdapter.maybeAdapt
     pub fn maybe_adapt(stat: Option<FileStatus>) -> Option<FileStatusWithDigestAdapter> {
+        // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:33 FileStatusWithDigestAdapter.<init>
         stat.map(|stat| FileStatusWithDigestAdapter { stat })
     }
 
@@ -389,6 +390,14 @@ impl FileStatusWithDigestAdapter {
 
     /// The adapted status (the delegating getters of Java's adapter).
     // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:44 FileStatusWithDigestAdapter.isFile
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:49 FileStatusWithDigestAdapter.isSpecialFile
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:54 FileStatusWithDigestAdapter.isDirectory
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:59 FileStatusWithDigestAdapter.isSymbolicLink
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:64 FileStatusWithDigestAdapter.getSize
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:69 FileStatusWithDigestAdapter.getLastModifiedTime
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:74 FileStatusWithDigestAdapter.getLastChangeTime
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:79 FileStatusWithDigestAdapter.getNodeId
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:84 FileStatusWithDigestAdapter.getPermissions
     pub fn status(&self) -> &FileStatus {
         &self.stat
     }
@@ -495,12 +504,16 @@ type ReaddirResult = Result<Arc<SortedDirents>, Arc<io::Error>>;
 /// are not ported: Bazel never sets them (`WorkspaceBuilder` sets only the initial capacity,
 /// which is a sizing hint).
 // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:45 DefaultSyscallCache
+// PORT: skipped (dead-at-pin): no caller at the pin (each name appears only at its declaration): DefaultSyscallCache.Builder.setMaxStats, DefaultSyscallCache.Builder.setMaxReaddirs, DefaultSyscallCache.Builder.setStatCacheMetricExporter, DefaultSyscallCache.Builder.setReaddirCacheMetricExporter
+// PORT: skipped (rust-idiom): a sizing hint nobody can observe (its value's source is skipped at blaze_runtime/src/workspace.rs:28): DefaultSyscallCache.Builder.setInitialCapacity
+// PORT: skipped (rust-idiom): the NO_STATUS sentinel is `Ok(None)` (`StatResult`), and the sentinel's methods are never called: DefaultSyscallCache.FakeFileStatus.getLastChangeTime, DefaultSyscallCache.FakeFileStatus.getNodeId, DefaultSyscallCache.FakeFileStatus.getLastModifiedTime, DefaultSyscallCache.FakeFileStatus.getSize, DefaultSyscallCache.FakeFileStatus.isDirectory, DefaultSyscallCache.FakeFileStatus.isFile, DefaultSyscallCache.FakeFileStatus.isSpecialFile, DefaultSyscallCache.FakeFileStatus.isSymbolicLink
 pub struct DefaultSyscallCache {
     stat_cache: Mutex<LoadingCache<(Path, Symlinks), StatResult>>,
     /// Caches the result of `readdir(<path>, Symlinks.NOFOLLOW)` calls.
     readdir_cache: Mutex<LoadingCache<Path, ReaddirResult>>,
 }
 
+// Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:61 DefaultSyscallCache.<init>
 impl Default for DefaultSyscallCache {
     fn default() -> Self {
         DefaultSyscallCache {
@@ -514,6 +527,7 @@ impl DefaultSyscallCache {
     /// `newBuilder().build()` (with or without `setInitialCapacity`).
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:73 DefaultSyscallCache.newBuilder
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:135 DefaultSyscallCache.Builder.build
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:86 DefaultSyscallCache.Builder.<init>
     pub fn new() -> DefaultSyscallCache {
         DefaultSyscallCache::default()
     }

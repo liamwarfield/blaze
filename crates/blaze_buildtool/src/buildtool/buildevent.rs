@@ -14,6 +14,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use blaze_bep::metrics::metrics_collector::TotalAndConfiguredTargetOnlyMetric;
 use blaze_cmdline::{Label, RepositoryMapping};
 use blaze_events::Postable;
 
@@ -73,11 +74,15 @@ impl ConfigurationPhaseStartedEvent {
 ///
 /// PORT: Java's event carries the top-level targets, the evaluated node and action counts, the
 /// analysis time and the package manager statistics. Here it carries the original labels of the
-/// top-level targets (what its readers take from the configured targets) and the time; the
-/// counts the command reads come from `AnalysisResult` (`get_analysis_phase_complete_stats`).
+/// top-level targets (what its readers take from the configured targets), the targets configured
+/// and the time; the other counts the command reads come from `AnalysisResult`
+/// (`get_analysis_phase_complete_stats`).
 // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:28 AnalysisPhaseCompleteEvent
+// PORT: skipped (dead-at-pin): no reader at the pin (a bare-name grep of src/ finds only the declaration, AnalysisPhaseCompleteEvent.java:81), so the event does not carry the flag: AnalysisPhaseCompleteEvent.wasAnalysisCacheDropped
 pub struct AnalysisPhaseCompleteEvent {
     top_level_target_original_labels: Vec<Label>,
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:32 AnalysisPhaseCompleteEvent.targetsConfigured
+    targets_configured: TotalAndConfiguredTargetOnlyMetric,
     time_in_ms: i64,
 }
 
@@ -85,12 +90,19 @@ impl AnalysisPhaseCompleteEvent {
     // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:38 AnalysisPhaseCompleteEvent.<init>
     pub fn new(
         top_level_target_original_labels: Vec<Label>,
+        targets_configured: TotalAndConfiguredTargetOnlyMetric,
         time_in_ms: i64,
     ) -> AnalysisPhaseCompleteEvent {
         AnalysisPhaseCompleteEvent {
             top_level_target_original_labels,
+            targets_configured,
             time_in_ms,
         }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:64 AnalysisPhaseCompleteEvent.getTargetsConfigured
+    pub fn get_targets_configured(&self) -> TotalAndConfiguredTargetOnlyMetric {
+        self.targets_configured
     }
 
     /// `getTopLevelTargets()`, as the targets' `getOriginalLabel()`: the set of active

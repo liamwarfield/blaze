@@ -86,6 +86,7 @@ impl blaze_packages::package::PackageValidator for FailingValidator {
     fn validate(
         &self,
         pkg: &blaze_packages::package::Package,
+        _metrics: &blaze_packages::package::package_loading_listener::Metrics,
         event_handler: &dyn blaze_events::ExtendedEventHandler,
     ) -> Result<(), blaze_packages::package::InvalidPackageException> {
         if pkg.get_name() == self.name {
@@ -160,6 +161,7 @@ impl blaze_packages::package::PackageValidator for CountingValidator {
     fn validate(
         &self,
         pkg: &blaze_packages::package::Package,
+        _metrics: &blaze_packages::package::package_loading_listener::Metrics,
         _event_handler: &dyn blaze_events::ExtendedEventHandler,
     ) -> Result<(), blaze_packages::package::InvalidPackageException> {
         if pkg.get_name() == self.name {
@@ -1357,7 +1359,6 @@ fn test_prelude_symbol_cannot_be_mutated() {
 
 // Java: PackageFunctionTest.PreludeTest.testPreludeCanAccessBzlDialectFeatures
 #[test]
-#[ignore = "starlark-rust repr of builtins (patch 0009 queued): Java '<built-in method glob of native value>'"]
 fn test_prelude_can_access_bzl_dialect_features() {
     let t = PackageLoadingTestCase::new();
     t.scratch_file("tools/build_rules/BUILD", &[]);
@@ -2348,6 +2349,7 @@ impl blaze_packages::package::PackageValidator for OverheadCapturingValidator {
     fn validate(
         &self,
         pkg: &blaze_packages::package::Package,
+        _metrics: &blaze_packages::package::package_loading_listener::Metrics,
         _event_handler: &dyn blaze_events::ExtendedEventHandler,
     ) -> Result<(), blaze_packages::package::InvalidPackageException> {
         self.0.lock().unwrap().push(pkg.get_package_overhead());

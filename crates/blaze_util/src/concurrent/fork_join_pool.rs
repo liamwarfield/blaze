@@ -59,17 +59,30 @@
 //! per blocked thread. Every worker is reserved from the pool's budget while it lives: under the
 //! budget's cap, except the pool's first worker and the workers started while a forced block is
 //! in progress or at a forced request, which are reserved regardless of it.
+//!
+//! PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+//! state 1, steps 2 to 4, with errata 10 and 11): the parks with the continue flag
+//! ([`managed_block_parked`]) and the resume tasks ([`ResumeTicket`]). Where Java's worker returns
+//! from a function that found a dependency missing and goes on with its own deque, Blaze's
+//! blocking frame parks; these give the parked worker's deque to the worker that takes its
+//! place, newest first, and give the frame back a slot at the place where Java pushes the parent
+//! again. Invariants: (4) a parked deque has at most one continuer, and a worker takes its own
+//! deque first, then the deques it continues (the latest park first), then a submission, then
+//! another deque's oldest task; (5) a lent slot runs one stack at a time and goes back to its
+//! taker once, at the end of the task it was lent to or at the next park of that task's stack;
+//! (6) each park ends once: by its resume, or by `end_block` (an abort, an interrupt, a dropped
+//! resume), never both. Without the flag the take order is the one above without the second step.
 
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
 use super::executor::{Executor, ExecutorService, RejectedExecutionException, Runnable};
 use super::interruptible_wait::Monitor;
@@ -115,6 +128,8 @@ pub trait SpareThreadBudget: Send + Sync {
 
 static POOL_NUMBER: AtomicU64 = AtomicU64::new(1);
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_WORKER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_TICKET_ID: AtomicU64 = AtomicU64::new(1);
 
 /// `ForkJoinPool.defaultForkJoinWorkerThreadFactory`: workers named
 /// `ForkJoinPool-<N>-worker-<M>`, `N` counting the pools made with it, `M` its workers, both
@@ -156,11 +171,48 @@ enum Task {
     Executed(Runnable),
     /// `ForkJoinTask.adapt(r).fork()`: a throwable completes the task exceptionally.
     Forked(Runnable),
+    /// The resume of a parked frame: the worker that takes it lends its slot to the frame
+    /// ([`ResumeTicket`]).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+    /// state 1, step 4).
+    Resume(ResumeTask),
 }
 
 /// A worker's own deque: pushed and popped at the back by its worker, stolen at the front.
 struct WorkQueue {
     tasks: Mutex<VecDeque<Task>>,
+}
+
+impl WorkQueue {
+    fn new() -> Arc<WorkQueue> {
+        Arc::new(WorkQueue {
+            tasks: Mutex::new(VecDeque::new()),
+        })
+    }
+}
+
+/// The deque of a park with the continue flag, on the pool's stack of parked deques.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+/// state 1, steps 2 and 3, N-32 as amended by erratum 10 E4).
+struct ParkedDeque {
+    /// The id of the park's ticket.
+    ticket: u64,
+    deque: Arc<WorkQueue>,
+    /// The worker that parked (whose own deque this was at the park).
+    owner: u64,
+    /// The deque is no longer its owner's own deque (the owner ended, or took a new deque after
+    /// a return on a lent slot): it stays in the pool's deques, for thieves, until it is empty.
+    orphaned: bool,
+    /// The worker that continues it.
+    continuer: Option<u64>,
+    /// The park this deque was passed to when its continuer parked: whoever continues that park
+    /// continues this one too.
+    passed_to: Option<u64>,
+    /// The park is in progress. After a return on a lent slot the record stays until the deque
+    /// is empty; after a return by `end_block` it is removed.
+    block_active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,6 +239,12 @@ struct State {
     /// Blocks in progress that must have a worker for the queued tasks whatever the budget's
     /// cap ([`managed_block`] with `force`).
     forced_blocks: usize,
+    /// Slots lent by the takers of resume tasks to parked frames ([`ResumeTicket`]). A taker
+    /// stays counted in `blocked`, and its slot in `running` with the stack that runs on it, so
+    /// a lending changes neither the worker limit nor the running count.
+    lent_slots: usize,
+    /// The deques of parks with the continue flag, the latest park last.
+    parked: Vec<ParkedDeque>,
 }
 
 struct Inner {
@@ -230,6 +288,11 @@ pub(crate) struct TestHooks {
     /// Runs on the next worker that leaves, after it has decided to leave and before the pool
     /// stops counting it.
     pub(crate) before_deregister: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Makes the next thread start fail, as a thread factory that refuses a thread.
+    pub(crate) fail_next_spawn: AtomicBool,
+    /// Runs on the next parked frame that finds its slot lent, before it takes the slot, with
+    /// the pool's lock released.
+    pub(crate) before_take_lent: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 thread_local! {
@@ -240,6 +303,156 @@ thread_local! {
     static HELD_SLOT: RefCell<Option<Arc<Inner>>> = const { RefCell::new(None) };
     /// This thread is inside [`managed_block`].
     static BLOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The stack this thread runs on: its own as a worker, or the worker's whose slot it holds
+    /// as that worker ([`WorkerSlot::hold_as_worker`]).
+    static STACK: RefCell<Option<Arc<StackState>>> = const { RefCell::new(None) };
+}
+
+/// The stack of a worker, shared with the threads that hold its slot as that worker.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+/// state 1, N-28, and erratum 10 E2 and E4).
+struct StackState {
+    worker: u64,
+    pool: Arc<Inner>,
+    /// The worker's own deque (a new one after a return on a lent slot, N-32).
+    own: Mutex<Arc<WorkQueue>>,
+    /// The slot lent to the task this stack runs, if any. It belongs to the task, not to one
+    /// thread of the stack (erratum 10 E2).
+    lent: Mutex<Option<Lending>>,
+}
+
+/// A slot lent to a stack: the park's ticket, and the taker's deque, where the stack pushes
+/// while it runs on the slot (the continuation of the task the taker took).
+struct Lending {
+    ticket: Arc<TicketInner>,
+    taker_deque: Arc<WorkQueue>,
+}
+
+impl StackState {
+    /// The deque the stack pushes onto: the taker's while it runs on a lent slot, else its own.
+    fn push_deque(&self) -> Arc<WorkQueue> {
+        if let Some(lending) = self.lent.lock().as_ref() {
+            return Arc::clone(&lending.taker_deque);
+        }
+        Arc::clone(&self.own.lock())
+    }
+}
+
+/// The deque the calling thread pushes onto for the pool `pool_id`: none when it runs on no
+/// stack of that pool (its tasks are submissions).
+fn current_push_target(pool_id: u64) -> Option<Arc<WorkQueue>> {
+    STACK.with(|s| {
+        s.borrow()
+            .as_ref()
+            .filter(|stack| stack.pool.id == pool_id)
+            .map(|stack| stack.push_deque())
+    })
+}
+
+/// The state of a park's ticket.
+enum TicketState {
+    /// Parked; no resume pushed.
+    Waiting,
+    /// Its resume task is queued.
+    ResumePushed,
+    /// A taker lent its slot, and waits for it; the deque is the taker's.
+    Lent(Arc<WorkQueue>),
+    /// The lent slot went back to its taker.
+    Returned,
+    /// The resume task was dropped unrun: the frame returns by `end_block`.
+    Dropped,
+    /// The wait ended another way: a resume pushed later does nothing.
+    Ended,
+}
+
+struct TicketInner {
+    id: u64,
+    pool: Weak<Inner>,
+    state: Mutex<TicketState>,
+}
+
+/// The ticket of one park with the continue flag ([`managed_block_parked`]): the engine pushes
+/// the park's resume with it, at the place where Java pushes the parent again.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+/// state 1, step 4 and N-30). A ticket of a park that recorded nothing (a thread without a
+/// worker's stack, or a park inside another block) is inert: its resume is never pushed, and the
+/// park ends by `end_block` when its wait ends.
+#[derive(Clone)]
+pub struct ResumeTicket {
+    inner: Option<Arc<TicketInner>>,
+}
+
+impl ResumeTicket {
+    fn inert() -> ResumeTicket {
+        ResumeTicket { inner: None }
+    }
+
+    /// Whether the park recorded nothing, so that no resume can be pushed.
+    pub fn is_inert(&self) -> bool {
+        self.inner.is_none()
+    }
+
+    /// Pushes the park's resume task where the calling thread pushes its tasks: onto the deque of
+    /// the stack it runs on, if that stack is of the park's pool, else as a submission to that
+    /// pool, first in, first out. False when nothing was pushed: the ticket is inert, the wait
+    /// ended another way first (the first end wins), or the pool takes no submission any more.
+    pub fn push_resume(&self) -> bool {
+        let Some(ticket) = &self.inner else {
+            return false;
+        };
+        let Some(pool) = ticket.pool.upgrade() else {
+            return false;
+        };
+        let target = current_push_target(pool.id);
+        let mut st = pool.state.lock();
+        {
+            let mut state = ticket.state.lock();
+            if !matches!(*state, TicketState::Waiting) {
+                return false;
+            }
+            if target.is_none() && st.run_state != RunState::Running {
+                return false;
+            }
+            *state = TicketState::ResumePushed;
+        }
+        let task = Task::Resume(ResumeTask {
+            ticket: Arc::clone(ticket),
+            ran: false,
+        });
+        match target {
+            Some(deque) => deque.tasks.lock().push_back(task),
+            None => pool.submissions.lock().push_back(task),
+        }
+        pool.queued.fetch_add(1, Ordering::SeqCst);
+        pool.signal_work_locked(&mut st);
+        true
+    }
+}
+
+/// A queued resume task. Dropped unrun (the pool cancels the deque of a worker that died), it
+/// ends its park's wait so that the frame returns by `end_block`.
+struct ResumeTask {
+    ticket: Arc<TicketInner>,
+    ran: bool,
+}
+
+impl Drop for ResumeTask {
+    fn drop(&mut self) {
+        if self.ran {
+            return;
+        }
+        let Some(pool) = self.ticket.pool.upgrade() else {
+            return;
+        };
+        let _st = pool.state.lock();
+        let mut state = self.ticket.state.lock();
+        if matches!(*state, TicketState::ResumePushed) {
+            *state = TicketState::Dropped;
+            pool.work.notify_all();
+        }
+    }
 }
 
 /// `java.util.concurrent.ForkJoinPool` (see the module's PORT note).
@@ -295,6 +508,8 @@ impl ForkJoinPool {
                     blocked: 0,
                     returning: 0,
                     forced_blocks: 0,
+                    lent_slots: 0,
+                    parked: Vec::new(),
                 }),
                 budget: RwLock::new(None),
                 work: Condvar::new(),
@@ -309,10 +524,12 @@ impl ForkJoinPool {
 
     /// `ForkJoinTask.getPool() == this`: whether the calling thread is a worker of this pool.
     pub fn is_current_worker_pool(&self) -> bool {
-        CURRENT_WORKER.with(|c| {
-            c.borrow()
+        // A worker runs on its own stack; a thread that holds a worker's slot as that worker
+        // (`WorkerSlot::hold_as_worker`) stands for it.
+        STACK.with(|s| {
+            s.borrow()
                 .as_ref()
-                .is_some_and(|(pool, _)| pool.id == self.inner.id)
+                .is_some_and(|stack| stack.pool.id == self.inner.id)
         })
     }
 
@@ -370,9 +587,24 @@ impl ForkJoinPool {
         (st.live, st.running, st.blocked)
     }
 
+    /// The slots lent to parked frames and the parked deques on the pool's stack (for tests).
+    ///
+    /// PORT: no Java counterpart; a test hook, public because blaze_skyframe's executor tests
+    /// read it.
+    pub fn lent_and_parked_for_testing(&self) -> (usize, usize) {
+        let st = self.inner.state.lock();
+        (st.lent_slots, st.parked.len())
+    }
+
     #[cfg(test)]
     pub(crate) fn test_hooks(&self) -> &TestHooks {
         &self.inner.test_hooks
+    }
+
+    /// Blocked threads that returned and wait for a slot (for tests).
+    #[cfg(test)]
+    pub(crate) fn returning_for_testing(&self) -> usize {
+        self.inner.state.lock().returning
     }
 }
 
@@ -403,15 +635,19 @@ pub struct PoolMeasurements {
 #[derive(Clone)]
 pub struct WorkerSlot {
     pool: Arc<Inner>,
+    /// The stack the calling thread ran on, if any: a worker's own, or the one it held as that
+    /// worker.
+    stack: Option<Arc<StackState>>,
 }
 
 impl WorkerSlot {
     /// The calling thread's slot, if it has one.
     pub fn current() -> Option<WorkerSlot> {
+        let stack = STACK.with(|s| s.borrow().clone());
         CURRENT_WORKER
             .with(|c| c.borrow().as_ref().map(|(pool, _)| Arc::clone(pool)))
             .or_else(|| HELD_SLOT.with(|h| h.borrow().clone()))
-            .map(|pool| WorkerSlot { pool })
+            .map(|pool| WorkerSlot { pool, stack })
     }
 
     /// Runs `f` on the calling thread (not a worker of any pool) as the holder of this slot: a
@@ -433,15 +669,45 @@ impl WorkerSlot {
         let _reset = Reset(previous);
         f()
     }
+
+    /// [`WorkerSlot::hold`], with the calling thread standing for the worker whose slot it holds
+    /// for the whole of `f`: its pushes go onto that worker's deque (or onto the taker's while
+    /// the slot is lent to the worker's task), it counts as a worker of the pool, and a park with
+    /// the continue flag records that worker's deque. A thread started by such a thread passes
+    /// the same identity on. On a slot taken from a thread with no worker's stack, this is
+    /// [`WorkerSlot::hold`].
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+    /// state 1, N-28, and erratum 10 E4). Invariant: the thread is not a second worker, so the
+    /// pool's counts do not change; the worker under it, joined, takes no task.
+    pub fn hold_as_worker<T>(&self, f: impl FnOnce() -> T) -> T {
+        let Some(stack) = &self.stack else {
+            return self.hold(f);
+        };
+        struct Reset(Option<Arc<StackState>>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                let previous = self.0.take();
+                STACK.with(|s| *s.borrow_mut() = previous);
+            }
+        }
+        let previous = STACK.with(|s| s.borrow_mut().replace(Arc::clone(stack)));
+        let _reset = Reset(previous);
+        self.hold(f)
+    }
 }
 
 /// `ForkJoinTask.adapt(runnable).fork()` on a worker thread: the task goes onto the calling
 /// worker's own deque.
 // PORT: JDK class ForkJoinTask, behaviour from its documented contract; not a port of its source
 pub fn fork(runnable: Runnable) {
-    let current = CURRENT_WORKER.with(|c| c.borrow().clone());
+    // A worker's stack, or the stack of the worker a thread stands for (`hold_as_worker`); the
+    // deque is the taker's while the stack runs on a lent slot.
+    let current = STACK.with(|s| s.borrow().clone());
     match current {
-        Some((pool, queue)) => pool.push_own(&queue, Task::Forked(runnable)),
+        Some(stack) => stack
+            .pool
+            .push_own(&stack.push_deque(), Task::Forked(runnable)),
         // The only caller, `ForkJoinQuiescingExecutor::execute_wrapped_runnable`, forks only on
         // a worker of the executor's own pool (ForkJoinQuiescingExecutor.java:81-83).
         None => unreachable!(
@@ -469,20 +735,74 @@ pub fn managed_block<T>(force: bool, f: impl FnOnce() -> T) -> T {
         return f();
     };
     let pool = slot.pool;
-    pool.begin_block(force);
+    let stack = slot.stack;
+    pool.begin_block(force, stack.as_deref(), None);
     BLOCKED.with(|b| b.set(true));
-    struct End<'a> {
-        pool: &'a Arc<Inner>,
-        force: bool,
-    }
-    impl Drop for End<'_> {
-        fn drop(&mut self) {
-            BLOCKED.with(|b| b.set(false));
-            self.pool.end_block(self.force);
-        }
-    }
-    let _end = End { pool: &pool, force };
+    let _end = EndBlock {
+        pool: &pool,
+        force,
+        stack: stack.as_deref(),
+        ticket: None,
+    };
     f()
+}
+
+/// Ends a block when dropped, however `f` leaves.
+struct EndBlock<'a> {
+    pool: &'a Arc<Inner>,
+    force: bool,
+    stack: Option<&'a StackState>,
+    ticket: Option<&'a Arc<TicketInner>>,
+}
+
+impl Drop for EndBlock<'_> {
+    fn drop(&mut self) {
+        BLOCKED.with(|b| b.set(false));
+        self.pool.end_block(self.force, self.stack, self.ticket);
+    }
+}
+
+/// [`managed_block`] with the continue flag: the calling worker's deque is recorded as parked
+/// until the block ends (and after a return on a lent slot, until the deque is empty), so that
+/// the worker that takes the slot back continues it from its newest end. `f` gets the park's
+/// ticket: a resume pushed with it ([`ResumeTicket::push_resume`]) ends the park on the slot its
+/// taker lends, without waiting for a free one; a wait that ends otherwise returns by the usual
+/// wait for a slot. On a thread with no worker's stack (a slot held with [`WorkerSlot::hold`]),
+/// this is [`managed_block`] with an inert ticket; on a thread with no slot, or inside another
+/// block, `f` just runs with an inert ticket.
+///
+/// PORT: no Java counterpart (blocking engine, deleted in stage 7; restart plan r9 section 6,
+/// state 1, steps 2 to 4, N-28 to N-32; erratum 10 E2 and E4; erratum 11 F1 to F5). Java's frame
+/// does not wait: its function returns, and its worker goes on with its own deque; the parent is
+/// pushed again by the commit of its last dependency. Invariants: those of [`managed_block`],
+/// and (4) to (6) of the module note.
+pub fn managed_block_parked<T>(force: bool, f: impl FnOnce(&ResumeTicket) -> T) -> T {
+    if BLOCKED.with(|b| b.get()) {
+        return f(&ResumeTicket::inert());
+    }
+    let Some(slot) = WorkerSlot::current() else {
+        return f(&ResumeTicket::inert());
+    };
+    let Some(stack) = slot.stack else {
+        return managed_block(force, || f(&ResumeTicket::inert()));
+    };
+    let pool = slot.pool;
+    let ticket = Arc::new(TicketInner {
+        id: NEXT_TICKET_ID.fetch_add(1, Ordering::SeqCst),
+        pool: Arc::downgrade(&pool),
+        state: Mutex::new(TicketState::Waiting),
+    });
+    pool.begin_block(force, Some(&stack), Some(&ticket));
+    BLOCKED.with(|b| b.set(true));
+    let _end = EndBlock {
+        pool: &pool,
+        force,
+        stack: Some(&stack),
+        ticket: Some(&ticket),
+    };
+    f(&ResumeTicket {
+        inner: Some(Arc::clone(&ticket)),
+    })
 }
 
 impl Inner {
@@ -527,34 +847,189 @@ impl Inner {
     }
 
     /// A thread with a slot is about to block: it gives the slot back, which raises the pool's
-    /// worker limit by one, and starts a worker for the queued tasks if one is needed.
-    fn begin_block(self: &Arc<Inner>, force: bool) {
+    /// worker limit by one, and starts a worker for the queued tasks if one is needed. On a slot
+    /// lent to its stack's task, the slot goes back to its taker instead, and the counts stay
+    /// (the taker leaves `blocked` as the thread enters it). With a ticket (the continue flag),
+    /// the stack's own deque is recorded as parked, and the deques its worker continues are
+    /// passed to that park (on a lent slot nothing is recorded: the stack's pushes are on the
+    /// taker's deque, which the taker continues as its own).
+    ///
+    /// A thread that cannot start leaves the counts as they were before the block began, and the
+    /// failure goes on to the caller as the crash it is (restart plan r9 N-33, erratum 10 E4:
+    /// the crash path of the engine's `compute_on_fresh_thread`, a failed `Thread.start` being an
+    /// `OutOfMemoryError` in Java).
+    fn begin_block(
+        self: &Arc<Inner>,
+        force: bool,
+        stack: Option<&StackState>,
+        ticket: Option<&Arc<TicketInner>>,
+    ) {
         let mut st = self.state.lock();
-        st.running -= 1;
-        st.blocked += 1;
-        self.peak_blocked.fetch_max(st.blocked, Ordering::SeqCst);
+        let lending = stack.and_then(|stack| stack.lent.lock().take());
+        let gave_back = match &lending {
+            Some(lending) => {
+                // PORT: no Java counterpart (erratum 10 E2): a park of the task's stack gives the
+                // lent slot back to its taker, once.
+                st.lent_slots -= 1;
+                *lending.ticket.state.lock() = TicketState::Returned;
+                self.work.notify_all();
+                true
+            }
+            None => {
+                st.running -= 1;
+                st.blocked += 1;
+                self.peak_blocked.fetch_max(st.blocked, Ordering::SeqCst);
+                false
+            }
+        };
         if force {
             st.forced_blocks += 1;
+        }
+        let mut recorded = false;
+        if let (Some(stack), Some(ticket), false) = (stack, ticket, gave_back) {
+            let deque = Arc::clone(&stack.own.lock());
+            for record in st.parked.iter_mut() {
+                if record.continuer == Some(stack.worker) {
+                    record.continuer = None;
+                    record.passed_to = Some(ticket.id);
+                }
+            }
+            st.parked.push(ParkedDeque {
+                ticket: ticket.id,
+                deque,
+                owner: stack.worker,
+                orphaned: false,
+                continuer: None,
+                passed_to: None,
+                block_active: true,
+            });
+            recorded = true;
         }
         if st.returning > 0 {
             self.work.notify_all();
         }
         if self.queued.load(Ordering::SeqCst) > 0 {
-            self.signal_work_locked(&mut st);
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.signal_work_locked(&mut st)
+            }));
+            if let Err(payload) = started {
+                // The counts as before the block began.
+                if recorded {
+                    let ticket_id = ticket.expect("recorded with a ticket").id;
+                    st.parked.pop();
+                    let worker = stack.expect("recorded with a stack").worker;
+                    for record in st.parked.iter_mut() {
+                        if record.passed_to == Some(ticket_id) {
+                            record.passed_to = None;
+                            record.continuer = Some(worker);
+                        }
+                    }
+                }
+                if force {
+                    st.forced_blocks -= 1;
+                }
+                match lending {
+                    Some(lending) => {
+                        // Lent again: nobody saw the give-back, which needs the state's lock.
+                        st.lent_slots += 1;
+                        *lending.ticket.state.lock() =
+                            TicketState::Lent(Arc::clone(&lending.taker_deque));
+                        *stack.expect("a lending has a stack").lent.lock() = Some(lending);
+                    }
+                    None => {
+                        st.running += 1;
+                        st.blocked -= 1;
+                    }
+                }
+                drop(st);
+                std::panic::resume_unwind(payload);
+            }
         }
     }
 
     /// A blocked thread returns: it waits for a slot (before any worker starts a new task) and
-    /// takes it. A worker beyond the lowered limit ends when it next looks for a task.
-    fn end_block(self: &Arc<Inner>, force: bool) {
+    /// takes it. A worker beyond the lowered limit ends when it next looks for a task. With a
+    /// ticket (the continue flag): a resume that is queued is waited for, and a slot lent by its
+    /// taker is taken without a wait for a free one; else (no resume pushed, or the resume was
+    /// dropped) the park ends here, a resume pushed later does nothing, and the thread waits for a
+    /// slot as above. After a return by the wait for a slot, the park's record is removed, and so
+    /// is a record of the stack's own deque (the thread goes on with its own deque, which no
+    /// continuer may take from).
+    fn end_block(
+        self: &Arc<Inner>,
+        force: bool,
+        stack: Option<&StackState>,
+        ticket: Option<&Arc<TicketInner>>,
+    ) {
         let mut st = self.state.lock();
+        if let (Some(stack), Some(ticket)) = (stack, ticket) {
+            loop {
+                let next = {
+                    let mut state = ticket.state.lock();
+                    let next = match &*state {
+                        TicketState::ResumePushed => Some(None),
+                        TicketState::Lent(deque) => Some(Some(Arc::clone(deque))),
+                        TicketState::Waiting | TicketState::Dropped => None,
+                        TicketState::Returned | TicketState::Ended => {
+                            unreachable!("a park's ticket ended twice")
+                        }
+                    };
+                    if next.is_none() {
+                        *state = TicketState::Ended;
+                    }
+                    next
+                };
+                let Some(taker_deque) = next else {
+                    break;
+                };
+                let Some(taker_deque) = taker_deque else {
+                    self.work.wait(&mut st);
+                    continue;
+                };
+                #[cfg(test)]
+                if let Some(hook) = self.test_hooks.before_take_lent.lock().take() {
+                    MutexGuard::unlocked(&mut st, hook);
+                }
+                // The lent slot: the frame runs on it, counted as the taker was (`running`),
+                // and the taker is counted in `blocked` as the frame was.
+                if force {
+                    st.forced_blocks -= 1;
+                }
+                if let Some(record) = st.parked.iter_mut().find(|r| r.ticket == ticket.id) {
+                    record.block_active = false;
+                }
+                self.prune_parked(&mut st);
+                *stack.lent.lock() = Some(Lending {
+                    ticket: Arc::clone(ticket),
+                    taker_deque,
+                });
+                return;
+            }
+        }
+        self.end_block_wait_for_slot(&mut st, force);
+        if let Some(stack) = stack {
+            let own = Arc::clone(&stack.own.lock());
+            let ended: Vec<u64> = st
+                .parked
+                .iter()
+                .filter(|r| ticket.is_some_and(|t| r.ticket == t.id) || Arc::ptr_eq(&r.deque, &own))
+                .map(|r| r.ticket)
+                .collect();
+            for id in ended {
+                self.remove_parked(&mut st, id, true);
+            }
+        }
+    }
+
+    /// The wait for a slot of a returning blocked thread, with the state's lock held.
+    fn end_block_wait_for_slot(self: &Arc<Inner>, st: &mut MutexGuard<'_, State>, force: bool) {
         st.returning += 1;
         // An idle worker now beyond the lowered limit ends.
         self.work.notify_all();
         // A slot, and no more live workers than the limit once this thread is no longer
         // blocked: the worker started in its place ends first.
         while st.running >= self.parallelism || st.live > self.parallelism + st.blocked - 1 {
-            self.work.wait(&mut st);
+            self.work.wait(st);
         }
         st.returning -= 1;
         st.running += 1;
@@ -566,9 +1041,84 @@ impl Inner {
         // now beyond the limit (it ends).
         if st.returning > 0
             || self.queued.load(Ordering::SeqCst) > 0
-            || st.live > self.worker_limit(&st)
+            || st.live > self.worker_limit(st)
         {
             self.work.notify_all();
+        }
+    }
+
+    /// Removes a park's record. The deques passed to it go back to the worker whose park it was
+    /// (which continued them before it parked) when `give_back`, else lose their continuer. An
+    /// orphaned deque leaves the pool's deques.
+    fn remove_parked(&self, st: &mut State, ticket: u64, give_back: bool) {
+        let Some(index) = st.parked.iter().position(|r| r.ticket == ticket) else {
+            return;
+        };
+        let record = st.parked.remove(index);
+        let back_to = give_back.then_some(record.owner);
+        for other in st.parked.iter_mut() {
+            if other.passed_to == Some(ticket) {
+                other.passed_to = None;
+                other.continuer = back_to;
+            }
+        }
+        if record.orphaned {
+            self.workers
+                .write()
+                .retain(|q| !Arc::ptr_eq(q, &record.deque));
+        }
+    }
+
+    /// Removes the records whose park is over and whose deque is empty.
+    fn prune_parked(&self, st: &mut State) {
+        let done: Vec<u64> = st
+            .parked
+            .iter()
+            .filter(|r| !r.block_active && r.deque.tasks.lock().is_empty())
+            .map(|r| r.ticket)
+            .collect();
+        for ticket in done {
+            self.remove_parked(st, ticket, false);
+        }
+    }
+
+    /// The taker of a resume task lends its slot to the parked frame, wakes it, and waits for the
+    /// slot to come back. A resume whose park already ended does nothing. The wait ignores the
+    /// interrupt flag, as `end_block`'s does: an interrupt is the frame's to see.
+    fn run_resume(self: &Arc<Inner>, ticket: &Arc<TicketInner>, taker_deque: Arc<WorkQueue>) {
+        let mut st = self.state.lock();
+        {
+            let mut state = ticket.state.lock();
+            if !matches!(*state, TicketState::ResumePushed) {
+                return;
+            }
+            *state = TicketState::Lent(taker_deque);
+        }
+        st.lent_slots += 1;
+        self.work.notify_all();
+        while matches!(*ticket.state.lock(), TicketState::Lent(_)) {
+            self.work.wait(&mut st);
+        }
+    }
+
+    /// The end of a task on a stack: a slot lent to the task goes back to its taker (unless a
+    /// park gave it back already), else the thread gives back its own slot. Returns whether a
+    /// lent slot went back.
+    fn end_task_slot(&self, st: &mut State, stack: &StackState) -> bool {
+        match stack.lent.lock().take() {
+            Some(lending) => {
+                // PORT: no Java counterpart (erratum 10 E2): the slot stays counted in
+                // `running`, now the taker's, and the taker leaves `blocked`.
+                st.lent_slots -= 1;
+                st.blocked -= 1;
+                *lending.ticket.state.lock() = TicketState::Returned;
+                self.work.notify_all();
+                true
+            }
+            None => {
+                st.running -= 1;
+                false
+            }
         }
     }
 
@@ -584,9 +1134,7 @@ impl Inner {
                 return;
             }
         }
-        let queue = Arc::new(WorkQueue {
-            tasks: Mutex::new(VecDeque::new()),
-        });
+        let queue = WorkQueue::new();
         self.workers.write().push(Arc::clone(&queue));
         st.live += 1;
         self.peak_live.fetch_max(st.live, Ordering::SeqCst);
@@ -598,7 +1146,20 @@ impl Inner {
             builder = builder.stack_size(stack_size);
         }
         let worker_budget = budget.clone();
-        let spawned = builder.spawn(move || pool.run_worker(worker_queue, worker_budget));
+        #[cfg(test)]
+        let refused = self
+            .test_hooks
+            .fail_next_spawn
+            .swap(false, Ordering::SeqCst);
+        #[cfg(not(test))]
+        let refused = false;
+        let spawned = if refused {
+            Err(std::io::Error::other(
+                "the thread factory refused the thread",
+            ))
+        } else {
+            builder.spawn(move || pool.run_worker(worker_queue, worker_budget))
+        };
         if let Err(e) = spawned {
             self.workers.write().retain(|q| !Arc::ptr_eq(q, &queue));
             st.live -= 1;
@@ -631,21 +1192,29 @@ impl Inner {
     ) {
         let mut reserved = Reserved(budget);
         CURRENT_WORKER.with(|c| *c.borrow_mut() = Some((Arc::clone(&self), Arc::clone(&queue))));
+        let stack = Arc::new(StackState {
+            worker: NEXT_WORKER_ID.fetch_add(1, Ordering::SeqCst),
+            pool: Arc::clone(&self),
+            own: Mutex::new(queue),
+            lent: Mutex::new(None),
+        });
+        STACK.with(|s| *s.borrow_mut() = Some(Arc::clone(&stack)));
         let mut slot_held = false;
+        let mut counted_out = false;
         let uncaught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.work_loop(&queue, &mut slot_held)
+            self.work_loop(&stack, &mut slot_held, &mut reserved, &mut counted_out)
         }))
         .err();
         if slot_held {
             // The loop failed between taking a task and giving its slot back: the slot is given
             // back here (`deregisterWorker` lowers the pool's count of active workers too).
             let mut st = self.state.lock();
-            st.running -= 1;
+            self.end_task_slot(&mut st, &stack);
             if st.returning > 0 {
                 self.work.notify_all();
             }
         }
-        self.worker_exit(&queue, uncaught.is_some(), &mut reserved);
+        self.worker_exit(&stack, uncaught.is_some(), &mut reserved, counted_out);
         if let Some(payload) = uncaught {
             crate::uncaught_exception::handle_uncaught_exception(
                 &*payload,
@@ -656,7 +1225,13 @@ impl Inner {
 
     /// The worker's loop: takes and runs tasks until the worker is to end. `slot_held` is true
     /// while the worker holds a slot for a task it took.
-    fn work_loop(self: &Arc<Inner>, queue: &Arc<WorkQueue>, slot_held: &mut bool) {
+    fn work_loop(
+        self: &Arc<Inner>,
+        stack: &Arc<StackState>,
+        slot_held: &mut bool,
+        reserved: &mut Reserved,
+        counted_out: &mut bool,
+    ) {
         let mut steal_from = 0usize;
         loop {
             let task = {
@@ -667,7 +1242,7 @@ impl Inner {
                         return;
                     }
                     if self.slot_free(&st)
-                        && let Some(task) = self.take(queue, &mut steal_from)
+                        && let Some(task) = self.take(&mut st, stack, &mut steal_from)
                     {
                         st.running += 1;
                         *slot_held = true;
@@ -722,6 +1297,14 @@ impl Inner {
             let (executed, runnable) = match task {
                 Task::Executed(r) => (true, r),
                 Task::Forked(r) => (false, r),
+                Task::Resume(mut resume) => {
+                    resume.ran = true;
+                    let ticket = Arc::clone(&resume.ticket);
+                    let taker_deque = Arc::clone(&stack.own.lock());
+                    let pool = Arc::clone(self);
+                    let run: Runnable = Box::new(move || pool.run_resume(&ticket, taker_deque));
+                    (false, run)
+                }
             };
             // PORT: JDK class ForkJoinTask, a task given to `execute` clears the worker's interrupt
             // status when it starts, a forked task does not (JDK 25.0.1 src.zip:
@@ -734,12 +1317,39 @@ impl Inner {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(runnable));
             {
                 let mut st = self.state.lock();
-                st.running -= 1;
+                let gave_back = self.end_task_slot(&mut st, stack);
                 *slot_held = false;
                 if st.returning > 0 || self.queued.load(Ordering::SeqCst) > 0 {
                     self.work.notify_all();
                 }
                 self.try_terminate(&mut st);
+                if gave_back && st.live > self.worker_limit(&st) {
+                    // PORT: no Java counterpart (restart plan r9 N-32): after a return on a lent
+                    // slot, a thread beyond the lowered limit ends, with no deque of its own to
+                    // hand on. It stops counting as live under the lock of the give-back, so that
+                    // the taker, which goes on with its own deque, is never the one that finds
+                    // itself beyond the limit. Its reservation goes back first, as at every exit.
+                    reserved.release_now();
+                    st.live -= 1;
+                    *counted_out = true;
+                    return;
+                }
+                if gave_back {
+                    // PORT: no Java counterpart (restart plan r9 N-32): within the limit, the
+                    // thread goes on as a worker with a new, empty deque; its former deque stays
+                    // on the stack of parked deques until it is empty.
+                    let own = Arc::clone(&stack.own.lock());
+                    if let Some(record) = st.parked.iter_mut().find(|r| Arc::ptr_eq(&r.deque, &own))
+                    {
+                        record.orphaned = true;
+                        let queue = WorkQueue::new();
+                        self.workers.write().push(Arc::clone(&queue));
+                        *stack.own.lock() = Arc::clone(&queue);
+                        CURRENT_WORKER.with(|c| {
+                            *c.borrow_mut() = Some((Arc::clone(self), queue));
+                        });
+                    }
+                }
             }
             // PORT: JDK class ForkJoinTask, a task given to `execute` that throws completes
             // exceptionally and calls the thread's uncaught exception handler on the worker, which
@@ -768,18 +1378,22 @@ impl Inner {
         KEEP_ALIVE
     }
 
-    /// The worker's next task: its own newest, else the oldest submission, else the oldest task
-    /// of another worker.
-    fn take(&self, own: &Arc<WorkQueue>, steal_from: &mut usize) -> Option<Task> {
+    /// The worker's next task, with the state's lock held: its own newest, else the newest of the
+    /// parked deques it continues (the latest park first; a worker whose own deque is empty
+    /// becomes the continuer of the latest park that has none and has tasks), else the oldest
+    /// submission, else the oldest task of another deque.
+    fn take(&self, st: &mut State, stack: &StackState, steal_from: &mut usize) -> Option<Task> {
+        let own = Arc::clone(&stack.own.lock());
         let task = own.tasks.lock().pop_back();
         let task = task
+            .or_else(|| self.take_parked(st, stack.worker))
             .or_else(|| self.submissions.lock().pop_front())
             .or_else(|| {
                 let workers = self.workers.read();
                 let n = workers.len();
                 (0..n).find_map(|i| {
                     let victim = &workers[(*steal_from + i) % n];
-                    if Arc::ptr_eq(victim, own) {
+                    if Arc::ptr_eq(victim, &own) {
                         return None;
                     }
                     let stolen = victim.tasks.lock().pop_front();
@@ -795,39 +1409,112 @@ impl Inner {
         task
     }
 
+    /// The newest task of the parked deques `worker` continues, the latest park first; if none
+    /// has a task, `worker` becomes the continuer of the latest park without one whose deques
+    /// (its own and those passed to it) have a task, and takes from them.
+    ///
+    /// PORT: no Java counterpart (restart plan r9 section 6, state 1, step 3).
+    fn take_parked(&self, st: &mut State, worker: u64) -> Option<Task> {
+        if st.parked.is_empty() {
+            return None;
+        }
+        self.prune_parked(st);
+        let newest_continued = |st: &State| {
+            st.parked
+                .iter()
+                .rev()
+                .filter(|r| r.continuer == Some(worker))
+                .find_map(|r| r.deque.tasks.lock().pop_back())
+        };
+        if let Some(task) = newest_continued(&*st) {
+            return Some(task);
+        }
+        let has_tasks = |st: &State, ticket: u64| {
+            st.parked.iter().any(|r| {
+                (r.ticket == ticket || r.passed_to == Some(ticket))
+                    && !r.deque.tasks.lock().is_empty()
+            })
+        };
+        let view: &State = &*st;
+        let claimed = view
+            .parked
+            .iter()
+            .rev()
+            .filter(|r| r.continuer.is_none() && r.passed_to.is_none())
+            .map(|r| r.ticket)
+            .find(|&ticket| has_tasks(view, ticket))?;
+        for record in st.parked.iter_mut() {
+            if record.ticket == claimed || record.passed_to == Some(claimed) {
+                record.continuer = Some(worker);
+                record.passed_to = None;
+            }
+        }
+        newest_continued(&*st)
+    }
+
     /// Ends a worker: its reservation is given back before it stops counting as live, so that a
     /// pool seen terminated has given back every reservation of its workers.
     fn worker_exit(
         self: &Arc<Inner>,
-        queue: &Arc<WorkQueue>,
+        stack: &Arc<StackState>,
         abruptly: bool,
         reserved: &mut Reserved,
+        counted_out: bool,
     ) {
         CURRENT_WORKER.with(|c| *c.borrow_mut() = None);
+        STACK.with(|s| *s.borrow_mut() = None);
         reserved.release_now();
-        self.workers.write().retain(|q| !Arc::ptr_eq(q, queue));
-        let left = std::mem::take(&mut *queue.tasks.lock());
-        let handed_on = !abruptly && !left.is_empty();
-        if abruptly {
-            // The tasks left on the deque of a worker that died are cancelled.
-            if !left.is_empty() {
-                self.queued.fetch_sub(left.len(), Ordering::SeqCst);
+        let queue = Arc::clone(&stack.own.lock());
+        let mut cancelled = VecDeque::new();
+        {
+            let mut st = self.state.lock();
+            if let Some(record) = st.parked.iter_mut().find(|r| Arc::ptr_eq(&r.deque, &queue)) {
+                // PORT: no Java counterpart (restart plan r9 N-32): a thread that ends after a
+                // return on a lent slot has no deque of its own to hand on; its former deque
+                // stays on the stack of parked deques with its tasks.
+                record.orphaned = true;
+            } else {
+                self.workers.write().retain(|q| !Arc::ptr_eq(q, &queue));
+                let left = std::mem::take(&mut *queue.tasks.lock());
+                if abruptly {
+                    // The tasks left on the deque of a worker that died are cancelled (only its
+                    // own deque: the parked deques it continued keep theirs).
+                    if !left.is_empty() {
+                        self.queued.fetch_sub(left.len(), Ordering::SeqCst);
+                    }
+                    cancelled = left;
+                } else if !left.is_empty() {
+                    // PORT: no Java counterpart (blocking engine, deleted in stage 7). A worker
+                    // beyond the pool's limit (`run_worker`) may end with tasks on its deque; they
+                    // stay queued for the other workers: on top of the latest parked deque it
+                    // continues, oldest first, so that the newest stays newest (restart plan r9
+                    // section 6, state 1, "Hand-on"), else as submissions. Invariant: every task
+                    // the pool accepts is run, except when the thread that holds it dies
+                    // (`shutdownNow`, which drops queued tasks, is not ported).
+                    let worker = stack.worker;
+                    match st.parked.iter().rev().find(|r| r.continuer == Some(worker)) {
+                        Some(record) => record.deque.tasks.lock().extend(left),
+                        None => self.submissions.lock().extend(left),
+                    }
+                }
             }
-            drop(left);
-        } else if handed_on {
-            // PORT: no Java counterpart (blocking engine, deleted in stage 7). A worker beyond
-            // the pool's limit (`run_worker`) may end with tasks on its deque; they stay queued,
-            // as submissions, for the other workers. Invariant: every task the pool accepts is
-            // run, except when the thread that holds it dies (`shutdownNow`, which drops queued
-            // tasks, is not ported).
-            self.submissions.lock().extend(left);
+            // The parked deques it continued keep their tasks and lose their continuer.
+            for record in st.parked.iter_mut() {
+                if record.continuer == Some(stack.worker) {
+                    record.continuer = None;
+                }
+            }
         }
+        // Dropped without the state's lock: a resume task's drop takes it.
+        drop(cancelled);
         #[cfg(test)]
         if let Some(hook) = self.test_hooks.before_deregister.lock().take() {
             hook();
         }
         let mut st = self.state.lock();
-        st.live -= 1;
+        if !counted_out {
+            st.live -= 1;
+        }
         // A returning thread may wait for this worker to end.
         if st.returning > 0 {
             self.work.notify_all();
@@ -840,7 +1527,20 @@ impl Inner {
         // nothing queued, and the signal of that task saw it still live and started no worker)
         // is not left without a worker.
         if self.queued.load(Ordering::SeqCst) > 0 && st.run_state != RunState::Terminated {
-            self.signal_work_locked(&mut st);
+            // A thread that cannot start here is outside `run_worker`'s catch: the failure goes
+            // to the same handler (restart plan r9 N-33, erratum 10 E4).
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.signal_work_locked(&mut st)
+            }));
+            if let Err(payload) = started {
+                self.try_terminate(&mut st);
+                drop(st);
+                crate::uncaught_exception::handle_uncaught_exception(
+                    &*payload,
+                    crate::uncaught_exception::CrashContextKind::Halt,
+                );
+                return;
+            }
         }
         self.try_terminate(&mut st);
     }
@@ -887,12 +1587,9 @@ impl Executor for ForkJoinPool {
         #[cfg(test)]
         self.inner.execute_calls.fetch_add(1, Ordering::SeqCst);
         let inner = &self.inner;
-        let own = CURRENT_WORKER.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|(pool, _)| pool.id == inner.id)
-                .map(|(_, queue)| Arc::clone(queue))
-        });
+        // A worker of this pool pushes onto its own deque (the taker's while its stack runs on a
+        // lent slot); so does a thread that holds a worker's slot as that worker.
+        let own = current_push_target(inner.id);
         if let Some(queue) = own {
             inner.push_own(&queue, Task::Executed(command));
             return;

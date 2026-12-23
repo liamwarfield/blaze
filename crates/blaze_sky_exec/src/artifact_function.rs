@@ -826,8 +826,11 @@ pub fn compute_artifact_nested_set(
     key: &ArtifactNestedSetKey,
     env: &mut Environment<'_>,
 ) -> Result<Option<ArtifactNestedSetValue>, ComputeError> {
-    // consumedArtifactsTrackerSupplier.get() is null unless a remote output checker initializes
-    // it (SkyframeExecutor.initializeConsumedArtifactsTracker); none is ported.
+    // PORT: skipped (dead-at-pin): the consumed-artifact registration guarded by
+    // `consumedArtifactsTrackerSupplier.get() != null` (ArtifactNestedSetFunction.java:60-62)
+    // never runs at the pin. Only SkyframeExecutor.initializeConsumedArtifactsTracker
+    // (SkyframeExecutor.java:1805) creates the tracker, and a bare-name grep of src/ finds no
+    // caller of it, so the supplier always yields null.
     let dep_keys: Vec<SkyKey> = key.get_direct_dep_keys();
     let deps_eval_result = env.get_values_and_exceptions(&dep_keys)?;
 

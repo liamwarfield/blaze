@@ -1,13 +1,13 @@
 //! `SpawnIncludeScanner`: the part of the class that decides whether a file would be parsed by
 //! grep-includes run as a spawn (remote include extraction).
 //!
-//! PORT: not applicable, 2026-12-13 (docs/not-ported.md, `SpawnIncludeScanner`): the rest of the
-//! class (`extractInclusions`, `spawnGrep`, `getIncludesOutput`, `execPath`, `dump`,
-//! `GrepIncludesAction`, `GrepIncludesSpawn`, `setInMemoryOutput`) runs only with a `grep_includes`
-//! tool in `CcToolchainInfo`, which Bazel never sets (rules_cc `cc_toolchain.bzl:78-80` reads
-//! `_grep_includes` only `if not semantics.is_bazel`; the builtins' `semantics.bzl:67` gives the
-//! attribute no default). `IncludeParser::extract_inclusions_from_file` fails the action where
-//! Java would call it.
+//! PORT: skipped, not applicable 2026-12-13 (docs/not-ported.md, `SpawnIncludeScanner`): the rest
+//! of the class (`extractInclusions`, `spawnGrep`, `getIncludesOutput`, `execPath`, `dump`,
+//! `GrepIncludesAction`, `GrepIncludesSpawn`, `setInMemoryOutput`) runs only with a
+//! `grep_includes` tool in `CcToolchainInfo`, which Bazel never sets (rules_cc
+//! `cc_toolchain.bzl:78-80` reads `_grep_includes` only `if not semantics.is_bazel`; the builtins'
+//! `semantics.bzl:67` gives the attribute no default).
+//! `IncludeParser::extract_inclusions_from_file` fails the action where Java would call it.
 
 use std::sync::OnceLock;
 

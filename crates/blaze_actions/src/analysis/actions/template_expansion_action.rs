@@ -60,11 +60,16 @@ impl TemplateExpansionException {
 
 /// Placeholder for metadata associated with a template.
 // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionContext.java:32 TemplateExpansionContext.TemplateMetadata
+// PORT: skipped, Rust idiom (a struct literal with public fields; each Builder setter is the field of its name, marked below; the compact constructor's requireNonNull checks are the fields' non-Option types): TemplateExpansionContext.TemplateMetadata.<init> TemplateExpansionContext.TemplateMetadata.builder TemplateExpansionContext.TemplateMetadata.Builder.build
 #[derive(Clone, Debug)]
 pub struct TemplateExpansionContextTemplateMetadata {
+    // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionContext.java:50 TemplateExpansionContext.TemplateMetadata.Builder.setTemplate
     pub template: Template,
+    // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionContext.java:52 TemplateExpansionContext.TemplateMetadata.Builder.setPrimaryOutput
     pub primary_output: Artifact,
+    // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionContext.java:54 TemplateExpansionContext.TemplateMetadata.Builder.setSubstitutions
     pub substitutions: Vec<Substitution>,
+    // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionContext.java:56 TemplateExpansionContext.TemplateMetadata.Builder.setMakeExecutable
     pub make_executable: bool,
 }
 

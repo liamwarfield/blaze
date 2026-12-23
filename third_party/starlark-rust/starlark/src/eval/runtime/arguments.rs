@@ -365,6 +365,40 @@ impl<'v, 'a> Arguments<'v, 'a> {
         }
     }
 
+    /// BLAZE PATCH 0105: the named arguments in the order Java's `Eval.evalCall` hands them to the // BLAZE PATCH 0105
+    /// callee's `ArgumentProcessor.addNamedArg` (Eval.java:724-728, then :743-757): each explicit // BLAZE PATCH 0105
+    /// `name = value`, then each entry of `**kwargs` in the dict's order, a name given twice kept // BLAZE PATCH 0105
+    /// twice (the callee's processor decides on duplicates, e.g. StarlarkInfoNoSchema.java:133). // BLAZE PATCH 0105
+    /// Java's errors come where Java raises them: `**` of a value that is not a dict after the // BLAZE PATCH 0105
+    /// explicit names (Eval.java:747), a key that is not a string at its entry (Eval.java:752); // BLAZE PATCH 0105
+    /// a consumer stops at the first `Err`. // BLAZE PATCH 0105
+    pub fn java_named_args(&self) -> Vec<crate::Result<(StringValue<'v>, Value<'v>)>> { // BLAZE PATCH 0105
+        let mut out: Vec<crate::Result<(StringValue<'v>, Value<'v>)>> = self // BLAZE PATCH 0105
+            .0 // BLAZE PATCH 0105
+            .names // BLAZE PATCH 0105
+            .names() // BLAZE PATCH 0105
+            .iter() // BLAZE PATCH 0105
+            .zip(self.0.named) // BLAZE PATCH 0105
+            .map(|(k, v)| Ok((k.1, *v))) // BLAZE PATCH 0105
+            .collect(); // BLAZE PATCH 0105
+        match self.unpack_kwargs() { // BLAZE PATCH 0105
+            Err(e) => out.push(Err(e)), // BLAZE PATCH 0105
+            Ok(None) => {} // BLAZE PATCH 0105
+            Ok(Some(kwargs)) => { // BLAZE PATCH 0105
+                for (k, v) in kwargs.iter() { // BLAZE PATCH 0105
+                    match Arguments::unpack_kwargs_key_as_value(k) { // BLAZE PATCH 0105
+                        Ok(k) => out.push(Ok((k, v))), // BLAZE PATCH 0105
+                        Err(e) => { // BLAZE PATCH 0105
+                            out.push(Err(e)); // BLAZE PATCH 0105
+                            break; // BLAZE PATCH 0105
+                        } // BLAZE PATCH 0105
+                    } // BLAZE PATCH 0105
+                } // BLAZE PATCH 0105
+            } // BLAZE PATCH 0105
+        } // BLAZE PATCH 0105
+        out // BLAZE PATCH 0105
+    } // BLAZE PATCH 0105
+
     /// The number of arguments, where those inside a args/kwargs are counted as multiple arguments.
     ///
     /// This operation fails if the `kwargs` is not a dictionary, or `args` does not support `len`.

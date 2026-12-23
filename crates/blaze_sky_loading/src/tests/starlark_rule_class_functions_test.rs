@@ -984,7 +984,6 @@ fn provider_with_empty_fields_error() {
 
 // Java: StarlarkRuleClassFunctionsTest.providerWithDuplicateFieldsError
 #[test]
-#[ignore = "starlark-rust rejects the duplicate keyword argument itself ('Argument `b` occurs more than once') before the provider is called; Java StarlarkProvider.fastcall: 'got multiple values for parameter b in call to instantiate provider p'"]
 fn provider_with_duplicate_fields_error() {
     let ev = Ev::new();
     let events = ev.exec_collecting_events(&[

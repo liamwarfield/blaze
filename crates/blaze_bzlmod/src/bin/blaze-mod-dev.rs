@@ -206,7 +206,6 @@ fn real_main() -> i32 {
         &cwd,
         &output_base,
         &install_base,
-        semantics,
         client_env.clone(),
         client_env,
         fetcher,
@@ -234,6 +233,10 @@ fn real_main() -> i32 {
     let lockfile_mode = config.lockfile_mode;
 
     let builder = register_bzlmod_functions(EvaluatorBuilder::new(), config);
+    // PORT: this stand-alone evaluator's own injection of `PrecomputedValue.STARLARK_SEMANTICS`;
+    // it stands for SkyframeExecutor.preparePackageLoading's (SkyframeExecutor.java:1723 calls
+    // setStarlarkSemantics, :1525) for that evaluator.
+    let builder = blaze_bzlmod::skyframe::precomputed::STARLARK_SEMANTICS.set(builder, semantics);
     let builder = register_lockfile_only_extension_functions(builder);
     let evaluator = builder.build();
     let ctx = EvaluationContext {

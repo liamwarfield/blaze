@@ -2,8 +2,11 @@
 
 pub mod async_task_cache;
 pub mod digest_util;
+pub mod listenable_future;
 pub mod rx_utils;
 pub mod scheduled_executor;
+pub mod scoped_executor;
+pub mod task_deduplicator;
 pub mod temp_path_generator;
 pub mod thread_pool_executor;
 pub mod tracing_metadata_utils;

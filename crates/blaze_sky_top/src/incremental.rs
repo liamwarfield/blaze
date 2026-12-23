@@ -268,6 +268,12 @@ pub struct SkyframeIncrementalState {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:156 SkyframeBuildView.dirtiedActionLookupKeys
     action_lookup_progress_state:
         Arc<crate::skyframe_progress_receiver::ActionLookupValueProgressState>,
+    /// The executor's `incrementalBuildMonitor`: a new one at server start and at each sync,
+    /// taken by `drainChangedFiles`. Every executor and progress receiver of the server holds
+    /// this cell.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:448 SkyframeExecutor.incrementalBuildMonitor
+    incremental_build_monitor:
+        crate::skyframe_incremental_build_monitor::IncrementalBuildMonitorCell,
     /// The executor's `cpuBoundSemaphore`: replaced by each command that has `AnalysisOptions`,
     /// kept by one that has not (`getUpdatedSkyFunctionsSemaphore`). `None` is Java's null (no
     /// limit, size 0).
@@ -456,6 +462,8 @@ impl SkyframeIncrementalState {
             skyfocus: Mutex::new(crate::skyfocus::SkyfocusServerState::default()),
             action_count_by_mnemonic: Arc::default(),
             action_lookup_progress_state: Arc::default(),
+            incremental_build_monitor:
+                crate::skyframe_incremental_build_monitor::new_incremental_build_monitor_cell(),
             fragment_factory: Mutex::new(Arc::default()),
             cpu_bound_semaphore: Mutex::new(Some(
                 crate::skyframe_executor::default_cpu_bound_semaphore(),
@@ -512,6 +520,13 @@ impl SkyframeIncrementalState {
         &self,
     ) -> Arc<crate::skyframe_progress_receiver::ActionLookupValueProgressState> {
         self.action_lookup_progress_state.clone()
+    }
+
+    /// The server's incremental build monitor (see the field).
+    pub fn incremental_build_monitor(
+        &self,
+    ) -> crate::skyframe_incremental_build_monitor::IncrementalBuildMonitorCell {
+        self.incremental_build_monitor.clone()
     }
 
     /// The `BuildConfigurationFunction` fragment factory of the current evaluator (see the
@@ -807,12 +822,54 @@ impl SkyframeIncrementalState {
     /// graph) now, not at the next command's sync.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4480 SkyframeExecutor.invalidateFilesUnderPathForTesting
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:737 SequencedSkyframeExecutor.dropConfiguredTargetsNow
-    pub fn drop_configured_targets_now(&self) {
+    pub fn drop_configured_targets_now(&self, event_handler: Arc<dyn ExtendedEventHandler>) {
         if !self.inner.lock().last_analysis_discarded {
             return;
         }
         self.handle_analysis_invalidating_change();
+        // The graph handle_analysis_invalidating_change marked the deletions on.
+        let evaluator = {
+            let inner = self.inner.lock();
+            match inner.handed_out.as_ref().and_then(|w| w.upgrade()) {
+                Some(evaluator) => Some(evaluator),
+                None => inner.kept.as_ref().map(|kept| kept.evaluator.clone()),
+            }
+        };
+        if let Some(evaluator) = evaluator {
+            Self::run_invalidator_ignoring_invalidations(
+                &self.action_lookup_progress_state,
+                &evaluator,
+                event_handler,
+            );
+        }
         self.inner.lock().last_analysis_discarded = false;
+    }
+
+    /// The rest of `dropConfiguredTargetsNow` after `handleAnalysisInvalidatingChange`: runs the
+    /// invalidator to actually delete the values (an evaluation of no keys, uninterruptible, which
+    /// applies the pending deletions and invalidations) while the progress receivers of the
+    /// server ignore invalidations.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:737 SequencedSkyframeExecutor.dropConfiguredTargetsNow
+    fn run_invalidator_ignoring_invalidations(
+        progress_state: &crate::skyframe_progress_receiver::ActionLookupValueProgressState,
+        evaluator: &Evaluator,
+        event_handler: Arc<dyn ExtendedEventHandler>,
+    ) {
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:741 SequencedSkyframeExecutor.dropConfiguredTargetsNow
+        progress_state.set_ignore_invalidations(true);
+        let ctx = EvaluationContext {
+            keep_going: false,
+            parallelism: blaze_optdefs::common::local_host_capacity::available_processors().max(1)
+                as usize,
+            event_handler,
+            ..EvaluationContext::default()
+        };
+        crate::skyframe_executor::call_uninterruptibly_on(evaluator, || {
+            evaluator.evaluate(&[], &ctx)
+        });
+        // finally { progressReceiver.ignoreInvalidations = false; }
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:756 SequencedSkyframeExecutor.dropConfiguredTargetsNow
+        progress_state.set_ignore_invalidations(false);
     }
 
     /// Records the evaluator built for `handle` (an `Arc` now) as the one a `delete` during the
@@ -832,6 +889,12 @@ impl SkyframeIncrementalState {
     ///
     /// Returns the `SkyframeGraphStatsEvent` Java posts (`None` when no graph is kept: the
     /// command's executor took its statistics with its graph).
+    ///
+    /// PORT: `drainChangedFiles` is not called here: a command without an executor posts no
+    /// `ChangedFilesMessage`. In Java only the server's first command can post one from here, from
+    /// the monitor of the field initializer (SkyframeExecutor.java:448; every later monitor is made
+    /// by a sync, whose command has an executor that drains it), and only tests subscribe to the
+    /// message (root's ruling, 2026-12-22).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1196 SkyframeExecutor.notifyCommandComplete
     pub fn notify_command_complete(
         &self,
@@ -1036,6 +1099,13 @@ impl SkyframeIncrementalState {
         let mut inner = state.inner.lock();
         let first_in_command = inner.synced_command != Some(command.command_token);
         if first_in_command {
+            // syncPackageLoading: incrementalBuildMonitor = new SkyframeIncrementalBuildMonitor(),
+            // before the sync's invalidations are recorded or applied.
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3063 SkyframeExecutor.syncPackageLoading
+            *state.incremental_build_monitor.lock() = Some(
+                crate::skyframe_incremental_build_monitor::SkyframeIncrementalBuildMonitor::default(
+                ),
+            );
             inner.synced_command = Some(command.command_token);
             if inner.decided_command != Some(command.command_token) {
                 let track = command.track_incremental_state
@@ -1116,7 +1186,10 @@ impl SkyframeIncrementalState {
                 let evaluator = builder.build();
                 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:308 SequencedSkyframeExecutor.sync
                 let start_time = blaze_util::profiler::Profiler::nano_time_maybe();
-                let evaluator = Self::handle_diffs(state, &mut inner, command, evaluator, &inputs);
+                // A new graph: Java's `isCleanBuild` is true (SkyframeExecutor.init).
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1131 SkyframeExecutor.init
+                let evaluator =
+                    Self::handle_diffs(state, &mut inner, command, evaluator, &inputs, true);
                 blaze_util::profiler::Profiler::instance().log_simple_task_start_stop(
                     start_time,
                     blaze_util::profiler::Profiler::nano_time_maybe(),
@@ -1400,13 +1473,20 @@ impl SkyframeIncrementalState {
                 evaluator.delete(|k, v| {
                     should_delete_on_analysis_invalidating_change(k, v, current.as_ref())
                 });
+                Self::run_invalidator_ignoring_invalidations(
+                    &state.action_lookup_progress_state,
+                    &evaluator,
+                    inputs.reporter.clone(),
+                );
                 inner.last_analysis_discarded = false;
             }
 
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3774 SkyframeExecutor.handleDiffs
             // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:308 SequencedSkyframeExecutor.sync
             let start_time = blaze_util::profiler::Profiler::nano_time_maybe();
-            let evaluator = Self::handle_diffs(state, inner, command, evaluator, inputs);
+            // The kept graph went through a handleDiffs before: `isCleanBuild` is false.
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3863 SkyframeExecutor.handleDiffs
+            let evaluator = Self::handle_diffs(state, inner, command, evaluator, inputs, false);
             blaze_util::profiler::Profiler::instance().log_simple_task_start_stop(
                 start_time,
                 blaze_util::profiler::Profiler::nano_time_maybe(),
@@ -1568,6 +1648,7 @@ impl SkyframeIncrementalState {
         command: &IncrementalCommand,
         evaluator: Evaluator,
         inputs: &SyncInputs<'_>,
+        is_clean_build: bool,
     ) -> Option<Evaluator> {
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3778 SkyframeExecutor.handleDiffs
         MODIFIED_FILES.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -1642,6 +1723,16 @@ impl SkyframeIncrementalState {
             }
         }
 
+        // The status message after a delay while the files without diff information are checked.
+        // PORT: Bazel's executor always has the options (BazelSkyframeExecutorConstants.java:67).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3832 SkyframeExecutor.handleDiffs
+        let diff_check_notification = (!is_clean_build).then(|| {
+            DiffCheckNotification::schedule(
+                inputs.reporter.clone(),
+                DIFF_CHECK_STATUS_MESSAGE,
+                DIFF_CHECK_STATUS_UPDATE_DELAY,
+            )
+        });
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3845 SkyframeExecutor.handleDiffs
         let evaluator = {
             let _c = blaze_util::profiler::Profiler::instance().profile(
@@ -1655,7 +1746,13 @@ impl SkyframeIncrementalState {
                 inputs,
                 &path_entries_without_diff_information,
             )
-        }?;
+        };
+        // finally: diffCheckNotificationFuture.cancel(false); scheduledExecutorService.shutdown().
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3855 SkyframeExecutor.handleDiffs
+        if let Some(diff_check_notification) = diff_check_notification {
+            drop(diff_check_notification.cancel());
+        }
+        let evaluator = evaluator?;
         for (_, processable_modified_file_set) in &path_entries_without_diff_information {
             diff_awareness
                 .manager
@@ -1794,8 +1891,7 @@ impl SkyframeIncrementalState {
             }
         }
         // modifiedFiles.addAndGet(getNumberOfModifiedFiles(...) of both key sets): FILE_STATE keys.
-        // PORT: the rest of Java's counters (sources checked, incremental build monitor) are not
-        // ported.
+        // PORT: numSourceFilesCheckedBecauseOfMissingDiffs is not ported.
         let modified = keys_to_be_changed_later_in_this_build
             .iter()
             .chain(changed_keys_with_new_values.iter().map(|(k, _)| k))
@@ -1803,6 +1899,14 @@ impl SkyframeIncrementalState {
             .count();
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4261 SkyframeExecutor.getNumberOfModifiedFiles
         MODIFIED_FILES.fetch_add(modified as i32, std::sync::atomic::Ordering::SeqCst);
+        // PORT: the monitor is taken only by drainChangedFiles at the command's end; a sync of
+        // this command made it (Java's field is never null here).
+        if let Some(monitor) = state.incremental_build_monitor.lock().as_mut() {
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4144 SkyframeExecutor.handleChangedFiles
+            monitor.accrue(&keys_to_be_changed_later_in_this_build);
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4145 SkyframeExecutor.handleChangedFiles
+            monitor.accrue(changed_keys_with_new_values.iter().map(|(k, _)| k));
+        }
         if debug_enabled() {
             for key in &keys_to_be_changed_later_in_this_build {
                 debug(&format!("diff: invalidate {key:?}"));
@@ -2269,7 +2373,10 @@ impl SkyframeIncrementalState {
 
     /// The main repository mapping of this command, computed outside the analysis functions that
     /// read it from a cell (Blaze-only: Java's functions request `RepositoryMappingValue`). A
-    /// change deletes the analysis nodes, fail safe.
+    /// change deletes the analysis nodes, fail safe. The delete also takes every dirty node
+    /// (the `isDirty()` clause of `delete`, AbstractInMemoryMemoizingEvaluator.java:219), so
+    /// after such a change dirty but unchanged nodes (packages among them) are evaluated again as
+    /// new nodes: more packages loaded and more time than Bazel, outputs equal.
     pub fn note_main_repo_mapping(&self, evaluator: &Evaluator, mapping: &RepositoryMapping) {
         let mut inner = self.inner.lock();
         if inner
@@ -2577,6 +2684,82 @@ fn describe_configuration_difference(
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:505 SkyframeExecutor.modifiedFiles
 static MODIFIED_FILES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// The status message of `handleDiffs`' diff-check notification.
+// Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:45 BazelSkyframeExecutorConstants.DIFF_CHECK_NOTIFICATION_OPTIONS
+// Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:48 BazelSkyframeExecutorConstants.DIFF_CHECK_NOTIFICATION_OPTIONS.getStatusMessage
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4905 SkyframeExecutor.DiffCheckNotificationOptions
+const DIFF_CHECK_STATUS_MESSAGE: &str = "Checking for file changes...";
+/// The delay after which `handleDiffs` shows [`DIFF_CHECK_STATUS_MESSAGE`].
+// Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:53 BazelSkyframeExecutorConstants.DIFF_CHECK_NOTIFICATION_OPTIONS.getStatusUpdateDelay
+const DIFF_CHECK_STATUS_UPDATE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffCheckNotificationState {
+    Waiting,
+    Running,
+    Cancelled,
+}
+
+/// `handleDiffs`' single-thread scheduled executor and the future of its one task: an info event
+/// handled after a delay unless cancelled first.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3835 SkyframeExecutor.handleDiffs
+struct DiffCheckNotification {
+    state: Arc<(
+        parking_lot::Mutex<DiffCheckNotificationState>,
+        parking_lot::Condvar,
+    )>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl DiffCheckNotification {
+    /// `scheduledExecutorService.schedule(() -> eventHandler.handle(Event.info(message)), delay)`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3837 SkyframeExecutor.handleDiffs
+    fn schedule(
+        event_handler: Arc<dyn ExtendedEventHandler>,
+        message: &'static str,
+        delay: std::time::Duration,
+    ) -> DiffCheckNotification {
+        let state = Arc::new((
+            parking_lot::Mutex::new(DiffCheckNotificationState::Waiting),
+            parking_lot::Condvar::new(),
+        ));
+        let task_state = state.clone();
+        let thread = std::thread::Builder::new()
+            .name("diff-check-notification".to_string())
+            .spawn(move || {
+                let (lock, condvar) = &*task_state;
+                let deadline = std::time::Instant::now() + delay;
+                let mut current = lock.lock();
+                while *current == DiffCheckNotificationState::Waiting
+                    && !condvar.wait_until(&mut current, deadline).timed_out()
+                {}
+                if *current != DiffCheckNotificationState::Waiting {
+                    return;
+                }
+                *current = DiffCheckNotificationState::Running;
+                drop(current);
+                event_handler.handle(&Event::info(message));
+            })
+            .expect("Executors.newSingleThreadScheduledExecutor: the thread could not start");
+        DiffCheckNotification { state, thread }
+    }
+
+    /// `future.cancel(false)` then `executor.shutdown()`: a message that has not started is not
+    /// shown; one being handled is neither interrupted nor waited for. Returns the thread (for
+    /// tests).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3857 SkyframeExecutor.handleDiffs
+    fn cancel(self) -> std::thread::JoinHandle<()> {
+        let (lock, condvar) = &*self.state;
+        let mut current = lock.lock();
+        if *current == DiffCheckNotificationState::Waiting {
+            *current = DiffCheckNotificationState::Cancelled;
+            condvar.notify_all();
+        }
+        drop(current);
+        self.thread
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -2592,6 +2775,35 @@ mod tests {
     fn count_collection() -> bool {
         COLLECTIONS.with(|c| c.set(c.get() + 1));
         false
+    }
+
+    // PORT: no Java test; the scheduling of the diff-check notification, with its delay as a
+    // parameter so that the test does not wait the product's second.
+    #[test]
+    fn diff_check_notification_shows_the_message_after_the_delay() {
+        let handler = Arc::new(blaze_events::collectors::StoredEventHandler::new());
+        let notification = DiffCheckNotification::schedule(
+            handler.clone(),
+            DIFF_CHECK_STATUS_MESSAGE,
+            std::time::Duration::ZERO,
+        );
+        notification.thread.join().unwrap();
+        let events = handler.get_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].get_kind(), blaze_events::EventKind::Info);
+        assert_eq!(events[0].get_message(), "Checking for file changes...");
+    }
+
+    #[test]
+    fn diff_check_notification_cancelled_before_the_delay_shows_nothing() {
+        let handler = Arc::new(blaze_events::collectors::StoredEventHandler::new());
+        let notification = DiffCheckNotification::schedule(
+            handler.clone(),
+            DIFF_CHECK_STATUS_MESSAGE,
+            std::time::Duration::from_secs(3600),
+        );
+        notification.cancel().join().unwrap();
+        assert!(handler.get_events().is_empty());
     }
 
     /// One command: its `decideKeepIncrementalState` and the reset of its `sync`. Returns the

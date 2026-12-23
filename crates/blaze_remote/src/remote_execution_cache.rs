@@ -20,13 +20,14 @@
 //!   is itself dropped (Java: the calling thread is interrupted).
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Read};
 use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 
 use async_trait::async_trait;
-use blaze_exec::actions::VirtualActionInput;
+use blaze_exec::actions::ActionInputRef;
 use blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem;
 use blaze_optdefs::misc::remote_options::ChunkingFunctionValue;
 use blaze_util::profiler::Profiler;
@@ -41,7 +42,7 @@ use crate::combined_cache::CombinedCache;
 use crate::common::cache_not_found_exception::CacheNotFoundException;
 use crate::common::errors;
 use crate::common::remote_action_execution_context::RemoteActionExecutionContext;
-use crate::common::remote_cache_client::{RemoteCacheClient, RemoteCacheClientUploads};
+use crate::common::remote_cache_client::{Blob, RemoteCacheClient, RemoteCacheClientUploads};
 use crate::common::remote_path_resolver::RemotePathResolver;
 use crate::disk::DiskCacheClient;
 use crate::merkletree::{MerkleTreeUploadable, MerkleTreeUploader};
@@ -753,23 +754,16 @@ impl MerkleTreeUploader for RemoteExecutionCache {
         &self,
         context: &RemoteActionExecutionContext<'_>,
         digest: &Digest,
-        virtual_action_input: &dyn VirtualActionInput,
+        virtual_action_input: &ActionInputRef,
         force: bool,
     ) -> io::Result<()> {
-        // PORT: Java uploads a `VirtualActionInputBlob`, which avoids materializing
-        // `VirtualActionInput.getBytes()` during the upload: it writes the input into a
-        // `PipedOutputStream` on a virtual thread and hands the upload the `PipedInputStream`, so
-        // that an upload needs no more memory than the buffer of the pipe. The upload here is a
-        // task shared between calls, which cannot borrow the input of one of them, so the call
-        // that starts it materializes the bytes of the input, for the time of the upload.
-        // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:246 RemoteExecutionCache.VirtualActionInputBlob
-        // `VirtualActionInputBlob.get()`: the bytes of the input.
-        // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:252 RemoteExecutionCache.VirtualActionInputBlob.get
+        let blob: Arc<dyn Blob> = Arc::new(VirtualActionInputBlob {
+            virtual_action_input: virtual_action_input.clone(),
+        });
         self.shared_upload(context, digest, |remote_cache_client, context, digest| {
-            let data = virtual_action_input.get_bytes();
             async move {
                 remote_cache_client
-                    .upload_bytes(&context, &digest, bytes::Bytes::from(data?), force)
+                    .upload_blob(&context, &digest, blob, force)
                     .await
             }
             .boxed()
@@ -794,6 +788,43 @@ impl MerkleTreeUploader for RemoteExecutionCache {
             remote_path_resolver,
         )
         .await
+    }
+}
+
+/// The blob of a virtual action input: each read writes the input anew into a pipe on a thread of
+/// its own, so that an upload holds no more of the input than the pipe buffers.
+///
+/// PORT: Java's pipe (`PipedInputStream`) buffers `Chunker.getDefaultChunkSize()` bytes and its
+/// writer runs on a virtual thread; here the pipe is the operating system's (its buffer is the
+/// kernel's pipe size) and the writer is an OS thread, named as Java names its threads.
+// Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:246 RemoteExecutionCache.VirtualActionInputBlob
+struct VirtualActionInputBlob {
+    virtual_action_input: ActionInputRef,
+}
+
+/// The number of the next writer thread (`Thread.ofVirtual().name("virtual-action-input-pipe-",
+/// 0)`).
+static VIRTUAL_ACTION_INPUT_PIPE_THREADS: AtomicU64 = AtomicU64::new(0);
+
+impl Blob for VirtualActionInputBlob {
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:252 RemoteExecutionCache.VirtualActionInputBlob.get
+    fn get(&self) -> io::Result<Box<dyn Read + Send + '_>> {
+        // Avoid materializing and retaining the bytes of the input during the upload; memory use
+        // stays at the buffer of the pipe even with many parallel actions with large virtual
+        // inputs.
+        let (piped_in, mut piped_out) = io::pipe()?;
+        let virtual_action_input = self.virtual_action_input.clone();
+        let n = VIRTUAL_ACTION_INPUT_PIPE_THREADS.fetch_add(1, Ordering::Relaxed);
+        std::thread::Builder::new()
+            .name(format!("virtual-action-input-pipe-{n}"))
+            .spawn(move || {
+                // The write fails only when the reader has closed its end early (an
+                // interrupted upload, say); with the reader gone there is nobody to tell.
+                if let Some(input) = virtual_action_input.as_virtual_action_input() {
+                    let _ = input.write_to(&mut piped_out);
+                }
+            })?;
+        Ok(Box::new(piped_in))
     }
 }
 

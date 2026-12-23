@@ -1080,6 +1080,7 @@ fn create_result(
             .to_vec(),
         analysis_phase_complete_stats,
         analysis_phase_complete_event_posted,
+        // Java: com/google/devtools/build/lib/analysis/AnalysisAndExecutionResult.java:35 AnalysisAndExecutionResult.<init>
         execution_detailed_exit_code: skyframe_analysis_result
             .get_execution_detailed_exit_code()
             .cloned(),
@@ -1276,13 +1277,17 @@ pub fn create_analysis_failure_detail(
 /// The counters of `AnalysisPhaseCompleteEvent`.
 // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:30 AnalysisPhaseCompleteEvent
 #[derive(Clone, Debug, Default)]
+// PORT: skipped (dead-at-pin), no reader at the pin (bare-name grep over src/: only its declaration and the field it returns): AnalysisPhaseCompleteEvent.wasAnalysisCacheDropped
 pub struct AnalysisPhaseCompleteStats {
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:73 AnalysisPhaseCompleteEvent.getActionsConstructed
     pub actions_constructed_total: i32,
     pub actions_constructed_configured_targets_only: i32,
     pub targets_configured_total: i32,
     pub targets_configured_configured_targets_only: i32,
     pub time_in_ms: i64,
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:88 AnalysisPhaseCompleteEvent.getPkgManagerStats
     pub packages_successfully_loaded: i32,
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:77 AnalysisPhaseCompleteEvent.getActionsConstructedByMnemonic
     pub actions_constructed_by_mnemonic: Vec<(String, i32)>,
 }
 

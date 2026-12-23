@@ -24,6 +24,8 @@ pub type BuiltinModules =
 // with the repository functions of `blaze_repo_rules::setup` and the workspace status of
 // `blaze_actions`), keeping only its graph between commands:
 // PORT: skipped, executor built per command: WorkspaceBuilder.setSkyframeExecutorFactory
+// PORT: ported elsewhere, in blaze_runtime/src/commands/query.rs create_skyframe_executor_internal (built per command, decision D6): SequencedSkyframeExecutorFactory.create
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorFactory.java:30 SequencedSkyframeExecutorFactory
 // PORT: ported elsewhere, in blaze_sky_top/src/skyframe_executor.rs: WorkspaceBuilder.build
 // PORT: skipped, a sizing hint of the cache's maps: WorkspaceBuilder.getSyscallCacheInitialCapacity
 // PORT: skipped, executor built per command: WorkspaceBuilder.addSkyFunction, WorkspaceBuilder.addSkyFunctions
@@ -187,8 +189,9 @@ impl BlazeWorkspace {
                 ),
             ),
         };
-        // The server's SkyframeExecutor gets it at its construction (SkyframeExecutorFactory);
-        // here the state that outlives commands holds it for each command's executor.
+        // Java hands it to the server's one SkyframeExecutor at its construction
+        // (SkyframeExecutorFactory); Blaze builds an executor per command (decision D6), so the
+        // state that outlives commands holds it and gives it to each command's executor.
         ws.incremental_state
             .set_allow_external_repositories(allow_external_repositories);
         if let Some(syscall_cache) = syscall_cache {

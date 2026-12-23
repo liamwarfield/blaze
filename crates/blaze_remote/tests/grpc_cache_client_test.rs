@@ -19,15 +19,27 @@
 //! Java futures are eager; where a test starts a transfer and cancels it, the port drives the
 //! future until the server has the call and cancels it by dropping it.
 
+#[allow(dead_code)]
+#[path = "util/java_random.rs"]
+mod java_random;
 mod util;
 
-use std::io::{self, Read};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::any::Any;
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use blaze_cmdline::Label;
+use blaze_collect::{NestedSetBuilder, Order};
 use blaze_events::NullEventHandler;
+use blaze_exec::actions::{
+    ActionInput, ActionInputRef, FakeOwner, PathMapper, ResourceSet, SimpleSpawn, Spawn,
+    VirtualActionInput,
+};
 use blaze_exec::util::FileOutErr;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_protos::JavaMessage;
@@ -46,6 +58,7 @@ use blaze_remote::grpc::{
     CallCredentials, CallListener, ClientInterceptor, Method, ReferenceCountedChannel,
 };
 use blaze_remote::grpc_cache_client::GrpcCacheClient;
+use blaze_remote::merkletree::{BlobPolicy, MerkleTree, MerkleTreeComputer, MerkleTreeUploader};
 use blaze_remote::reapi::bytestream::{
     QueryWriteStatusRequest, QueryWriteStatusResponse, ReadRequest, ReadResponse, WriteRequest,
     WriteResponse,
@@ -56,6 +69,7 @@ use blaze_remote::reapi::{
     OutputFile, ServerCapabilities, Tree, UpdateActionResultRequest, chunking_function,
     digest_function,
 };
+use blaze_remote::remote_execution_cache::RemoteExecutionCache;
 use blaze_remote::remote_retrier::{
     EXPERIMENTAL_GRPC_RESULT_CLASSIFIER, ExponentialBackoff, RemoteRetrier,
 };
@@ -68,12 +82,16 @@ use blaze_remote::upload_manifest::UploadManifest;
 use blaze_remote::util::DigestUtil;
 use blaze_remote::util::tracing_metadata_utils;
 use blaze_repo_fetch::fs_utils;
-use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
+use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, UnixFileSystem};
 use futures::future::BoxFuture;
+use indexmap::IndexMap;
 use parking_lot::Mutex;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Status, Streaming};
 
+use java_random::JavaRandom;
+use util::fake_action_input_file_cache::FakeActionInputFileCache;
+use util::fake_spawn_execution_context::FakeSpawnExecutionContext;
 use util::grpc_server::{
     FakeActionCache, FakeByteStream, FakeContentAddressableStorage, FakeServer, ResponseStream,
     hanging_response_stream, read_response, response_stream,
@@ -599,10 +617,308 @@ fn wait_until(condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
+/// `Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()` after `System.gc()`:
+/// here the bytes the heap of this test binary holds, counted by its global allocator. Rust frees
+/// at once, so no collection is needed before reading it. The other tests of this binary run at
+/// the same time and their allocations count too; they move blobs of a few bytes, far below the
+/// 10 MiB the test allows.
+struct CountingAllocator;
+
+static HEAP_BYTES_IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every call is passed to the system allocator unchanged; only a counter is kept beside.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract is passed on.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            HEAP_BYTES_IN_USE.fetch_add(layout.size(), Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's contract is passed on.
+        unsafe { System.dealloc(ptr, layout) };
+        HEAP_BYTES_IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract is passed on.
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            HEAP_BYTES_IN_USE.fetch_add(layout.size(), Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller's contract is passed on.
+        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new_ptr.is_null() {
+            HEAP_BYTES_IN_USE.fetch_add(new_size, Ordering::Relaxed);
+            HEAP_BYTES_IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
+        }
+        new_ptr
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+/// The anonymous `VirtualActionInput` of `testVirtualActionInputSupport`: about 64 MiB of
+/// pseudo-random bytes, written in pieces each time.
+#[derive(Debug)]
+struct LargeVirtualActionInput {
+    exec_path: PathFragment,
+}
+
+impl ActionInput for LargeVirtualActionInput {
+    fn get_exec_path(&self) -> &PathFragment {
+        &self.exec_path
+    }
+    fn is_directory(&self) -> bool {
+        false
+    }
+    fn is_symlink(&self) -> bool {
+        false
+    }
+    fn as_virtual_action_input(&self) -> Option<&dyn VirtualActionInput> {
+        Some(self)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl VirtualActionInput for LargeVirtualActionInput {
+    fn write_to(&self, out: &mut dyn io::Write) -> io::Result<()> {
+        // Use a fixed seed to ensure deterministic content across multiple calls.
+        let mut random = JavaRandom::new(123456);
+        // Use primes to exercise chunking logic. Keeping the full output in memory requires at
+        // least 64MB of heap.
+        for _ in 0..1031 {
+            let mut bytes = vec![0u8; 65537];
+            random.next_bytes(&mut bytes);
+            out.write_all(&bytes)?;
+        }
+        Ok(())
+    }
+}
+
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, jvm): asserts on JVM heap usage (System.gc, Runtime.totalMemory/freeMemory) around a 64 MB upload of a VirtualActionInput, which has no counterpart; the streaming it guards is covered by ByteStreamUploader's and Chunker's tests"]
 fn test_virtual_action_input_support() {
-    panic!("not ported: needs a heap usage measurement");
+    let mut f = Fixture::set_up();
+    let options = RemoteOptions::default();
+    let client = Arc::new(RemoteExecutionCache::new(
+        f.new_client_with_options(&options),
+        /* diskCacheClient= */ None,
+        /* symlinkTemplate= */ None,
+        digest_util(),
+        /* chunkingFunction= */ None,
+    ));
+    let exec_path = PathFragment::create("my/exec/path");
+    let virtual_action_input = ActionInputRef::new(LargeVirtualActionInput { exec_path });
+    let merkle_tree_computer = MerkleTreeComputer::new(
+        digest_util(),
+        Some(client.clone() as Arc<dyn MerkleTreeUploader>),
+        "buildRequestId",
+        "commandId",
+        "_main",
+        f.exec_root.clone(),
+    );
+    // `new SpawnBuilder().withInput(virtualActionInput).build()`
+    let spawn: Arc<dyn Spawn> = {
+        let owner = FakeOwner::new(
+            "Mnemonic",
+            Some("progress message"),
+            Some(Label::parse_canonical_unchecked("//dummy:label")),
+        );
+        let mut inputs = NestedSetBuilder::stable_order();
+        inputs.add(virtual_action_input.clone());
+        Arc::new(SimpleSpawn::new(
+            Arc::new(owner),
+            Vec::new(),
+            IndexMap::new(),
+            IndexMap::new(),
+            inputs.build(),
+            NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            Vec::new(),
+            None,
+            Arc::new(ResourceSet::zero()),
+            PathMapper::NOOP,
+        ))
+    };
+    // PORT: Java's `context.getSpawnExecutionContext()` is a Mockito mock; a fake context over
+    // the spawn gives the same input mapping.
+    let spawn_execution_context = FakeSpawnExecutionContext::new(
+        spawn.clone(),
+        Arc::new(FakeActionInputFileCache::new(f.exec_root.clone())),
+        f.exec_root.clone(),
+        Arc::new(f.out_err.clone()),
+    );
+    let merkle_tree = match merkle_tree_computer
+        .build_for_spawn(
+            &*spawn,
+            &HashSet::new(),
+            /* scrubber= */ None,
+            &spawn_execution_context,
+            &*f.remote_path_resolver,
+            BlobPolicy::Keep,
+        )
+        .unwrap()
+    {
+        MerkleTree::Uploadable(uploadable) => uploadable,
+        MerkleTree::RootOnly(_) => panic!(
+            "ClassCastException: MerkleTree.RootOnly cannot be cast to MerkleTree.Uploadable"
+        ),
+    };
+    let digest = digest_util()
+        .compute_virtual_action_input(virtual_action_input.as_virtual_action_input().unwrap())
+        .unwrap();
+
+    // Add a fake CAS that responds saying that the above virtual action input is missing
+    {
+        let digest = digest.clone();
+        f.fake_server
+            .service_registry
+            .add_content_addressable_storage(cas_find_missing_blobs(move |_request| {
+                Ok(FindMissingBlobsResponse {
+                    missing_blob_digests: vec![digest.clone()],
+                })
+            }));
+    }
+
+    let service_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    // `new DigestOutputStream(SHA256, new CountingOutputStream(nullOutputStream()))`
+    let digest_out = Arc::new(Mutex::new(
+        digest_util().new_digest_output_stream(io::sink()),
+    ));
+    let counting_out = Arc::new(AtomicI64::new(0));
+    let saw_final_chunk = Arc::new(AtomicBool::new(false));
+    let delay_final_chunk = Arc::new(AtomicBool::new(true));
+    {
+        let service_error = service_error.clone();
+        let digest_out = digest_out.clone();
+        let counting_out = counting_out.clone();
+        let saw_final_chunk = saw_final_chunk.clone();
+        let delay_final_chunk = delay_final_chunk.clone();
+        let digest = digest.clone();
+        f.fake_server
+            .service_registry
+            .add_byte_stream(FakeByteStream {
+                write: Some(Box::new(
+                    move |request: Request<Streaming<WriteRequest>>| -> WriteFuture {
+                        let service_error = service_error.clone();
+                        let digest_out = digest_out.clone();
+                        let counting_out = counting_out.clone();
+                        let saw_final_chunk = saw_final_chunk.clone();
+                        let delay_final_chunk = delay_final_chunk.clone();
+                        let digest = digest.clone();
+                        Box::pin(async move {
+                            let mut requests = request.into_inner();
+                            let mut first_request = true;
+                            loop {
+                                let request = match requests.message().await {
+                                    Ok(Some(request)) => request,
+                                    // onCompleted()
+                                    Ok(None) => break,
+                                    // onError(t)
+                                    Err(t) => {
+                                        *service_error.lock() = Some(t.to_string());
+                                        return Err(t);
+                                    }
+                                };
+                                // onNext(request)
+                                let mut failure: Option<String> = None;
+                                if std::mem::take(&mut first_request)
+                                    && !request.resource_name.contains(&digest.hash)
+                                {
+                                    failure = Some(format!(
+                                        "resource name {} does not contain {}",
+                                        request.resource_name, digest.hash
+                                    ));
+                                }
+                                let count = counting_out.load(Ordering::SeqCst);
+                                if failure.is_none() && request.write_offset != count {
+                                    failure = Some(format!(
+                                        "write offset {} is not {count}",
+                                        request.write_offset
+                                    ));
+                                }
+                                if failure.is_none() {
+                                    digest_out.lock().write_all(&request.data).unwrap();
+                                    let count = counting_out
+                                        .fetch_add(request.data.len() as i64, Ordering::SeqCst)
+                                        + request.data.len() as i64;
+                                    if count == digest.size_bytes {
+                                        saw_final_chunk.store(true, Ordering::SeqCst);
+                                        // delayFinalChunk.await()
+                                        while delay_final_chunk.load(Ordering::SeqCst) {
+                                            tokio::time::sleep(Duration::from_millis(5)).await;
+                                        }
+                                        if !request.finish_write {
+                                            failure = Some(
+                                                "the final chunk does not finish the write"
+                                                    .to_string(),
+                                            );
+                                        }
+                                    } else if request.finish_write {
+                                        failure =
+                                            Some(format!("chunk at {count} finishes the write"));
+                                    }
+                                }
+                                if let Some(failure) = failure {
+                                    *service_error.lock() = Some(failure.clone());
+                                    return Err(Status::internal(failure));
+                                }
+                            }
+                            Ok(WriteResponse {
+                                committed_size: digest.size_bytes,
+                            })
+                        })
+                    },
+                )),
+                ..Default::default()
+            });
+    }
+    f.fake_server.start();
+
+    let used_memory_before = HEAP_BYTES_IN_USE.load(Ordering::SeqCst);
+
+    let (upload_result, used_memory_after) = std::thread::scope(|scope| {
+        let upload_thread = scope.spawn(|| {
+            block_on(client.ensure_inputs_present(
+                &f.context,
+                &merkle_tree,
+                /* force= */ true,
+                Some(&*f.remote_path_resolver),
+            ))
+        });
+
+        // sawFinalChunk.await()
+        while !saw_final_chunk.load(Ordering::SeqCst) && !upload_thread.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let used_memory_after = HEAP_BYTES_IN_USE.load(Ordering::SeqCst);
+
+        delay_final_chunk.store(false, Ordering::SeqCst);
+        (upload_thread.join().unwrap(), used_memory_after)
+    });
+
+    if let Err(upload_error) = upload_result {
+        panic!("{upload_error}");
+    }
+    if let Some(service_error) = service_error.lock().take() {
+        panic!("{service_error}");
+    }
+    assert_eq!(digest_out.lock().digest(), digest);
+    // Ensure that memory usage didn't spike by the size of the virtual input (about 64MB).
+    let grown = used_memory_after.saturating_sub(used_memory_before);
+    assert!(
+        grown < 10 * 1024 * 1024,
+        "the heap grew by {grown} bytes during the upload"
+    );
 }
 
 #[test]

@@ -1070,6 +1070,24 @@ impl BlazeRuntime {
         args: &[String],
         abrupt_shutdown_handler: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Arc<BlazeRuntime>, NewRuntimeError> {
+        Self::new_runtime_with_file_system(blaze_modules, args, abrupt_shutdown_handler, None)
+    }
+
+    /// [`Self::new_runtime`] with the file system a test gives in place of the one
+    /// `BazelFileSystemModule.getFileSystem` makes (`None`: that one).
+    ///
+    /// PORT: Java's tests build their runtime with `BlazeRuntime.Builder.setFileSystem`, given
+    /// `BuildIntegrationTestCase.createFileSystem()` (BuildIntegrationTestCase.java:245, :524),
+    /// which a test overrides (ProgressReportingTest.java:53); Blaze's fixture builds its runtime
+    /// through this function, so the file system comes in here. With
+    /// `--experimental_remote_repo_contents_cache` the given file system is still wrapped in the
+    /// remote repository overlay below, which Java's test path never does.
+    pub fn new_runtime_with_file_system(
+        blaze_modules: Vec<Arc<dyn BlazeModule>>,
+        args: &[String],
+        abrupt_shutdown_handler: Option<Arc<dyn Fn() + Send + Sync>>,
+        file_system: Option<FileSystemRef>,
+    ) -> Result<Arc<BlazeRuntime>, NewRuntimeError> {
         let options =
             Self::parse_startup_options(&blaze_modules, args).map_err(NewRuntimeError::Options)?;
         let startup_options = options
@@ -1172,10 +1190,13 @@ impl BlazeRuntime {
             .as_ref()
             .map(|f| f.0)
             .unwrap_or(blaze_vfs::DigestHashFunction::Sha256);
-        let native_fs: FileSystemRef = Arc::new(UnixFileSystem::with_hash_attribute_name(
-            digest_hash_function,
-            startup_options.unix_digest_hash_attribute_name.clone(),
-        ));
+        let native_fs: FileSystemRef = match file_system {
+            Some(file_system) => file_system,
+            None => Arc::new(UnixFileSystem::with_hash_attribute_name(
+                digest_hash_function,
+                startup_options.unix_digest_hash_attribute_name.clone(),
+            )),
+        };
 
         // FileSystem maybeFsForBuildArtifacts: the one module that returns one is RemoteModule
         // (getFileSystemForBuildArtifacts), with --experimental_remote_repo_contents_cache. Its
@@ -1345,7 +1366,14 @@ impl BlazeRuntime {
                     }),
             );
         }
-        // PORT: blazeStartup, package factory, project files and query helpers are not ported.
+        // The package factory is made with each executor (blaze_sky_loading
+        // skyframe_executor.rs) from the listener and the estimator set above and the default
+        // settings and validator, which no Bazel module overrides; the project file provider and
+        // the query runtime helper factory keep their defaults (see module.rs). The modules'
+        // blazeStartup runs above.
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1731 BlazeRuntime.Builder.build
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1741 BlazeRuntime.Builder.build
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1751 BlazeRuntime.Builder.build
         let mut runtime = BlazeRuntime {
             bug_reporter: parking_lot::RwLock::new(blaze_util::bug_report::default_instance()),
             file_system: fs,

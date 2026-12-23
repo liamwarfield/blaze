@@ -6,7 +6,7 @@
 //! `createSemiHermetic`) is declared by each key type that uses the name, as
 //! `blaze_skyframe::Key::HERMETICITY`.
 
-use blaze_skyframe::SkyFunctionName;
+use blaze_skyframe::{SkyFunctionName, SkyKey};
 
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:22 SkyFunctions.PRECOMPUTED
 pub const PRECOMPUTED: SkyFunctionName = SkyFunctionName("PRECOMPUTED");
@@ -66,3 +66,23 @@ pub const MACRO_INSTANCE: SkyFunctionName = SkyFunctionName("MACRO_INSTANCE");
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:65 SkyFunctions.NON_FINALIZER_PACKAGE_PIECES
 pub const NON_FINALIZER_PACKAGE_PIECES: SkyFunctionName =
     SkyFunctionName("NON_FINALIZER_PACKAGE_PIECES");
+
+/// A predicate that holds for the keys of the SkyFunction `function_name`.
+// Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:188 SkyFunctions.isSkyFunction
+pub fn is_sky_function(function_name: SkyFunctionName) -> impl Fn(&SkyKey) -> bool {
+    move |key| key.function_name() == function_name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::starlark_builtins::StarlarkBuiltinsKey;
+
+    // Not a Java test: the predicate holds for a key of the named function only.
+    #[test]
+    fn is_sky_function_matches_the_function_name_of_the_key() {
+        let key = SkyKey::new(StarlarkBuiltinsKey::key(false));
+        assert!(is_sky_function(STARLARK_BUILTINS)(&key));
+        assert!(!is_sky_function(BZL_LOAD)(&key));
+    }
+}

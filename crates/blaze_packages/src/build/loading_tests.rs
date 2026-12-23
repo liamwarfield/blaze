@@ -16,7 +16,7 @@ mod package_factory_test {
     fn test_recursive_glob() {}
 
     #[test]
-    #[ignore = "unit test of PackageFactory.checkBuildSyntax's glob pattern extraction on a parsed file; the port is blaze_starlark::syntax (dot_bazel.rs) and its test belongs to that crate"]
+    #[ignore = "moved: runs as crates/blaze_starlark/tests/syntax_test.rs test_glob_pattern_extractor (checkBuildSyntax's glob extraction is ported in blaze_starlark syntax/dot_bazel.rs)"]
     fn test_glob_pattern_extractor() {}
 }
 

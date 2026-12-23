@@ -1279,8 +1279,10 @@ fn get_discovered_input_value(
 /// Evaluate the supplied input deps. Declare deps on known inputs to action. We do this
 /// unconditionally to maintain our invariant of asking for the same deps each build.
 ///
-/// PORT: the `consumedArtifactsTracker` (remote output bookkeeping) is null and
-/// `state.topLevelFileArtifacts` belongs to it.
+/// PORT: skipped (dead-at-pin): the consumed-artifact registration and its
+/// `state.checkedForConsumedArtifactRegistration` flag (ActionExecutionFunction.java:413-421). The
+/// tracker is null at the pin: only SkyframeExecutor.initializeConsumedArtifactsTracker
+/// (SkyframeExecutor.java:1805) creates it, and a bare-name grep of src/ finds no caller of it.
 // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:403 ActionExecutionFunction.getInputDepKeys
 fn get_input_dep_keys(
     all_inputs: &NestedSet<Artifact>,

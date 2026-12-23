@@ -149,6 +149,14 @@ impl StarlarkEvents for PrintHandler {
             .lock()
             .push(Event::warn_at(location.map(to_events_location), message));
     }
+
+    // Java: com/google/devtools/build/lib/events/EventHandler.java:26 EventHandler.handle
+    // Java: com/google/devtools/build/lib/events/Event.java:346 Event.error
+    fn error(&self, location: Option<&blaze_starlark::Location>, message: &str) {
+        self.events
+            .lock()
+            .push(Event::error_at(location.map(to_events_location), message));
+    }
 }
 
 /// Port of `ModuleFileFunction.execModuleFile` (and `injectRepos`): runs `compiled_root_module_file`

@@ -281,6 +281,8 @@ impl RuleClassProviderRegistrations {
 
         // BazelRepositoryModule: RepositoryBootstrap(new StarlarkRepositoryModule())
         // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:272
+        // Java: com/google/devtools/build/lib/starlarkbuildapi/repository/RepositoryBootstrap.java:28 RepositoryBootstrap.<init>
+        // Java: com/google/devtools/build/lib/starlarkbuildapi/repository/RepositoryBootstrap.java:33 RepositoryBootstrap.addBindingsToBuilder
         for (name, entry) in
             crate::builtins::env::env_from_registration(&register_repository_module)
         {

@@ -138,14 +138,15 @@ fn can_be_shared_log_for_potential_false_positives(
 }
 
 /// The conflicts `findAndStoreArtifactConflicts` found and the size of the action graph.
-// Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:145 ArtifactConflictFinder.ActionConflictsAndStats
+// Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:147 ArtifactConflictFinder.ActionConflictsAndStats
+// PORT: skipped (rust-idiom), the compact constructor only rejects a null map, which Rust cannot hold: ArtifactConflictFinder.ActionConflictsAndStats.<init>
 pub struct ActionConflictsAndStats {
     conflicts: ActionConflicts,
     output_artifact_count: i32,
 }
 
 impl ActionConflictsAndStats {
-    // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:148 ArtifactConflictFinder.ActionConflictsAndStats.create
+    // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:154 ArtifactConflictFinder.ActionConflictsAndStats.create
     pub(crate) fn create(conflicts: ActionConflicts, output_artifact_count: i32) -> Self {
         ActionConflictsAndStats {
             conflicts,
@@ -182,6 +183,7 @@ impl ActionConflictsAndStats {
 /// has at most 4096 outputs, and in parallel over the values (rayon, 128 sharded maps) above
 /// that; either is one of the orders Java's pool can produce.
 // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:61 ArtifactConflictFinder.findAndStoreArtifactConflicts
+// PORT: skipped (rust-idiom), the class is never instantiated; its methods are free functions: ArtifactConflictFinder.<init>
 pub fn find_and_store_artifact_conflicts(
     action_lookup_values: &[Vec<ActionRef>],
     _action_count: i32,
@@ -215,6 +217,9 @@ pub fn find_and_store_artifact_conflicts(
             blaze_util::FastBuildHasher::default(),
         );
 
+        // The registration of the values, one after the other (see the PORT note above).
+        // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:96 ArtifactConflictFinder.constructActionGraphAndArtifactList
+        // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:114 ArtifactConflictFinder.actionRegistration
         for (alv_idx, value) in action_lookup_values.iter().enumerate() {
             'actions: for (act_idx, action) in value.iter().enumerate() {
                 for artifact in action.get_outputs() {
@@ -298,6 +303,9 @@ pub fn find_and_store_artifact_conflicts(
         let bad_actions: Mutex<ActionConflicts> = Mutex::new(ActionConflicts::new());
         let interrupted = AtomicBool::new(false);
 
+        // The registration of the values on the thread pool.
+        // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:96 ArtifactConflictFinder.constructActionGraphAndArtifactList
+        // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:114 ArtifactConflictFinder.actionRegistration
         action_lookup_values
             .par_iter()
             .enumerate()

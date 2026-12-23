@@ -297,8 +297,75 @@ fn inner_and_sibling_macros_not_expanded_unless_requested() {
 
 // Java: EvalMacroFunctionTest.buildFileChange_prunedAtMacroInstance
 #[test]
-#[ignore = "asserts change pruning on a kept Skyframe graph after a BUILD file edit (incremental evaluation is not ported)"]
-fn build_file_change_pruned_at_macro_instance() {}
+fn build_file_change_pruned_at_macro_instance() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "pkg/my_macro.bzl",
+        &[
+            "def _impl(name, visibility):",
+            "    native.filegroup(name = name, visibility = visibility)",
+            "my_macro = macro(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "pkg/BUILD",
+        &[
+            "load(\":my_macro.bzl\", \"my_macro\")",
+            "my_macro(name = \"foo\")",
+        ],
+    );
+    // Java's test keeps one SkyframeExecutor; the harness's `evaluator()` makes a new graph per
+    // call, so the test keeps one.
+    let evaluator = t.setup.evaluator();
+    let key = get_macro_key("pkg", &["foo"]);
+    let piece = || {
+        let events = Arc::new(StoredEventHandler::new());
+        let result = evaluate(
+            &evaluator,
+            vec![SkyKey::new(EvalMacroKey(key.clone()))],
+            false,
+            events.clone(),
+        );
+        assert!(!result.has_error(), "{result:?}");
+        let value = result
+            .get(&EvalMacroKey(key.clone()))
+            .expect("the piece")
+            .for_macro
+            .clone();
+        assert!(
+            !value.contains_errors(),
+            "{:?}",
+            events
+                .get_events()
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+        );
+        value
+    };
+    let package_piece_before_update = piece();
+
+    // Edit and invalidate BUILD file. Note that for change pruning to work, the edit must preserve
+    // line numbers in the macro call stack.
+    // TODO(https://github.com/bazelbuild/bazel/issues/26128): relax this requirement.
+    t.scratch_file(
+        "pkg/BUILD",
+        &[
+            "load(\":my_macro.bzl\", \"my_macro\")",
+            "my_macro(name = \"foo\")",
+            "filegroup(name = \"unrelated\")",
+        ],
+    );
+    crate::tests::package_loading_test_case::invalidate_files_under_path_for_testing(
+        &evaluator,
+        &["pkg/BUILD"],
+        &blaze_vfs::Root::from_path(t.setup.workspace().clone()),
+    );
+
+    // PackagePieceValue.ForMacro is a NotComparableSkyValue; if we get back the same instance after
+    // update, it means all of the PackagePieceValue's deps were either change-pruned or unchanged.
+    assert!(Arc::ptr_eq(&piece(), &package_piece_before_update));
+}
 
 // Java: EvalMacroFunctionTest.maxComputationSteps_enforced
 #[test]

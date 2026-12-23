@@ -351,11 +351,11 @@ impl MerkleTreeUploadable {
                 Some(uploader.upload_blob(context, digest, data.clone(), force))
             }
             Some(MerkleTreeBlob::ActionInput(action_input)) => {
-                if let Some(virtual_action_input) = action_input.as_virtual_action_input() {
+                if action_input.as_virtual_action_input().is_some() {
                     return Some(uploader.upload_virtual_action_input(
                         context,
                         digest,
-                        virtual_action_input,
+                        action_input,
                         force,
                     ));
                 }

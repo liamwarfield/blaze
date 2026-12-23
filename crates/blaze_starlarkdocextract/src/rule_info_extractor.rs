@@ -9,7 +9,7 @@ use crate::attribute_info_extractor::add_documentable_attributes;
 use crate::extractor_context::ExtractorContext;
 use crate::provider_name_group_extractor::build_provider_name_group;
 
-// Java: com/google/devtools/build/lib/starlarkdocextract/RuleInfoExtractor.java:35 RuleInfoExtractor.IMPLICIT_RULE_ATTRIBUTES
+// Java: com/google/devtools/build/lib/starlarkdocextract/RuleInfoExtractor.java:36 RuleInfoExtractor.IMPLICIT_RULE_ATTRIBUTES
 pub fn implicit_rule_attributes() -> Vec<(&'static str, AttributeInfo)> {
     vec![(
         "name",
@@ -29,7 +29,7 @@ pub fn implicit_rule_attributes() -> Vec<(&'static str, AttributeInfo)> {
 ///   Starlark rule defined in a .bzl file, this would typically be the name under which users of
 ///   the module would use the rule
 /// - `rule_class`: a rule class; if it is a repository rule class, it must be an exported one
-// Java: com/google/devtools/build/lib/starlarkdocextract/RuleInfoExtractor.java:56 RuleInfoExtractor.buildRuleInfo
+// Java: com/google/devtools/build/lib/starlarkdocextract/RuleInfoExtractor.java:54 RuleInfoExtractor.buildRuleInfo
 pub fn build_rule_info(
     context: &ExtractorContext,
     qualified_name: &str,
@@ -94,3 +94,5 @@ pub fn build_rule_info(
     }
     rule_info
 }
+
+// PORT: skipped (rust-idiom): the private constructor of a static-only class: RuleInfoExtractor.<init>

@@ -490,6 +490,7 @@ pub struct PreparedExecution {
     register_contexts: RegisterContextsFn,
     action_cache_options: Mutex<Option<ActionCacheOptions>>,
     /// `ExecutorBuilder.addExecutorLifecycleListener`: the listeners of the build's modules.
+    // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:37 ExecutorBuilder.getExecutorLifecycleListeners
     executor_lifecycle_listeners: Mutex<Vec<Arc<dyn ExecutorLifecycleListener>>>,
     /// Set by [`PreparedExecution::construct_execution_tool`].
     tool: std::sync::OnceLock<ConstructedExecutionTool>,
@@ -730,6 +731,8 @@ impl PreparedExecution {
                 registry.log_spawn_strategies();
             }
             contexts.log_action_contexts();
+            // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:82 BlazeExecutor.<init>
+            contexts.notify_used();
         }
         // getExecutor(): `executorLifecycleListener.executorCreated()` of each listener the
         // modules' executorInit added.
@@ -1214,7 +1217,7 @@ fn start_local_or_remote_output_service_build(
 
 impl PreparedExecution {
     /// `ExecutorBuilder.addExecutorLifecycleListener(listener)` of a module's `executorInit`.
-    // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java ExecutorBuilder.addExecutorLifecycleListener
+    // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:63 ExecutorBuilder.addExecutorLifecycleListener
     pub fn add_executor_lifecycle_listener(&self, listener: Arc<dyn ExecutorLifecycleListener>) {
         self.executor_lifecycle_listeners.lock().push(listener);
     }

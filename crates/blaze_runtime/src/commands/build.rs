@@ -751,6 +751,7 @@ fn run_build_with_bep(
     let project_options_applier = Arc::new(applier);
     request.project_options_applier = Some(project_options_applier.clone());
     // SkymeldModule.beforeCommand: env.setMergedAnalysisAndExecution(...)
+    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:30 SkymeldModule.beforeCommand
     let merged_analysis_and_execution = determine_if_merging_analysis_execution(
         &command_name,
         options,
@@ -1087,6 +1088,8 @@ fn run_build_with_bep(
     );
     let mut detailed_exit_code =
         to_runtime_detailed_exit_code(build_tool.process_request(&request));
+    // For the test fixture (see BlazeCommandResult::get_build_failed_message).
+    let build_failed_message = build_tool.get_build_failed_message();
     // The project file's flags were parsed into the command's options parser
     // (BuildTool.buildTargets); RunCommand reads that parser after the build.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:352 BuildTool.buildTargets
@@ -1339,7 +1342,8 @@ fn run_build_with_bep(
     }
 
     let Some(test_support) = test_support else {
-        return BlazeCommandResult::detailed_exit_code(detailed_exit_code);
+        return BlazeCommandResult::detailed_exit_code(detailed_exit_code)
+            .with_build_failed_message(build_failed_message);
     };
     // TestCommand.doTest after processRequest.
     let printer = Arc::new(blaze_events::terminal::AnsiTerminalPrinter::new(
@@ -1402,7 +1406,7 @@ fn run_build_with_bep(
         None => DetailedExitCode::success(),
         Some(failure_detail) => DetailedExitCode::of_exit_code(exit_code, failure_detail.clone()),
     };
-    BlazeCommandResult::detailed_exit_code(detailed)
+    BlazeCommandResult::detailed_exit_code(detailed).with_build_failed_message(build_failed_message)
 }
 
 /// `BuildTool.stopRequest` of a request without an execution phase (`cquery`, `aquery`: their
@@ -1781,7 +1785,7 @@ fn new_build_result(
 ///
 /// The `logger.atInfo()` lines that say why the flag is ignored go to the server log
 /// (`blaze_util::server_logger`).
-// Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:35 SkymeldModule.determineIfMergingAnalysisExecution
+// Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:34 SkymeldModule.determineIfMergingAnalysisExecution
 fn determine_if_merging_analysis_execution(
     command_name: &str,
     options: &OptionsParsingResult,
@@ -1795,7 +1799,8 @@ fn determine_if_merging_analysis_execution(
             message,
         )
     };
-    // SkymeldModule.getPlainValueFromFlag
+    // SkymeldModule.getPlainValueFromFlag (the options are never null here)
+    // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:105 SkymeldModule.getPlainValueFromFlag
     let mut effective_value =
         build_request_options.merged_skyframe_analysis_execution_do_not_use_directly;
 
@@ -3046,8 +3051,10 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 // Keeping legacy behavior: for execution errors, keep the message of the
                 // BuildFailedException empty.
                 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:690 BuildTool.buildTargetsWithMergedAnalysisExecution
+                // Java: com/google/devtools/build/lib/buildtool/SkyframeBuilder.java:278 SkyframeBuilder.buildArtifacts
                 Ok(Some(execution_detailed_exit_code)) => Some(BuildToolError::BuildFailed {
-                    message: String::new(),
+                    message: None,
+                    error_already_shown: false,
                     failure_detail: execution_detailed_exit_code
                         .get_failure_detail()
                         .cloned()
@@ -4259,6 +4266,7 @@ mod tests {
             error:
                 BuildToolError::BuildFailed {
                     message,
+                    error_already_shown: false,
                     failure_detail,
                 },
             catastrophic: false,
@@ -4267,8 +4275,10 @@ mod tests {
             panic!("expected a BuildFailedException");
         };
         assert_eq!(
-            message,
-            "<WS>/p/BUILD.bazel:12:5 Action p/uses_missing.out failed: 1 input file(s) do not exist"
+            message.as_deref(),
+            Some(
+                "<WS>/p/BUILD.bazel:12:5 Action p/uses_missing.out failed: 1 input file(s) do not exist"
+            )
         );
         assert_eq!(failure_detail, source_input_missing());
         assert_eq!(
@@ -4288,13 +4298,13 @@ mod tests {
             missing_input_exception(),
         ));
         let Err(RethrownException::BuildFailed {
-            error: BuildToolError::BuildFailed { message, .. },
+            error: error @ BuildToolError::BuildFailed { .. },
             ..
         }) = process_execution_errors_without_cycles(&result, /* keep_going= */ false)
         else {
             panic!("expected a BuildFailedException");
         };
-        assert_eq!(message, "");
+        assert!(error.is_error_already_shown());
     }
 
     /// The TestExecException of `TestRunnerAction.executeAllAttempts` without

@@ -279,3 +279,203 @@ fn test_merged_values_with_concatenated_selects() {
         ])])
     );
 }
+
+// ---- AggregatingAttributeMapperTest, the cases on the test's own rule classes
+
+use blaze_packages::attribute::computed_default::ComputedDefault;
+use blaze_packages::types::FileTypeSet;
+use blaze_sky_top::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, MockRule, TestRuleClassProvider, attribute,
+};
+
+/// Java `AggregatingAttributeMapperTest.RULE_WITH_DEFAULT`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:44 (test) AggregatingAttributeMapperTest.RULE_WITH_DEFAULT
+fn rule_with_default() -> MockRule {
+    MockRule::new(|| {
+        MockRule::define(
+            "rule_with_default",
+            vec![attribute("attribute", Type::Label, |a| {
+                a.value(Some(AttrValue::Label(label("//default:value"))))
+                    .allowed_file_types(FileTypeSet::of(Vec::new()));
+            })],
+        )
+    })
+}
+
+/// `rule.get(name, STRING)` in the computed defaults below.
+fn get_string(rule: &dyn AttributeMap, name: &str) -> String {
+    rule.get(name, Type::String)
+        .as_ref()
+        .and_then(AttrValue::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("FAILED-DIAG: attribute {name} has no string value"))
+}
+
+/// Java `AggregatingAttributeMapperTest.RULE_WITH_COMPUTED_DEFAULT`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:54 (test) AggregatingAttributeMapperTest.RULE_WITH_COMPUTED_DEFAULT
+fn rule_with_computed_default() -> MockRule {
+    MockRule::new(|| {
+        MockRule::define(
+            "rule_with_computed_defaults",
+            vec![
+                attribute("configurable1", Type::String, |_| {}),
+                attribute("configurable2", Type::String, |_| {}),
+                attribute("nonconfigurable", Type::String, |a| {
+                    a.nonconfigurable("that's the point");
+                }),
+                attribute(
+                    "$computed_default_with_configurable_deps",
+                    Type::String,
+                    |a| {
+                        a.value_computed_default(Arc::new(ComputedDefault::new_native(
+                            vec!["configurable1".to_owned(), "configurable2".to_owned()],
+                            "com.google.devtools.build.lib.analysis.select.AggregatingAttributeMapperTest$1",
+                            Arc::new(|rule: &dyn AttributeMap| {
+                                Some(AttrValue::String(format!(
+                                    "{} {} {}",
+                                    get_string(rule, "configurable1"),
+                                    get_string(rule, "configurable2"),
+                                    get_string(rule, "nonconfigurable")
+                                )))
+                            }),
+                        )));
+                    },
+                ),
+                attribute(
+                    "$computed_default_without_configurable_deps",
+                    Type::String,
+                    |a| {
+                        a.value_computed_default(Arc::new(ComputedDefault::new_native(
+                            Vec::new(),
+                            "com.google.devtools.build.lib.analysis.select.AggregatingAttributeMapperTest$2",
+                            Arc::new(|rule: &dyn AttributeMap| {
+                                Some(AttrValue::String(get_string(rule, "nonconfigurable")))
+                            }),
+                        )));
+                    },
+                ),
+            ],
+        )
+    })
+}
+
+/// A test case on the rule class provider of `AggregatingAttributeMapperTest`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:87 (test) AggregatingAttributeMapperTest.createRuleClassProvider
+fn aggregating_test_case() -> BuildViewTestCase {
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    builder.add_rule_definition(rule_with_default());
+    builder.add_rule_definition(rule_with_computed_default());
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    let mut t = BuildViewTestCase::new();
+    t.use_rule_class_provider(builder.build());
+    t
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:317 AggregatingAttributeMapperTest.testVisitationWithDefaultValues
+#[test]
+fn test_visitation_with_default_values() {
+    let mut t = aggregating_test_case();
+    let rule = scratch_rule(
+        &mut t,
+        "a",
+        "myrule",
+        &[
+            "rule_with_default(name = 'myrule',",
+            "    attribute = select({",
+            "        '//conditions:a': None,",
+            "    }))",
+        ],
+    );
+    assert_eq!(
+        sorted(get_labels_for_attribute(
+            &AggregatingAttributeMapper::of(rule.as_ref()),
+            "attribute"
+        )),
+        sorted(vec![
+            "//conditions:a".to_owned(),
+            "//default:value".to_owned()
+        ])
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:332 AggregatingAttributeMapperTest.testGetReachableLabelsWithDefaultValues
+#[test]
+fn test_get_reachable_labels_with_default_values() {
+    let mut t = aggregating_test_case();
+    let rule = scratch_rule(
+        &mut t,
+        "a",
+        "myrule",
+        &[
+            "rule_with_default(",
+            "    name = \"myrule\",",
+            "    attribute = select({",
+            "        \"//conditions:a\": None,",
+            "    }),",
+            ")",
+        ],
+    );
+    let mapper = AggregatingAttributeMapper::of(rule.as_ref());
+    assert_eq!(
+        sorted(debug(mapper.get_reachable_labels("attribute", true))),
+        sorted(debug([label("//default:value"), label("//conditions:a")]))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:354 AggregatingAttributeMapperTest.testComputedDefaultWithConfigurableDeps
+#[test]
+fn test_computed_default_with_configurable_deps() {
+    let mut t = aggregating_test_case();
+    let rule = scratch_rule(
+        &mut t,
+        "x",
+        "bb",
+        &[
+            "rule_with_computed_defaults(",
+            "    name = \"bb\",",
+            "    configurable1 = select({\":a\": \"of\", \":b\": \"from\"}),",
+            "    configurable2 = select({\":a\": \"this\", \":b\": \"the\"}),",
+            "    nonconfigurable = \"bottom\",",
+            ")",
+        ],
+    );
+    assert_eq!(
+        sorted(debug(
+            AggregatingAttributeMapper::of(rule.as_ref())
+                .visit_attribute("$computed_default_with_configurable_deps", Type::String)
+        )),
+        sorted(debug(
+            [
+                "of this bottom",
+                "from this bottom",
+                "of the bottom",
+                "from the bottom"
+            ]
+            .map(|s| Some(AttrValue::String(s.to_owned())))
+        ))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:373 AggregatingAttributeMapperTest.testComputedDefaultWithoutConfigurableDeps
+#[test]
+fn test_computed_default_without_configurable_deps() {
+    let mut t = aggregating_test_case();
+    let rule = scratch_rule(
+        &mut t,
+        "x",
+        "bb",
+        &[
+            "rule_with_computed_defaults(",
+            "    name = \"bb\",",
+            "    nonconfigurable = \"swim up\",",
+            ")",
+        ],
+    );
+    assert_eq!(
+        debug(
+            AggregatingAttributeMapper::of(rule.as_ref())
+                .visit_attribute("$computed_default_without_configurable_deps", Type::String)
+        ),
+        debug([Some(AttrValue::String("swim up".to_owned()))])
+    );
+}

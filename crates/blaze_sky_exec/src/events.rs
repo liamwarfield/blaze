@@ -5,7 +5,7 @@
 
 // Events and small classes of the execution cluster with nothing to port at the pin:
 // PORT: skipped, no class of Bazel 9.3.2 posts or subscribes to it: InjectedActionExecutionEvent.<init> InjectedActionExecutionEvent.getAction
-// PORT: skipped, posted with no subscriber in Bazel: ChangedFilesMessage.<init> ChangedFilesMessage.create BaselineClDiffEvent.<init> BaselineClDiffEvent.getBaselineClDiff WorkspaceInfoFromDiff.getEvaluatingVersion WorkspaceInfoFromDiff.getSnapshot
+// PORT: skipped, posted with no subscriber in Bazel: BaselineClDiffEvent.<init> BaselineClDiffEvent.getBaselineClDiff WorkspaceInfoFromDiff.getEvaluatingVersion WorkspaceInfoFromDiff.getSnapshot
 // PORT: skipped, posted with no subscriber in Bazel (Google-internal consumers): SourceDirectoryEvent.<init> SourceDirectoryEvent.create ActionInputCollectedEvent.<init> ActionInputCollectedEvent.create
 // PORT: skipped, no user at the pin: SingleSourcePackageRoots.<init> SingleSourcePackageRoots.getPackageRootsMap SingleSourcePackageRoots.getPackageRootLookup
 // PORT: skipped, key interning: InternerWithPresenceCheck.intern InternerWithPresenceCheck.getCanonical
@@ -25,6 +25,49 @@ use blaze_exec::actions::{ActionExecutionException, ActionResult};
 use blaze_vfs::{Path, PathFragment};
 
 use crate::analysis_seam::ConfiguredTargetView;
+
+/// A message sent conveying a set of changed files. This is sent over the event bus if a build is
+/// discovered to have changed files. If many files have changed, the set of changed files will be
+/// empty, but `changed_file_count` will still return the correct number.
+// Java: com/google/devtools/build/lib/actions/ChangedFilesMessage.java:37 ChangedFilesMessage
+// (the record's accessors are the public fields)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFilesMessage {
+    /// One path for each file that was changed since the last build, or an empty set if the set
+    /// is unknown or would be too big (an `ImmutableSet`: insertion order, no duplicates).
+    pub changed_files: Vec<PathFragment>,
+    /// The number of changed files. This will always be the correct number of files, even when
+    /// `changed_files` might be empty, because the actual set would be too big.
+    pub changed_file_count: i32,
+    /// The number of `FileValue` nodes invalidated in the build. This is different from
+    /// `changed_files`, in particular a single file change can result with multiple FileValues.
+    pub invalidated_file_value_count: i32,
+}
+
+impl ChangedFilesMessage {
+    /// `ChangedFilesMessage.create(changedFiles, changedFileCount, invalidatedFileValueCount)`:
+    /// the set is copied in its iteration order (`ImmutableSet.copyOf`).
+    // Java: com/google/devtools/build/lib/actions/ChangedFilesMessage.java:43 ChangedFilesMessage.create
+    pub fn create(
+        changed_files: impl IntoIterator<Item = PathFragment>,
+        changed_file_count: i32,
+        invalidated_file_value_count: i32,
+    ) -> ChangedFilesMessage {
+        let mut copied: Vec<PathFragment> = Vec::new();
+        for file in changed_files {
+            if !copied.contains(&file) {
+                copied.push(file);
+            }
+        }
+        ChangedFilesMessage {
+            changed_files: copied,
+            changed_file_count,
+            invalidated_file_value_count,
+        }
+    }
+}
+
+impl Postable for ChangedFilesMessage {}
 
 /// This event is fired during the build, when an action is started.
 // Java: com/google/devtools/build/lib/actions/ActionStartedEvent.java:24 ActionStartedEvent

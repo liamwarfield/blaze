@@ -56,7 +56,7 @@ pub fn parser_input_from_latin1(bytes: &[u8]) -> Cow<'_, str> {
 
 /// Whether `s` can be an internal string: every char is `<= U+00FF`.
 ///
-/// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:67 StringUnsafe.getCoder
+/// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:65 StringUnsafe.getCoder
 /// (`== LATIN1`; with compact strings a Java `String` has the Latin-1 coder exactly when all its
 /// chars are `<= U+00FF`).
 pub fn is_internal(s: &str) -> bool {
@@ -67,7 +67,7 @@ pub fn is_internal(s: &str) -> bool {
 
 /// Decodes bytes as ISO-8859-1: one char per byte. The result is an internal string.
 ///
-/// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:128 StringUnsafe.newInstance
+/// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:126 StringUnsafe.newInstance
 /// (`newInstance(bytes, LATIN1)`), and `new String(bytes, ISO_8859_1)`.
 pub fn latin1_decode(bytes: &[u8]) -> Cow<'_, str> {
     if bytes.is_ascii() {
@@ -79,10 +79,17 @@ pub fn latin1_decode(bytes: &[u8]) -> Cow<'_, str> {
 
 /// The bytes of an internal string: one byte per char.
 ///
-/// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:88
-/// StringUnsafe.getInternalStringBytes. As in Java, a string that is not internal (a char above
-/// U+00FF: "constructed out of a non-ASCII string that hasn't been converted to internal
-/// encoding") is a crash with Java's message.
+/// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:85 StringUnsafe.getInternalStringBytes
+///
+/// As in Java, a string that is not internal (a char above U+00FF: "constructed out of a
+/// non-ASCII string that hasn't been converted to internal encoding") is a crash with Java's
+/// message.
+///
+/// For an internal string these bytes are also what `StringUnsafe.getByteArray` returns (the
+/// array behind a string with the Latin-1 coder), which is how the pin's one product caller uses
+/// it (`RemoteRepoContentsCacheImpl.java:326`, a hex hash). The array behind a string with the
+/// UTF-16 coder has no counterpart in a Rust `str` (ruled `jvm`, root, 2026-12-22).
+// Java: com/google/devtools/build/lib/unsafe/StringUnsafe.java:75 StringUnsafe.getByteArray
 pub fn latin1_encode(s: &str) -> Cow<'_, [u8]> {
     if s.is_ascii() {
         return Cow::Borrowed(s.as_bytes());
@@ -220,6 +227,7 @@ pub fn unicode_to_internal(s: &str) -> Cow<'_, str> {
 
 /// Java: StringEncoding.java:158 StringEncoding.needsReencodeForUnicode
 /// (`!StringUnsafe.isAscii(s)`)
+// PORT: skipped (rust-idiom): std's `str::is_ascii` answers the same question for a Rust string (Java: the Latin-1 coder and no byte with the high bit set): StringUnsafe.isAscii
 fn needs_reencode_for_unicode(s: &str) -> bool {
     !s.is_ascii()
 }

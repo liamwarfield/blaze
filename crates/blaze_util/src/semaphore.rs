@@ -15,6 +15,7 @@
 //! every [`INTERRUPT_POLL`] while it waits.
 // Java (JDK): java/util/concurrent/Semaphore.java Semaphore
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -39,6 +40,27 @@ impl std::error::Error for InterruptedException {}
 pub struct Semaphore {
     permits: Mutex<i64>,
     released: Condvar,
+    /// The threads inside a waiting `acquire` or `acquire_uninterruptibly` right now, for
+    /// [`Semaphore::has_queued_threads`]; kept by [`Queued`].
+    queued: AtomicUsize,
+}
+
+/// One thread counted in [`Semaphore::queued`] from its creation, before the thread first waits,
+/// until it is dropped, which every way out of the waiting loop does (a permit taken, an
+/// interrupt, a panic).
+struct Queued<'a>(&'a AtomicUsize);
+
+impl<'a> Queued<'a> {
+    fn enter(queued: &'a AtomicUsize) -> Queued<'a> {
+        queued.fetch_add(1, Ordering::SeqCst);
+        Queued(queued)
+    }
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Semaphore {
@@ -48,6 +70,7 @@ impl Semaphore {
         Semaphore {
             permits: Mutex::new(i64::from(permits)),
             released: Condvar::new(),
+            queued: AtomicUsize::new(0),
         }
     }
 
@@ -61,6 +84,11 @@ impl Semaphore {
             return Err(InterruptedException);
         }
         let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
+        if *permits > 0 {
+            *permits -= 1;
+            return Ok(());
+        }
+        let _queued = Queued::enter(&self.queued);
         loop {
             if *permits > 0 {
                 *permits -= 1;
@@ -89,6 +117,7 @@ impl Semaphore {
     // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.acquireUninterruptibly
     pub fn acquire_uninterruptibly(&self) {
         let mut permits = self.permits.lock().unwrap_or_else(|e| e.into_inner());
+        let _queued = (*permits <= 0).then(|| Queued::enter(&self.queued));
         while *permits <= 0 {
             permits = self
                 .released
@@ -128,6 +157,14 @@ impl Semaphore {
     // Java (JDK): java/util/concurrent/Semaphore.java Semaphore.availablePermits
     pub fn available_permits(&self) -> i32 {
         *self.permits.lock().unwrap_or_else(|e| e.into_inner()) as i32
+    }
+
+    /// `hasQueuedThreads()`: whether some thread is waiting in `acquire` or
+    /// `acquire_uninterruptibly` for a permit at this moment. As in Java, the answer may be out
+    /// of date as soon as it is given; it serves monitoring and tests, not synchronization.
+    // Java (JDK): java/util/concurrent/Semaphore.java:679 Semaphore.hasQueuedThreads
+    pub fn has_queued_threads(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -192,6 +229,37 @@ mod tests {
         }
         assert!(max.load(Ordering::SeqCst) <= 3);
         assert_eq!(s.available_permits(), 3);
+    }
+
+    /// A thread is queued only while it waits: not before, not after it got its permit, and not
+    /// after it left on an interrupt.
+    #[test]
+    fn has_queued_threads_while_a_thread_waits() {
+        let s = Arc::new(Semaphore::new(1));
+        assert!(!s.has_queued_threads());
+        // A permit there: no wait, never queued.
+        s.acquire(&never).unwrap();
+        assert!(!s.has_queued_threads());
+
+        let s2 = s.clone();
+        let t = std::thread::spawn(move || s2.acquire_uninterruptibly());
+        while !s.has_queued_threads() {
+            std::thread::yield_now();
+        }
+        s.release();
+        t.join().unwrap();
+        assert!(!s.has_queued_threads());
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s2, stop2) = (s.clone(), stop.clone());
+        let t = std::thread::spawn(move || s2.acquire(&|| stop2.load(Ordering::SeqCst)));
+        while !s.has_queued_threads() {
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(t.join().unwrap(), Err(InterruptedException));
+        assert!(!s.has_queued_threads());
+        assert_eq!(s.available_permits(), 0);
     }
 
     #[test]

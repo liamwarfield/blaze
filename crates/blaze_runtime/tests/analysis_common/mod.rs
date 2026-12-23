@@ -18,6 +18,8 @@ use blaze_analysis::configured_target_value::ConfiguredTargetValue;
 use blaze_analysis::providers::file_provider::FileProvider;
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_events::{Event, EventKind};
+use blaze_runtime::module::BlazeModule;
+use blaze_skyframe::SkyKey;
 
 pub struct Fixture {
     pub t: BuildIntegrationTestCase,
@@ -28,14 +30,57 @@ pub struct Fixture {
     // (one collector made at set-up, :103-105, handed to the reporter; AnalysisTestCase never
     // clears it between updates)
     events: std::cell::RefCell<Vec<Event>>,
+    /// The action lookup nodes and their versions as the last scan saw them.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
+    current_action_lookup_keys:
+        std::cell::RefCell<std::collections::HashMap<SkyKey, blaze_skyframe::Version>>,
+    /// The configured target keys that only delegated to another key at the last scan.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:131 BuildViewForTesting.previousProxyNodeKeys
+    previous_proxy_node_keys: std::cell::RefCell<std::collections::HashSet<SkyKey>>,
+    /// The targets configured of each update's `AnalysisPhaseCompleteEvent`.
+    analysis_phase_complete: Arc<AnalysisPhaseCompleteRecorder>,
+}
+
+/// Keeps `AnalysisPhaseCompleteEvent.getTargetsConfigured().total()` of the last update: the
+/// count `getSkyframeEvaluatedTargetKeys` checks its keys against.
+struct AnalysisPhaseCompleteRecorder {
+    targets_configured_total: std::sync::Mutex<Option<i32>>,
+}
+
+impl blaze_events::EventBus for AnalysisPhaseCompleteRecorder {
+    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
+        let any: &dyn std::any::Any = event.as_ref();
+        if let Some(event) =
+            any.downcast_ref::<blaze_buildtool::buildtool::buildevent::AnalysisPhaseCompleteEvent>()
+        {
+            *self.targets_configured_total.lock().unwrap() =
+                Some(event.get_targets_configured().total);
+        }
+    }
 }
 
 impl Fixture {
     pub fn new() -> Fixture {
+        Fixture::new_with_modules(Vec::new())
+    }
+
+    /// The fixture on a runtime with the test's extra modules: Java's
+    /// `setRulesAvailableInTests(rules...)` gives the rule class provider more rules; here a
+    /// module adds them in its `initialize_rule_classes` (BlazeRuntime.java:1725).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.setRulesAvailableInTests
+    pub fn new_with_modules(modules: Vec<Arc<dyn BlazeModule>>) -> Fixture {
+        let t = BuildIntegrationTestCase::new_with_modules(modules);
+        let analysis_phase_complete = Arc::new(AnalysisPhaseCompleteRecorder {
+            targets_configured_total: std::sync::Mutex::new(None),
+        });
+        t.register_subscriber(analysis_phase_complete.clone());
         Fixture {
-            t: BuildIntegrationTestCase::new(),
+            t,
+            analysis_phase_complete,
             configuration: Vec::new(),
             events: std::cell::RefCell::new(Vec::new()),
+            current_action_lookup_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
+            previous_proxy_node_keys: std::cell::RefCell::new(std::collections::HashSet::new()),
         }
     }
 
@@ -71,7 +116,22 @@ impl Fixture {
     pub fn update(&mut self, labels: &[&str]) -> Result<(), ()> {
         // Java's update does not clear the event collector (tests call eventCollector.clear()):
         // the harness clears its events before each command, so the fixture keeps them.
-        let mut args: Vec<String> = vec!["--nobuild".to_owned()];
+        // BuildViewForTesting.update scans the graph before it analyzes.
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:233 BuildViewForTesting.update
+        self.populate_action_lookup_key_map_and_get_diff();
+        *self
+            .analysis_phase_complete
+            .targets_configured_total
+            .lock()
+            .unwrap() = None;
+        // PORT: Java's update analyzes through buildView.update (AnalysisTestCase.java:420) and
+        // never reaches the dirty-node deletion in BuildTool's finally block (BuildTool.java:445-447);
+        // the harness runs a real build, so it turns that deletion off. It goes before the
+        // configuration so that a test's own value still wins.
+        let mut args: Vec<String> = vec![
+            "--nobuild".to_owned(),
+            "--version_window_for_dirty_node_gc=-1".to_owned(),
+        ];
         args.extend(self.configuration.iter().cloned());
         args.extend(labels.iter().map(|l| l.to_string()));
         let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -269,6 +329,84 @@ impl Fixture {
             .get_output_group(name)
             .to_list()
             .to_vec()
+    }
+
+    /// The action lookup keys whose nodes are new or have another version since the last scan
+    /// (a configured target key that only delegates to the key of another configuration is left
+    /// out); the scan's keys and versions are kept for the next one. Without a kept graph the
+    /// scan sees no key.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:158 BuildViewForTesting.populateActionLookupKeyMapAndGetDiff
+    fn populate_action_lookup_key_map_and_get_diff(&self) -> Vec<SkyKey> {
+        let Some(evaluator) = self.t.get_kept_evaluator() else {
+            self.current_action_lookup_keys.borrow_mut().clear();
+            self.previous_proxy_node_keys.borrow_mut().clear();
+            return Vec::new();
+        };
+        let previous_proxy_node_keys = self.previous_proxy_node_keys.borrow().clone();
+        let mut proxy_node_keys = std::collections::HashSet::new();
+        let mut new_map = std::collections::HashMap::new();
+        evaluator.for_each_node_entry_for_testing(|key, done, value, version| {
+            if !blaze_sky_top::skyframe_build_view::is_action_lookup_key(key) {
+                return;
+            }
+            if let Some(ct_key) = key.downcast::<ConfiguredTargetKey>() {
+                if !done {
+                    if previous_proxy_node_keys.contains(key) {
+                        // The node is dirty and was a proxy before: left out while not done.
+                        proxy_node_keys.insert(key.clone());
+                        return;
+                    }
+                } else if let Some(value) = &value {
+                    let value = value
+                        .downcast_ref::<ConfiguredTargetValue>()
+                        .expect("a configured target key's value");
+                    if ct_key.get_configuration_key().cloned()
+                        != value.get_configured_target().get_configuration_key()
+                    {
+                        // The node only delegates and does not own the configured target.
+                        proxy_node_keys.insert(key.clone());
+                        return;
+                    }
+                }
+                // A done node without a value has an error: kept.
+            }
+            new_map.insert(key.clone(), version);
+        });
+        drop(evaluator);
+        *self.previous_proxy_node_keys.borrow_mut() = proxy_node_keys;
+        // Maps.difference: the keys whose version differs and the keys only in the new map.
+        let mut current = self.current_action_lookup_keys.borrow_mut();
+        let action_lookup_keys: Vec<SkyKey> = new_map
+            .iter()
+            .filter(|(key, version)| current.get(*key) != Some(*version))
+            .map(|(key, _)| key.clone())
+            .collect();
+        *current = new_map;
+        action_lookup_keys
+    }
+
+    /// `getSkyframeEvaluatedTargetKeys()`: the action lookup keys the last update evaluated.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:613 AnalysisTestCase.getSkyframeEvaluatedTargetKeys
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:146 BuildViewForTesting.getSkyframeEvaluatedActionLookupKeyCountForTesting
+    pub fn get_skyframe_evaluated_target_keys(&self) -> Vec<SkyKey> {
+        let action_lookup_keys = self.populate_action_lookup_key_map_and_get_diff();
+        // skyframeBuildView.getEvaluatedCounts().total(): the targets configured that the last
+        // update's AnalysisPhaseCompleteEvent carried (AnalysisPhaseRunner.java:431).
+        let total = self
+            .analysis_phase_complete
+            .targets_configured_total
+            .lock()
+            .unwrap()
+            .expect("the last update posted no AnalysisPhaseCompleteEvent");
+        blaze_util::check_state!(
+            action_lookup_keys.len() as i64 == i64::from(total),
+            "Number of newly evaluated action lookup values {} does not agree with number that \
+             changed in graph: {}. Keys: {:?}",
+            action_lookup_keys.len(),
+            total,
+            action_lookup_keys
+        );
+        action_lookup_keys
     }
 
     /// `cleanSkyframe()`: drops the graph.

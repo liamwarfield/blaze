@@ -190,6 +190,9 @@ pub struct BuildIntegrationTestCase {
     /// A test's `setupOptions()` override (see
     /// [`BuildIntegrationTestCase::set_setup_options_override`]).
     setup_options_override: Option<SetupOptionsOverride>,
+    /// `createFileSystem()`: a test's file system for the runtime (`None`: the runtime's own),
+    /// kept for [`BuildIntegrationTestCase::create_runtime_wrapper`].
+    file_system: Option<blaze_vfs::FileSystemRef>,
     _dir: tempfile::TempDir,
     _serial: MutexGuard<'static, ()>,
 }
@@ -214,6 +217,7 @@ fn create_runtime(
     hooks: &Arc<Mutex<Vec<BeforeCommandHook>>>,
     build_result_listener: &Arc<Mutex<Option<Arc<BuildResultListener>>>>,
     last_configuration: &Arc<Mutex<Option<LastConfiguration>>>,
+    file_system: Option<&blaze_vfs::FileSystemRef>,
 ) -> (Arc<BlazeRuntime>, Arc<BlazeCommandDispatcher>) {
     // The workspace as a VFS path (the built-in modules' directories are under it).
     let workspace_path = blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
@@ -274,7 +278,14 @@ fn create_runtime(
     // modules, Bazel's included, so a class a test would add is always there.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:603 BuildIntegrationTestCase.getRuntimeBuilder
     args.extend(startup_options.iter().cloned());
-    let runtime = match BlazeRuntime::new_runtime(modules, &args, None) {
+    // builder.setFileSystem(fileSystem)
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:612 BuildIntegrationTestCase.getRuntimeBuilder
+    let runtime = match BlazeRuntime::new_runtime_with_file_system(
+        modules,
+        &args,
+        None,
+        file_system.cloned(),
+    ) {
         Ok(runtime) => runtime,
         Err(_) => panic!("BlazeRuntime.newRuntime failed"),
     };
@@ -333,6 +344,22 @@ impl BuildIntegrationTestCase {
         extra_modules: Vec<Arc<dyn BlazeModule>>,
         startup_options: &[&str],
     ) -> BuildIntegrationTestCase {
+        Self::create(extra_modules, startup_options, None)
+    }
+
+    /// [`Self::new`] with the test's file system for the runtime (Java: a `createFileSystem()`
+    /// override, as ProgressReportingTest.java:53 makes one), kept for every later
+    /// [`Self::create_runtime_wrapper`].
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:524 BuildIntegrationTestCase.createFileSystem
+    pub fn new_with_file_system(file_system: blaze_vfs::FileSystemRef) -> BuildIntegrationTestCase {
+        Self::create(Vec::new(), &[], Some(file_system))
+    }
+
+    fn create(
+        extra_modules: Vec<Arc<dyn BlazeModule>>,
+        startup_options: &[&str],
+        file_system: Option<blaze_vfs::FileSystemRef>,
+    ) -> BuildIntegrationTestCase {
         let startup_options: Vec<String> = startup_options.iter().map(|s| s.to_string()).collect();
         install_test_crash_handler();
         let serial = SERIAL.lock();
@@ -365,7 +392,10 @@ impl BuildIntegrationTestCase {
 
         let dir = tempfile::tempdir().expect("temporary directory");
         let root = dir.path().to_path_buf();
-        let workspace = root.join("workspace");
+        // The workspace directory is `TestConstants.WORKSPACE_NAME` under the test root; Bazel
+        // names the workspace convenience link after it.
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:507 BuildIntegrationTestCase.getDesiredWorkspaceRelative
+        let workspace = root.join("_main");
         let output_base = root.join("output_base");
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&output_base).unwrap();
@@ -397,6 +427,7 @@ impl BuildIntegrationTestCase {
             &hooks,
             &build_result_listener,
             &last_configuration,
+            file_system.as_ref(),
         );
         // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:275 BuildIntegrationTestCase.createFilesAndMocks
         BazelAnalysisMock.setup_mock_tools_repository(&mock_tools_config);
@@ -416,6 +447,7 @@ impl BuildIntegrationTestCase {
             extra_modules,
             startup_options,
             setup_options_override: None,
+            file_system,
             _dir: dir,
             _serial: serial,
         };
@@ -447,6 +479,7 @@ impl BuildIntegrationTestCase {
             &self.hooks,
             &self.build_result_listener,
             &self.last_configuration,
+            self.file_system.as_ref(),
         );
         self.runtime = runtime;
         self.dispatcher = dispatcher;

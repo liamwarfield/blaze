@@ -169,8 +169,10 @@ fn execute_after_instrumentation_filter(
         let failure_detail: Option<FailureDetail> =
             build_view::create_analysis_failure_detail(target_pattern_phase_value, None);
         if let Some(failure_detail) = failure_detail {
+            // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:174 AnalysisPhaseRunner.execute
             return Err(BuildToolError::BuildFailed {
-                message: failure_detail.message.clone(),
+                message: Some(failure_detail.message.clone()),
+                error_already_shown: false,
                 failure_detail,
             });
         }
@@ -260,8 +262,9 @@ fn run_analysis_phase(
 
     // TODO(bazel-team): Merge these into one event.
     // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:429 AnalysisPhaseRunner.runAnalysisPhase
-    // The event's counters for the build metrics are the command's
+    // The event's other counters for the build metrics are the command's
     // (`AnalysisResult::get_analysis_phase_complete_stats`).
+    let stats = analysis_result.get_analysis_phase_complete_stats();
     reporter.post(Arc::new(
         blaze_buildtool::buildtool::buildevent::AnalysisPhaseCompleteEvent::new(
             analysis_result
@@ -269,6 +272,11 @@ fn run_analysis_phase(
                 .iter()
                 .map(|target| target.get_original_label())
                 .collect(),
+            // view.getEvaluatedCounts()
+            blaze_bep::metrics::metrics_collector::TotalAndConfiguredTargetOnlyMetric::create(
+                stats.targets_configured_total,
+                stats.targets_configured_configured_targets_only,
+            ),
             timer.elapsed().as_millis() as i64,
         ),
     ));

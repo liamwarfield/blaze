@@ -29,7 +29,6 @@ use blaze_repo_rules::setup::{
     CommandInputs, FetchSetup, RepositoryFunctions, prepare_repository_functions_in,
     prepare_repository_functions_with,
 };
-use blaze_starlark::StarlarkSemantics;
 use blaze_vfs::unix_file_system::UnixFileSystem;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment};
 use indexmap::IndexMap;
@@ -126,7 +125,6 @@ impl<'a> Command<'a> {
             output_base: self.output_base.unwrap_or(&self.scratch.output_base),
             install_base: &self.scratch.install_base,
             repo_options: &parsed.repo,
-            starlark_semantics: StarlarkSemantics::default(),
             client_env: self.client_env.clone(),
             repo_env: self.client_env.clone(),
             nonstrict_repo_env: self.client_env.clone(),

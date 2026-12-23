@@ -338,8 +338,6 @@ impl PackageFactory {
 
     /// Runs the package validator, enforces `--max_computation_steps` and tells the loading
     /// listener.
-    ///
-    /// PORT: the validator does not take the `Metrics` (Bazel's validators do not read them).
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:371 PackageFactory.afterDoneLoadingPackage
     pub fn after_done_loading_package(
         &self,
@@ -348,7 +346,9 @@ impl PackageFactory {
         metrics: &crate::package::package_loading_listener::Metrics,
         event_handler: &dyn ExtendedEventHandler,
     ) -> Result<(), InvalidPackageException> {
-        self.package_validator.validate(pkg, event_handler)?;
+        // Java: com/google/devtools/build/lib/packages/PackageFactory.java:379 PackageFactory.afterDoneLoadingPackage
+        self.package_validator
+            .validate(pkg, metrics, event_handler)?;
 
         // Enforce limit on number of compute steps in BUILD file (b/151622307).
         let max_steps = starlark_semantics.max_computation_steps;
@@ -581,6 +581,15 @@ impl blaze_starlark::thread::StarlarkEvents for DebugPrintHandler {
 
     fn warn(&self, location: Option<&Location>, message: &str) {
         self.handler.handle(&blaze_events::Event::warn_at(
+            location.map(crate::package::package::to_event_location),
+            message,
+        ));
+    }
+
+    // Java: com/google/devtools/build/lib/events/EventHandler.java:26 EventHandler.handle
+    // Java: com/google/devtools/build/lib/events/Event.java:346 Event.error
+    fn error(&self, location: Option<&Location>, message: &str) {
+        self.handler.handle(&blaze_events::Event::error_at(
             location.map(crate::package::package::to_event_location),
             message,
         ));

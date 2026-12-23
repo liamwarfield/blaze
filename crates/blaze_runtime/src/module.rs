@@ -13,14 +13,40 @@ use crate::options_result::OptionsParsingResult;
 
 /// An `AbruptExitException`: a message and the exit code to exit with.
 // Java: com/google/devtools/build/lib/util/AbruptExitException.java:28 AbruptExitException
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct AbruptExitException {
     pub message: String,
     pub detailed_exit_code: DetailedExitCode,
+    /// `getCause()`: `None` for Java's null.
+    pub cause: Option<Arc<dyn std::error::Error + Send + Sync>>,
+}
+
+/// PORT: Java has no `equals` (identity). Value equality here compares the message and the exit
+/// code, and the cause by identity, so that tests can compare exceptions.
+impl PartialEq for AbruptExitException {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+            && self.detailed_exit_code == other.detailed_exit_code
+            && match (&self.cause, &other.cause) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
 }
 
 impl AbruptExitException {
+    // Java: com/google/devtools/build/lib/util/AbruptExitException.java:32 AbruptExitException.<init>
     pub fn new(detailed_exit_code: DetailedExitCode) -> Self {
+        Self::with_cause(detailed_exit_code, None)
+    }
+
+    /// The message is the failure detail's, as in [`Self::new`].
+    // Java: com/google/devtools/build/lib/util/AbruptExitException.java:37 AbruptExitException.<init>
+    pub fn with_cause(
+        detailed_exit_code: DetailedExitCode,
+        cause: Option<Arc<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
         let message = detailed_exit_code
             .get_failure_detail()
             .map(|f| f.message.clone())
@@ -28,7 +54,18 @@ impl AbruptExitException {
         AbruptExitException {
             message,
             detailed_exit_code,
+            cause,
         }
+    }
+
+    // Java: com/google/devtools/build/lib/util/AbruptExitException.java:42 AbruptExitException.getExitCode
+    pub fn get_exit_code(&self) -> crate::exit_code::ExitCode {
+        self.detailed_exit_code.get_exit_code()
+    }
+
+    /// `getCause()`.
+    pub fn get_cause(&self) -> Option<&Arc<dyn std::error::Error + Send + Sync>> {
+        self.cause.as_ref()
     }
 
     pub fn get_message(&self) -> &str {

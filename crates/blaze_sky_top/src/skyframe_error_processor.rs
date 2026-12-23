@@ -351,6 +351,8 @@ fn classify<'a>(exception: &'a (dyn std::error::Error + 'static)) -> AnalysisExc
 /// (`BuildDriverFunction`'s `env.getValueOrThrow(actionLookupKey,
 /// AbstractSaneAnalysisException.class)`).
 // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:174 BuildDriverFunction.compute
+// Java: com/google/devtools/build/lib/skyframe/AbstractSaneAnalysisException.java:17 AbstractSaneAnalysisException
+// PORT: skipped (rust-idiom), Rust errors carry no class hierarchy; the class test is this function over `classify`: AbstractSaneAnalysisException.<init>
 pub(crate) fn is_sane_analysis_exception(exception: &(dyn std::error::Error + 'static)) -> bool {
     matches!(
         classify(exception),
@@ -548,7 +550,9 @@ fn process_result(
             Err(RethrownException::build_failed(
                 crate::build_tool::BuildToolError::BuildFailed {
                     // new BuildFailedException(null, CYCLE_CODE): no message.
-                    message: String::new(),
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:927 SkyframeErrorProcessor.processResult
+                    message: None,
+                    error_already_shown: false,
                     failure_detail: cycle_code()
                         .get_failure_detail()
                         .cloned()
@@ -647,8 +651,10 @@ pub fn rethrow_throwable(cause: &SkyError) -> RethrownException {
     if let Some(failure_detail) = detailed_exception_failure_detail(cause) {
         // The exception escaped Skyframe error bubbling, but its failure detail can still be
         // used.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1014 SkyframeErrorProcessor.rethrow
         return RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
-            message: cause.to_string(),
+            message: Some(cause.to_string()),
+            error_already_shown: false,
             failure_detail,
         });
     }
@@ -657,8 +663,10 @@ pub fn rethrow_throwable(cause: &SkyError) -> RethrownException {
         .get_failure_detail()
         .cloned()
         .expect("NullPointerException: unknownExitCode.getFailureDetail()");
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1021 SkyframeErrorProcessor.rethrow
     RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
-        message: failure_detail.message.clone(),
+        message: Some(failure_detail.message.clone()),
+        error_already_shown: false,
         failure_detail,
     })
 }
@@ -951,8 +959,10 @@ fn throw_or_return_aspect_analysis_exception(
     if has_execution_cycle {
         // throw new BuildFailedException(null, CYCLE_CODE)
         return Err(ProcessErrorsException::Rethrown(
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:491 SkyframeErrorProcessor.processErrors
             RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
-                message: String::new(),
+                message: None,
+                error_already_shown: false,
                 failure_detail: cycle_code()
                     .get_failure_detail()
                     .cloned()
@@ -1727,8 +1737,7 @@ impl RethrownException {
 
 /// Figure out why an action's analysis/execution failed and rethrow the right kind of exception.
 ///
-/// PORT: returns the `BuildFailedException`; an empty message stands for
-/// `isErrorAlreadyShown()` (`BuildTool.processRequest` reports the others).
+/// PORT: returns the `BuildFailedException` (or the `TestExecException`) it throws.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:974 SkyframeErrorProcessor.rethrow
 pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
     if let ExecutionExceptionCause::ActionExecution(e) = cause
@@ -1755,12 +1764,9 @@ pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
                 .expect("NullPointerException: detailedExitCode");
             RethrownException::BuildFailed {
                 error: crate::build_tool::BuildToolError::BuildFailed {
-                    // errorAlreadyShown = !actionExecutionCause.showError()
-                    message: if action_execution_cause.show_error() {
-                        message
-                    } else {
-                        String::new()
-                    },
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:991 SkyframeErrorProcessor.rethrow
+                    message: Some(message),
+                    error_already_shown: !action_execution_cause.show_error(),
                     failure_detail,
                 },
                 catastrophic: action_execution_cause.is_catastrophe(),
@@ -1768,8 +1774,12 @@ pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
         }
         // throw inputFileErrorException: a BuildFailedException whose error is already shown.
         ExecutionExceptionCause::InputFileError(input_file_error_exception) => {
+            // new InputFileErrorException(message, detailedExitCode): errorAlreadyShown true.
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:998 SkyframeErrorProcessor.rethrow
+            // Java: com/google/devtools/build/lib/actions/InputFileErrorException.java:24 InputFileErrorException.<init>
             RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
-                message: String::new(),
+                message: Some(input_file_error_exception.message.clone()),
+                error_already_shown: true,
                 failure_detail: input_file_error_exception
                     .detailed_exit_code
                     .get_failure_detail()
@@ -1781,8 +1791,10 @@ pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
         // (TopLevelOutputException.<init>: errorAlreadyShown = true, not catastrophic).
         // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1000 SkyframeErrorProcessor.rethrow
         ExecutionExceptionCause::TopLevelOutput(top_level_output_exception) => {
+            // Java: com/google/devtools/build/lib/actions/TopLevelOutputException.java:31 TopLevelOutputException.<init>
             RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
-                message: String::new(),
+                message: Some(top_level_output_exception.message.clone()),
+                error_already_shown: true,
                 failure_detail: top_level_output_exception
                     .detailed_exit_code
                     .get_failure_detail()
@@ -1799,8 +1811,10 @@ pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
                 .get_failure_detail()
                 .cloned()
                 .expect("NullPointerException: unknownExitCode.getFailureDetail()");
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1021 SkyframeErrorProcessor.rethrow
             RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
-                message: failure_detail.message.clone(),
+                message: Some(failure_detail.message.clone()),
+                error_already_shown: false,
                 failure_detail,
             })
         }

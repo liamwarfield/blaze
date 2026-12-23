@@ -629,8 +629,9 @@ fn extract_constraints<'v>(
 /// Starlark call that made a `DefaultInfo` or a `TemplateVariableInfo`), else `Location.BUILTIN`,
 /// which `NativeInfo()` gives by default. No native info has JavaInfo's fields, so the extracts
 /// before this one fail first for every native value; this answers as Java would if one got here.
-/// PORT: Blaze's `PlatformInfo` keeps no creation location (Java's builder has one,
-/// PlatformInfo.java:103), so it answers `BUILTIN` here.
+/// Of Java's native infos only `DefaultInfo`, `TemplateVariableInfo` and `PlatformInfo` pass a
+/// creation location to `NativeInfo` (DefaultInfo.java:52/:99, TemplateVariableInfo.java:54,
+/// PlatformInfo.java:103); the rest get `BUILTIN`.
 // Java: com/google/devtools/build/lib/packages/NativeInfo.java:53 NativeInfo.getCreationLocation
 // Java: com/google/devtools/build/lib/packages/Info.java:61 Info.getCreationLocation
 fn native_info_creation_location(info: &OwnedFrozenValue) -> Location {
@@ -648,6 +649,14 @@ fn native_info_creation_location(info: &OwnedFrozenValue) -> Location {
             .get_creation_location()
             .cloned()
             .unwrap_or_else(Location::builtin);
+    }
+    if downcast_info::<blaze_analysis::platform::platform_info::PlatformInfo>(info).is_some() {
+        // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfo.java:103 PlatformInfo.<init>
+        unreachable!(
+            "native_info_creation_location: a PlatformInfo got past the JavaInfo extracts; Java \
+             answers the location its builder was given (PlatformInfo.java:103), which Blaze's \
+             PlatformInfo does not keep"
+        );
     }
     Location::builtin()
 }

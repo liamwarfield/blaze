@@ -269,7 +269,8 @@ fn config_common_methods(builder: &mut MethodsBuilder) {
 
 /// Registers `config_common` (Java `ConfigBootstrap`; `config` and `ConfigGlobalLibrary`
 /// belong to other files).
-// Java: com/google/devtools/build/lib/starlarkbuildapi/config/ConfigBootstrap.java:39 ConfigBootstrap.addBindingsToBuilder
+// Java: com/google/devtools/build/lib/starlarkbuildapi/config/ConfigBootstrap.java:30 ConfigBootstrap.<init>
+// Java: com/google/devtools/build/lib/starlarkbuildapi/config/ConfigBootstrap.java:40 ConfigBootstrap.addBindingsToBuilder
 #[starlark_module]
 pub fn register_config_common(builder: &mut GlobalsBuilder) {
     const config_common: ConfigStarlarkCommon = ConfigStarlarkCommon;

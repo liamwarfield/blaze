@@ -63,13 +63,12 @@ pub trait StarlarkEvents: Send + Sync {
     fn warn(&self, location: Option<&Location>, message: &str);
     /// An error event (Java `Event.error` posted to the thread's handler, e.g. by
     /// `StarlarkThread`-owned natives that report and continue). Java's BzlLoadFunction and
-    /// PackageFunction wrap the handler to notice errors (`sawStarlarkError`).
-    ///
-    /// The default fails loudly: sinks that can receive errors must implement it.
-    fn error(&self, location: Option<&Location>, message: &str) {
-        let _ = location;
-        panic!("StarlarkEvents::error is not implemented by this event sink: {message}");
-    }
+    /// PackageFunction wrap the handler to notice errors (`sawStarlarkError`). The one poster
+    /// today is the export of a `rule()` (StarlarkRuleClassFunctions.java:1983
+    /// StarlarkRuleFunction.errorf, through BzlLoadFunction's export hook).
+    // Java: com/google/devtools/build/lib/events/EventHandler.java:26 EventHandler.handle
+    // Java: com/google/devtools/build/lib/events/Event.java:346 Event.error
+    fn error(&self, location: Option<&Location>, message: &str);
 }
 
 /// One recorded event (see [`CollectingEvents`]).

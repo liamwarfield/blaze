@@ -129,6 +129,12 @@ pub struct BuildEventArtifactInstrumentationOutput {
 
 impl BuildEventArtifactInstrumentationOutput {
     // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:35 BuildEventArtifactInstrumentationOutput.<init>
+    // Its Builder is folded in: the name is the argument, the uploader is EMPTY_UPLOAD at both
+    // construction sites (see the struct), and setCreateParent is a no-op in Java.
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:60 BuildEventArtifactInstrumentationOutput.Builder.setName
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:66 BuildEventArtifactInstrumentationOutput.Builder.setUploader
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:79 BuildEventArtifactInstrumentationOutput.Builder.setCreateParent
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:84 BuildEventArtifactInstrumentationOutput.Builder.build
     pub fn new(name: impl Into<String>) -> Self {
         BuildEventArtifactInstrumentationOutput { name: name.into() }
     }

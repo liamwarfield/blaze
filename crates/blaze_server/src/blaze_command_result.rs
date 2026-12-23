@@ -26,6 +26,14 @@ pub struct BlazeCommandResult {
     response_extensions: Vec<Any>,
     shutdown: bool,
     idle_tasks: Vec<Arc<dyn IdleTask>>,
+    /// The message of the `BuildFailedException` the build tool caught (`Some(None)`: Java's
+    /// null message); `None` when the command caught none.
+    ///
+    /// PORT: Blaze-only, for the test fixture. Java's test wrapper calls
+    /// `BuildTool.buildTargets` itself and sees the exception (BlazeRuntimeWrapper.java:536);
+    /// Blaze's fixture runs the build command through the dispatcher, so the command hands the
+    /// message back here. Left out of `java_to_string` and of equality.
+    build_failed_message: Option<Option<String>>,
 }
 
 impl BlazeCommandResult {
@@ -43,6 +51,7 @@ impl BlazeCommandResult {
             shutdown,
             response_extensions,
             idle_tasks,
+            build_failed_message: None,
         }
     }
 
@@ -135,6 +144,7 @@ impl BlazeCommandResult {
         result: BlazeCommandResult,
         response_extensions: Vec<Any>,
     ) -> Self {
+        let build_failed_message = result.build_failed_message;
         Self::new_full(
             result.detailed_exit_code,
             result.exec_description,
@@ -142,10 +152,12 @@ impl BlazeCommandResult {
             response_extensions,
             result.idle_tasks,
         )
+        .with_build_failed_message(build_failed_message)
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:137 BlazeCommandResult.withIdleTasks
     pub fn with_idle_tasks(result: BlazeCommandResult, idle_tasks: Vec<Arc<dyn IdleTask>>) -> Self {
+        let build_failed_message = result.build_failed_message;
         Self::new_full(
             result.detailed_exit_code,
             result.exec_description,
@@ -153,6 +165,7 @@ impl BlazeCommandResult {
             result.response_extensions,
             idle_tasks,
         )
+        .with_build_failed_message(build_failed_message)
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:147 BlazeCommandResult.execute
@@ -166,6 +179,22 @@ impl BlazeCommandResult {
         detailed_exit_code: DetailedExitCode,
     ) -> Self {
         Self::new(detailed_exit_code, Some(exec_description), false)
+    }
+
+    /// The message of the `BuildFailedException` the build tool caught (`Some(None)`: Java's
+    /// null message); `None` when the command caught none. See the field.
+    pub fn get_build_failed_message(&self) -> Option<Option<&str>> {
+        self.build_failed_message.as_ref().map(|m| m.as_deref())
+    }
+
+    /// This result with the message of the `BuildFailedException` the build tool caught (see
+    /// [`Self::get_build_failed_message`]).
+    pub fn with_build_failed_message(
+        mut self,
+        build_failed_message: Option<Option<String>>,
+    ) -> Self {
+        self.build_failed_message = build_failed_message;
+        self
     }
 }
 

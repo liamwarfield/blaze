@@ -66,11 +66,13 @@ impl LargeBuildEventSerializedEvent {
         }
     }
 
+    // Java: com/google/devtools/build/lib/buildeventstream/LargeBuildEventSerializedEvent.java:40 LargeBuildEventSerializedEvent.getBuildEventId
     pub fn get_build_event_id(&self) -> &str {
         &self.build_event_id
     }
 
-    pub fn get_size(&self) -> i32 {
+    // Java: com/google/devtools/build/lib/buildeventstream/LargeBuildEventSerializedEvent.java:44 LargeBuildEventSerializedEvent.getSerializedSizeInBytes
+    pub fn get_serialized_size_in_bytes(&self) -> i32 {
         self.size
     }
 }

@@ -5,7 +5,7 @@ use blaze_protos::stardoc_output::{OriginKey, ProviderNameGroup};
 
 use crate::extractor_context::ExtractorContext;
 
-// Java: com/google/devtools/build/lib/starlarkdocextract/ProviderNameGroupExtractor.java:29 ProviderNameGroupExtractor.buildProviderNameGroup
+// Java: com/google/devtools/build/lib/starlarkdocextract/ProviderNameGroupExtractor.java:32 ProviderNameGroupExtractor.buildProviderNameGroup
 pub fn build_provider_name_group<'a>(
     context: &ExtractorContext,
     provider_group: impl IntoIterator<Item = &'a StarlarkProviderIdentifier>,
@@ -33,3 +33,5 @@ pub fn build_provider_name_group<'a>(
     }
     provider_name_group
 }
+
+// PORT: skipped (rust-idiom): the private constructor of a static-only class: ProviderNameGroupExtractor.<init>

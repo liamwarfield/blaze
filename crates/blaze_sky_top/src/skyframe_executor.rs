@@ -180,7 +180,7 @@ struct ConfigurationState {
 // PORT: skipped, Blaze has no SkyframeBuildView object; its functions take the executor: SkyframeExecutor.BuildViewProvider.getSkyframeBuildView SkyframeExecutor.getSkyframeBuildView
 // PORT: skipped, returns null in Bazel: SkyframeExecutor.getForcedSingleSourceRootIfNoExecrootSymlinkCreation
 // PORT: skipped, Blaze injects precomputed values with Evaluator::inject: SkyframeExecutor.injectable
-// PORT: skipped, only a remote output checker initializes the tracker (remote output service, rejected loudly; artifact_function.rs note): SkyframeExecutor.getConsumedArtifactsTracker SkyframeExecutor.initializeConsumedArtifactsTracker SkyframeExecutor.getEphemeralCheckIfOutputConsumed
+// PORT: skipped (dead-at-pin), nothing calls SkyframeExecutor.initializeConsumedArtifactsTracker at the pin (bare-name grep over src/: only its declaration, SkyframeExecutor.java:1805, which holds the one `new ConsumedArtifactsTracker()` at :1806), so the tracker is never created and its getters return null: SkyframeExecutor.getConsumedArtifactsTracker SkyframeExecutor.initializeConsumedArtifactsTracker SkyframeExecutor.getEphemeralCheckIfOutputConsumed ConsumedArtifactsTracker.<init> ConsumedArtifactsTracker.test ConsumedArtifactsTracker.unregisterOutputsAfterExecutionDone ConsumedArtifactsTracker.registerConsumedArtifact
 // PORT: skipped, the event handler is passed to each evaluation (one executor per command): SkyframeExecutor.setEventBus
 // PORT: skipped, empty in Bazel: SkyframeExecutor.setTopLevelConfiguration
 // PORT: skipped, only caller is SkyframeBuilder (non-Skymeld execution of artifacts) - Blaze runs it through buildArtifacts (marked): SkyframeExecutor.evaluateSkyKeysWithExecution
@@ -195,6 +195,9 @@ struct ConfigurationState {
 /// The `SkyframeExecutor` of one command.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:369 SkyframeExecutor
 pub struct SkyframeExecutor {
+    /// The command's top-level build options (the request's, `runtime.createBuildOptions`),
+    /// given at construction; `None` for an executor that does not analyze.
+    top_level_build_options: Option<Arc<BuildOptions>>,
     /// `platformMappingKey`: the command's `--platform_mappings` key, set when the executor syncs
     /// the command's options.
     platform_mapping_key: Option<blaze_optdefs::fragment::platform_mapping_key::PlatformMappingKey>,
@@ -330,12 +333,19 @@ impl SkyframeExecutor {
     }
 
     /// `drainChangedFiles()`: `incrementalBuildMonitor.alertListeners(eventBus)` posts a
-    /// `ChangedFilesMessage`, then the monitor is dropped.
-    /// PORT: no-op: the message has no subscriber at the pin (`grep -rn ChangedFilesMessage
-    /// src/main/java` finds only its record, actions/BUILD and the post at
-    /// SkyframeIncrementalBuildMonitor.java:69), so draining has no effect to port.
+    /// `ChangedFilesMessage` on the command's event bus (the executor's reporter), then the monitor
+    /// is dropped; a second call posts nothing.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1064 SkyframeExecutor.drainChangedFiles
-    fn drain_changed_files(&self) {}
+    pub fn drain_changed_files(&self) {
+        let monitor = self
+            .progress_receiver
+            .incremental_build_monitor()
+            .lock()
+            .take();
+        if let Some(monitor) = monitor {
+            monitor.alert_listeners(&*self.reporter);
+        }
+    }
 
     /// `syscallCache.noteAnalysisPhaseEnded()` (after the analysis of `configureTargets`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2338 SkyframeExecutor.configureTargets
@@ -522,7 +532,6 @@ impl SkyframeExecutor {
                 output_base: &output_base_std,
                 install_base: &install_base_std,
                 repo_options: &repo_options,
-                starlark_semantics: starlark_semantics.clone(),
                 client_env: inputs.client_env.clone(),
                 repo_env: inputs.repo_env.clone(),
                 nonstrict_repo_env: inputs.nonstrict_repo_env.clone(),
@@ -718,6 +727,7 @@ impl SkyframeExecutor {
         let mut analysis_services = None;
         let mut configuration = None;
         let mut execution = None;
+        let mut top_level_build_options = None;
         if let Some(build_options) = inputs.top_level_build_options {
             // Java: done by the rule class provider's construction (subrule calls, fragment
             // Starlark values, build info files).
@@ -774,6 +784,7 @@ impl SkyframeExecutor {
                 blaze_sky_analysis::platform::PlatformFunction::new(services.clone()),
             );
             let baseline = Arc::new(build_options);
+            top_level_build_options = Some(baseline.clone());
             // Java: SkyframeExecutor.getStarlarkExecTransition loads the exec transition's .bzl
             // with BZL_LOAD (KeyForBuiltins for a file in @_builtins): through the evaluator once
             // it is built (below).
@@ -788,9 +799,9 @@ impl SkyframeExecutor {
                     .iter()
                     .filter_map(|r| r.as_path().cloned())
                     .collect(),
-                baseline_configuration: blaze_build_config::skyframe::PrecomputedOptions::new(
-                    Some(baseline.clone()),
-                ),
+                // What the graph holds (read once the evaluator is built, below): the baseline
+                // is set by setBaselineConfiguration only.
+                baseline_configuration: blaze_build_config::skyframe::PrecomputedOptions::new(None),
                 baseline_exec_configuration,
                 platforms,
                 main_repository_mapping: Arc::new(MainRepositoryMappingFromSkyframe),
@@ -860,6 +871,8 @@ impl SkyframeExecutor {
             // TopLevelActionLookupConflictFindingFunction.
             builder = action_lookup_conflict_finding_function::register(builder);
             // Java: WorkspaceStatusFunction (SkyFunctions.BUILD_INFO).
+            // The function's `workspaceStatusActionFactory` is the services the closure captures.
+            // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusFunction.java:32 WorkspaceStatusFunction.<init>
             let status_services = services.clone();
             builder = builder
                 .typed_function::<blaze_analysis::analysis_services::WorkspaceStatusKey, _>(
@@ -935,7 +948,8 @@ impl SkyframeExecutor {
         // (`SkyframeBuildView` is the server's): every executor's receiver feeds the same state.
         if let Some(incremental) = &incremental {
             progress_receiver = progress_receiver
-                .with_action_lookup_state(incremental.state.action_lookup_progress_state());
+                .with_action_lookup_state(incremental.state.action_lookup_progress_state())
+                .with_incremental_build_monitor(incremental.state.incremental_build_monitor());
         }
         let progress_receiver = Arc::new(progress_receiver);
         // Over a graph kept across commands the analysis counts come from this receiver too
@@ -993,17 +1007,23 @@ impl SkyframeExecutor {
             }
             None => (Arc::new(builder.build()), None),
         };
-        // setBaselineConfiguration runs after syncPackageLoading (InfoCommand's configuration
-        // supplier, BuildView.update): the baseline reaches the graph after handleDiffs' file
-        // system scan, so the configuration nodes it changes are dirtied by the next evaluation,
-        // not counted out of the scan (oracle: `info` after `query` scans 662 done values).
+        // The baseline is set by setBaselineConfiguration only, after syncPackageLoading (by
+        // BuildView.update after its analysis-cache check, by InfoCommand's configuration
+        // supplier, by the test cases' helpers); a new executor starts from the baseline its
+        // graph holds (Java's executor keeps its precomputed values between commands).
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1537 SkyframeExecutor.setBaselineConfiguration
         if let Some(state) = &configuration {
-            blaze_build_config::skyframe::BASELINE_CONFIGURATION
-                .set_on(&evaluator, state.client.baseline_configuration.get());
-            if state.client.baseline_exec_configuration.is_set() {
-                blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
-                    .set_on(&evaluator, state.client.baseline_exec_configuration.get());
+            if let Some(baseline) = graph_precomputed(
+                &evaluator,
+                &blaze_build_config::skyframe::BASELINE_CONFIGURATION,
+            ) {
+                state.client.baseline_configuration.set(baseline);
+            }
+            if let Some(baseline_exec) = graph_precomputed(
+                &evaluator,
+                &blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION,
+            ) {
+                state.client.baseline_exec_configuration.set(baseline_exec);
             }
         }
         if let Some(services) = &analysis_services {
@@ -1074,31 +1094,8 @@ impl SkyframeExecutor {
             dyn blaze_sky_loading::package_manager::CyclesReporterHandle,
         > = Arc::downgrade(&cycles_reporter) as _;
         package_manager.set_cycles_reporter(weak_cycles_reporter);
-        // PORT: after the cycles reporter, which the exec transition's loading reports cycles
-        // with (Java's executor has it from its constructor).
-        if let Some(state) = &configuration
-            && !state.client.baseline_exec_configuration.is_set()
-        {
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
-            let baseline_exec = adjust_for_exec_with_evaluator(
-                &evaluator,
-                &state.client.baseline_configuration.get(),
-                &state.client.starlark_semantics,
-                inputs.reporter.clone(),
-                &cycles_reporter,
-            )
-            .map_err(|e| match e {
-                AdjustForExecError::InvalidConfiguration(e) => {
-                    SkyframeExecutorCreationError::InvalidConfiguration(e)
-                }
-                AdjustForExecError::Interrupted => SkyframeExecutorCreationError::Interrupted,
-            })?;
-            let baseline_exec = Arc::new(baseline_exec);
-            blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
-                .set_on(&evaluator, baseline_exec.clone());
-            state.client.baseline_exec_configuration.set(baseline_exec);
-        }
         Ok(SkyframeExecutor {
+            top_level_build_options,
             platform_mapping_key,
             syscall_cache: loading_config.syscall_cache.clone(),
             progress_receiver,
@@ -1292,6 +1289,8 @@ impl SkyframeExecutor {
     }
 
     /// The graph after evaluation (Java `SkyframeExecutorWrappingWalkableGraph.of(this)`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutorWrappingWalkableGraph.java:61 SkyframeExecutorWrappingWalkableGraph.of
+    // PORT: skipped (rust-idiom), the evaluator implements WalkableGraph itself (blaze_skyframe walkable_graph.rs), so there is no QueryableGraph adapter; Java's get reads getExistingEntryAtCurrentlyEvaluatingVersion and Blaze's graph the committed snapshot, the same between evaluations: SkyframeExecutorWrappingWalkableGraph.<init> SkyframeExecutorWrappingWalkableGraph.get SkyframeExecutorWrappingWalkableGraph.getLookupHint SkyframeExecutorWrappingWalkableGraph.getBatchMap
     pub fn get_walkable_graph(&self) -> Arc<dyn WalkableGraph> {
         self.evaluator.clone()
     }
@@ -1349,11 +1348,18 @@ impl SkyframeExecutor {
         &self.rule_class_provider
     }
 
-    /// The baseline (top-level) build options set at construction.
+    /// The baseline build options the graph holds (the last `setBaselineConfiguration`), if any.
     pub fn get_baseline_configuration(&self) -> Option<Arc<BuildOptions>> {
         self.configuration
             .as_ref()
+            .filter(|c| c.client.baseline_configuration.is_set())
             .map(|c| c.client.baseline_configuration.get())
+    }
+
+    /// The command's top-level build options given at construction (`None`: the executor does
+    /// not analyze).
+    pub fn get_top_level_build_options(&self) -> Option<Arc<BuildOptions>> {
+        self.top_level_build_options.clone()
     }
 
     /// `getActionKeyContext()`.
@@ -2077,30 +2083,7 @@ impl SkyframeExecutor {
     // Java: com/google/devtools/build/lib/concurrent/Uninterruptibles.java:30 Uninterruptibles.callUninterruptibly
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2260 SkyframeExecutor.evaluateSkyKeys
     pub(crate) fn call_uninterruptibly<T>(&self, call: impl Fn() -> Result<T, Interrupted>) -> T {
-        let evaluator = self.get_evaluator();
-        let mut interrupted = false;
-        let result = loop {
-            // A pending interrupt makes the call throw InterruptedException, which clears it.
-            if blaze_shell::thread_interrupt::interrupted()
-                | evaluator
-                    .interrupt_flag()
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                interrupted = true;
-            }
-            match call() {
-                Ok(value) => break value,
-                Err(Interrupted) => interrupted = true,
-            }
-        };
-        if interrupted {
-            // Thread.currentThread().interrupt(): the thread's listeners set the evaluator's flag.
-            blaze_shell::thread_interrupt::interrupt_current();
-            evaluator
-                .interrupt_flag()
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        result
+        call_uninterruptibly_on(self.get_evaluator(), call)
     }
 
     /// Evaluates the given sky keys, blocks, and returns their evaluation results; `keep_going`
@@ -2177,16 +2160,16 @@ impl SkyframeExecutor {
     /// Injects the precomputed values, which invalidates the configurations computed from the
     /// previous baseline (the functions that read it depend on them), and sets the client's
     /// copies (read outside Skyframe).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1520 SkyframeExecutor.setBaselineConfiguration
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1537 SkyframeExecutor.setBaselineConfiguration
     pub fn set_baseline_configuration(
         &self,
         target_options: &BuildOptions,
         event_handler: Arc<dyn ExtendedEventHandler>,
     ) -> Result<(), AdjustForExecError> {
         let state = self.configuration_state();
-        if *state.client.baseline_configuration.get() == *target_options {
-            return Ok(());
-        }
+        // Both values are set and the exec baseline is computed again on every call: the exec
+        // transition may have changed with the same options. An equal value dirties nothing
+        // (`Evaluator::inject`).
         let baseline = Arc::new(target_options.clone());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
         let baseline_exec = adjust_for_exec_with_evaluator(
@@ -3565,4 +3548,49 @@ mod enable_analysis_tests {
             "{message}"
         );
     }
+}
+
+/// The value of precomputed `variable` in `evaluator`'s graph, if it holds one.
+/// [`SkyframeExecutor::call_uninterruptibly`] over `evaluator` (the evaluator's interrupt flag
+/// follows the command thread's), for callers that hold an evaluator without its executor (the
+/// server's sync, `dropConfiguredTargetsNow`).
+// Java: com/google/devtools/build/lib/concurrent/Uninterruptibles.java:30 Uninterruptibles.callUninterruptibly
+pub(crate) fn call_uninterruptibly_on<T>(
+    evaluator: &Evaluator,
+    call: impl Fn() -> Result<T, Interrupted>,
+) -> T {
+    let mut interrupted = false;
+    let result = loop {
+        // A pending interrupt makes the call throw InterruptedException, which clears it.
+        if blaze_shell::thread_interrupt::interrupted()
+            | evaluator
+                .interrupt_flag()
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            interrupted = true;
+        }
+        match call() {
+            Ok(value) => break value,
+            Err(Interrupted) => interrupted = true,
+        }
+    };
+    if interrupted {
+        // Thread.currentThread().interrupt(): the thread's listeners set the evaluator's flag.
+        blaze_shell::thread_interrupt::interrupt_current();
+        evaluator
+            .interrupt_flag()
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    result
+}
+
+pub(crate) fn graph_precomputed(
+    evaluator: &Evaluator,
+    variable: &blaze_skyframe::precomputed::Precomputed<Arc<BuildOptions>>,
+) -> Option<Arc<BuildOptions>> {
+    let value = evaluator.get_existing_value(&SkyKey::new(variable.get_key()))?;
+    let value = value
+        .downcast_ref::<blaze_skyframe::precomputed::PrecomputedValue>()
+        .expect("a PrecomputedValue");
+    Some((*variable.downcast(value)).clone())
 }

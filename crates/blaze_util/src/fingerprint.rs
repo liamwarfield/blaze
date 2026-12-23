@@ -275,4 +275,178 @@ mod tests {
             hex::encode(Sha256::digest([0xc3, 0x83, 0xc2, 0xa9]))
         );
     }
+
+    // Port of the JUnit class FingerprintTest. Its tests addPath and testReusableAfterReset need
+    // `Fingerprint.addPath`/`addPaths`, which are in blaze_actions (actions/fingerprint_util.rs),
+    // so they are ported there.
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:40 FingerprintTest.assertFingerprintsDiffer
+    fn assert_fingerprints_differ(list1: &[&str], list2: &[&str]) {
+        let mut f1 = Fingerprint::new();
+        let mut f1_latin1 = Fingerprint::new();
+        for s in list1 {
+            f1.add_string(s);
+            f1_latin1.add_string(s);
+        }
+        let mut f2 = Fingerprint::new();
+        let mut f2_latin1 = Fingerprint::new();
+        for s in list2 {
+            f2.add_string(s);
+            f2_latin1.add_string(s);
+        }
+        assert_ne!(f1.hex_digest_and_reset(), f2.hex_digest_and_reset());
+        assert_ne!(
+            f1_latin1.hex_digest_and_reset(),
+            f2_latin1.hex_digest_and_reset()
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:58 FingerprintTest.equivalentBytesAndStringsFingerprintsMatch
+    #[test]
+    fn equivalent_bytes_and_strings_fingerprints_match() {
+        let hello_world = "Hello World!";
+        // $ echo -n 'Hello World!' | sha256sum
+        let hello_world_hash = "7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069";
+
+        assert_eq!(
+            Fingerprint::new()
+                .add_bytes(hello_world.as_bytes())
+                .hex_digest_and_reset(),
+            hello_world_hash
+        );
+
+        assert_eq!(Fingerprint::get_hex_digest(hello_world), hello_world_hash);
+
+        // `addBytes(ByteString.copyFromUtf8(helloWorld))`: Java's ByteString overload is the
+        // same `add_bytes` here.
+        assert_eq!(
+            Fingerprint::new()
+                .add_bytes(hello_world.as_bytes())
+                .hex_digest_and_reset(),
+            hello_world_hash
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:73 FingerprintTest.otherStringFingerprint
+    #[test]
+    fn other_string_fingerprint() {
+        assert_fingerprints_differ(&["Hello World!"], &["Goodbye World."]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:79 FingerprintTest.multipleUpdatesDiffer
+    #[test]
+    fn multiple_updates_differ() {
+        assert_fingerprints_differ(&["Hello ", "World!"], &["Hello World!"]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:85 FingerprintTest.multipleUpdatesShiftedDiffer
+    #[test]
+    fn multiple_updates_shifted_differ() {
+        assert_fingerprints_differ(&["Hello ", "World!"], &["Hello", " World!"]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:91 FingerprintTest.listFingerprintNotSameAsIndividualElements
+    #[test]
+    fn list_fingerprint_not_same_as_individual_elements() {
+        let mut f1 = Fingerprint::new();
+        f1.add_string("Hello ");
+        f1.add_string("World!");
+        let mut f2 = Fingerprint::new();
+        f2.add_strings(["Hello ", "World!"]);
+        assert_ne!(f1.hex_digest_and_reset(), f2.hex_digest_and_reset());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:101 FingerprintTest.mapFingerprintNotSameAsIndividualElements
+    #[test]
+    fn map_fingerprint_not_same_as_individual_elements() {
+        let mut f1 = Fingerprint::new();
+        // A one-entry HashMap: its iteration order is that entry.
+        f1.add_string_map([("Hello ", "World!")]);
+        let mut f2 = Fingerprint::new();
+        f2.add_strings(["Hello ", "World!"]);
+        assert_ne!(f1.hex_digest_and_reset(), f2.hex_digest_and_reset());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:112 FingerprintTest.addBoolean
+    #[test]
+    fn add_boolean() {
+        let f1 = Fingerprint::new().add_boolean(true).hex_digest_and_reset();
+        let f2 = Fingerprint::new().add_boolean(false).hex_digest_and_reset();
+        let f3 = Fingerprint::new().add_boolean(true).hex_digest_and_reset();
+
+        assert_eq!(f1, f3);
+        assert_ne!(f1, f2);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:132 FingerprintTest.addNullableBoolean
+    #[test]
+    fn add_nullable_boolean() {
+        let f1 = Fingerprint::new()
+            .add_nullable_boolean(None)
+            .hex_digest_and_reset();
+        assert_eq!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_boolean(None)
+                .hex_digest_and_reset()
+        );
+        assert_ne!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_boolean(Some(false))
+                .hex_digest_and_reset()
+        );
+        assert_ne!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_boolean(Some(true))
+                .hex_digest_and_reset()
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:140 FingerprintTest.addNullableInteger
+    #[test]
+    fn add_nullable_integer() {
+        let f1 = Fingerprint::new()
+            .add_nullable_int(None)
+            .hex_digest_and_reset();
+        assert_eq!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_int(None)
+                .hex_digest_and_reset()
+        );
+        assert_ne!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_int(Some(0))
+                .hex_digest_and_reset()
+        );
+        assert_ne!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_int(Some(1))
+                .hex_digest_and_reset()
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/util/FingerprintTest.java:148 FingerprintTest.addNullableString
+    #[test]
+    fn add_nullable_string() {
+        let f1 = Fingerprint::new()
+            .add_nullable_string(None)
+            .hex_digest_and_reset();
+        assert_eq!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_string(None)
+                .hex_digest_and_reset()
+        );
+        assert_ne!(
+            f1,
+            Fingerprint::new()
+                .add_nullable_string(Some(""))
+                .hex_digest_and_reset()
+        );
+    }
 }

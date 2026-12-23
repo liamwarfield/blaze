@@ -105,8 +105,8 @@ impl BuildConfigurationSupplier {
         // package path. Since info inherits all the build options, all the necessary information
         // is available here.
         // ensureSyncPackageLoading(env, optionsParsingResult): Blaze creates the command's
-        // executor here, with the configuration's build options as its baseline; the
-        // per-command resets of SkyframeExecutor.preparePackageLoading run first.
+        // executor here; the per-command resets of SkyframeExecutor.preparePackageLoading run
+        // first.
         // PORT: the supplier does not hold the environment, so `hasSyncedPackageLoading` is not
         // set; the only other caller in `info` (`build-language`) is not ported.
         crate::commands::query::prepare_package_loading();
@@ -173,28 +173,48 @@ impl BuildConfigurationSupplier {
             blaze_sky_top::skyframe_executor::DEFAULT_THREAD_COUNT,
             reporter.clone(),
         );
+        // env.getSkyframeExecutor().setBaselineConfiguration(buildOptions, env.getReporter())
+        // Java: com/google/devtools/build/lib/runtime/commands/InfoCommand.java:188 InfoCommand.exec
+        if let Err(e) = executor.set_baseline_configuration(&build_options, reporter.clone()) {
+            return Err(match e {
+                blaze_sky_top::skyframe_executor::AdjustForExecError::InvalidConfiguration(e) => {
+                    self.invalid_configuration(&e)
+                }
+                // Java: com/google/devtools/build/lib/runtime/commands/InfoCommand.java:196 InfoCommand.exec
+                blaze_sky_top::skyframe_executor::AdjustForExecError::Interrupted => {
+                    self.reporter.handle(&Event::error("interrupted"));
+                    AbruptExitException::new(crate::dispatcher::interrupted_detailed_exit_code(
+                        "command interrupted while syncing package loading",
+                    ))
+                }
+            });
+        }
         let result = executor.create_configuration(reporter, Arc::new(build_options), true);
         match result {
             Ok(configuration) => {
                 self.configuration = Some(configuration.clone());
                 Ok(configuration)
             }
-            Err(e) => {
-                self.reporter.handle(&Event::error(e.get_message()));
-                let code = failure_details::build_configuration::Code::from_str_name(e.code)
-                    .unwrap_or(
-                        failure_details::build_configuration::Code::BuildConfigurationUnknown,
-                    );
-                Err(AbruptExitException::new(DetailedExitCode::of(
-                    FailureDetail {
-                        message: e.get_message().to_string(),
-                        category: Some(Category::BuildConfiguration(
-                            failure_details::BuildConfiguration { code: code as i32 },
-                        )),
-                    },
-                )))
-            }
+            Err(e) => Err(self.invalid_configuration(&e)),
         }
+    }
+
+    /// The `catch (InvalidConfigurationException e)` of the configuration supplier: the error
+    /// event, then the exception's detailed exit code.
+    // Java: com/google/devtools/build/lib/runtime/commands/InfoCommand.java:191 InfoCommand.exec
+    fn invalid_configuration(
+        &self,
+        e: &blaze_build_config::fragment::InvalidConfigurationException,
+    ) -> AbruptExitException {
+        self.reporter.handle(&Event::error(e.get_message()));
+        let code = failure_details::build_configuration::Code::from_str_name(e.code)
+            .unwrap_or(failure_details::build_configuration::Code::BuildConfigurationUnknown);
+        AbruptExitException::new(DetailedExitCode::of(FailureDetail {
+            message: e.get_message().to_string(),
+            category: Some(Category::BuildConfiguration(
+                failure_details::BuildConfiguration { code: code as i32 },
+            )),
+        }))
     }
 }
 

@@ -239,7 +239,7 @@ pub trait BuildEventArtifactUploader: Send + Sync {
     // The remote uploads of an event are plain values (`BuildEvent::remote_uploads`, and the
     // failed one `BuildEvent::remote_upload_failure`), so there is nothing to wait for; the file
     // transport fails the event on a failed one, as `Futures.allAsList` does.
-    // PORT: skipped (rust-idiom): remote uploads are resolved values: BuildEventArtifactUploader.waitForRemoteUploads
+    // PORT: ported elsewhere, as `BuildEvent::remote_upload_failure` in build_event.rs: BuildEventArtifactUploader.waitForRemoteUploads
 
     /// `ReferenceCounted.retain()`. Abstract in Java (every uploader is a `ReferenceCounted`).
     // Java: io/netty/util/ReferenceCounted.java ReferenceCounted.retain

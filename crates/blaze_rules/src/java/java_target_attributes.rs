@@ -18,10 +18,15 @@ fn is_jar(filename: &str) -> bool {
     filename.ends_with(".jar")
 }
 
-/// `JavaSemantics.JAVA_SOURCE.matches(filename)`.
+/// `JavaSemantics.JAVA_SOURCE`: `FileType.of(".java")`.
 // Java: com/google/devtools/build/lib/rules/java/JavaSemantics.java:34 JavaSemantics.JAVA_SOURCE
+pub static JAVA_SOURCE: std::sync::LazyLock<blaze_packages::types::FileType> =
+    std::sync::LazyLock::new(|| blaze_packages::types::FileType::of(&[".java"]));
+
+/// `JavaSemantics.JAVA_SOURCE.matches(filename)`.
+// Java: com/google/devtools/build/lib/util/FileType.java:153 FileType.matches
 fn is_java_source(filename: &str) -> bool {
-    filename.ends_with(".java")
+    JAVA_SOURCE.apply(filename)
 }
 
 // Java: com/google/devtools/build/lib/rules/java/JavaTargetAttributes.java:41 JavaTargetAttributes.checkJar

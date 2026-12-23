@@ -715,12 +715,16 @@ fn is_simple(target_pattern: &TargetPattern) -> bool {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:155 SkyframeTargetPatternEvaluator.wrapException
-fn wrap_exception(
+/// `key_is_null_or_package`: Java's `key == null || key instanceof PackageIdentifier` (the key is
+/// null for a catastrophe). `debugging` is the object the bug report names (the key, or the
+/// evaluation result of a catastrophe).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:165 SkyframeTargetPatternEvaluator.wrapException
+pub(crate) fn wrap_exception(
     exception: &blaze_skyframe::SkyError,
-    key_is_package: bool,
+    key_is_null_or_package: bool,
+    debugging: &dyn std::fmt::Debug,
 ) -> TargetParsingException {
-    if key_is_package && let Some(e) = exception.downcast_ref::<NoSuchPackageException>() {
+    if key_is_null_or_package && let Some(e) = exception.downcast_ref::<NoSuchPackageException>() {
         // A "simple" target pattern (like "//pkg:t") doesn't have a TargetPatternKey, just a
         // Package key, so it results in NoSuchPackageException that we transform here.
         return crate::target_pattern_function::target_parsing_exception_of(
@@ -728,13 +732,80 @@ fn wrap_exception(
             &e.get_detailed_exit_code(),
         );
     }
-    TargetParsingException::new(
-        format!(
-            "Target parsing failed due to unexpected exception: {}",
-            exception
-        ),
-        TargetPatternsCode::CannotPreloadTarget,
-    )
+    if let Some(detailed_exception) = detailed_io_exception_of(exception) {
+        return TargetParsingException::with_detailed_exit_code(
+            detailed_exception.get_message(),
+            detailed_exception.get_detailed_exit_code(),
+        );
+    }
+    blaze_util::bug_report::send_non_fatal_bug_report(&format!(
+        "java.lang.IllegalStateException: Unexpected exception: {debugging:?}"
+    ));
+    let message = format!(
+        "Target parsing failed due to unexpected exception: {}",
+        exception
+    );
+    match detailed_exit_code_of(exception) {
+        Some(detailed_exit_code) => {
+            TargetParsingException::with_detailed_exit_code(message, detailed_exit_code)
+        }
+        None => TargetParsingException::new(message, TargetPatternsCode::CannotPreloadTarget),
+    }
+}
+
+/// `exception instanceof DetailedIOException`: a file system's `DetailedIOException`, as this
+/// crate's `IOException` carries it or on its own.
+fn detailed_io_exception_of(
+    exception: &blaze_skyframe::SkyError,
+) -> Option<&blaze_vfs::DetailedIOException> {
+    if let Some(e) = exception.downcast_ref::<crate::io::IOException>() {
+        return e.as_detailed();
+    }
+    exception.downcast_ref::<blaze_vfs::DetailedIOException>()
+}
+
+/// `DetailedException.getDetailedExitCode(exception)`: the exit code of an exception that has
+/// one, else `None`.
+///
+/// PORT: `DetailedException` is a Java interface; the classes recognised are those that an error
+/// of a TARGET_PATTERN or PACKAGE key, or one bubbled up from the loading functions below them,
+/// can be: `TargetParsingException`, the `NoSuchThingException`s (`NoSuchPackageException`,
+/// `NoSuchTargetException`), `BzlLoadFailedException` (a `SaneAnalysisException`),
+/// `ProcessPackageDirectoryException` and `ExternalDepsException` (repository mapping). The other
+/// implementing classes are execution, analysis and configuration exceptions, which no loading
+/// key throws.
+// Java: com/google/devtools/build/lib/skyframe/DetailedException.java:24 DetailedException.getDetailedExitCode
+pub(crate) fn detailed_exit_code_of(
+    exception: &blaze_skyframe::SkyError,
+) -> Option<blaze_util::DetailedExitCode> {
+    if let Some(e) = exception.downcast_ref::<TargetParsingException>() {
+        return Some(e.get_detailed_exit_code());
+    }
+    if let Some(e) = exception.downcast_ref::<NoSuchPackageException>() {
+        return Some(e.get_detailed_exit_code().to_util());
+    }
+    if let Some(e) = exception.downcast_ref::<blaze_packages::exceptions::NoSuchTargetException>() {
+        return Some(e.get_detailed_exit_code().to_util());
+    }
+    if let Some(e) = exception.downcast_ref::<BzlLoadFailedException>() {
+        return Some(e.get_detailed_exit_code().to_util());
+    }
+    if let Some(e) =
+        exception.downcast_ref::<crate::recursive_pkg::ProcessPackageDirectoryException>()
+    {
+        return Some(e.get_detailed_exit_code().to_util());
+    }
+    if let Some(e) = exception.downcast_ref::<blaze_bzlmod_model::ExternalDepsException>() {
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ExternalDepsException.java:34 ExternalDepsException.<init>
+        use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
+        return Some(blaze_util::DetailedExitCode::of(FailureDetail {
+            message: e.get_message().to_owned(),
+            category: Some(Category::ExternalDeps(failure_details::ExternalDeps {
+                code: e.get_code().number(),
+            })),
+        }));
+    }
+    None
 }
 
 impl SkyframePackageManager {
@@ -801,9 +872,11 @@ impl SkyframePackageManager {
             if let Some(e) = catastrophe.downcast_ref::<TargetParsingException>() {
                 return Err(PreloadTargetPatternsError::TargetParsing(e.clone()));
             }
+            // Java passes a null key (and the result as the bug report's object).
             return Err(PreloadTargetPatternsError::TargetParsing(wrap_exception(
                 catastrophe,
-                false,
+                true,
+                &result,
             )));
         }
         for pattern_lookup in &pattern_lookups {
@@ -869,6 +942,7 @@ impl SkyframePackageManager {
                             wrap_exception(
                                 exception,
                                 matches!(pattern_lookup, PatternLookup::Simple { .. }),
+                                &key,
                             ),
                         ),
                     },

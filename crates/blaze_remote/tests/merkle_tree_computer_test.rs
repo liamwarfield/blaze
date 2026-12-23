@@ -28,7 +28,6 @@ use blaze_exec::actions::{
     ActionInputRef, BasicVirtualActionInput, ExecException, FakeOwner, FileArtifactValue,
     FilesetOutputTree, InputMapping, InputMetadataProvider, PathMapper, ResourceSet,
     RunfilesArtifactValue, RunfilesTree, SimpleSpawn, Spawn, SymlinkEntry, TreeArtifactValue,
-    VirtualActionInput,
 };
 use blaze_exec::exec::action_execution_context::SpawnCacheError;
 use blaze_exec::exec::spawn_input_expander::SpawnInputExpander;
@@ -358,27 +357,31 @@ impl InputMetadataProvider for DelegatingPairInputMetadataProvider<'_> {
 }
 
 /// The anonymous `InputMetadataProvider` of
-/// `testSubtreeComputationCancelled_subsequentReusingCallNotAffected`.
-///
-/// PORT: the Java provider blocks in `Thread.sleep` when the tree file's metadata is requested
-/// for the first time and the test interrupts the build thread. Blaze has no thread interruption:
-/// an interrupted build is an `io::ErrorKind::Interrupted` error (see `blaze_remote::runtime`),
-/// which this provider returns at the point where the Java one is interrupted.
-struct InterruptedMetadataProvider {
+/// `testSubtreeComputationCancelled_subsequentReusingCallNotAffected`: the first lookup of the
+/// tree file reports `tree_file_metadata_accessed` and sleeps until its thread is interrupted
+/// (`Thread.sleep(Long.MAX_VALUE)`).
+struct SleepingMetadataProvider {
     tree_file_artifact: ActionInputRef,
-    tree_file_metadata_accessed: AtomicBool,
+    tree_file_metadata_accessed: std::sync::mpsc::SyncSender<()>,
+    accessed: AtomicBool,
+    /// Blaze only: the sleep ended because its thread was interrupted.
+    interrupted_while_sleeping: AtomicBool,
 }
 
-impl InputMetadataProvider for InterruptedMetadataProvider {
+impl InputMetadataProvider for SleepingMetadataProvider {
     fn get_input_metadata(&self, input: &ActionInputRef) -> io::Result<Option<FileArtifactValue>> {
-        if input != &self.tree_file_artifact
-            || self.tree_file_metadata_accessed.load(Ordering::SeqCst)
-        {
+        if input != &self.tree_file_artifact || self.accessed.swap(true, Ordering::SeqCst) {
             return Ok(None);
         }
-        self.tree_file_metadata_accessed
-            .store(true, Ordering::SeqCst);
-        Err(errors::interrupted())
+        let _ = self.tree_file_metadata_accessed.try_send(());
+        loop {
+            if blaze_shell::thread_interrupt::interrupted() {
+                self.interrupted_while_sleeping
+                    .store(true, Ordering::SeqCst);
+                return Err(errors::interrupted());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
     fn get_tree_metadata(&self, _input: &ActionInputRef) -> Option<Arc<TreeArtifactValue>> {
         None
@@ -489,7 +492,7 @@ impl MerkleTreeUploader for CountingMerkleTreeUploader {
         &self,
         _context: &RemoteActionExecutionContext<'_>,
         _digest: &Digest,
-        _virtual_action_input: &dyn VirtualActionInput,
+        _virtual_action_input: &ActionInputRef,
         _force: bool,
     ) -> io::Result<()> {
         Ok(())
@@ -691,31 +694,49 @@ fn test_subtree_computation_cancelled_subsequent_reusing_call_not_affected() {
     let spawn = build_spawn(&[&tree_artifact_input], &[]);
     let merkle_tree_computer = t.create_merkle_tree_computer(/* uploader= */ None);
 
-    let interrupted_metadata_provider = InterruptedMetadataProvider {
+    let (accessed_tx, tree_file_metadata_accessed) = std::sync::mpsc::sync_channel(1);
+    let sleeping_metadata_provider = SleepingMetadataProvider {
         tree_file_artifact: artifact_input(&tree_file_artifact),
-        tree_file_metadata_accessed: AtomicBool::new(false),
+        tree_file_metadata_accessed: accessed_tx,
+        accessed: AtomicBool::new(false),
+        interrupted_while_sleeping: AtomicBool::new(false),
     };
     let delayed_metadata_provider = DelegatingPairInputMetadataProvider {
-        primary: &interrupted_metadata_provider,
+        primary: &sleeping_metadata_provider,
         secondary: &fake_file_cache,
     };
-    // The Merkle subtree for the tree artifact starts to build and is interrupted.
-    let captured_throwable = t.build_for_spawn(
-        &merkle_tree_computer,
-        &spawn,
-        &HashSet::new(),
-        &delayed_metadata_provider,
-        BlobPolicy::Keep,
-    );
-    assert!(
-        interrupted_metadata_provider
-            .tree_file_metadata_accessed
-            .load(Ordering::SeqCst)
-    );
+    let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
+    let captured_throwable = std::thread::scope(|scope| {
+        let build_thread = scope.spawn(|| {
+            interrupt_tx
+                .send(blaze_shell::thread_interrupt::ThreadInterrupt::current())
+                .unwrap();
+            t.build_for_spawn(
+                &merkle_tree_computer,
+                &spawn,
+                &HashSet::new(),
+                &delayed_metadata_provider,
+                BlobPolicy::Keep,
+            )
+        });
+        let build_thread_interrupt = interrupt_rx.recv().unwrap();
+        // Wait until the Merkle subtree for the tree artifact started to build, then interrupt it.
+        tree_file_metadata_accessed.recv().unwrap();
+        build_thread_interrupt.interrupt();
+        build_thread.join().unwrap()
+    });
     match captured_throwable {
         Err(SpawnCacheError::Io(e)) => assert!(errors::is_interrupted(&e), "{e}"),
         other => panic!("expected an InterruptedException, got {other:?}"),
     }
+    // Blaze only (the declared deviation of the per-call MERKLE_TREE_BUILD_POOL): nobody else
+    // joined the computation, so the interrupted call cancelled it, which interrupted the
+    // computation's thread and ended its sleep; only then did the call return.
+    assert!(
+        sleeping_metadata_provider
+            .interrupted_while_sleeping
+            .load(Ordering::SeqCst)
+    );
 
     // Expected to succeed despite the subtree computation having been canceled.
     let _unused = t
@@ -731,11 +752,6 @@ fn test_subtree_computation_cancelled_subsequent_reusing_call_not_affected() {
 
 /// The metadata provider of the interrupted build: every lookup of the tree file blocks until
 /// `tree_file_metadata_continue` is released (and reports `tree_file_metadata_accessed`).
-///
-/// PORT: Java computes the subtree on MERKLE_TREE_BUILD_POOL, so its
-/// `treeFileMetadataContinue.await()` is not interrupted by `interruptedThread.interrupt()`; only
-/// the caller's wait is. Here the first caller computes the subtree on its own thread, so its
-/// interrupt reaches the lookup, which ends with an InterruptedException.
 struct BlockingMetadataProvider {
     tree_file_artifact: ActionInputRef,
     tree_file_metadata_accessed: std::sync::mpsc::SyncSender<()>,
@@ -863,6 +879,124 @@ fn test_subtree_computation_cancelled_concurrent_reusing_call_not_affected() {
     });
 
     // All threads share a single upload of the subtree.
+    assert_eq!(
+        uploader.ensure_inputs_present_count.load(Ordering::SeqCst),
+        1
+    );
+}
+
+/// The provider of a build that joins: reports `get_tree_metadata` (called just before the
+/// sub-tree computation is looked up) and answers from `fake_file_cache`.
+struct ReportingMetadataProvider<'a> {
+    delegate: &'a FakeActionInputFileCache,
+    tree_metadata_requested: std::sync::mpsc::SyncSender<()>,
+}
+
+impl InputMetadataProvider for ReportingMetadataProvider<'_> {
+    fn get_input_metadata(&self, input: &ActionInputRef) -> io::Result<Option<FileArtifactValue>> {
+        self.delegate.get_input_metadata(input)
+    }
+    fn get_tree_metadata(&self, input: &ActionInputRef) -> Option<Arc<TreeArtifactValue>> {
+        let _ = self.tree_metadata_requested.try_send(());
+        self.delegate.get_tree_metadata(input)
+    }
+    fn get_fileset(&self, input: &ActionInputRef) -> Option<Arc<FilesetOutputTree>> {
+        self.delegate.get_fileset(input)
+    }
+    fn get_runfiles_metadata(&self, input: &ActionInputRef) -> Option<Arc<RunfilesArtifactValue>> {
+        self.delegate.get_runfiles_metadata(input)
+    }
+    fn get_input(&self, exec_path: &PathFragment) -> Option<ActionInputRef> {
+        self.delegate.get_input(exec_path)
+    }
+}
+
+/// PORT: not in MerkleTreeComputerTest.java. Pins the declared deviation of the per-call
+/// MERKLE_TREE_BUILD_POOL: an interrupted build whose sub-tree computation another build joined
+/// returns only after that computation finished (Java returns at once and its pool finishes the
+/// computation). The computation itself is not interrupted and is shared.
+#[test]
+fn interrupted_build_waits_for_computation_another_build_joined() {
+    let t = MerkleTreeComputerTest::set_up();
+    let fake_file_cache = FakeActionInputFileCache::default();
+    let (tree_artifact_input, tree_file_artifact) = t.create_tree_artifact_with_file(
+        &fake_file_cache,
+        "dir/subdir/tree_artifact",
+        "file",
+        "file content",
+    );
+    let spawn = build_spawn(&[&tree_artifact_input], &[]);
+    let uploader = Arc::new(CountingMerkleTreeUploader::default());
+    let merkle_tree_computer =
+        t.create_merkle_tree_computer(Some(uploader.clone() as Arc<dyn MerkleTreeUploader>));
+
+    let (accessed_tx, tree_file_metadata_accessed) = std::sync::mpsc::sync_channel(1);
+    let tree_file_metadata_continue =
+        Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let blocking_metadata_provider = BlockingMetadataProvider {
+        tree_file_artifact: artifact_input(&tree_file_artifact),
+        tree_file_metadata_accessed: accessed_tx,
+        tree_file_metadata_continue: tree_file_metadata_continue.clone(),
+    };
+    let delayed_metadata_provider = DelegatingPairInputMetadataProvider {
+        primary: &blocking_metadata_provider,
+        secondary: &fake_file_cache,
+    };
+    let (requested_tx, tree_metadata_requested) = std::sync::mpsc::sync_channel(1);
+    let joining_metadata_provider = ReportingMetadataProvider {
+        delegate: &fake_file_cache,
+        tree_metadata_requested: requested_tx,
+    };
+
+    let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let interrupted_thread = scope.spawn(|| {
+            interrupt_tx
+                .send(blaze_shell::thread_interrupt::ThreadInterrupt::current())
+                .unwrap();
+            t.build_for_spawn(
+                &merkle_tree_computer,
+                &spawn,
+                &HashSet::new(),
+                &delayed_metadata_provider,
+                BlobPolicy::Keep,
+            )
+        });
+        let interrupted_thread_interrupt = interrupt_rx.recv().unwrap();
+        tree_file_metadata_accessed.recv().unwrap();
+        let joining_thread = scope.spawn(|| {
+            t.build_for_spawn(
+                &merkle_tree_computer,
+                &spawn,
+                &HashSet::new(),
+                &joining_metadata_provider,
+                BlobPolicy::Keep,
+            )
+        });
+        // The joining build looks up the computation right after it asked for the tree's
+        // metadata; give it time to join.
+        tree_metadata_requested.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        interrupted_thread_interrupt.interrupt();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !interrupted_thread.is_finished(),
+            "the interrupted build returned while a computation it started was still needed"
+        );
+        {
+            let (released, condvar) = &*tree_file_metadata_continue;
+            *released.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        match interrupted_thread.join().unwrap() {
+            Err(SpawnCacheError::Io(e)) => assert!(errors::is_interrupted(&e), "{e}"),
+            other => panic!("expected an InterruptedException, got {other:?}"),
+        }
+        joining_thread.join().unwrap().unwrap();
+    });
+
+    // Both builds share the one upload of the subtree.
     assert_eq!(
         uploader.ensure_inputs_present_count.load(Ordering::SeqCst),
         1

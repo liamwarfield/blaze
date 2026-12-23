@@ -792,6 +792,20 @@ impl blaze_starlark::thread::StarlarkEvents for ResourceSetCallbackEvents {
     fn warn(&self, location: Option<&blaze_starlark::Location>, message: &str) {
         self.debug(location, message);
     }
+
+    // PORT: Java has no route for an error event on this thread:
+    // StarlarkActionFactory.java:929 (`StarlarkThread.create`)
+    // creates it with no `EventHandler`, and it runs no export hook (BzlLoadFunction.java:1426),
+    // so Java posts no error event on it. In Blaze the only poster (blaze_packages
+    // rule_class_functions.rs:1375, a rule's export) returns early at :1346 without a
+    // `BzlInitThreadContext`, which this thread never has.
+    fn error(&self, _location: Option<&blaze_starlark::Location>, message: &str) {
+        unreachable!(
+            "StarlarkEvents::error on the resource_set callback thread \
+             (StarlarkActionFactory.java:929): no event handler and no export hook \
+             (BzlLoadFunction.java:1426) in Java, so nothing posts an error event on it: {message}"
+        )
+    }
 }
 
 /// `System.err.println(s)`: the server's default-charset (ISO-8859-1) `PrintStream`, so an

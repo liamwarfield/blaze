@@ -410,7 +410,6 @@ impl Harness {
             workspace_root: self.root_directory.clone(),
             output_base: self.output_base.clone(),
             install_base: self.output_base.join("install"),
-            starlark_semantics: self.starlark_semantics.clone(),
             registries: self.registries.clone(),
             module_mirrors: IndexMap::new(),
             ignore_dev_deps: self.ignore_dev_deps,
@@ -452,6 +451,12 @@ impl Harness {
         f: impl FnOnce(EvaluatorBuilder) -> EvaluatorBuilder,
     ) -> Evaluator {
         let builder = register_bzlmod_functions(EvaluatorBuilder::new(), Arc::new(self.config()));
+        // The setUp of ModuleFileFunctionTest (ModuleFileFunctionTest.java:183) and of DiscoveryTest
+        // (DiscoveryTest.java:203) inject the semantics into the differencer;
+        // BazelModuleResolutionFunctionTest gets them from its BuildViewTestCase executor
+        // (SkyframeExecutor.java:1525). The lockfile and values-equal tests have no Java class.
+        let builder = blaze_bzlmod::skyframe::precomputed::STARLARK_SEMANTICS
+            .set(builder, self.starlark_semantics.clone());
         let builder = register_lockfile_only_extension_functions(builder);
         f(builder).build()
     }

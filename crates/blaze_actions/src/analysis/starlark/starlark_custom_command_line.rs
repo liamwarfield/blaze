@@ -1631,6 +1631,20 @@ impl StarlarkEvents for NoopEvents {
     fn debug(&self, _location: Option<&Location>, _message: &str) {}
 
     fn warn(&self, _location: Option<&Location>, _message: &str) {}
+
+    // PORT: Java has no route for an error event on this thread:
+    // StarlarkCustomCommandLine.java:1138 (`StarlarkThread.createTransient`)
+    // creates it with no `EventHandler`, and it runs no export hook (BzlLoadFunction.java:1426),
+    // so Java posts no error event on it. In Blaze the only poster (blaze_packages
+    // rule_class_functions.rs:1375, a rule's export) returns early at :1346 without a
+    // `BzlInitThreadContext`, which this thread never has.
+    fn error(&self, _location: Option<&Location>, message: &str) {
+        unreachable!(
+            "StarlarkEvents::error on the map_each thread \
+             (StarlarkCustomCommandLine.java:1138): no event handler and no export hook \
+             (BzlLoadFunction.java:1426) in Java, so nothing posts an error event on it: {message}"
+        )
+    }
 }
 
 /// Extends the lifetime of an input metadata provider so that a Starlark value

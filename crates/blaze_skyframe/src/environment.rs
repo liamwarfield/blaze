@@ -353,7 +353,9 @@ impl<'a> Environment<'a> {
     // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:101 AbstractSkyFunctionEnvironment.valuesMissing
     ///
     /// A dep requested with [`Environment::lookup_deferring`] that was not done counts as missing
-    /// until [`Environment::complete_deferred`].
+    /// until [`Environment::complete_deferred`]. During error bubbling, a pending future the
+    /// function depended on ([`Environment::depend_on_future`]) counts as missing too (Java's
+    /// `externalDeps != null`).
     pub fn values_missing(&self) -> bool {
         self.values_missing.load(Ordering::SeqCst)
             || !self.st.deferred.is_empty()
@@ -1529,8 +1531,11 @@ pub(crate) fn report_events_and_get_events_to_store(
                 if *key == *ERROR_TRANSIENCE_KEY {
                     continue;
                 }
-                // PORT: registerDependencies (MANUALLY_REGISTERED_MARKER) is dead at the pin and
-                // not ported (docs/not-ported.md), so a declared dep is always a requested one.
+                // PORT: registerDependencies (MANUALLY_REGISTERED_MARKER) is not ported: its one
+                // call is BzlLoadFunction.java:307, in bzl inlining, which is not ported and is
+                // reached at the pin only by tests (BuildViewTestCase.java:388;
+                // docs/not-ported.md, the two rows of 2026-12-22). So a declared dep is always a
+                // requested one.
                 panic!(
                     "IllegalStateException: Missing already declared dep {key:?} (parent={sky_key:?})"
                 );

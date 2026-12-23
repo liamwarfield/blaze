@@ -20,10 +20,18 @@ const LOGGED_CHILDREN_LIMIT: usize = 50;
 /// A [`GraphInconsistencyReceiver`] that tolerates inconsistencies resulting from action
 /// rewinding, and fails on all others.
 ///
-/// PORT: `heuristicallyDropNodes` and the Skymeld node-dropping inconsistencies
-/// (`NodeDroppingInconsistencyReceiver`) are not ported: Blaze neither drops nodes heuristically
-/// nor discards the analysis cache in a way that drops nodes the execution phase reads; both
-/// flags are false.
+/// PORT: Java's constructor takes `heuristicallyDropNodes` and `skymeldInconsistenciesExpected`
+/// and tolerates the node-dropping inconsistencies of `NodeDroppingInconsistencyReceiver` with
+/// them (RewindableGraphInconsistencyReceiver.java:67, :126, :151).
+/// `skymeldInconsistenciesExpected` is true under Skymeld when some node dropping is expected:
+/// `--discard_analysis_cache`, `--notrack_incremental_state` or `--heuristically_drop_nodes`
+/// (SequencedSkyframeExecutor.java:323-333). The receiver here is still built without the two
+/// flags (blaze_sky_top execution_phase.rs), so it throws on those inconsistencies where Java
+/// tolerates them. `--heuristically_drop_nodes` drops no node in Blaze yet; Analysis 2's step
+/// ports it with `NodeDroppingInconsistencyReceiver` and the two constructor flags.
+/// `--discard_analysis_cache` does drop analysis nodes in Blaze, as in Java. With
+/// `--notrack_incremental_state` Blaze's nodes keep their edges.
+// PORT: skipped, tolerates inconsistencies only from node dropping, which Blaze does not do: NodeDroppingInconsistencyReceiver.<init> NodeDroppingInconsistencyReceiver.noteInconsistencyAndMaybeThrow NodeDroppingInconsistencyReceiver.isExpectedInconsistency NodeDroppingInconsistencyReceiver.isExpectedInconsistencySkymeld NodeDroppingInconsistencyReceiver.isExpectedInternal
 // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:46 RewindableGraphInconsistencyReceiver
 #[derive(Default)]
 pub struct RewindableGraphInconsistencyReceiver {

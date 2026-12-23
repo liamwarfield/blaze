@@ -291,4 +291,36 @@ mod tests {
         assert_eq!(DigestHashFunction::Sha1.to_string(), "SHA-1");
         assert_eq!(DigestHashFunction::GitSha1.to_string(), "GITSHA1");
     }
+
+    // Port of the JUnit class Blake3HasherTest: `new Blake3Hasher(new Blake3MessageDigest())`
+    // is `DigestHashFunction::Blake3.new_hasher()`, `putBytes` is `update`, and
+    // `hash().toString()` is the lower-case hex of `finish`.
+
+    // Java: src/test/java/com/google/devtools/build/lib/vfs/bazel/Blake3HasherTest.java:28 Blake3HasherTest.emptyHash
+    #[test]
+    fn empty_hash() {
+        let mut h = DigestHashFunction::Blake3.new_hasher();
+
+        let data: [u8; 0] = [];
+        h.update(&data);
+
+        assert_eq!(
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+            hex(&h.finish())
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/vfs/bazel/Blake3HasherTest.java:39 Blake3HasherTest.helloWorld
+    #[test]
+    fn hello_world() {
+        let mut h = DigestHashFunction::Blake3.new_hasher();
+
+        let data = b"hello world";
+        h.update(data);
+
+        assert_eq!(
+            "d74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24",
+            hex(&h.finish())
+        );
+    }
 }

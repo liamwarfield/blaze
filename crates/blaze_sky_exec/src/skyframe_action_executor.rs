@@ -64,6 +64,7 @@ use blaze_skyframe::Environment;
 use blaze_util::check_state;
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
 use blaze_util::profiler::{Profiler, ProfilerTask};
+use blaze_util::semaphore::Semaphore;
 use blaze_vfs::{DirentType, Path, PathFragment, Root, Symlinks};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Mutex, RwLock};
@@ -111,6 +112,7 @@ impl OutputPermissions {
 /// The action contexts registered for this build (`Executor.getContext`), plus the spawn
 /// strategy registry, spawn log context and spawn cache.
 // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:39 BlazeExecutor
+// PORT: skipped (dead-at-pin): their only readers through an Executor are ActionExecutionContext.getFileSystem (ActionExecutionContext.java:366) and ActionExecutionContext.getBugReporter (:429), which have no caller at the pin (blaze_exec action_execution_context.rs:86): BlazeExecutor.getFileSystem BlazeExecutor.getBugReporter
 #[derive(Default)]
 pub struct ActionContexts {
     pub spawn_strategy_registry: Option<Arc<SpawnStrategyRegistry>>,
@@ -174,6 +176,39 @@ impl ActionContexts {
     // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:112 BlazeExecutor.getContext
     pub fn get_any(&self, type_id: TypeId) -> Option<ActionContextRef> {
         self.contexts.get(&type_id).cloned()
+    }
+
+    /// The registry notifications of `BlazeExecutor`'s constructor, which follow its two log
+    /// calls: `spawnStrategyRegistry.notifyUsed(actionContextRegistry)`, with these contexts as
+    /// the action context registry (a `DynamicSpawnStrategy` in use looks up the
+    /// `DynamicStrategyRegistry` there and notifies the dynamic strategies).
+    ///
+    /// PORT: `actionContextRegistry.notifyUsed()` (BlazeExecutor.java:81), which runs first, is
+    /// not here: it calls `ActionContext.usedContext` on every registered context, which these
+    /// contexts do not carry; the `ModuleActionContextRegistry` port takes it up.
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:82 BlazeExecutor.<init>
+    pub fn notify_used(&self) {
+        if let Some(registry) = &self.spawn_strategy_registry {
+            registry.notify_used(Some(self));
+        }
+    }
+}
+
+/// The registered contexts as the `ActionContextRegistry` that `notifyUsed` hands to the
+/// strategies (`ModuleActionContextRegistry implements ActionContext.ActionContextRegistry`).
+// Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:53 ModuleActionContextRegistry
+impl ActionContextRegistry for ActionContexts {
+    fn get_spawn_strategy_registry(&self) -> Option<Arc<SpawnStrategyRegistry>> {
+        self.spawn_strategy_registry.clone()
+    }
+    fn get_spawn_log_context(&self) -> Option<Arc<dyn SpawnLogContext>> {
+        self.spawn_log_context.clone()
+    }
+    fn get_spawn_cache(&self) -> Option<Arc<dyn SpawnCache>> {
+        self.spawn_cache.clone()
+    }
+    fn get_context_any(&self, type_id: TypeId) -> Option<ActionContextRef> {
+        self.get_any(type_id)
     }
 }
 
@@ -275,6 +310,10 @@ struct PreparedForExecution {
     /// to be exactly equal to `--jobs`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:272 SkyframeActionExecutor.actionConcurrencyMeter
     action_concurrency_meter: ActionConcurrencyMeter,
+    /// `--experimental_throttle_action_cache_check`: limits the action cache checks running at
+    /// once to the processors; `None` without the flag.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:260 SkyframeActionExecutor.cacheHitSemaphore
+    cache_hit_semaphore: Option<Semaphore>,
 }
 
 impl PreparedForExecution {
@@ -285,6 +324,17 @@ impl PreparedForExecution {
         self.containing_package_root_lookup = setup.containing_package_root_lookup;
         self.output_checker = setup.output_checker;
         self.finalize_actions = setup.finalize_actions;
+    }
+}
+
+/// A permit of [`PreparedForExecution::cache_hit_semaphore`] that `checkActionCache` holds,
+/// given back when dropped (the `finally` of `checkActionCache`).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:856 SkyframeActionExecutor.checkActionCache
+struct CacheHitPermit<'a>(&'a Semaphore);
+
+impl Drop for CacheHitPermit<'_> {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
@@ -668,6 +718,7 @@ impl Postable for CachedActionEvent {}
 pub struct SkyframeActionExecutor {
     /// The artifact metrics of the build (`BuildMetrics.artifactMetrics`).
     artifact_metrics: crate::metadata_consumer_for_metrics::ArtifactMetricsConsumers,
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:91 BlazeExecutor.getExecRoot
     exec_root: Path,
     action_out_dir: Path,
     external_directory: Path,
@@ -690,12 +741,17 @@ pub struct SkyframeActionExecutor {
     /// `OutputFilter.OUTPUT_EVERYTHING`.
     output_filter: Option<Arc<dyn OutputFilter>>,
     /// `ExecutionOptions.showSubcommands` (`--subcommands`; `executor.reportsSubcommands()`).
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:106 BlazeExecutor.reportsSubcommands
     show_subcommands: ShowSubcommands,
     /// See [`SkyframeActionExecutor::with_lost_inputs_policy`].
     lost_inputs_policy: Option<LostInputsPolicy>,
     /// `buildRequestOptions.jobs` (`--jobs`), read by `prepareForExecution`; see
     /// [`SkyframeActionExecutor::with_jobs`].
     jobs: Option<i32>,
+    /// `CoreOptions.throttleActionCacheCheck` (`--experimental_throttle_action_cache_check`),
+    /// read by `prepareForExecution`; see
+    /// [`SkyframeActionExecutor::with_throttle_action_cache_check`].
+    throttle_action_cache_check: bool,
     /// Java: `rewoundActions`: the actions rewound during the current build after they
     /// completed (`prepareDepForRewinding`).
     rewound_actions: Mutex<HashSet<OwnerlessArtifactWrapper>>,
@@ -817,6 +873,9 @@ impl SkyframeActionExecutor {
             show_subcommands: ShowSubcommands::FALSE,
             lost_inputs_policy: None,
             jobs: None,
+            // The option's default (`defaultValue = "true"`).
+            // Java: com/google/devtools/build/lib/analysis/config/CoreOptions.java:1108 CoreOptions.throttleActionCacheCheck
+            throttle_action_cache_check: true,
             rewound_actions: Mutex::new(HashSet::new()),
             actions_with_lost_outputs: Mutex::new(HashSet::new()),
             action_rewind_strategy:
@@ -914,6 +973,7 @@ impl SkyframeActionExecutor {
             output_checker: None,
             finalize_actions: false,
             action_concurrency_meter: self.new_action_concurrency_meter(),
+            cache_hit_semaphore: self.new_cache_hit_semaphore(),
         };
         prepared.set_action_cache(setup);
         if self.prepared.set(prepared).is_err() {
@@ -948,6 +1008,50 @@ impl SkyframeActionExecutor {
     pub fn with_jobs(mut self, jobs: i32) -> SkyframeActionExecutor {
         self.jobs = Some(jobs);
         self
+    }
+
+    /// Sets `--experimental_throttle_action_cache_check` (`CoreOptions.throttleActionCacheCheck`),
+    /// which `prepareForExecution` reads for the cache hit semaphore; before
+    /// [`SkyframeActionExecutor::prepare_for_execution`].
+    ///
+    /// PORT: no caller sets the flag yet (the `ExecutionToolConfig` wiring waits for its
+    /// step), so every build throttles: right for the default, wrong only for an explicit
+    /// `--noexperimental_throttle_action_cache_check`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:368 SkyframeActionExecutor.prepareForExecution
+    pub fn with_throttle_action_cache_check(
+        mut self,
+        throttle_action_cache_check: bool,
+    ) -> SkyframeActionExecutor {
+        self.throttle_action_cache_check = throttle_action_cache_check;
+        self
+    }
+
+    /// The semaphore `prepareForExecution` makes: one permit per processor
+    /// (`Runtime.getRuntime().availableProcessors()`) with the throttle flag and without async
+    /// execution, else `None`.
+    ///
+    /// PORT: `useAsyncExecution` is false here, see
+    /// [`SkyframeActionExecutor::new_action_concurrency_meter`].
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:368 SkyframeActionExecutor.prepareForExecution
+    fn new_cache_hit_semaphore(&self) -> Option<Semaphore> {
+        let use_async_execution = false;
+        if !use_async_execution && self.throttle_action_cache_check {
+            Some(Semaphore::new(
+                blaze_optdefs::common::local_host_capacity::available_processors(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// The cache hit semaphore of this build; `None` without
+    /// `--experimental_throttle_action_cache_check`.
+    ///
+    /// PORT: no Java counterpart (Java's field is private); a view for this crate's tests, which
+    /// see the semaphore's creation, that every cache check gives its permit back, and make a
+    /// check wait for a permit.
+    pub fn cache_hit_semaphore(&self) -> Option<&Semaphore> {
+        self.prepared().cache_hit_semaphore.as_ref()
     }
 
     /// The meter `prepareForExecution` makes: `jobs` permits without async execution.
@@ -2756,8 +2860,27 @@ impl SkyframeActionExecutor {
         resolved_cache_artifacts: Option<&[Artifact]>,
         client_env: &IndexMap<String, String>,
     ) -> Result<Option<Token>, ExecutionFailure> {
-        // PORT: cacheHitSemaphore (--experimental_throttle_action_cache_check) only throttles
-        // concurrent cache checks; its wait time is a BEP metric. Not ported.
+        // The permit is given back on every exit (Java's finally).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:856 SkyframeActionExecutor.checkActionCache
+        let _permit = match &self.prepared().cache_hit_semaphore {
+            Some(cache_hit_semaphore) => {
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:773 SkyframeActionExecutor.checkActionCache
+                let stopwatch = Instant::now();
+                {
+                    let _c = Profiler::instance()
+                        .profile(ProfilerTask::ACTION_CHECK, "acquiring semaphore");
+                    cache_hit_semaphore
+                        .acquire(&blaze_shell::thread_interrupt::interrupted)
+                        .map_err(|_| ExecutionFailure::Interrupted)?;
+                }
+                let elapsed = stopwatch.elapsed();
+                self.prepared()
+                    .action_cache_checker
+                    .add_cache_check_semaphore_wait_time(elapsed.as_millis() as i64);
+                Some(CacheHitPermit(cache_hit_semaphore))
+            }
+            None => None,
+        };
         self.check_action_cache_inputs_supported(action.as_ref());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
         let _c =
@@ -5417,6 +5540,8 @@ struct ActionExecutionContextImpl<'a> {
     action_file_system: Option<Arc<RemoteActionFileSystem>>,
     file_out_err: FileOutErr,
     rich_artifact_data: Mutex<Option<Arc<RunfilesArtifactValue>>>,
+    /// `executor.getClock()`: `BlazeClock.instance()`.
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:96 BlazeExecutor.getClock
     clock: JavaClock,
     /// `eventHandler`: `selectEventHandler(action)` when the context was created.
     event_handler: Arc<dyn ExtendedEventHandler>,

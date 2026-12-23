@@ -1645,7 +1645,6 @@ fn cache_cleared_for_exec_when_exec_options_change() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:1303 AnalysisCachingTest.cacheNotClearedWhenAllowedOptionsChange
 #[test]
-#[ignore = "Blaze analyzes //test:top again when the first configuration comes back (Java: 0); the node that changes is not found yet"]
 fn cache_not_cleared_when_allowed_options_change() {
     let mut t = set_up();
     setup_diff_reset_testing(&mut t);
@@ -2311,7 +2310,6 @@ fn cache_clear_message_after_discard_analysis_cache_build_with_relevant_option_c
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/AnalysisCachingTest.java:1749 AnalysisCachingTest.throwsIfAnalysisCacheIsDiscardedWhenOptionSet_nativeOption
 #[test]
-#[ignore = "after the update that fails with analysis cache would have been discarded, getExistingValue finds no //test:top node (Java: the same instance); the cause is not found yet"]
 fn throws_if_analysis_cache_is_discarded_when_option_set_native_option() {
     let mut t = set_up();
     setup_diff_reset_testing(&mut t);

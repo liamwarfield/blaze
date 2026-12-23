@@ -62,9 +62,10 @@ use blaze_util::string_encoding::{internal_to_platform, platform_to_internal};
 use blaze_bzlmod_model::ExternalDepsException;
 use blaze_skyframe::{ComputeError, EvaluatorBuilder, SkyFunctionException, Transience};
 
+#[cfg(any(test, feature = "testing"))]
+pub use config::BuiltinRepositoryDirectoryLookup;
 pub use config::{
-    BAZEL_VERSION, BzlmodConfig, BzlmodConfigError,
-    RepositoryDirectoryLookup, builtin_modules,
+    BAZEL_VERSION, BzlmodConfig, BzlmodConfigError, RepositoryDirectoryLookup, builtin_modules,
 };
 pub use extension_placeholder::{
     check_single_extension, compute_single_extension, register_lockfile_only_extension_functions,
@@ -75,11 +76,9 @@ pub use keys::{
     SingleExtensionEvalKey, SingleExtensionKey, SingleExtensionValue, YankedVersionsKey,
 };
 pub use lock_file::{ENABLED_IN_MODES, after_command};
-pub use module_file_function::{PackageLookup, PackageLookupResult};
 #[cfg(any(test, feature = "testing"))]
 pub use module_file_function::BuiltinPackageLookup;
-#[cfg(any(test, feature = "testing"))]
-pub use config::BuiltinRepositoryDirectoryLookup;
+pub use module_file_function::{PackageLookup, PackageLookupResult};
 pub use precomputed::{
     ClientEnvironmentKey, EnvironmentVariableValue, Precomputed, PrecomputedKey, PrecomputedValue,
 };
@@ -127,7 +126,8 @@ pub fn register_bzlmod_functions(
 ) -> EvaluatorBuilder {
     debug_print::register_debug_prints();
     let mut builder = builder;
-    builder = precomputed::STARLARK_SEMANTICS.set(builder, config.starlark_semantics.clone());
+    // `PrecomputedValue.STARLARK_SEMANTICS` is not among these values: the executor injects it
+    // (SkyframeExecutor.java:1525 setStarlarkSemantics, from preparePackageLoading :1723).
     builder = precomputed::INJECTED_REPOSITORIES.set(builder, config.injected_repositories.clone());
     builder = precomputed::MODULE_OVERRIDES.set(builder, config.module_overrides.clone());
     builder = precomputed::REGISTRIES.set(builder, config.registries.clone());

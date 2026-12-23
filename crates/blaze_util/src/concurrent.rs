@@ -53,16 +53,11 @@ pub mod throwable;
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): AddressFreer.run
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): AddressFreer.<init>
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.concurrencyLevel
-// PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.newWeakInterner
+// PORT: ported elsewhere, in blaze_actions/src/actions/action_environment.rs: BlazeInterners.newWeakInterner
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.newStrongInterner
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.intern
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.run
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.runIfNotCancelled
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.awaitCompletion
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.awaitCompletionUninterruptibly
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.cancelAndAwait
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.checkCanAwait
-// PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.runCompletion
+// PORT: skipped (rust-idiom): the task interface is a closure type (`Task<E>`, blaze_remote/src/cancellable_task.rs): CancellableTask.run
+// PORT: ported elsewhere, in blaze_remote/src/cancellable_task.rs: CancellableTask.runIfNotCancelled, CancellableTask.awaitCompletion, CancellableTask.awaitCompletionUninterruptibly, CancellableTask.cancelAndAwait, CancellableTask.checkCanAwait, CancellableTask.runCompletion
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.tryAppend
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.take
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.size
@@ -78,9 +73,9 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.evictForTesting
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.peekCachedValue
 // PORT: skipped, replaced by joining std threads: ExecutorUtil.uninterruptibleShutdownNow
-// PORT: skipped, replaced by joining std threads: ExecutorUtil.interruptibleShutdown
+// PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: ExecutorUtil.interruptibleShutdown
 // PORT: skipped, replaced by joining std threads: ExecutorUtil.uninterruptibleShutdown
-// PORT: skipped, replaced by joining std threads: ExecutorUtil.shutdownImpl
+// PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs: ExecutorUtil.shutdownImpl
 // PORT: skipped, replaced by joining std threads: ExecutorUtil.newSlackPool
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.create
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.incrementAndGet
@@ -165,7 +160,7 @@ pub mod throwable;
 // PORT: skipped, replaced by the evaluator sharded maps (blaze_skyframe): Sharder.iterator
 // PORT: skipped, unused at the pin (no other class refers to it): StripedKeyedLocker.lockAndMakeAutoUnlocker
 // PORT: skipped, unused at the pin (no other class refers to it): StripedKeyedLocker.writeLock
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.execute
+// PORT: ported elsewhere, in blaze_remote/src/merkletree/merkle_tree_computer.rs: TaskDeduplicator.execute
 // PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.ongoingExecutionForTesting
 // PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.attributes
 // PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.cancel
@@ -200,7 +195,7 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.anySuccessfulOrThrow
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.voidOrThrow
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.getError
-// PORT: skipped, replaced by blaze_server::interruptible: Uninterruptibles.callUninterruptibly
+// PORT: ported elsewhere, in blaze_sky_top/src/skyframe_executor.rs: Uninterruptibles.callUninterruptibly
 // PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.add
 // PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.poll
 // PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.steal

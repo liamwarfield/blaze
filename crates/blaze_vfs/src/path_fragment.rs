@@ -111,7 +111,7 @@ impl PathFragment {
     }
 
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:146 PathFragment.makePathFragment
-    // PORT: skipped (rust-idiom): the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.getDriveStrLength
+    // PORT: skipped (rust-idiom): the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.RelativePathFragment.getDriveStrLength, PathFragment.UnixStyleAbsolutePathFragment.getDriveStrLength, PathFragment.WindowsStyleAbsolutePathFragment.getDriveStrLength
     fn make_path_fragment(normalized_path: Arc<str>, drive_str_length: usize) -> PathFragment {
         match drive_str_length {
             0 | 1 | 3 => PathFragment {

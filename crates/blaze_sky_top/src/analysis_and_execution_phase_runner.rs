@@ -115,8 +115,10 @@ pub fn execute(
         if let Some(failure_detail) =
             build_view::create_analysis_failure_detail(loading_result, None)
         {
+            // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:152 AnalysisAndExecutionPhaseRunner.execute
             return Err(BuildToolError::BuildFailed {
-                message: failure_detail.message.clone(),
+                message: Some(failure_detail.message.clone()),
+                error_already_shown: false,
                 failure_detail,
             }
             .into());

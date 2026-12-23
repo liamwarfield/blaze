@@ -634,7 +634,8 @@ pub fn get_action(
 /// PORT: `ActionGraphVisitor` and `BipartiteVisitor` (its only use) are folded in; the visited
 /// sets are keyed by identity (actions) and by artifact equality, as Java's `HashMap`s are.
 // Java: com/google/devtools/build/lib/analysis/PrintActionVisitor.java:28 PrintActionVisitor
-// Java: com/google/devtools/build/lib/actions/ActionGraphVisitor.java:23 ActionGraphVisitor
+// Java: com/google/devtools/build/lib/actions/ActionGraphVisitor.java:20 ActionGraphVisitor
+// PORT: skipped (dead-at-pin): no caller at the pin: ActionGraphVisitor.visitArtifacts
 // Java: com/google/devtools/build/lib/actions/BipartiteVisitor.java:28 BipartiteVisitor
 struct PrintActionVisitor<'a, F: Fn(&ActionRef) -> bool> {
     action_graph: &'a SkyframeActionGraph<'a>,
@@ -658,6 +659,7 @@ impl<'a, F: Fn(&ActionRef) -> bool> PrintActionVisitor<'a, F> {
     /// Creates a new visitor for the actions associated with the given target that have a
     /// matching mnemonic.
     // Java: com/google/devtools/build/lib/analysis/PrintActionVisitor.java:38 PrintActionVisitor.<init>
+    // Java: com/google/devtools/build/lib/actions/ActionGraphVisitor.java:25 ActionGraphVisitor.<init>
     fn new(
         action_graph: &'a SkyframeActionGraph<'a>,
         target: &ConfiguredTarget,
@@ -675,6 +677,8 @@ impl<'a, F: Fn(&ActionRef) -> bool> PrintActionVisitor<'a, F> {
     }
 
     // Java: com/google/devtools/build/lib/analysis/PrintActionVisitor.java:47 PrintActionVisitor.shouldVisit
+    // (overrides the default, which visits every action)
+    // Java: com/google/devtools/build/lib/actions/ActionGraphVisitor.java:49 ActionGraphVisitor.shouldVisit
     fn should_visit_action(&self, action: &ActionRef) -> bool {
         let owner = action.get_owner();
         owner.get_label() == Some(&self.target_label)
@@ -726,6 +730,7 @@ impl<'a, F: Fn(&ActionRef) -> bool> PrintActionVisitor<'a, F> {
                     // white(artifact)
                     let action = self.action_graph.get_generating_action(&artifact);
                     // visitArtifact(artifact): no-op hook.
+                    // Java: com/google/devtools/build/lib/actions/ActionGraphVisitor.java:34 ActionGraphVisitor.visitArtifact
                     if let Some(action) = action
                         && self.should_visit_action(&action)
                     {
@@ -740,6 +745,7 @@ impl<'a, F: Fn(&ActionRef) -> bool> PrintActionVisitor<'a, F> {
                     // black(action)
                     self.visit_action(&action);
                     // shouldVisit(Artifact) is always true.
+                    // Java: com/google/devtools/build/lib/actions/ActionGraphVisitor.java:59 ActionGraphVisitor.shouldVisit
                     let inputs: VecDeque<Visit> = action
                         .get_inputs()
                         .to_list()

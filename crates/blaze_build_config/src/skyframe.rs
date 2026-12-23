@@ -27,7 +27,7 @@ use blaze_starlark::StarlarkSemantics;
 
 /// `PrecomputedValue.STARLARK_SEMANTICS` (the same node as blaze_sky_loading's, by name).
 // Java: com/google/devtools/build/lib/skyframe/PrecomputedValue.java:85 PrecomputedValue.STARLARK_SEMANTICS
-static STARLARK_SEMANTICS: blaze_skyframe::precomputed::Precomputed<StarlarkSemantics> =
+pub static STARLARK_SEMANTICS: blaze_skyframe::precomputed::Precomputed<StarlarkSemantics> =
     blaze_skyframe::precomputed::Precomputed::new("starlark_semantics");
 use blaze_vfs::{Path, RootedPath};
 use indexmap::IndexMap;
@@ -436,9 +436,13 @@ fn platform_mapping_function_exception_missing_input_file(message: String) -> Co
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingException.java:21 PlatformMappingException.<init>
     // `super(cause)`: the message is the cause's toString().
     persistent(ConfigurationError::PlatformMapping(format!(
+        // Java: com/google/devtools/build/lib/actions/MissingInputFileException.java:33 MissingInputFileException.<init>
         "com.google.devtools.build.lib.actions.MissingInputFileException: {message}"
     )))
 }
+
+// PORT: skipped (dead-at-pin): the exception is always wrapped in PlatformMappingException, which no reader asks for its cause's code (the reason given on the createFailureDetail line below): MissingInputFileException.getDetailedExitCode
+// PORT: skipped (dead-at-pin): no caller at the pin (the type is named only at PlatformMappingFunction.java:102/:138/:353, PlatformMappingException.java:21 and the two test asserts; none reads the location): MissingInputFileException.getLocation
 
 // PORT: skipped (rust-idiom): the function is a plain fn registered with the evaluator (the options classes come from the configuration client): PlatformMappingFunction.<init>
 // PORT: skipped (dead-at-pin): the FailureDetail is built (PlatformMappingFunction.java:103, :139) inside a MissingInputFileException that is always wrapped in PlatformMappingException (PlatformMappingException.java:21), which is not a DetailedException; its four readers take getMessage() or rethrow it (SkyframeExecutor.java:2227 InvalidConfigurationException(PLATFORM_MAPPING_EVALUATION_FAILURE, e), DependencyResolver.java:785 ConfiguredValueCreationException(target, getMessage()), BaselineOptionsFunction.java:114 and BuildConfigurationKeyFunction.java:69 rethrow), none calls getCause(), and the codes PLATFORM_MAPPINGS_FILE_IS_DIRECTORY and PLATFORM_MAPPINGS_FILE_NOT_FOUND appear nowhere else in src/main/java; the error keeps the message: PlatformMappingFunction.createFailureDetail

@@ -1736,10 +1736,92 @@ fn interrupted_during_rewind_stops_normally() {
     });
 }
 
+/// `FAILED_RESULT`: a spawn that exited with 1 on the "remote" runner.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:857 RewindingTestsHelper.FAILED_RESULT
+fn failed_result() -> blaze_exec::actions::spawn_result::SpawnResult {
+    use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
+    blaze_exec::actions::spawn_result::SpawnResultBuilder::new()
+        .set_status(blaze_exec::actions::spawn_result::Status::NonZeroExit)
+        .set_exit_code(1)
+        .set_failure_detail(FailureDetail {
+            category: Some(failure_detail::Category::Spawn(failure_details::Spawn {
+                code: failure_details::spawn::Code::NonZeroExit as i32,
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+        .set_runner_name("remote")
+        .build()
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:202 RewindingTest.failureDuringRewindStopsNormally
 #[test]
-#[ignore = "asserts BuildFailedException.getMessage() (null with --keep_going, the failing action's error otherwise); Blaze's build command keeps that exception as BuildToolError::BuildFailed { message } inside the command and the fixture's command result carries only the exit code and the FailureDetail (blaze_runtime command result, not this fixture's crate); waits on the server thread (blaze_runtime command result)"]
-fn failure_during_rewind_stops_normally() {}
+fn failure_during_rewind_stops_normally() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:868 RewindingTestsHelper.runFailureDuringRewindStopsNormally
+        // This test sets up two genrules, and makes the first execution of rule2 fail, saying
+        // that the file produced by rule1 is missing. The execution of rule1 fails. The build
+        // should stop with that failure (and not crash).
+        write_two_genrule_package(&t.test_case);
+
+        let controller = t.helper.spawn_controller.clone();
+        t.helper
+            .add_spawn_shim("Executing genrule //test:rule2", move |spawn, context| {
+                controller.add_spawn_shim(
+                    "Executing genrule //test:rule1",
+                    Box::new(|_: &dyn Spawn, _: &dyn ActionExecutionContext| {
+                        // new SpawnExecException("kaboom", FAILED_RESULT,
+                        // /* forciblyRunRemotely= */ false, /* catastrophe= */ false): the
+                        // three-argument constructor takes catastrophe from the result, false
+                        // for NON_ZERO_EXIT.
+                        Ok(ExecResult::of_exception(
+                            blaze_exec::actions::exec_exception::SpawnExecException::new(
+                                "kaboom".to_owned(),
+                                failed_result(),
+                                /* forcibly_run_remotely= */ false,
+                            )
+                            .into(),
+                        ))
+                    }),
+                );
+                let lost_inputs = [get_input_with_name(spawn, "intermediate.txt")];
+                create_lost_inputs_exec_exception(context, &lost_inputs)
+            });
+
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        // assertThrows(BuildFailedException.class, () -> testCase.buildTarget("//test:rule2"))
+        let result = t.test_case.build_target(&["//test:rule2"]);
+        let build_failed_message: Option<Option<String>> = result
+            .get_build_failed_message()
+            .map(|message| message.map(str::to_owned));
+
+        let error_detail = "Executing genrule //test:rule1 failed: (Exit 1)";
+        let Some(build_failed_message) = build_failed_message else {
+            panic!(
+                "no BuildFailedException: {:?}",
+                t.test_case
+                    .get_last_command_result()
+                    .and_then(|r| r.get_failure_detail().map(|d| d.message.clone()))
+            );
+        };
+        if t.keep_going {
+            assert_eq!(build_failed_message, None);
+        } else {
+            let message = build_failed_message.expect("a BuildFailedException message");
+            assert!(message.contains(error_detail), "{message:?}");
+        }
+        assert_contains_error(&t.test_case, error_detail);
+        assert_output_for_stop_before_rewound_reexecution(&t.helper);
+        let rewound_keys = rewound_keys.lock().clone();
+        assert_only_actions_rewound(&rewound_keys);
+        assert_contains_exactly(
+            &rewound_artifact_owner_labels(&rewound_keys),
+            &["//test:rule1"],
+        );
+        assert_output_for_rule2_not_created(&t.test_case);
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:219 RewindingTest.intermediateActionRewound
 #[test]

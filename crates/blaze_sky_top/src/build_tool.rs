@@ -420,17 +420,19 @@ impl BuildRequest {
 /// `processRequest`).
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum BuildToolError {
-    /// `BuildFailedException`: its message (empty: `isErrorAlreadyShown()`, a null message in
-    /// Java) and its detailed exit code's failure detail. `isCatastrophic()` travels beside it
-    /// (blaze_runtime `RethrownException::BuildFailed { catastrophic }`).
+    /// `BuildFailedException`: its message (`None`: Java's null), the `errorAlreadyShown`
+    /// argument of its constructor and its detailed exit code's failure detail.
+    /// `isCatastrophic()` travels beside it (blaze_runtime `RethrownException::BuildFailed {
+    /// catastrophic }`).
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:43 BuildFailedException.<init>
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:51 BuildFailedException.<init>
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:62 BuildFailedException.isCatastrophic
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:66 BuildFailedException.isErrorAlreadyShown
     // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:70 BuildFailedException.getDetailedExitCode
-    #[error("{message}")]
+    #[error("{}", .message.as_deref().unwrap_or_default())]
     BuildFailed {
-        message: String,
+        message: Option<String>,
+        error_already_shown: bool,
         failure_detail: FailureDetail,
     },
     /// `TargetParsingException`, with its `getDetailedExitCode()`.
@@ -466,6 +468,22 @@ pub enum BuildToolError {
     /// `InterruptedException`.
     #[error("interrupted")]
     Interrupted,
+}
+
+impl BuildToolError {
+    /// `BuildFailedException.isErrorAlreadyShown()`: the constructor's flag, or a null message.
+    /// Only a `BuildFailedException` has it.
+    // Java: com/google/devtools/build/lib/actions/BuildFailedException.java:66 BuildFailedException.isErrorAlreadyShown
+    pub fn is_error_already_shown(&self) -> bool {
+        match self {
+            BuildToolError::BuildFailed {
+                message,
+                error_already_shown,
+                ..
+            } => *error_already_shown || message.is_none(),
+            other => unreachable!("isErrorAlreadyShown of a {other:?}: not a BuildFailedException"),
+        }
+    }
 }
 
 /// Something that operates on the results of the analysis phase (Java
@@ -599,6 +617,8 @@ pub trait TargetValidator {
 /// is ported in blaze_cquery, which depends on this crate; the build command installs it
 /// ([`BuildTool::with_aquery_dump_after_build`]).
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:774 BuildTool.dumpSkyframeStateAfterBuild
+// Java: com/google/devtools/build/lib/buildtool/PostExecutionDumpException.java:17 PostExecutionDumpException
+// PORT: skipped (rust-idiom), the exception is its message (`Err(String)`); its one handler (BuildTool.java:991) reads only getMessage(), and the thrower builds the cause-only constructor's message (the cause's toString()): PostExecutionDumpException.<init>
 pub trait AqueryDumpAfterBuild {
     fn dump_skyframe_state_after_build(
         &self,
@@ -725,6 +745,14 @@ pub struct BuildTool<'a> {
     /// ([`BuildTool::with_quiescing_executors`]).
     quiescing_executors:
         Option<Arc<dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors>>,
+    /// The message of the `BuildFailedException` that `processRequest` caught (`Some(None)`:
+    /// Java's null message); `None` when it caught none.
+    ///
+    /// PORT: Blaze-only. Java's test wrapper calls `buildTargets` itself and sees the exception
+    /// (BlazeRuntimeWrapper.java:536); Blaze's test fixture runs the build command through the
+    /// dispatcher, so the command hands the message back in its result
+    /// (`BlazeCommandResult::get_build_failed_message`).
+    build_failed_message: parking_lot::Mutex<Option<Option<String>>>,
 }
 
 impl<'a> BuildTool<'a> {
@@ -748,6 +776,7 @@ impl<'a> BuildTool<'a> {
             analysis_and_execution_entered: std::sync::atomic::AtomicBool::new(false),
             tracks_state_for_incrementality,
             quiescing_executors: None,
+            build_failed_message: parking_lot::Mutex::new(None),
         }
     }
 
@@ -779,6 +808,11 @@ impl<'a> BuildTool<'a> {
     pub fn analysis_and_execution_entered(&self) -> bool {
         self.analysis_and_execution_entered
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The message of the `BuildFailedException` that `processRequest` caught (see the field).
+    pub fn get_build_failed_message(&self) -> Option<Option<String>> {
+        self.build_failed_message.lock().clone()
     }
 
     /// The build event stream's posting points.
@@ -852,15 +886,25 @@ impl<'a> BuildTool<'a> {
                 }
                 DetailedExitCode::success()
             }
-            Err(BuildToolError::BuildFailed {
-                message,
-                failure_detail,
-            }) => {
-                // The actual error has not already been reported by the Builder.
-                // PORT: keep-going BuildFailedExceptions without a message are reported at the
-                // error site; this mirrors !e.isErrorAlreadyShown().
-                if !message.is_empty() {
-                    self.reporter.handle(&Event::error(message));
+            Err(error @ BuildToolError::BuildFailed { .. }) => {
+                let error_already_shown = error.is_error_already_shown();
+                let BuildToolError::BuildFailed {
+                    message,
+                    failure_detail,
+                    ..
+                } = error
+                else {
+                    unreachable!("matched as a BuildFailedException")
+                };
+                *self.build_failed_message.lock() = Some(message.clone());
+                // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:931 BuildTool.processRequest
+                if !error_already_shown {
+                    // The actual error has not already been reported by the Builder.
+                    // reportExceptionError(e): only a non-null message.
+                    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:852 BuildTool.reportExceptionError
+                    if let Some(message) = message {
+                        self.reporter.handle(&Event::error(message));
+                    }
                 }
                 DetailedExitCode::of_exit_code(exit_code_of(&failure_detail), failure_detail)
             }
@@ -938,13 +982,13 @@ impl<'a> BuildTool<'a> {
             }
         }
         // buildOptions = runtime.createBuildOptions(request), under the task
-        // "createBuildOptions": the executor was created with the request's build options as its
-        // baseline (see skyframe_executor.rs).
+        // "createBuildOptions": the executor was created with the request's build options (see
+        // skyframe_executor.rs).
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:280 BuildTool.buildTargets
         let build_options = {
             let _c = blaze_util::profiler::Profiler::instance().profile_info("createBuildOptions");
             self.skyframe_executor
-                .get_baseline_configuration()
+                .get_top_level_build_options()
                 .expect("IllegalStateException: the executor has no build options")
         };
         // try { ... } finally { if (!catastrophe) { ... env.ensureBuildInfoPosted(); } }
@@ -1152,8 +1196,11 @@ impl<'a> BuildTool<'a> {
                 hooks.no_execution();
             }
             if let Some(delayed_failure_detail) = analysis_result.get_failure_detail() {
+                // new BuildFailedException(message, detailedExitCode): errorAlreadyShown false.
+                // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:564 BuildTool.buildTargetsWithoutMergedAnalysisExecution
                 return Err(BuildToolError::BuildFailed {
-                    message: delayed_failure_detail.message.clone(),
+                    message: Some(delayed_failure_detail.message.clone()),
+                    error_already_shown: false,
                     failure_detail: delayed_failure_detail.clone(),
                 });
             }
@@ -1331,8 +1378,10 @@ impl<'a> BuildTool<'a> {
         if let Some(execution_detailed_exit_code) =
             analysis_and_execution_result.get_execution_detailed_exit_code()
         {
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:694 BuildTool.buildTargetsWithMergedAnalysisExecution
             return Err(BuildToolError::BuildFailed {
-                message: String::new(),
+                message: None,
+                error_already_shown: false,
                 failure_detail: execution_detailed_exit_code
                     .get_failure_detail()
                     .cloned()
@@ -1341,8 +1390,10 @@ impl<'a> BuildTool<'a> {
         }
 
         if let Some(delayed_failure_detail) = analysis_and_execution_result.get_failure_detail() {
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:700 BuildTool.buildTargetsWithMergedAnalysisExecution
             return Err(BuildToolError::BuildFailed {
-                message: delayed_failure_detail.message.clone(),
+                message: Some(delayed_failure_detail.message.clone()),
+                error_already_shown: false,
                 failure_detail: delayed_failure_detail.clone(),
             });
         }

@@ -822,6 +822,97 @@ mod other_symlink_actions {
         assert_eq!(action.get_primary_output(), output_artifact);
     }
 
+    /// `UnresolvedSymlinkActionTest.setUp`: the unresolved-symlink output `symlink` in the bin
+    /// root and its action to `../some/relative/path`.
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkActionTest.java:58 UnresolvedSymlinkActionTest.setUp
+    fn unresolved_symlink_set_up() -> (TestDirs, blaze_actions::Artifact, UnresolvedSymlinkAction) {
+        let dirs = TestDirs::new();
+        let output_artifact =
+            dirs.special_artifact("symlink", SpecialArtifactType::UNRESOLVED_SYMLINK);
+        output_artifact
+            .get_path()
+            .get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        let action = UnresolvedSymlinkAction::create(
+            null_action_owner(),
+            output_artifact.clone(),
+            "../some/relative/path",
+            SymlinkTargetType::UNSPECIFIED,
+            "Creating unresolved symlink",
+        );
+        (dirs, output_artifact, action)
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkActionTest.java:183 UnresolvedSymlinkActionTest.computeKey
+    fn compute_key(action: &UnresolvedSymlinkAction) -> String {
+        let mut fp = blaze_util::Fingerprint::new();
+        action
+            .compute_key(
+                &blaze_actions::actions::action_key_context::ActionKeyContext::new(),
+                None,
+                &mut fp,
+            )
+            .unwrap();
+        fp.hex_digest_and_reset()
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkActionTest.java:80 UnresolvedSymlinkActionTest.testInputsAreEmpty
+    #[test]
+    fn test_inputs_are_empty() {
+        let (_dirs, _output_artifact, action) = unresolved_symlink_set_up();
+        assert!(action.get_inputs().to_list().is_empty());
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkActionTest.java:85 UnresolvedSymlinkActionTest.testOutputArtifactIsOutput
+    #[test]
+    fn test_output_artifact_is_output() {
+        let (_dirs, output_artifact, action) = unresolved_symlink_set_up();
+        assert_eq!(action.get_outputs(), vec![output_artifact]);
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkActionTest.java:90 UnresolvedSymlinkActionTest.testTargetAffectsKey
+    #[test]
+    fn test_target_affects_key() {
+        let (_dirs, output_artifact, _action) = unresolved_symlink_set_up();
+        let action1 = UnresolvedSymlinkAction::create(
+            null_action_owner(),
+            output_artifact.clone(),
+            "some/path",
+            SymlinkTargetType::UNSPECIFIED,
+            "Creating unresolved symlink",
+        );
+        let action2 = UnresolvedSymlinkAction::create(
+            null_action_owner(),
+            output_artifact,
+            "some/other/path",
+            SymlinkTargetType::UNSPECIFIED,
+            "Creating unresolved symlink",
+        );
+        assert_ne!(compute_key(&action1), compute_key(&action2));
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/UnresolvedSymlinkActionTest.java:110 UnresolvedSymlinkActionTest.testTargetTypeAffectsKey
+    #[test]
+    fn test_target_type_affects_key() {
+        let (_dirs, output_artifact, _action) = unresolved_symlink_set_up();
+        let create = |t| {
+            UnresolvedSymlinkAction::create(
+                null_action_owner(),
+                output_artifact.clone(),
+                "some/path",
+                t,
+                "Creating unresolved symlink",
+            )
+        };
+        let action1 = create(SymlinkTargetType::UNSPECIFIED);
+        let action2 = create(SymlinkTargetType::FILE);
+        let action3 = create(SymlinkTargetType::DIRECTORY);
+        assert_ne!(compute_key(&action1), compute_key(&action2));
+        assert_ne!(compute_key(&action2), compute_key(&action3));
+    }
+
     #[test]
     fn runfiles_tree_action_sets_rich_artifact_data() {
         let dirs = TestDirs::new();

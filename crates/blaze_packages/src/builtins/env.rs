@@ -41,12 +41,14 @@ pub enum Guard {
     // Java: net/starlark/java/eval/FlagGuardedValue.java:60 FlagGuardedValue.onlyWhenIncompatibleFlagIsFalse
     WhenIncompatibleFlagIsFalse { flag: &'static str, get: FlagGetter },
     /// `ContextGuardedValue.onlyInAllowedRepos(obj, allowedEntries)`.
-    // Java: com/google/devtools/build/lib/starlarkbuildapi/core/ContextGuardedValue.java:35 ContextGuardedValue.onlyInAllowedRepos
+    // Java: com/google/devtools/build/lib/starlarkbuildapi/core/ContextGuardedValue.java:41 ContextGuardedValue.onlyInAllowedRepos
+    // PORT: skipped (rust-idiom): the private constructor of a static-only class: ContextGuardedValue.<init>
     InAllowedRepos {
         allowed_entries: Vec<PackageIdentifier>,
     },
     /// `ContextAndFlagGuardedValue.onlyInAllowedReposOrWhenIncompatibleFlagIsFalse`.
-    // Java: com/google/devtools/build/lib/starlarkbuildapi/core/ContextAndFlagGuardedValue.java:35 ContextAndFlagGuardedValue.onlyInAllowedReposOrWhenIncompatibleFlagIsFalse
+    // Java: com/google/devtools/build/lib/starlarkbuildapi/core/ContextAndFlagGuardedValue.java:40 ContextAndFlagGuardedValue.onlyInAllowedReposOrWhenIncompatibleFlagIsFalse
+    // PORT: skipped (rust-idiom): the private constructor of a static-only class: ContextAndFlagGuardedValue.<init>
     InAllowedReposOrWhenIncompatibleFlagIsFalse {
         flag: &'static str,
         get: FlagGetter,
@@ -104,7 +106,7 @@ impl Guard {
         }
     }
 
-    // Java: com/google/devtools/build/lib/starlarkbuildapi/core/ContextGuardedValue.java:41 ContextGuardedValue.isObjectAccessibleUsingSemantics
+    // Java: com/google/devtools/build/lib/starlarkbuildapi/core/ContextGuardedValue.java:45 ContextGuardedValue.isObjectAccessibleUsingSemantics
     fn in_allowed_repos(allowed_entries: &[PackageIdentifier], label: Option<&Label>) -> bool {
         // Filtering of predeclareds is only done at compile time, when the client data is
         // BazelCompileContext and not BazelModuleContext.

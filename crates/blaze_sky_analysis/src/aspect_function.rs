@@ -495,7 +495,6 @@ impl AspectFunction {
         let starlark_exec_transition: Option<Arc<StarlarkAttributeTransitionProvider>> =
             match load_starlark_exec_transition_provider(
                 configuration.map(|c| &**c.get_options()),
-                &self.services,
                 env,
             )? {
                 Ok(Some(t)) => t,

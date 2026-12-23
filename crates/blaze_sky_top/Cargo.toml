@@ -6,8 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# The analysis test harness (`testing` module) for other crates' tests.
-testing = []
+# The analysis test harness (`testing` module) for other crates' tests; it needs the
+# engine's test hooks (Evaluator::delete_matching_for_testing).
+testing = ["blaze_skyframe/testing"]
 
 [dependencies]
 blaze_util = { path = "../blaze_util" }
@@ -57,6 +58,8 @@ blaze_bep = { path = "../blaze_bep" }
 blaze_shell = { path = "../blaze_shell" }
 
 [dev-dependencies]
+# The engine's test hooks for this crate's own harness build.
+blaze_skyframe = { path = "../blaze_skyframe", features = ["testing"] }
 # The shared ActionsTestUtil helpers (action_template_expansion_function_test).
 blaze_analysis = { path = "../blaze_analysis", features = ["testing"] }
 # OS of the resource-set tests (StarlarkRuleContextTest).

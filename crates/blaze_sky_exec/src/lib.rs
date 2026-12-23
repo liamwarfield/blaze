@@ -37,6 +37,7 @@ pub mod discovery_env;
 pub mod events;
 pub mod keys;
 pub mod metadata_consumer_for_metrics;
+pub mod module_action_context_registry;
 pub mod output_checker;
 pub mod recursive_filesystem_traversal_function;
 pub mod rewinding;

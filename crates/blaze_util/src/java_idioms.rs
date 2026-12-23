@@ -7,7 +7,8 @@
 // PORT: skipped (rust-idiom): Result (derive(PartialEq, Hash, Debug) where needed): ValueOrException.ofValue, ValueOrException.ofException, ValueOrException.isPresent
 // PORT: skipped (rust-idiom): Result (derive(PartialEq, Hash, Debug) where needed): ValueOrException.get, ValueOrException.getUnchecked, ValueOrException.getException
 // PORT: skipped (rust-idiom): Result (derive(PartialEq, Hash, Debug) where needed): ValueOrException.toString, ValueOrException.equals, ValueOrException.hashCode
-// PORT: skipped (rust-idiom): Rust tuples: Pair.of, Pair.getFirst, Pair.getSecond, Pair.equals, Pair.hashCode
+// PORT: skipped (rust-idiom): Rust tuples: Pair.of, Pair.getFirst, Pair.getSecond
+// PORT: ported elsewhere, in blaze_runtime/src/bazel_modules.rs (its CacheHit is a Pair in Java): Pair.equals, Pair.hashCode
 // PORT: skipped (rust-idiom): Rust has no null (Option and std collections at the uses): CollectionUtils.asSetWithoutNulls, CollectionUtils.copyOf, CollectionUtils.isNullOrEmpty
 // PORT: skipped (rust-idiom): CharSequence plumbing (the ported uses render with Display): OnDemandString.charAt, OnDemandString.length, OnDemandString.subSequence
 // PORT: skipped (rust-idiom): JVM-only (jdk.internal.misc.Blocker for virtual threads around blocking calls): Blocker.begin, Blocker.end, Blocker.blockerType
@@ -23,6 +24,6 @@
 // PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): StreamDemultiplexer.parseMarkerByte, StreamDemultiplexer.parsePayload
 // PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): StreamMultiplexer.flushingHook, StreamMultiplexer.createStdout, StreamMultiplexer.createStderr, StreamMultiplexer.createControl
 // PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): LineFlushingOutputStream.write, LineFlushingOutputStream.close, LineFlushingOutputStream.flush, LineFlushingOutputStream.flushingHook
-// PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): LinePrefixingOutputStream.flushingHook
+// PORT: skipped (dead-at-pin): unused at the pin (no class outside util/io refers to it, so --test_output and worker logs never pass through it): LinePrefixingOutputStream.<init>, LinePrefixingOutputStream.flushingHook
 // PORT: skipped (serialization): serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): NestedSetCodecWithStore.getEncodedClass, NestedSetCodecWithStore.serialize, NestedSetCodecWithStore.deserialize
 // PORT: skipped (serialization): serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): NestedSetCodecWithStore.intern, NestedSetCodecWithStore.hashCode, NestedSetCodecWithStore.deserializingAndMaterializedSetsAreEqual, NestedSetCodecWithStore.equals

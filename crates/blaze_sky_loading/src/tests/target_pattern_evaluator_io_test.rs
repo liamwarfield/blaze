@@ -495,3 +495,59 @@ fn prepare_deps_of_pattern_exception_failure_details() {
         )
     );
 }
+
+// Not a Java test: SkyframeTargetPatternEvaluator.wrapException (:176-179) turns a
+// DetailedIOException into a TargetParsingException with the exception's own message and
+// DetailedExitCode, before any bug report.
+#[test]
+fn wrapped_detailed_io_exception_keeps_its_message_and_exit_code() {
+    let detailed =
+        blaze_vfs::DetailedIOException::new("lost file contents", "REMOTE_FILE_EVICTED", false);
+    let exception: blaze_skyframe::SkyError = Arc::new(crate::io::IOException::from_io(
+        &io::Error::from(detailed.clone()),
+    ));
+    let tpe = crate::package_manager::wrap_exception(&exception, false, &"//pkg:all");
+    assert_eq!(tpe.get_message(), "lost file contents");
+    assert_eq!(
+        tpe.get_detailed_exit_code(),
+        detailed.get_detailed_exit_code()
+    );
+}
+
+// Not a Java test: DetailedException.getDetailedExitCode (:24) over the exception classes a
+// loading key's error can be; None for any other exception.
+#[test]
+fn detailed_exit_code_of_detailed_exceptions() {
+    let external: blaze_skyframe::SkyError =
+        Arc::new(blaze_bzlmod_model::ExternalDepsException::with_message(
+            blaze_bzlmod_model::ExternalDepsCode::BadModule,
+            "bad module",
+        ));
+    let code = crate::package_manager::detailed_exit_code_of(&external).expect("external deps");
+    let failure_detail = code.get_failure_detail().expect("failure detail");
+    assert_eq!(failure_detail.message, "bad module");
+    assert_eq!(
+        failure_detail.category,
+        Some(Category::ExternalDeps(
+            blaze_protos::failure_details::ExternalDeps {
+                code: blaze_bzlmod_model::ExternalDepsCode::BadModule.number(),
+            }
+        ))
+    );
+    let parsing: blaze_skyframe::SkyError = Arc::new(TargetParsingException::new(
+        "no such pattern",
+        blaze_cmdline::TargetPatternsCode::TargetFormatInvalid,
+    ));
+    assert_eq!(
+        crate::package_manager::detailed_exit_code_of(&parsing),
+        Some(
+            TargetParsingException::new(
+                "no such pattern",
+                blaze_cmdline::TargetPatternsCode::TargetFormatInvalid,
+            )
+            .get_detailed_exit_code()
+        )
+    );
+    let other: blaze_skyframe::SkyError = Arc::new(io::Error::other("plain"));
+    assert_eq!(crate::package_manager::detailed_exit_code_of(&other), None);
+}

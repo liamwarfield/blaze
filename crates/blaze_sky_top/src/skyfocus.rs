@@ -29,7 +29,7 @@ use blaze_vfs::{PathFragment, Root, RootedPath};
 use indexmap::IndexSet;
 
 /// `SkyfocusState.ActiveDirectoriesType`.
-// Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:91 SkyfocusState.ActiveDirectoriesType
+// Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:99 SkyfocusState.ActiveDirectoriesType
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveDirectoriesType {
     Derived,
@@ -38,7 +38,7 @@ pub enum ActiveDirectoriesType {
 
 /// `SkyfocusState`: the Skyfocus state of the server. The sets keep Java's `ImmutableSet`
 /// order (insertion order).
-// Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:41 SkyfocusState
+// Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:47 SkyfocusState
 #[derive(Clone)]
 pub struct SkyfocusState {
     pub enabled: bool,
@@ -54,7 +54,7 @@ pub struct SkyfocusState {
 
 impl SkyfocusState {
     /// `SkyfocusState.DISABLED`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:99 SkyfocusState.DISABLED
+    // Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:108 SkyfocusState.DISABLED
     pub fn disabled() -> SkyfocusState {
         SkyfocusState {
             enabled: false,
@@ -75,7 +75,7 @@ impl SkyfocusState {
             .expect("options of an enabled SkyfocusState")
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:55 SkyfocusState.dumpActiveDirectories
+    // Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:58 SkyfocusState.dumpActiveDirectories
     pub fn dump_active_directories(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         for key in &self.active_directories {
             writeln!(out, "{}", canonical_name(&SkyKey::new(key.clone())))?;
@@ -83,7 +83,7 @@ impl SkyfocusState {
         Ok(())
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:59 SkyfocusState.dumpFrontierSet
+    // Java: com/google/devtools/build/lib/skyframe/SkyfocusState.java:62 SkyfocusState.dumpFrontierSet
     pub fn dump_frontier_set(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         for key in &self.frontier_set {
             writeln!(out, "{}", canonical_name(key))?;
@@ -100,7 +100,7 @@ impl SkyfocusState {
     }
 }
 
-// PORT: skipped, the record's builder is Rust struct update syntax: SkyfocusState.toBuilder, SkyfocusState.Builder
+// PORT: skipped, the record's builder is Rust struct update syntax: SkyfocusState.toBuilder, SkyfocusState.Builder, SkyfocusState.Builder.enabled, SkyfocusState.Builder.forcedRerun, SkyfocusState.Builder.focusedTargetLabels, SkyfocusState.Builder.activeDirectoriesType, SkyfocusState.Builder.activeDirectories, SkyfocusState.Builder.frontierSet, SkyfocusState.Builder.verificationSet, SkyfocusState.Builder.options, SkyfocusState.Builder.buildConfiguration, SkyfocusState.Builder.build
 
 /// `SkyKey.getCanonicalName()`.
 fn canonical_name(key: &SkyKey) -> String {

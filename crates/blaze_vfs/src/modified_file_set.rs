@@ -147,7 +147,7 @@ impl ModifiedFileSetBuilder {
 
 #[cfg(test)]
 mod tests {
-    // Bazel has no JUnit class for ModifiedFileSet; these follow its methods.
+    // constants_and_builder is not a Java test; it follows the class's methods.
     use super::*;
 
     #[test]
@@ -183,5 +183,53 @@ mod tests {
             ModifiedFileSet::nothing_modified().to_string(),
             "NOTHING_MODIFIED"
         );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/vfs/ModifiedFileSetTest.java:27 ModifiedFileSetTest.testHashCodeAndEqualsContract
+    //
+    // Guava's EqualsTester: every member of a group equals every member of its group (itself
+    // included) and no member of another group. Its hashCode half has no counterpart:
+    // ModifiedFileSet does not implement Hash here.
+    #[test]
+    fn test_hash_code_and_equals_contract() {
+        let frag_a = PathFragment::create("a");
+        let frag_b = PathFragment::create("b");
+
+        let empty1 = ModifiedFileSet::nothing_modified();
+        let empty2 = ModifiedFileSet::builder().build();
+        let empty3 = ModifiedFileSet::builder()
+            .modify_all(Vec::<PathFragment>::new())
+            .build();
+
+        let non_empty1 = ModifiedFileSet::builder()
+            .modify_all([frag_a.clone(), frag_b.clone()])
+            .build();
+        let non_empty2 = ModifiedFileSet::builder()
+            .modify_all([frag_b.clone(), frag_a.clone()])
+            .build();
+        let non_empty3 = ModifiedFileSet::builder()
+            .modify(frag_a.clone())
+            .modify(frag_b.clone())
+            .build();
+        let non_empty4 = ModifiedFileSet::builder()
+            .modify(frag_b.clone())
+            .modify(frag_a.clone())
+            .build();
+
+        let groups: Vec<Vec<ModifiedFileSet>> = vec![
+            vec![empty1, empty2, empty3],
+            vec![non_empty1, non_empty2, non_empty3, non_empty4],
+            vec![ModifiedFileSet::EVERYTHING_MODIFIED],
+            vec![ModifiedFileSet::EVERYTHING_DELETED],
+        ];
+        for (i, group) in groups.iter().enumerate() {
+            for (j, other) in groups.iter().enumerate() {
+                for a in group {
+                    for b in other {
+                        assert_eq!(a == b, i == j, "{a} vs {b}");
+                    }
+                }
+            }
+        }
     }
 }

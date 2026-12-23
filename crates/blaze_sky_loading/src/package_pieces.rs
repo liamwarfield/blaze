@@ -216,12 +216,14 @@ impl Key for MacroInstanceKey {
     const FUNCTION: SkyFunctionName = sky_functions::MACRO_INSTANCE;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:64 SkyFunctions.MACRO_INSTANCE (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
-    // Default `values_equal` (never equal). PORT: Java's record compares the `MacroInstance`
-    // (`MacroInstance.equals`: attribute values, metadata, declarations, parent, call stack, macro
-    // class by identity, ...); `MacroInstance` has no `PartialEq` yet (its attribute values hold
-    // Starlark values compared with Java's `equals`). Never equal prunes less than Java, never
-    // more.
+    /// Java: a record of the macro instance (`MacroInstance.equals`: attribute values, metadata,
+    /// declarations, parent, call stack, macro class by identity, same-name depth).
     // Java: com/google/devtools/build/lib/skyframe/MacroInstanceValue.java:37 MacroInstanceValue
+    // Java: com/google/devtools/build/lib/packages/MacroInstance.java:107 MacroInstance.equals
+    fn values_equal(old: &MacroInstanceValue, new: &MacroInstanceValue) -> bool {
+        Arc::ptr_eq(&old.macro_instance, &new.macro_instance)
+            || *old.macro_instance == *new.macro_instance
+    }
 }
 
 /// Java `MacroInstanceValue`.

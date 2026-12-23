@@ -248,6 +248,15 @@ pub(crate) fn incremental_command(
     }
 }
 
+/// Builds the command's SkyframeExecutor from the workspace's and the command's inputs.
+///
+/// PORT: built per command (decision D6), not once per workspace (WorkspaceBuilder.java:105-122).
+/// Of the factory's twelve settings two are not passed: setSkyKeyStateReceiver (Bazel passes
+/// NULL_INSTANCE, a profiling hook) and setBugReporter (the executor has no such input; the
+/// runtime's bug reporter goes to the action executor, commands/build.rs:629). setActionKeyContext:
+/// the executor makes a fresh ActionKeyContext today, not the runtime-wide one
+/// (WorkspaceBuilder.java:122).
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorFactory.java:32 SequencedSkyframeExecutorFactory.create
 fn create_skyframe_executor_internal(
     env: &CommandEnvironment,
     options: Arc<OptionsParsingResult>,

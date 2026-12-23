@@ -844,8 +844,8 @@ impl EvaluatorBuilder {
             functions: self.functions,
             graph: InMemoryGraphImpl::new(self.keep_edges),
             keep_edges: self.keep_edges,
-            // PORT: Java's InMemoryMemoizingEvaluator.ProgressReceiver also collects statistics
-            // for postLoggingStats (not ported: logging).
+            // Java's InMemoryMemoizingEvaluator.ProgressReceiver also collects the statistics for
+            // postLoggingStats: here `StatsCollectingProgressReceiver` (above) does.
             progress_receiver: DirtyAndInflightTrackingProgressReceiver::new(receiver),
             has_user_progress_receiver,
             event_filter: self.event_filter,
@@ -1483,6 +1483,39 @@ impl Evaluator {
             let state = node.lock();
             // Java: e.isDirty() || deletePredicate.test(e.getKey(), e.getValue()).
             if state.entry.is_dirty() || delete_predicate(key, state.entry.get_value().as_ref()) {
+                to_delete.push(key.clone());
+            }
+        });
+        self.incremental.lock().values_to_delete.extend(to_delete);
+    }
+
+    /// For test harnesses only: marks for deletion, at the start of the next evaluation, only the
+    /// nodes for which `predicate` is true, with their reverse transitive closure. The predicate
+    /// gets the key and the node's value: `None` for a node that is not done (Java's `getValue`
+    /// asks for a done node) or in error without a value.
+    ///
+    /// PORT: Blaze only. A harness keeps nodes of its own that Java does not have and drops them
+    /// at the end of each command (the analysis harness's `RULE_CONTEXT_FOR_TESTING`; Java builds
+    /// the rule context outside Skyframe, BuildViewForTesting.java:318-347). [`Evaluator::delete`]
+    /// would also delete every dirty node (Java's `e.isDirty() || ...`,
+    /// AbstractInMemoryMemoizingEvaluator.java:219), so a node Java keeps dirty, and change-prunes
+    /// at its next evaluation, would be built again from scratch with a new version. `delete`
+    /// stays Java's for every product caller. Compiled only for this crate's tests and with the
+    /// `testing` feature, which only test harnesses turn on.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn delete_matching_for_testing(
+        &self,
+        predicate: impl Fn(&SkyKey, Option<&SkyValue>) -> bool,
+    ) {
+        let mut to_delete: Vec<SkyKey> = vec![];
+        self.graph.parallel_for_each(|key, node| {
+            let state = node.lock();
+            let value = if state.entry.is_done() {
+                state.entry.get_value()
+            } else {
+                None
+            };
+            if predicate(key, value.as_ref()) {
                 to_delete.push(key.clone());
             }
         });

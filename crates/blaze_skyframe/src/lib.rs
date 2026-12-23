@@ -141,15 +141,14 @@
 //!   `BzlLoadFunction.java:307`, in bzl inlining, which is not ported and is reached at the pin
 //!   only by tests (`BuildViewTestCase.java:388`); docs/not-ported.md, the two rows of
 //!   2026-12-22.
-//! * The restart form of `Environment.dependOnFuture` (stage 0b): a function waits for its
-//!   future ([`Environment::depend_on_future`]) instead of returning and running again.
+//! * The restart form of `Environment.dependOnFuture` (stage 0b): in normal evaluation a
+//!   function waits for its future ([`Environment::depend_on_future`]) instead of returning and
+//!   running again; during error bubbling the call is Java's (no wait, values missing).
 //! * `ConcurrentSkyFunctionEnvironment` (stage 2).
 //! * Partial reevaluation in the evaluator (stage 0b; the node entry and
 //!   [`PartialReevaluationMailbox`] have it).
-//! * Max transitive source versions, Skyfocus, graph statistics (`postLoggingStats`), key
-//!   interning.
-//! * Interrupting invalidation (stage 0b): the invalidators run to completion; `evaluate` then
-//!   sees the interrupt.
+//! * Max transitive source versions in the environment's API (no Bazel function reads them; the
+//!   node entry and the differencer carry them, as Java's interfaces do), key interning.
 
 //! ## Rules for ported SkyFunctions
 //!

@@ -210,6 +210,8 @@ impl From<ViewCreationFailedException> for ConfigureTargetsError {
 // Java: com/google/devtools/build/lib/actions/AnalysisGraphStatsEvent.java:23 AnalysisGraphStatsEvent
 #[derive(Debug)]
 pub struct AnalysisGraphStatsEvent {
+    // Java: com/google/devtools/build/lib/actions/AnalysisGraphStatsEvent.java:26 AnalysisGraphStatsEvent.<init>
+    // Java: com/google/devtools/build/lib/actions/AnalysisGraphStatsEvent.java:31 AnalysisGraphStatsEvent.getBuildGraphMetrics
     pub build_graph_metrics: BuildGraphMetrics,
 }
 
@@ -705,9 +707,11 @@ fn should_check_for_conflicts_with(
 #[derive(Default)]
 struct ActionLookupValuesTraversal {
     /// `actionLookupValueShards` (unsharded).
+    // Java: com/google/devtools/build/lib/skyframe/ActionLookupValuesTraversal.java:103 ActionLookupValuesTraversal.getActionLookupValueShards
     action_lookup_values: Vec<Vec<blaze_actions::ActionRef>>,
     configured_object_count: i32,
     configured_target_count: i32,
+    // Java: com/google/devtools/build/lib/skyframe/ActionLookupValuesTraversal.java:107 ActionLookupValuesTraversal.getActionCount
     action_count: i32,
     action_count_not_including_aspects: i32,
     input_file_configured_target_count: i32,
@@ -813,7 +817,7 @@ impl ActionLookupValuesTraversal {
 
 /// Java `dep instanceof ActionLookupKey` for the keys of Blaze's analysis graph:
 /// `ConfiguredTargetKey`, `AspectKey`, `TopLevelAspectsKey` and the workspace status key.
-pub(crate) fn is_action_lookup_key(key: &SkyKey) -> bool {
+pub fn is_action_lookup_key(key: &SkyKey) -> bool {
     let name = key.function_name();
     name == <ConfiguredTargetKey as Key>::FUNCTION
         || name == ASPECT
@@ -1796,7 +1800,8 @@ pub fn analyze_and_execute_targets(
             /* top_level_action_conflict_report= */ None,
         );
 
-        // SkyframeAnalysisAndExecutionResult.success
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisAndExecutionResult.java:59 SkyframeAnalysisAndExecutionResult.success
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisAndExecutionResult.java:32 SkyframeAnalysisAndExecutionResult.<init>
         return Ok(SkyframeAnalysisResult {
             has_loading_error: false,
             has_analysis_error: false,
@@ -1865,7 +1870,8 @@ pub fn analyze_and_execute_targets(
     let execution_detailed_exit_code = detailed_exit_codes.into_iter().fold(None, |max, code| {
         blaze_util::DetailedExitCode::choose_more_important_with_first_if_tie(max, code)
     });
-    // SkyframeAnalysisAndExecutionResult.withErrors
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisAndExecutionResult.java:77 SkyframeAnalysisAndExecutionResult.withErrors
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeAnalysisAndExecutionResult.java:32 SkyframeAnalysisAndExecutionResult.<init>
     Ok(SkyframeAnalysisResult {
         has_loading_error: error_processing_result.has_loading_error(),
         // legacy behavior: action conflicts are considered analysis errors.
@@ -1994,6 +2000,12 @@ fn analysis_finished_callback(
     // eventBus.post(new AnalysisPhaseCompleteEvent(buildResultListener.getAnalyzedTargets(),
     // getEvaluatedCounts(), ..., measuredAnalysisTime, ...))
     let stats = evaluated_counts(measured_analysis_time);
+    // getEvaluatedCounts()
+    let targets_configured =
+        blaze_bep::metrics::metrics_collector::TotalAndConfiguredTargetOnlyMetric::create(
+            stats.targets_configured_total,
+            stats.targets_configured_configured_targets_only,
+        );
     *analysis_phase_complete_stats.lock() = Some(stats.clone());
     event_bus.post(Arc::new(AnalysisPhaseCompleteStatsEvent {
         stats,
@@ -2006,6 +2018,7 @@ fn analysis_finished_callback(
                 .iter()
                 .map(|target| target.get_original_label())
                 .collect(),
+            targets_configured,
             measured_analysis_time,
         ),
     ));

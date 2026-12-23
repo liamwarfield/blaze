@@ -40,6 +40,9 @@ use crate::rule_class::StarlarkProviderIdentifier;
 
 /// Ancestors and properties of a native rule class (Java `RuleDefinition.Metadata`).
 // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:65 RuleDefinition.Metadata
+// (its compact constructor's null checks are the field types here)
+// Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:70 RuleDefinition.Metadata.<init>
+// PORT: skipped (dead-at-pin): no caller at the pin: RuleDefinition.Metadata.empty
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleDefinitionMetadata {
     pub name: String,
@@ -54,6 +57,9 @@ pub struct RuleDefinitionMetadata {
 impl RuleDefinitionMetadata {
     /// Java `Metadata.builder()` with its defaults (type NORMAL, no factory, no ancestors).
     // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:77 RuleDefinition.Metadata.builder
+    // (the name is given here; the builder is the value, so there is no build step)
+    // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:91 RuleDefinition.Metadata.Builder.name
+    // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:101 RuleDefinition.Metadata.Builder.build
     pub fn builder(name: &str) -> RuleDefinitionMetadata {
         RuleDefinitionMetadata {
             name: name.to_owned(),
@@ -63,16 +69,20 @@ impl RuleDefinitionMetadata {
         }
     }
 
+    // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:92 RuleDefinition.Metadata.Builder.type
     pub fn type_(mut self, type_: RuleClassType) -> Self {
         self.type_ = type_;
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:93 RuleDefinition.Metadata.Builder.factoryClass
     pub fn factory_class(mut self, factory_class: &'static str) -> Self {
         self.factory_class = Some(factory_class);
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:94 RuleDefinition.Metadata.Builder.ancestors
+    // Java: com/google/devtools/build/lib/analysis/RuleDefinition.java:98 RuleDefinition.Metadata.Builder.ancestors
     pub fn ancestors(mut self, ancestors: &[&str]) -> Self {
         self.ancestors = ancestors.iter().map(|a| (*a).to_owned()).collect();
         self

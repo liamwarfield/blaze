@@ -1477,6 +1477,9 @@ fn evaluate_with_fake_package_lookup(h: &Harness, keys: &[SkyKey]) -> Evaluation
         alt_root: h.output_base.join("alt"),
     });
     let builder = register_bzlmod_functions(EvaluatorBuilder::new(), Arc::new(config));
+    // ModuleFileFunctionTest.setUp injects the semantics (ModuleFileFunctionTest.java:183).
+    let builder = blaze_bzlmod::skyframe::precomputed::STARLARK_SEMANTICS
+        .set(builder, h.starlark_semantics.clone());
     let builder = register_lockfile_only_extension_functions(builder);
     builder
         .build()

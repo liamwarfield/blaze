@@ -176,13 +176,13 @@ impl Scratch {
                 output_base: &self.output_base,
                 install_base: &self.install_base,
                 repo_options: &repo_options,
-                starlark_semantics,
                 client_env: env.clone(),
                 repo_env: env.clone(),
                 nonstrict_repo_env: env,
                 precomputed,
                 reporter: self.events.clone(),
             },
+            starlark_semantics,
             blaze_packages::builtins::RuleSetObjects::stand_ins(),
         )
         .unwrap()

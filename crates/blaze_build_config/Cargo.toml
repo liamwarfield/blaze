@@ -32,4 +32,7 @@ serde_json.workspace = true
 # so only integration tests (tests/) use it.
 blaze_sky_top = { path = "../blaze_sky_top", features = ["testing"] }
 blaze_analysis = { path = "../blaze_analysis" }
+# The other two `PrecomputedValue.STARLARK_SEMANTICS` statics (tests/starlark_semantics_key_test.rs).
+blaze_sky_loading = { path = "../blaze_sky_loading" }
+blaze_bzlmod = { path = "../blaze_bzlmod" }
 regex.workspace = true

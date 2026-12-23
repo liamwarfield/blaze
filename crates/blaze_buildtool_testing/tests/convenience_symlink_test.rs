@@ -4,13 +4,6 @@
 //! The class's `@TestParameter` is `mergedAnalysisExecution`; each case runs once per value, as
 //! `<case>_merged_analysis_execution_<value>`.
 //!
-//! Three of the 31 cases are here. 25 set the test's options (`--output_directory_name`), which
-//! the commands take from Bazel's fixed fragment list until they read the runtime's rule class
-//! provider (BlazeRuntime.java:902-904, BlazeCommandUtils.java:87); three more check the
-//! workspace link, named after the workspace directory, which the fixture calls `workspace`
-//! where Java's is `_main` (BuildIntegrationTestCase.java:507). They are ignored in
-//! blaze_buildtool/tests until then.
-//!
 //! PORT: Java's `getRulesModule()` override replaces the fixture's rules module
 //! (`TestRuleModule`, Bazel's rules module) with `PathTestRulesModule`, whose
 //! `initializeRuleClasses` first calls the replaced module's. The Rust fixture always has
@@ -36,6 +29,7 @@ use blaze_build_config::fragment::{
 };
 use blaze_build_config::fragment_options_class::{FragmentOptionsClass, FragmentOptionsClassInfo};
 use blaze_buildtool_testing::BuildIntegrationTestCase;
+use blaze_cmdline::repository_name::MAIN;
 use blaze_events::EventHandler;
 use blaze_exec::actions::action_execution::ActionContextRef;
 use blaze_exec::analysis::actions::file_write_action_context::FileWriteActionContext;
@@ -403,6 +397,31 @@ fn build_ok(t: &mut BuildIntegrationTestCase, targets: &[&str]) {
     );
 }
 
+/// `getExecRoot()`.
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:283 ConvenienceSymlinkTest.getExecRoot
+fn get_exec_root(t: &BuildIntegrationTestCase) -> PathBuf {
+    t.get_exec_root()
+}
+
+/// `getOutputPath()`.
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:287 ConvenienceSymlinkTest.getOutputPath
+fn get_output_path(t: &BuildIntegrationTestCase) -> PathBuf {
+    t.get_output_path()
+}
+
+/// `getTargetConfiguration().getCpu()`.
+fn target_cpu(t: &BuildIntegrationTestCase) -> String {
+    t.get_target_configuration()
+        .expect("the last build has a configuration")
+        .get_cpu()
+        .to_owned()
+}
+
+/// `getOutputPath().getRelative(<cpu>-fastbuild-<name>/<dir>)`.
+fn config_dir(t: &BuildIntegrationTestCase, name: &str, dir: &str) -> PathBuf {
+    get_output_path(t).join(format!("{}-fastbuild-{name}/{dir}", target_cpu(t)))
+}
+
 /// Java `Path.getRelative`: `base` joined with `target` (an absolute `target` replaces it),
 /// without a trailing separator.
 fn get_relative(base: &Path, target: &Path) -> PathBuf {
@@ -431,14 +450,85 @@ fn get_convenience_symlinks(t: &BuildIntegrationTestCase) -> BTreeMap<String, Pa
     symlinks
 }
 
+/// A map from `(name, path)` pairs (Truth's `containsExactly` on a map).
+fn map_of(entries: Vec<(String, PathBuf)>) -> BTreeMap<String, PathBuf> {
+    let map: BTreeMap<String, PathBuf> = entries.iter().cloned().collect();
+    assert_eq!(map.len(), entries.len(), "duplicate key in {entries:?}");
+    map
+}
+
+/// `path.exists(Symlinks.NOFOLLOW)`.
+fn exists_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// `path.isSymbolicLink()`.
 fn is_symbolic_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
+/// `path.isFile(Symlinks.NOFOLLOW)`.
+fn is_file_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// `path.isDirectory(Symlinks.NOFOLLOW)`.
+fn is_directory_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
 /// `link.createSymbolicLink(target)`.
 fn create_symbolic_link(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// `FileSystemUtils.writeIsoLatin1(path, content)`.
+fn write_iso_latin1(path: &Path, content: &str) {
+    std::fs::write(path, content).unwrap();
+}
+
+/// The prefixed links of the five convenience symlinks: bin, genfiles, testlogs, the workspace
+/// (exec root) and out.
+fn links(t: &BuildIntegrationTestCase, prefix: &str) -> [PathBuf; 5] {
+    let workspace = t.get_workspace();
+    [
+        workspace.join(format!("{prefix}bin")),
+        workspace.join(format!("{prefix}genfiles")),
+        workspace.join(format!("{prefix}testlogs")),
+        workspace.join(format!("{prefix}{WORKSPACE_NAME}")),
+        workspace.join(format!("{prefix}out")),
+    ]
+}
+
+/// Puts symlinks at bin, genfiles and testlogs into `config` to simulate a prior build.
+fn simulate_prior_build(t: &BuildIntegrationTestCase, prefix: &str, config: &Path) -> [PathBuf; 3] {
+    let [bin_link, genfiles_link, testlogs_link, _, _] = links(t, prefix);
+    create_symbolic_link(&bin_link, &config.join("bin"));
+    create_symbolic_link(&genfiles_link, &config.join("genfiles"));
+    create_symbolic_link(&testlogs_link, &config.join("testlogs"));
+    [bin_link, genfiles_link, testlogs_link]
+}
+
+/// The two links that do not depend on the configuration, as `getConvenienceSymlinks` entries.
+fn configuration_independent_links(
+    t: &BuildIntegrationTestCase,
+    prefix: &str,
+) -> Vec<(String, PathBuf)> {
+    vec![
+        (format!("{prefix}{WORKSPACE_NAME}"), get_exec_root(t)),
+        (format!("{prefix}out"), get_output_path(t)),
+    ]
+}
+
+/// The five links of a build whose configuration's output directory is `<cpu>-fastbuild-<name>`.
+fn all_links(t: &BuildIntegrationTestCase, prefix: &str, name: &str) -> BTreeMap<String, PathBuf> {
+    let mut entries = vec![
+        (format!("{prefix}bin"), config_dir(t, name, "bin")),
+        (format!("{prefix}genfiles"), config_dir(t, name, "genfiles")),
+        (format!("{prefix}testlogs"), config_dir(t, name, "testlogs")),
+    ];
+    entries.extend(configuration_independent_links(t, prefix));
+    map_of(entries)
 }
 
 fn write_files_package(t: &BuildIntegrationTestCase) {
@@ -451,6 +541,11 @@ fn write_files_package(t: &BuildIntegrationTestCase) {
         "files/bar.txt",
         &["This is just a test file to pretend to build."],
     );
+}
+
+fn write_file_package(t: &BuildIntegrationTestCase) {
+    t.write("file/BUILD", &["exports_files(['file'])"]);
+    t.write("file/file", &["this is just a file to pretend to build"]);
 }
 
 fn write_foo_package(t: &BuildIntegrationTestCase) {
@@ -485,6 +580,804 @@ fn sanity_check_files_have_null_configurations(merged_analysis_execution: bool) 
     .into_iter()
     .collect();
     assert_eq!(actual, expected);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:327 ConvenienceSymlinkTest.sanityCheckOutputDirectory
+fn sanity_check_output_directory(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    // Other tests in this file expect that changing the output_directory_name flag changes the
+    // output directory of the configuration to the same value.
+    // This test relies on hard-coded paths for intermediate artifacts so
+    // must force output directory naming into legacy behaviors for now.
+    t.add_options(&[
+        "--output_directory_name=set_by_flag",
+        "--compilation_mode=fastbuild",
+        "--experimental_exec_configuration_distinguisher=legacy",
+    ]);
+
+    t.write(
+        "path/BUILD",
+        &[
+            "basic_rule(name = \"from_flag\")",
+            "",
+            "incoming_transition_rule(",
+            "    name = \"from_transition\",",
+            "    path = \"set_by_transition\",",
+            ")",
+            "",
+            "incoming_unrelated_transition_rule(",
+            "    name = \"unrelated_transition\",",
+            "    value = \"whatever\",",
+            ")",
+            "",
+            "outgoing_transition_rule(name = \"outgoing_transition\")",
+        ],
+    );
+    build_ok(
+        &mut t,
+        &[
+            "//path:from_flag",
+            "//path:from_transition",
+            "//path:unrelated_transition",
+            "//path:outgoing_transition",
+        ],
+    );
+
+    let output_path = get_output_path(&t);
+    let actual: BTreeMap<String, String> = t
+        .get_actual_targets()
+        .iter()
+        .map(|target| {
+            let configuration = t
+                .get_configuration_from_last_build_result(target)
+                .expect("a configured target");
+            let root = PathBuf::from(
+                configuration
+                    .get_output_directory(&MAIN)
+                    .get_root_path()
+                    .get_path_string(),
+            );
+            (
+                target.get_label().to_string(),
+                root.strip_prefix(&output_path)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        })
+        .collect();
+    let cpu = target_cpu(&t);
+    let expected: BTreeMap<String, String> = [
+        ("//path:from_flag", format!("{cpu}-fastbuild-set_by_flag")),
+        (
+            "//path:from_transition",
+            format!("{cpu}-fastbuild-set_by_transition"),
+        ),
+        (
+            "//path:unrelated_transition",
+            format!("{cpu}-fastbuild-set_by_flag-ST-040655c91309"),
+        ),
+        (
+            "//path:outgoing_transition",
+            format!("{cpu}-fastbuild-set_by_flag"),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    assert_eq!(actual, expected);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:385 ConvenienceSymlinkTest.buildingNothing_unsetsSymlinks
+fn building_nothing_unsets_symlinks(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=nothing-",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    let config = t.get_output_base().join("some-imaginary-config");
+    // put symlinks at the convenience symlinks spots to simulate a prior build
+    let [bin_link, genfiles_link, testlogs_link] = simulate_prior_build(&t, "nothing-", &config);
+
+    build_ok(&mut t, &[]);
+
+    // The links that depend on the configuration are there after the build: they are made again
+    // from the top-level configuration (see the expected map below).
+    assert!(exists_no_follow(&bin_link));
+    assert!(exists_no_follow(&genfiles_link));
+    assert!(exists_no_follow(&testlogs_link));
+
+    let mut expected = vec![
+        ("nothing-bin".to_owned(), config_dir(&t, "default", "bin")),
+        (
+            "nothing-genfiles".to_owned(),
+            config_dir(&t, "default", "bin"),
+        ),
+        (
+            "nothing-testlogs".to_owned(),
+            config_dir(&t, "default", "testlogs"),
+        ),
+    ];
+    expected.extend(configuration_independent_links(&t, "nothing-"));
+    assert_eq!(get_convenience_symlinks(&t), map_of(expected));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:427 ConvenienceSymlinkTest.buildingOnlyTargetsWithNullConfigurations_unsetsSymlinks
+fn building_only_targets_with_null_configurations_unsets_symlinks(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=nulled-",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    let config = t.get_output_base().join("some-imaginary-config");
+    // put symlinks at the convenience symlinks spots to simulate a prior build
+    let [bin_link, genfiles_link, testlogs_link] = simulate_prior_build(&t, "nulled-", &config);
+
+    write_files_package(&t);
+    build_ok(&mut t, &["//files:foo.txt", "//files:bar.txt"]);
+
+    // there should be nothing at any of the convenience symlinks which depend on configuration -
+    // the symlinks put there during the simulated prior build should have been deleted
+    assert!(!exists_no_follow(&bin_link));
+    assert!(!exists_no_follow(&genfiles_link));
+    assert!(!exists_no_follow(&testlogs_link));
+
+    // the execroot and output path symlinks should have been created because they don't depend on
+    // configuration, but no other symlinks should have been created
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        map_of(configuration_independent_links(&t, "nulled-"))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:460 ConvenienceSymlinkTest.buildingTargetsWithDifferentOutputDirectories_unsetsSymlinksIfNoneAreTopLevel
+fn building_targets_with_different_output_directories_unsets_symlinks_if_none_are_top_level(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=ambiguous-",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    let config = get_output_path(&t).join("some-imaginary-config");
+    // put symlinks at the convenience symlinks spots to simulate a prior build
+    let [bin_link, genfiles_link, testlogs_link] = simulate_prior_build(&t, "ambiguous-", &config);
+
+    t.write(
+        "targets/BUILD",
+        &[
+            "incoming_transition_rule(",
+            "    name = \"config1\",",
+            "    path = \"set_from_config1\",",
+            ")",
+            "",
+            "incoming_transition_rule(",
+            "    name = \"config2\",",
+            "    path = \"set_from_config2\",",
+            ")",
+        ],
+    );
+    build_ok(&mut t, &["//targets:config1", "//targets:config2"]);
+
+    // there should be nothing at any of the convenience symlinks which depend on configuration -
+    // the symlinks put there during the simulated prior build should have been deleted
+    assert!(!exists_no_follow(&bin_link));
+    assert!(!exists_no_follow(&genfiles_link));
+    assert!(!exists_no_follow(&testlogs_link));
+
+    // the execroot and output path symlinks should have been created because they don't depend on
+    // configuration, but no other symlinks should have been created
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        map_of(configuration_independent_links(&t, "ambiguous-"))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:507 ConvenienceSymlinkTest.buildingTargetsWithDifferentOutputDirectories_setsSymlinksIfAnyAreTopLevel
+fn building_targets_with_different_output_directories_sets_symlinks_if_any_are_top_level(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=ambiguous-",
+        "--incompatible_skip_genfiles_symlink=false",
+        "--incompatible_merge_genfiles_directory=false",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    let config = get_output_path(&t).join("some-imaginary-config");
+    // put symlinks at the convenience symlinks spots to simulate a prior build
+    simulate_prior_build(&t, "ambiguous-", &config);
+
+    t.write(
+        "targets/BUILD",
+        &[
+            "basic_rule(name = \"default\")",
+            "",
+            "incoming_transition_rule(",
+            "    name = \"config1\",",
+            "    path = \"set_from_config1\",",
+            ")",
+        ],
+    );
+    build_ok(&mut t, &["//targets:default", "//targets:config1"]);
+
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        all_links(&t, "ambiguous-", "default")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:554 ConvenienceSymlinkTest.buildingTargetsWithSameConfiguration_setsSymlinks
+fn building_targets_with_same_configuration_sets_symlinks(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=same-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_merge_genfiles_directory=false",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write(
+        "targets/BUILD",
+        &[
+            "incoming_transition_rule(",
+            "    name = \"configged1\",",
+            "    path = \"configured\",",
+            ")",
+            "",
+            "incoming_transition_rule(",
+            "    name = \"configged2\",",
+            "    path = \"configured\",",
+            ")",
+        ],
+    );
+    build_ok(&mut t, &["//targets:configged1", "//targets:configged2"]);
+
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        all_links(&t, "same-", "configured")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:594 ConvenienceSymlinkTest.buildingSameConfigurationTargetsWithDifferentConfigurationDeps_setsSymlinks
+fn building_same_configuration_targets_with_different_configuration_deps_sets_symlinks(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=united-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_merge_genfiles_directory=false",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write(
+        "targets/BUILD",
+        &[
+            "outgoing_transition_rule(",
+            "    name = \"configged1\",",
+            "    deps = [\":alternate1\"],",
+            ")",
+            "",
+            "outgoing_transition_rule(",
+            "    name = \"configged2\",",
+            "    deps = [\":alternate2\"],",
+            ")",
+            "",
+            "basic_rule(name = \"alternate1\")",
+            "",
+            "incoming_transition_rule(",
+            "    name = \"alternate2\",",
+            "    path = \"alternate_transition\",",
+            ")",
+        ],
+    );
+    build_ok(&mut t, &["//targets:configged1", "//targets:configged2"]);
+
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        all_links(&t, "united-", "from_flag")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:643 ConvenienceSymlinkTest.differentConfigurationSameOutputDirectory_setsSymlinks
+fn different_configuration_same_output_directory_sets_symlinks(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=unchanged-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_merge_genfiles_directory=false",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write(
+        "targets/BUILD",
+        &[
+            "basic_rule(name = \"from_flag\")",
+            "",
+            "incoming_unrelated_transition_rule(",
+            "    name = \"configged1\",",
+            "    value = \"one_transition\",",
+            ")",
+            "",
+            "incoming_unrelated_transition_rule(",
+            "    name = \"configged2\",",
+            "    value = \"alternate_transition\",",
+            ")",
+        ],
+    );
+    build_ok(
+        &mut t,
+        &[
+            "//targets:from_flag",
+            "//targets:configged1",
+            "//targets:configged2",
+        ],
+    );
+
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        all_links(&t, "unchanged-", "from_flag")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:688 ConvenienceSymlinkTest.nullConfigurationWithOtherMatchingOutputDir_setsSymlinks
+fn null_configuration_with_other_matching_output_dir_sets_symlinks(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=mixed-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_merge_genfiles_directory=false",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write(
+        "targets/BUILD",
+        &[
+            "exports_files([\"null\"])",
+            "",
+            "basic_rule(name = \"configured1\")",
+            "",
+            "basic_rule(name = \"configured2\")",
+        ],
+    );
+    t.write(
+        "targets/null",
+        &["This is just a test file to pretend to build."],
+    );
+    build_ok(
+        &mut t,
+        &[
+            "//targets:null",
+            "//targets:configured1",
+            "//targets:configured2",
+        ],
+    );
+
+    assert_eq!(
+        get_convenience_symlinks(&t),
+        all_links(&t, "mixed-", "from_flag")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:726 ConvenienceSymlinkTest.settingSymlinksReplacesSymlinksAlreadyPresent
+fn setting_symlinks_replaces_symlinks_already_present(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=replaced-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    let links = links(&t, "replaced-");
+    let original = get_output_path(&t).join("original/destination");
+    for link in &links {
+        create_symbolic_link(link, &original);
+    }
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    // Implicitly test for symlink-ness; read_link fails if they are not symlinks.
+    for link in &links {
+        assert_ne!(std::fs::read_link(link).unwrap(), original, "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:758 ConvenienceSymlinkTest.settingSymlinksCreatesSymlinksIfNotAlreadyPresent
+fn setting_symlinks_creates_symlinks_if_not_already_present(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=created-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    for link in &links(&t, "created-") {
+        assert!(is_symbolic_link(link), "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:777 ConvenienceSymlinkTest.genfilesLink_omittedWithIncompatibleFlag
+fn genfiles_link_omitted_with_incompatible_flag(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=prefix-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=true",
+    ]);
+
+    // Simulate leftover symlink from prior build.
+    let config = get_output_path(&t).join("some-imaginary-config");
+    let genfiles_link = t.get_workspace().join("prefix-genfiles");
+    create_symbolic_link(&genfiles_link, &config.join("genfiles"));
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    assert!(!is_symbolic_link(
+        &t.get_workspace().join("prefix-genfiles")
+    ));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:796 ConvenienceSymlinkTest.genfilesLink_presentWithoutIncompatibleFlag
+fn genfiles_link_present_without_incompatible_flag(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=prefix-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    assert!(is_symbolic_link(&t.get_workspace().join("prefix-genfiles")));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:810 ConvenienceSymlinkTest.settingSymlinksDoesNotReplaceNormalFilesAlreadyPresent
+fn setting_symlinks_does_not_replace_normal_files_already_present(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=blocked-",
+        "--compilation_mode=fastbuild",
+    ]);
+
+    let links = links(&t, "blocked-");
+    for link in &links {
+        write_iso_latin1(link, "this file is not a symlink");
+    }
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    for link in &links {
+        assert!(is_file_no_follow(link), "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:839 ConvenienceSymlinkTest.settingSymlinksDoesNotReplaceDirectoriesAlreadyPresent
+fn setting_symlinks_does_not_replace_directories_already_present(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=blocked-",
+        "--compilation_mode=fastbuild",
+    ]);
+
+    let links = links(&t, "blocked-");
+    for link in &links {
+        std::fs::create_dir(link).unwrap();
+    }
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    for link in &links {
+        assert!(is_directory_no_follow(link), "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:868 ConvenienceSymlinkTest.settingSymlinksReplacesSymlinksEvenIfNotPointingInsideExecRoot
+fn setting_symlinks_replaces_symlinks_even_if_not_pointing_inside_exec_root(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=replaced-",
+        "--compilation_mode=fastbuild",
+        "--incompatible_merge_genfiles_directory=false",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    let links = links(&t, "replaced-");
+    let original = PathBuf::from("/arbitrary/somewhere/else/in/the/filesystem");
+    for link in &links {
+        create_symbolic_link(link, &original);
+    }
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    // Implicitly test for symlink-ness; read_link fails if they are not symlinks.
+    let [
+        bin_link,
+        genfiles_link,
+        testlogs_link,
+        workspace_link,
+        out_link,
+    ] = &links;
+    assert_eq!(
+        std::fs::read_link(bin_link).unwrap(),
+        config_dir(&t, "from_flag", "bin")
+    );
+    assert_eq!(
+        std::fs::read_link(genfiles_link).unwrap(),
+        config_dir(&t, "from_flag", "genfiles")
+    );
+    assert_eq!(
+        std::fs::read_link(testlogs_link).unwrap(),
+        config_dir(&t, "from_flag", "testlogs")
+    );
+    assert_eq!(
+        std::fs::read_link(workspace_link).unwrap(),
+        get_exec_root(&t)
+    );
+    assert_eq!(std::fs::read_link(out_link).unwrap(), get_output_path(&t));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:913 ConvenienceSymlinkTest.settingSymlinksCreatesDirectoriesIfNeeded
+fn setting_symlinks_creates_directories_if_needed(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=created/",
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    assert!(t.get_workspace().join("created").is_dir());
+    for link in &links(&t, "created/") {
+        assert!(is_symbolic_link(link), "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:934 ConvenienceSymlinkTest.settingSymlinksDoesNothingWhenParentExistsAndIsNotADirectory
+fn setting_symlinks_does_nothing_when_parent_exists_and_is_not_a_directory(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=blocked/",
+        "--compilation_mode=fastbuild",
+    ]);
+
+    let parent_dir = t.get_workspace().join("blocked");
+    write_iso_latin1(&parent_dir, "this file is not a directory");
+
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    build_ok(&mut t, &["//target:target"]);
+
+    assert!(is_file_no_follow(&t.get_workspace().join("blocked")));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:950 ConvenienceSymlinkTest.settingSymlinksUsesExistingOrPopulatedParentDirectoryAsNormal
+fn setting_symlinks_uses_existing_or_populated_parent_directory_as_normal(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=cooperating/",
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+    t.write("target/BUILD", &["basic_rule(name='target')"]);
+    t.write(
+        "cooperating/original",
+        &["this file makes the directory come to life"],
+    );
+    build_ok(&mut t, &["//target:target"]);
+
+    assert!(t.get_workspace().join("cooperating").is_dir());
+    for link in &links(&t, "cooperating/") {
+        assert!(is_symbolic_link(link), "{link:?}");
+    }
+    assert!(t.get_workspace().join("cooperating/original").is_file());
+}
+
+/// The body of `settingSymlinksIgnoresSymlinksWithDifferentPrefix` and
+/// `unsettingSymlinksIgnoresSymlinksWithDifferentPrefix`, which differ in what they build.
+fn symlinks_with_different_prefix_are_ignored(
+    merged_analysis_execution: bool,
+    write_and_build: impl FnOnce(&mut BuildIntegrationTestCase),
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=new-prefix-",
+        "--compilation_mode=fastbuild",
+    ]);
+    let links = links(&t, "other-prefix-");
+
+    let original = get_output_path(&t).join("original/destination");
+    for link in &links {
+        create_symbolic_link(link, &original);
+    }
+
+    write_and_build(&mut t);
+
+    // Implicitly test for symlink-ness; read_link fails if they are not symlinks.
+    for link in &links {
+        assert_eq!(std::fs::read_link(link).unwrap(), original, "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:974 ConvenienceSymlinkTest.settingSymlinksIgnoresSymlinksWithDifferentPrefix
+fn setting_symlinks_ignores_symlinks_with_different_prefix(merged_analysis_execution: bool) {
+    symlinks_with_different_prefix_are_ignored(merged_analysis_execution, |t| {
+        t.write("target/BUILD", &["basic_rule(name='target')"]);
+        build_ok(t, &["//target:target"]);
+    });
+}
+
+/// The body of the two `unsettingSymlinksRemoves...` cases: `prior_links` puts symlinks at
+/// the links, and after building a file the three configuration links are gone.
+fn unsetting_removes_configuration_links(
+    merged_analysis_execution: bool,
+    prefix: &str,
+    prior_links: impl FnOnce(&BuildIntegrationTestCase, &[PathBuf; 5]),
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        &format!("--symlink_prefix={prefix}"),
+        "--compilation_mode=fastbuild",
+        "--incompatible_skip_genfiles_symlink=false",
+    ]);
+    let links = links(&t, prefix);
+    prior_links(&t, &links);
+    let [
+        bin_link,
+        genfiles_link,
+        testlogs_link,
+        workspace_link,
+        out_link,
+    ] = &links;
+
+    write_file_package(&t);
+    build_ok(&mut t, &["//file:file"]);
+
+    assert!(!exists_no_follow(bin_link));
+    assert!(!exists_no_follow(genfiles_link));
+    assert!(!exists_no_follow(testlogs_link));
+
+    assert!(is_symbolic_link(workspace_link));
+    assert!(is_symbolic_link(out_link));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1004 ConvenienceSymlinkTest.unsettingSymlinksRemovesConfigurationSymlinksIfAlreadyPresent
+fn unsetting_symlinks_removes_configuration_symlinks_if_already_present(
+    merged_analysis_execution: bool,
+) {
+    unsetting_removes_configuration_links(merged_analysis_execution, "deleted-", |t, _links| {
+        let config = get_output_path(t).join("some-imaginary-config");
+        // put symlinks at the convenience symlinks spots to simulate a prior build
+        simulate_prior_build(t, "deleted-", &config);
+    });
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1035 ConvenienceSymlinkTest.unsettingSymlinksSucceedsIfNotAlreadyPresent
+fn unsetting_symlinks_succeeds_if_not_already_present(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=already-absent-",
+        "--compilation_mode=fastbuild",
+    ]);
+    let [
+        bin_link,
+        genfiles_link,
+        testlogs_link,
+        workspace_link,
+        out_link,
+    ] = links(&t, "already-absent-");
+
+    write_file_package(&t);
+    build_ok(&mut t, &["//file:file"]);
+
+    assert!(!exists_no_follow(&bin_link));
+    assert!(!exists_no_follow(&genfiles_link));
+    assert!(!exists_no_follow(&testlogs_link));
+
+    assert!(is_symbolic_link(&workspace_link));
+    assert!(is_symbolic_link(&out_link));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1059 ConvenienceSymlinkTest.unsettingSymlinksDoesNotRemoveNormalFilesAlreadyPresent
+fn unsetting_symlinks_does_not_remove_normal_files_already_present(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=blocked-",
+        "--compilation_mode=fastbuild",
+    ]);
+    let links = links(&t, "blocked-");
+    for link in &links {
+        write_iso_latin1(link, "this file is not a symlink");
+    }
+
+    write_file_package(&t);
+    build_ok(&mut t, &["//file:file"]);
+
+    for link in &links {
+        assert!(is_file_no_follow(link), "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1088 ConvenienceSymlinkTest.unsettingSymlinksDoesNotRemoveDirectoriesAlreadyPresent
+fn unsetting_symlinks_does_not_remove_directories_already_present(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--output_directory_name=from_flag",
+        "--symlink_prefix=blocked-",
+        "--compilation_mode=fastbuild",
+    ]);
+    let links = links(&t, "blocked-");
+    for link in &links {
+        std::fs::create_dir(link).unwrap();
+    }
+
+    write_file_package(&t);
+    build_ok(&mut t, &["//file:file"]);
+
+    for link in &links {
+        assert!(is_directory_no_follow(link), "{link:?}");
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1117 ConvenienceSymlinkTest.unsettingSymlinksRemovesSymlinksEvenIfNotPointingInsideExecRoot
+fn unsetting_symlinks_removes_symlinks_even_if_not_pointing_inside_exec_root(
+    merged_analysis_execution: bool,
+) {
+    unsetting_removes_configuration_links(merged_analysis_execution, "deleted-", |_t, links| {
+        let original = Path::new("/arbitrary/somewhere/else/in/the/filesystem");
+        for link in links {
+            create_symbolic_link(link, original);
+        }
+    });
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1149 ConvenienceSymlinkTest.unsettingSymlinksIgnoresSymlinksWithDifferentPrefix
+fn unsetting_symlinks_ignores_symlinks_with_different_prefix(merged_analysis_execution: bool) {
+    symlinks_with_different_prefix_are_ignored(merged_analysis_execution, |t| {
+        write_file_package(t);
+        build_ok(t, &["//file:file"]);
+    });
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1180 ConvenienceSymlinkTest.symlinkPrefix_specialNoCreateValue_doesNotCreateOrDeleteSymlinks
@@ -523,6 +1416,45 @@ fn convenience_symlinks_ignore_leave_symlinks_untouched(merged_analysis_executio
     assert!(symlinks.contains_key(&format!("blaze-{WORKSPACE_NAME}")));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1214 ConvenienceSymlinkTest.convenienceSymlinks_normal_createSymlinks
+fn convenience_symlinks_normal_create_symlinks(merged_analysis_execution: bool) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=test-",
+        "--experimental_convenience_symlinks=normal",
+    ]);
+
+    write_foo_package(&t);
+    build_ok(&mut t, &["//foo:bar.txt"]);
+
+    let symlinks = get_convenience_symlinks(&t);
+    assert!(symlinks.contains_key(&format!("test-{WORKSPACE_NAME}")));
+    assert!(symlinks.contains_key("test-out"));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/ConvenienceSymlinkTest.java:1227 ConvenienceSymlinkTest.convenienceSymlinks_clean_deletesAndDoesNotCreateSymlinks
+fn convenience_symlinks_clean_deletes_and_does_not_create_symlinks(
+    merged_analysis_execution: bool,
+) {
+    let mut t = set_up(merged_analysis_execution);
+    t.add_options(&[
+        "--symlink_prefix=test-",
+        "--experimental_convenience_symlinks=clean",
+    ]);
+
+    write_foo_package(&t);
+
+    // This will be a preexisting symlink that will be deleted after the build
+    let bin_link = t.get_workspace().join(format!("test-{WORKSPACE_NAME}"));
+    create_symbolic_link(&bin_link, Path::new("foo"));
+
+    build_ok(&mut t, &["//foo:bar.txt"]);
+
+    let symlinks = get_convenience_symlinks(&t);
+    assert!(!symlinks.contains_key(&format!("test-{WORKSPACE_NAME}")));
+    assert!(!symlinks.contains_key("test-out"));
+}
+
 /// Each case once per `mergedAnalysisExecution`.
 macro_rules! parameterized {
     ($($case:ident => $false_name:ident, $true_name:ident;)*) => {
@@ -542,6 +1474,34 @@ macro_rules! parameterized {
 
 parameterized! {
     sanity_check_files_have_null_configurations => sanity_check_files_have_null_configurations_merged_analysis_execution_false, sanity_check_files_have_null_configurations_merged_analysis_execution_true;
+    sanity_check_output_directory => sanity_check_output_directory_merged_analysis_execution_false, sanity_check_output_directory_merged_analysis_execution_true;
+    building_nothing_unsets_symlinks => building_nothing_unsets_symlinks_merged_analysis_execution_false, building_nothing_unsets_symlinks_merged_analysis_execution_true;
+    building_only_targets_with_null_configurations_unsets_symlinks => building_only_targets_with_null_configurations_unsets_symlinks_merged_analysis_execution_false, building_only_targets_with_null_configurations_unsets_symlinks_merged_analysis_execution_true;
+    building_targets_with_different_output_directories_unsets_symlinks_if_none_are_top_level => building_targets_with_different_output_directories_unsets_symlinks_if_none_are_top_level_merged_analysis_execution_false, building_targets_with_different_output_directories_unsets_symlinks_if_none_are_top_level_merged_analysis_execution_true;
+    building_targets_with_different_output_directories_sets_symlinks_if_any_are_top_level => building_targets_with_different_output_directories_sets_symlinks_if_any_are_top_level_merged_analysis_execution_false, building_targets_with_different_output_directories_sets_symlinks_if_any_are_top_level_merged_analysis_execution_true;
+    building_targets_with_same_configuration_sets_symlinks => building_targets_with_same_configuration_sets_symlinks_merged_analysis_execution_false, building_targets_with_same_configuration_sets_symlinks_merged_analysis_execution_true;
+    building_same_configuration_targets_with_different_configuration_deps_sets_symlinks => building_same_configuration_targets_with_different_configuration_deps_sets_symlinks_merged_analysis_execution_false, building_same_configuration_targets_with_different_configuration_deps_sets_symlinks_merged_analysis_execution_true;
+    different_configuration_same_output_directory_sets_symlinks => different_configuration_same_output_directory_sets_symlinks_merged_analysis_execution_false, different_configuration_same_output_directory_sets_symlinks_merged_analysis_execution_true;
+    null_configuration_with_other_matching_output_dir_sets_symlinks => null_configuration_with_other_matching_output_dir_sets_symlinks_merged_analysis_execution_false, null_configuration_with_other_matching_output_dir_sets_symlinks_merged_analysis_execution_true;
+    setting_symlinks_replaces_symlinks_already_present => setting_symlinks_replaces_symlinks_already_present_merged_analysis_execution_false, setting_symlinks_replaces_symlinks_already_present_merged_analysis_execution_true;
+    setting_symlinks_creates_symlinks_if_not_already_present => setting_symlinks_creates_symlinks_if_not_already_present_merged_analysis_execution_false, setting_symlinks_creates_symlinks_if_not_already_present_merged_analysis_execution_true;
+    genfiles_link_omitted_with_incompatible_flag => genfiles_link_omitted_with_incompatible_flag_merged_analysis_execution_false, genfiles_link_omitted_with_incompatible_flag_merged_analysis_execution_true;
+    genfiles_link_present_without_incompatible_flag => genfiles_link_present_without_incompatible_flag_merged_analysis_execution_false, genfiles_link_present_without_incompatible_flag_merged_analysis_execution_true;
+    setting_symlinks_does_not_replace_normal_files_already_present => setting_symlinks_does_not_replace_normal_files_already_present_merged_analysis_execution_false, setting_symlinks_does_not_replace_normal_files_already_present_merged_analysis_execution_true;
+    setting_symlinks_does_not_replace_directories_already_present => setting_symlinks_does_not_replace_directories_already_present_merged_analysis_execution_false, setting_symlinks_does_not_replace_directories_already_present_merged_analysis_execution_true;
+    setting_symlinks_replaces_symlinks_even_if_not_pointing_inside_exec_root => setting_symlinks_replaces_symlinks_even_if_not_pointing_inside_exec_root_merged_analysis_execution_false, setting_symlinks_replaces_symlinks_even_if_not_pointing_inside_exec_root_merged_analysis_execution_true;
+    setting_symlinks_creates_directories_if_needed => setting_symlinks_creates_directories_if_needed_merged_analysis_execution_false, setting_symlinks_creates_directories_if_needed_merged_analysis_execution_true;
+    setting_symlinks_does_nothing_when_parent_exists_and_is_not_a_directory => setting_symlinks_does_nothing_when_parent_exists_and_is_not_a_directory_merged_analysis_execution_false, setting_symlinks_does_nothing_when_parent_exists_and_is_not_a_directory_merged_analysis_execution_true;
+    setting_symlinks_uses_existing_or_populated_parent_directory_as_normal => setting_symlinks_uses_existing_or_populated_parent_directory_as_normal_merged_analysis_execution_false, setting_symlinks_uses_existing_or_populated_parent_directory_as_normal_merged_analysis_execution_true;
+    setting_symlinks_ignores_symlinks_with_different_prefix => setting_symlinks_ignores_symlinks_with_different_prefix_merged_analysis_execution_false, setting_symlinks_ignores_symlinks_with_different_prefix_merged_analysis_execution_true;
+    unsetting_symlinks_removes_configuration_symlinks_if_already_present => unsetting_symlinks_removes_configuration_symlinks_if_already_present_merged_analysis_execution_false, unsetting_symlinks_removes_configuration_symlinks_if_already_present_merged_analysis_execution_true;
+    unsetting_symlinks_succeeds_if_not_already_present => unsetting_symlinks_succeeds_if_not_already_present_merged_analysis_execution_false, unsetting_symlinks_succeeds_if_not_already_present_merged_analysis_execution_true;
+    unsetting_symlinks_does_not_remove_normal_files_already_present => unsetting_symlinks_does_not_remove_normal_files_already_present_merged_analysis_execution_false, unsetting_symlinks_does_not_remove_normal_files_already_present_merged_analysis_execution_true;
+    unsetting_symlinks_does_not_remove_directories_already_present => unsetting_symlinks_does_not_remove_directories_already_present_merged_analysis_execution_false, unsetting_symlinks_does_not_remove_directories_already_present_merged_analysis_execution_true;
+    unsetting_symlinks_removes_symlinks_even_if_not_pointing_inside_exec_root => unsetting_symlinks_removes_symlinks_even_if_not_pointing_inside_exec_root_merged_analysis_execution_false, unsetting_symlinks_removes_symlinks_even_if_not_pointing_inside_exec_root_merged_analysis_execution_true;
+    unsetting_symlinks_ignores_symlinks_with_different_prefix => unsetting_symlinks_ignores_symlinks_with_different_prefix_merged_analysis_execution_false, unsetting_symlinks_ignores_symlinks_with_different_prefix_merged_analysis_execution_true;
     symlink_prefix_special_no_create_value_does_not_create_or_delete_symlinks => symlink_prefix_special_no_create_value_does_not_create_or_delete_symlinks_merged_analysis_execution_false, symlink_prefix_special_no_create_value_does_not_create_or_delete_symlinks_merged_analysis_execution_true;
     convenience_symlinks_ignore_leave_symlinks_untouched => convenience_symlinks_ignore_leave_symlinks_untouched_merged_analysis_execution_false, convenience_symlinks_ignore_leave_symlinks_untouched_merged_analysis_execution_true;
+    convenience_symlinks_normal_create_symlinks => convenience_symlinks_normal_create_symlinks_merged_analysis_execution_false, convenience_symlinks_normal_create_symlinks_merged_analysis_execution_true;
+    convenience_symlinks_clean_deletes_and_does_not_create_symlinks => convenience_symlinks_clean_deletes_and_does_not_create_symlinks_merged_analysis_execution_false, convenience_symlinks_clean_deletes_and_does_not_create_symlinks_merged_analysis_execution_true;
 }

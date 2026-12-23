@@ -15,6 +15,7 @@ use blaze_actions::actions::artifact::SpecialArtifactType;
 use blaze_actions::{ActionLookupKeyRef, Artifact, ArtifactRoot, RootType};
 use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
 use blaze_exec::exec::remote_action_file_system::RemoteInMemoryFileSystem;
+use blaze_options::caffeine_spec::CaffeineSpec;
 use blaze_vfs::{
     DigestHashFunction, Dirent, DirentType, FileStatus, FileSystem, FileSystemExt, FileSystemRef,
     Path, PathFragment,
@@ -99,39 +100,55 @@ fn output_root(dirs: &TestDirs) -> ArtifactRoot {
     create_output_root(&dirs.exec_root)
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:115 ActionOutputDirectoryHelperTest.createOutputDirectories_createsExpectedDirectories
-// PORT: @TestParameter DirectoryCache: only CACHE_ENABLED; Blaze's knownDirectories has no
-// Caffeine spec (`--directory_creation_cache`), so CACHE_DISABLED (maximumSize=0) cannot be
-// expressed.
+/// `DirectoryCache`: the two specs of `--directory_creation_cache` the tests run with.
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:58 ActionOutputDirectoryHelperTest.DirectoryCache
+const DIRECTORY_CACHES: [(&str, &str); 2] = [
+    ("CACHE_ENABLED", "maximumSize=100000"),
+    ("CACHE_DISABLED", "maximumSize=0"),
+];
+
+fn directory_cache(spec: &str) -> CaffeineSpec {
+    CaffeineSpec::parse(spec).expect("a valid spec")
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:295 ActionOutputDirectoryHelperTest.createActionOutputDirectoryHelper
+fn create_action_output_directory_helper() -> ActionOutputDirectoryHelper {
+    ActionOutputDirectoryHelper::from_spec(&directory_cache(DIRECTORY_CACHES[0].1))
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:117 ActionOutputDirectoryHelperTest.createOutputDirectories_createsExpectedDirectories
 #[test]
 fn create_output_directories_creates_expected_directories() {
-    // @TestParameter OutputSet outputSet
-    for (name, file_outputs, tree_outputs, expected_directories) in OUTPUT_SETS {
-        let dirs = TestDirs::new();
-        let output_root = output_root(&dirs);
-        let output_directory_helper = ActionOutputDirectoryHelper::new();
-        let mut outputs: Vec<Artifact> = file_outputs
-            .iter()
-            .map(|p| create_output(&output_root, p))
-            .collect();
-        outputs.extend(
-            tree_outputs
+    // @TestParameter DirectoryCache cache, @TestParameter OutputSet outputSet
+    for (cache, spec) in DIRECTORY_CACHES {
+        for (name, file_outputs, tree_outputs, expected_directories) in OUTPUT_SETS {
+            let dirs = TestDirs::new();
+            let output_root = output_root(&dirs);
+            let output_directory_helper =
+                ActionOutputDirectoryHelper::from_spec(&directory_cache(spec));
+            let mut outputs: Vec<Artifact> = file_outputs
                 .iter()
-                .map(|p| create_tree_output(&output_root, p)),
-        );
+                .map(|p| create_output(&output_root, p))
+                .collect();
+            outputs.extend(
+                tree_outputs
+                    .iter()
+                    .map(|p| create_tree_output(&output_root, p)),
+            );
 
-        output_directory_helper
-            .create_output_directories(&outputs)
-            .unwrap();
+            output_directory_helper
+                .create_output_directories(&outputs)
+                .unwrap();
 
-        assert_eq!(
-            leaf_directory_entries(output_root.get_root().as_path().unwrap()),
-            expected_directories
-                .iter()
-                .map(|d| d.to_string())
-                .collect::<Vec<_>>(),
-            "{name}"
-        );
+            assert_eq!(
+                leaf_directory_entries(output_root.get_root().as_path().unwrap()),
+                expected_directories
+                    .iter()
+                    .map(|d| d.to_string())
+                    .collect::<Vec<_>>(),
+                "{cache} {name}"
+            );
+        }
     }
 }
 
@@ -140,7 +157,7 @@ fn create_output_directories_creates_expected_directories() {
 fn create_output_directories_makes_output_directory_writable() {
     let dirs = TestDirs::new();
     let output_root = output_root(&dirs);
-    let output_directory_helper = ActionOutputDirectoryHelper::new();
+    let output_directory_helper = create_action_output_directory_helper();
     let file_output = create_output(&output_root, "dir/file");
     let parent_dir = file_output.get_path().get_parent_directory().unwrap();
     parent_dir.create_directory_and_parents().unwrap();
@@ -162,7 +179,7 @@ fn create_output_directories_makes_output_directory_writable() {
 fn create_output_directories_overwrites_existing_file_at_parent_path() {
     let dirs = TestDirs::new();
     let output_root = output_root(&dirs);
-    let output_directory_helper = ActionOutputDirectoryHelper::new();
+    let output_directory_helper = create_action_output_directory_helper();
     let file_output = create_output(&output_root, "dir/file");
     let parent_path = file_output.get_path().get_parent_directory().unwrap();
     parent_path
@@ -188,7 +205,7 @@ fn create_output_directories_overwrites_existing_file_at_parent_path() {
 fn create_output_directories_overwrites_existing_file_at_grandparent_path() {
     let dirs = TestDirs::new();
     let output_root = output_root(&dirs);
-    let output_directory_helper = ActionOutputDirectoryHelper::new();
+    let output_directory_helper = create_action_output_directory_helper();
     let file_output = create_output(&output_root, "dir/subdir/file");
     let parent_path = file_output.get_path().get_parent_directory().unwrap();
     let grandparent_path = parent_path.get_parent_directory().unwrap();
@@ -445,41 +462,43 @@ fn create_file_system_injecting_exception(
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:196 ActionOutputDirectoryHelperTest.createOutputDirectories_ioExceptionWhenCreatingDirectory_fails
-// PORT: @TestParameter DirectoryCache: only CACHE_ENABLED, as
-// create_output_directories_creates_expected_directories.
 #[test]
 fn create_output_directories_io_exception_when_creating_directory_fails() {
-    let dirs = TestDirs::new();
-    let exec_root = dirs.exec_root.clone();
-    let output_root = output_root(&dirs);
-    let output_directory_helper = ActionOutputDirectoryHelper::new();
-    let injected_exception = new_injected_exception_id();
-    let output_root_path = output_root
-        .get_root()
-        .as_path()
-        .unwrap()
-        .as_fragment()
-        .clone();
-    let fs_with_failures = create_file_system_injecting_exception(
-        &exec_root,
-        output_root_path.get_relative(&PathFragment::create("dir")),
-        injected_exception,
-    );
-    let root_with_failure = create_output_root(&Path::create(
-        exec_root.as_fragment().clone(),
-        &fs_with_failures,
-    ));
-    let outputs = vec![create_output(&root_with_failure, "dir/file")];
+    // @TestParameter DirectoryCache cache
+    for (_cache, spec) in DIRECTORY_CACHES {
+        let dirs = TestDirs::new();
+        let exec_root = dirs.exec_root.clone();
+        let output_root = output_root(&dirs);
+        let output_directory_helper =
+            ActionOutputDirectoryHelper::from_spec(&directory_cache(spec));
+        let injected_exception = new_injected_exception_id();
+        let output_root_path = output_root
+            .get_root()
+            .as_path()
+            .unwrap()
+            .as_fragment()
+            .clone();
+        let fs_with_failures = create_file_system_injecting_exception(
+            &exec_root,
+            output_root_path.get_relative(&PathFragment::create("dir")),
+            injected_exception,
+        );
+        let root_with_failure = create_output_root(&Path::create(
+            exec_root.as_fragment().clone(),
+            &fs_with_failures,
+        ));
+        let outputs = vec![create_output(&root_with_failure, "dir/file")];
 
-    let e = output_directory_helper
-        .create_output_directories(&outputs)
-        .unwrap_err();
+        let e = output_directory_helper
+            .create_output_directories(&outputs)
+            .unwrap_err();
 
-    assert_eq!(
-        e.get_directory_path(),
-        &output_root_path.get_relative(&PathFragment::create("dir"))
-    );
-    assert_cause_is_injected(e.get_cause(), injected_exception);
+        assert_eq!(
+            e.get_directory_path(),
+            &output_root_path.get_relative(&PathFragment::create("dir"))
+        );
+        assert_cause_is_injected(e.get_cause(), injected_exception);
+    }
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:236 ActionOutputDirectoryHelperTest.invalidateTreeArtifactDirectoryCreation_onlyInvalidatesTreeArtifactDirs
@@ -487,7 +506,7 @@ fn create_output_directories_io_exception_when_creating_directory_fails() {
 fn invalidate_tree_artifact_directory_creation_only_invalidates_tree_artifact_dirs() {
     let dirs = TestDirs::new();
     let output_root = output_root(&dirs);
-    let output_directory_helper = ActionOutputDirectoryHelper::new();
+    let output_directory_helper = create_action_output_directory_helper();
     let regular_output = create_output(&output_root, "example/regular/file.txt");
     let tree_output = create_tree_output(&output_root, "example/tree/tree_dir");
     let outputs = vec![regular_output.clone(), tree_output.clone()];
@@ -526,7 +545,7 @@ fn create_action_fs_output_directories_creates_expected_directories_in_action_fs
         let dirs = TestDirs::new();
         let exec_root = dirs.exec_root.clone();
         let output_root = create_output_root(&exec_root);
-        let output_directory_helper = ActionOutputDirectoryHelper::new();
+        let output_directory_helper = create_action_output_directory_helper();
         let action_file_system: FileSystemRef =
             Arc::new(RemoteInMemoryFileSystem::new(DigestHashFunction::Sha256));
         let mut outputs: Vec<Artifact> = file_outputs
@@ -564,7 +583,7 @@ fn create_action_fs_output_directories_io_exception_when_creating_directory_fail
     let dirs = TestDirs::new();
     let exec_root = dirs.exec_root.clone();
     let output_root = output_root(&dirs);
-    let output_directory_helper = ActionOutputDirectoryHelper::new();
+    let output_directory_helper = create_action_output_directory_helper();
     let injected_exception = new_injected_exception_id();
     let output_root_path = output_root
         .get_root()
@@ -598,4 +617,31 @@ fn create_action_fs_output_directories_io_exception_when_creating_directory_fail
         &output_root_path.get_relative(&PathFragment::create("dir"))
     );
     assert_cause_is_injected(e.get_cause(), injected_exception);
+}
+
+// The specs that make `new ActionOutputDirectoryHelper(spec)` throw IllegalStateException, so
+// that the server crashes (exit code 37). Recorded on the oracle on 2026-12-22 with
+// `build --directory_creation_cache=<spec> //:g` on a one-genrule workspace
+// (~/.cache/blaze/work/exec-6/dcc-probe/rec/case1.err to case3.err); the messages are the
+// oracle's.
+// PORT: no JUnit test at the pin covers these.
+
+#[test]
+#[should_panic(expected = "java.lang.IllegalStateException: maximumWeight requires weigher")]
+fn maximum_weight_without_weigher_crashes() {
+    let _ = ActionOutputDirectoryHelper::from_spec(&directory_cache("maximumWeight=10"));
+}
+
+#[test]
+#[should_panic(
+    expected = "java.lang.IllegalStateException: refreshAfterWrite requires a LoadingCache"
+)]
+fn refresh_after_write_without_loading_cache_crashes() {
+    let _ = ActionOutputDirectoryHelper::from_spec(&directory_cache("refreshAfterWrite=1s"));
+}
+
+#[test]
+#[should_panic(expected = "java.lang.IllegalStateException: initial capacity was already set to 5")]
+fn initial_capacity_set_twice_crashes() {
+    let _ = ActionOutputDirectoryHelper::from_spec(&directory_cache("initialCapacity=5"));
 }

@@ -126,6 +126,15 @@ impl StarlarkEvents for DebugPrintHandler {
             message,
         ));
     }
+
+    // Java: com/google/devtools/build/lib/events/EventHandler.java:26 EventHandler.handle
+    // Java: com/google/devtools/build/lib/events/Event.java:346 Event.error
+    fn error(&self, location: Option<&Location>, message: &str) {
+        report(blaze_events::Event::error_at(
+            location.map(event_location),
+            message,
+        ));
+    }
 }
 
 /// Calls `function(ctx)` where `ctx = make_ctx(heap)` with `payload` as the thread's

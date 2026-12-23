@@ -1656,6 +1656,7 @@ impl blaze_packages::package::PackageValidator for FailingValidator {
     fn validate(
         &self,
         pkg: &blaze_packages::package::Package,
+        _metrics: &blaze_packages::package::package_loading_listener::Metrics,
         event_handler: &dyn blaze_events::ExtendedEventHandler,
     ) -> Result<(), blaze_packages::package::InvalidPackageException> {
         if pkg.get_name() == self.name {

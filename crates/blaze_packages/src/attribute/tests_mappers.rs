@@ -147,21 +147,13 @@ fn get_all_values_may_treat_multiple_as_none() {
 
 // Java: AggregatingAttributeMapperTest.testGetReachableLabels runs in blaze_sky_top/src/tests/attribute_mapper_and_native_existing_rules_cc_test.rs
 
-#[test]
-#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
-fn test_visitation_with_default_values() {}
+// Java: AggregatingAttributeMapperTest.testVisitationWithDefaultValues runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
-fn test_get_reachable_labels_with_default_values() {}
+// Java: AggregatingAttributeMapperTest.testGetReachableLabelsWithDefaultValues runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
-fn test_computed_default_with_configurable_deps() {}
+// Java: AggregatingAttributeMapperTest.testComputedDefaultWithConfigurableDeps runs in blaze_packages/tests/attribute_mapper_test.rs
 
-#[test]
-#[ignore = "needs a test-only native rule class (rule_with_default / rule_with_computed_defaults) added to BuildViewTestCase's rule class provider (Java overrides createRuleClassProvider, AggregatingAttributeMapperTest.java:87); blaze_sky_top's BuildViewTestCase has no such hook. The rest of the harness is there: tests/attribute_mapper_test.rs"]
-fn test_computed_default_without_configurable_deps() {}
+// Java: AggregatingAttributeMapperTest.testComputedDefaultWithoutConfigurableDeps runs in blaze_packages/tests/attribute_mapper_test.rs
 
 // ---- AbstractAttributeMapperTest
 

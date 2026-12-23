@@ -6242,6 +6242,57 @@ fn patch_0101_java_receiver() {
     }
 }
 
+/// Patch 0104: the repr and str of a builtin function with a Java receiver class (patch 0101) are
+/// Java's method form `<built-in method NAME of TYPE value>`, the receiver object being a
+/// `StarlarkValue` (BuiltinFunction.java:191-202; `native.glob` prints
+/// `<built-in method glob of native value>`, PackageFunctionTest.testPreludeCanAccessBzlDialectFeatures);
+/// a global function keeps `<built-in function NAME>`, also after freezing.
+#[test]
+fn patch_0104_native_method_repr() {
+    let (mut builder, _, _) = dialect::bazel_universe_builder();
+    starlark::environment::LibraryExtension::StructType.add(&mut builder);
+    java_receiver_fns::top(&mut builder);
+    builder.java_receiver("native", |b| {
+        java_receiver_fns::glob(b);
+    });
+    builder.namespace("proto", java_receiver_fns::encode);
+    let globals = builder.build();
+    let src = "a = top_fn\nb = glob_fn\nc = struct(g = glob_fn).g\nd = proto.encode_fn\n\
+               s = str(glob_fn)\nl = repr(len)\n";
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    let expected = [
+        ("a", "<built-in function top_fn>"),
+        ("b", "<built-in method glob_fn of native value>"),
+        ("c", "<built-in method glob_fn of native value>"),
+        ("d", "<built-in method encode_fn of proto value>"),
+    ];
+    let frozen = Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.eval_module(ast, &globals).unwrap();
+        drop(e);
+        for (name, want) in &expected {
+            assert_eq!(module.get(name).unwrap().to_repr(), *want, "{name}");
+        }
+        assert_eq!(
+            module.get("s").unwrap().unpack_str(),
+            Some("<built-in method glob_fn of native value>")
+        );
+        assert_eq!(
+            module.get("l").unwrap().unpack_str(),
+            Some("<built-in function len>")
+        );
+        module.freeze()
+    })
+    .unwrap();
+    for (name, want) in &expected {
+        assert_eq!(
+            frozen.get(name).unwrap().value().to_repr(),
+            *want,
+            "frozen {name}"
+        );
+    }
+}
+
 /// Patch 0103: Java's parser folds `string literal + string literal` into one string literal
 /// (Parser.java:1045 optimizeBinOpExpression), from x's start to y's end, left to right; a
 /// parenthesized literal is the literal itself. Any other operand or operator stays an operation.
@@ -6319,6 +6370,149 @@ fn patch_0102_is_def() {
         assert_eq!(
             is_def(frozen.get(name).unwrap().value()),
             def,
+            "frozen {name}"
+        );
+    }
+}
+
+mod java_named_args_value {
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::eval::{Arguments, Evaluator};
+    use starlark::starlark_simple_value;
+    use starlark::values::{NoSerialize, StarlarkValue, Value, starlark_value};
+
+    /// A callable that answers with what `Arguments::java_named_args` gives it: `name=repr` for
+    /// each argument, then `error: <text>` for an error (where a consumer stops).
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct NamedArgs;
+
+    impl std::fmt::Display for NamedArgs {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<named_args>")
+        }
+    }
+
+    starlark_simple_value!(NamedArgs);
+
+    #[starlark_value(type = "named_args")]
+    impl<'v> StarlarkValue<'v> for NamedArgs {
+        fn invoke(
+            &self,
+            _me: Value<'v>,
+            args: &Arguments<'v, '_>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Value<'v>> {
+            let mut out = Vec::new();
+            for item in args.java_named_args() {
+                match item {
+                    Ok((k, v)) => out.push(format!("{}={}", k.as_str(), v.to_repr())),
+                    Err(e) => {
+                        out.push(format!("error: {}", super::bare_message(&e)));
+                        break;
+                    }
+                }
+            }
+            Ok(eval.heap().alloc(out))
+        }
+    }
+}
+
+/// Patch 0105: `Arguments::java_named_args` gives the named arguments as Java's `Eval.evalCall`
+/// feeds them to the callee's processor (Eval.java:724-757): the explicit names, then the
+/// `**kwargs` entries in order, a repeated name kept; a `**` value that is not a dict fails after
+/// the explicit names, a key that is not a string at its entry.
+#[test]
+fn patch_0105_java_named_args() {
+    let (mut builder, _, _) = dialect::bazel_universe_builder();
+    builder.set("f", java_named_args_value::NamedArgs);
+    let globals = builder.build();
+    let cases = [
+        ("f()", "[]"),
+        (
+            "f(a = 1, b = 2, **{'b': 3, 'c': 4})",
+            r#"["a=1", "b=2", "b=3", "c=4"]"#,
+        ),
+        ("f(**{'x': 'y'})", r#"["x=\"y\""]"#),
+        (
+            "f(a = 1, **{'b': 2, 1: 3, 'c': 4})",
+            r#"["a=1", "b=2", "error: keywords must be strings, not int"]"#,
+        ),
+        (
+            "f(a = 1, **[1])",
+            r#"["a=1", "error: argument after ** must be a dict, not list"]"#,
+        ),
+    ];
+    for (call, want) in cases {
+        let src = format!("r = repr({call})\n");
+        let ast = AstModule::parse("t.bzl", src, &dialect::bzl_dialect()).unwrap();
+        let got = Module::with_temp_heap(|module| {
+            let mut e = Evaluator::new(&module);
+            e.eval_module(ast, &globals).unwrap();
+            drop(e);
+            module.get("r").unwrap().unpack_str().unwrap().to_owned()
+        });
+        assert_eq!(got, want, "{call}");
+    }
+}
+
+/// Patch 0106: `DefModule::def_parameters` names the `*` and `**` parameters by their source
+/// identifiers, after the keyword-only ones, as Java's `getParameterNames` (Resolver.java:1106-1117
+/// binds them by their own names), so `StarlarkFunction.toString` (StarlarkFunction.java:238)
+/// prints `h(x, y, k, a, kw)`. A bare `*` binds no name (Resolver.java:1108: only a `*` with an
+/// identifier is bound), so `g(a, *, b)` prints `g(a, b)`.
+#[test]
+fn patch_0106_def_parameters_star_names() {
+    use starlark::eval::{DefModule, DefParameterRole};
+    let src = "def h(x, y, *a, k = 1, **kw):\n    pass\n\
+               def g(a, *, b):\n    pass\n\
+               def f(*args, **kwargs):\n    pass\n\
+               l = lambda *xs: 0\n";
+    let (builder, _, _) = dialect::bazel_universe_builder();
+    let globals = builder.build();
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    use DefParameterRole::*;
+    let expected: [(&str, Vec<(&str, DefParameterRole)>); 4] = [
+        (
+            "h",
+            vec![
+                ("x", Ordinary),
+                ("y", Ordinary),
+                ("k", KeywordOnly),
+                ("a", Varargs),
+                ("kw", Kwargs),
+            ],
+        ),
+        ("g", vec![("a", Ordinary), ("b", KeywordOnly)]),
+        ("f", vec![("args", Varargs), ("kwargs", Kwargs)]),
+        ("l", vec![("xs", Varargs)]),
+    ];
+    let names = |v: starlark::values::Value| {
+        DefModule::def_parameters(v)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.name, p.role))
+            .collect::<Vec<_>>()
+    };
+    let want = |w: &Vec<(&str, DefParameterRole)>| {
+        w.iter()
+            .map(|(n, r)| (n.to_string(), *r))
+            .collect::<Vec<_>>()
+    };
+    let frozen = Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.eval_module(ast, &globals).unwrap();
+        drop(e);
+        for (name, w) in &expected {
+            assert_eq!(names(module.get(name).unwrap()), want(w), "{name}");
+        }
+        module.freeze()
+    })
+    .unwrap();
+    for (name, w) in &expected {
+        assert_eq!(
+            names(frozen.get(name).unwrap().value()),
+            want(w),
             "frozen {name}"
         );
     }

@@ -60,6 +60,15 @@ pub trait ActionContextRegistry: Send + Sync {
     }
 }
 
+/// A context that provides services for actions during execution.
+// Java: com/google/devtools/build/lib/actions/ActionContext.java:19 ActionContext
+pub trait ActionContext: Send + Sync {
+    /// Performs any actions conditional on this context not only being registered but triggered
+    /// as used because its identifier was requested and it was not overridden.
+    // Java: com/google/devtools/build/lib/actions/ActionContext.java:29 ActionContext.usedContext
+    fn used_context(&self, _action_context_registry: &dyn ActionContextRegistry) {}
+}
+
 /// `getContext(T.class)` for a context registered through
 /// [`ActionContextRegistry::get_context_any`] under `TypeId::of::<T>()`. Register the context as
 /// `Arc<T>` (wrapped as `Arc<dyn Any>`), so trait-object contexts use `T = Arc<dyn Trait>`.
@@ -71,6 +80,7 @@ pub trait ActionContextRegistry: Send + Sync {
 // Java: com/google/devtools/build/lib/actions/ActionContext.java:47 ActionContext.ActionContextRegistry.getContext
 // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:451 ActionExecutionContext.getContext
 // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:416 ActionExecutionContext.getOptions
+// Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:118 BlazeExecutor.getOptions
 pub fn get_context<T: Send + Sync + 'static>(
     registry: &(impl ActionContextRegistry + ?Sized),
 ) -> Option<Arc<T>> {
@@ -280,6 +290,7 @@ pub trait ActionExecutionContext: ActionContextRegistry {
     /// `ActionInputPrefetcher.NONE` (no remote outputs).
     // Java: com/google/devtools/build/lib/exec/SpawnRunner.java:170 SpawnRunner.SpawnExecutionContext.prefetchInputsAndWait
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:350 ActionExecutionContext.getActionInputPrefetcher
+    // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:41 ExecutorBuilder.getActionInputPrefetcher
     fn prefetch_files(
         &self,
         owner: &dyn ActionExecutionMetadata,

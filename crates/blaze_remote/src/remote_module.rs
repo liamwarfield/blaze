@@ -634,6 +634,7 @@ impl RemoteModule {
 
     /// The salt of every action key (`ExecutorBuilder.setActionExecutionSalt`): whether a remote
     /// cache is enabled and the default exec properties.
+    // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:88 ExecutorBuilder.setActionExecutionSalt
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1312 RemoteModule.computeActionExecutionSalt
     pub fn compute_action_execution_salt(remote_options: Option<&RemoteOptions>) -> String {
         let mut fp = blaze_util::fingerprint::Fingerprint::new();

@@ -289,14 +289,41 @@ struct LazySubstitution {
     format_joined: Option<String>,
 }
 
-/// The map_each callback should not create any persistent state beyond the returned String
-/// value; its events are dropped.
-struct NoopEvents;
+/// The print handler of the `map_each` thread. Java's `StarlarkThread.create` there sets none,
+/// so the default one runs: `print` writes `<caller location>: <message>` to the server's
+/// standard error (`System.err`).
+// Java: com/google/devtools/build/lib/analysis/starlark/TemplateDict.java:124 LazySubstitution.getValue
+// Java: net/starlark/java/eval/StarlarkThread.java:366 StarlarkThread.defaultPrintHandler
+struct DefaultPrintHandler;
 
-impl StarlarkEvents for NoopEvents {
-    fn debug(&self, _location: Option<&Location>, _message: &str) {}
+impl StarlarkEvents for DefaultPrintHandler {
+    // System.err.println(thread.getCallerLocation() + ": " + msg); a builtin caller is
+    // Location.BUILTIN ("<builtin>").
+    fn debug(&self, location: Option<&Location>, message: &str) {
+        let line = match location {
+            Some(location) => format!("{location}: {message}"),
+            None => format!("<builtin>: {message}"),
+        };
+        blaze_events::io::system_err_println(&line);
+    }
 
-    fn warn(&self, _location: Option<&Location>, _message: &str) {}
+    fn warn(&self, location: Option<&Location>, message: &str) {
+        self.debug(location, message);
+    }
+
+    // PORT: Java has no route for an error event on this thread:
+    // TemplateDict.java:125 (`StarlarkThread.create`)
+    // creates it with no `EventHandler`, and it runs no export hook (BzlLoadFunction.java:1426),
+    // so Java posts no error event on it. In Blaze the only poster (blaze_packages
+    // rule_class_functions.rs:1375, a rule's export) returns early at :1346 without a
+    // `BzlInitThreadContext`, which this thread never has.
+    fn error(&self, _location: Option<&Location>, message: &str) {
+        unreachable!(
+            "StarlarkEvents::error on the expand_template map_each thread \
+             (TemplateDict.java:125): no event handler and no export hook \
+             (BzlLoadFunction.java:1426) in Java, so nothing posts an error event on it: {message}"
+        )
+    }
 }
 
 /// Java `ret instanceof Sequence`.
@@ -311,9 +338,11 @@ impl ComputedSubstitution for LazySubstitution {
 
     // Java: com/google/devtools/build/lib/analysis/starlark/TemplateDict.java:122 LazySubstitution.getValue
     fn get_value(&self) -> Result<String, String> {
-        // PORT: Java prints are not routed anywhere specific for this thread ("map_each
-        // callback"); events are dropped here.
-        let ctx = ThreadContext::new(Phase::Other, self.semantics.clone(), Arc::new(NoopEvents));
+        let ctx = ThreadContext::new(
+            Phase::Other,
+            self.semantics.clone(),
+            Arc::new(DefaultPrintHandler),
+        );
         let outcome = with_evaluator(&ctx, None, &EvalOptions::default(), |module, eval| {
             let values_set = frozen_into(module, &self.values_set);
             let map_each = frozen_into(module, &self.map_each);
@@ -424,8 +453,9 @@ impl ComputedSubstitution for ComputedEarly {
 /// implementation returns). `None` if `dict` is not a mutable TemplateDict.
 ///
 /// PORT: Java's `LazySubstitution` computes its value when it is read; here it is computed now,
-/// in a transient thread over `eval`'s module as Java's own (prints dropped), and kept (an error
-/// too, which reading reports as Java's would). Nothing of the dict changes.
+/// in a transient thread over `eval`'s module as Java's own (its prints go to the server's
+/// standard error, Java's default print handler, once here where Java prints at each read), and
+/// kept (an error too, which reading reports as Java's would). Nothing of the dict changes.
 // Java: com/google/devtools/build/lib/analysis/starlark/TemplateDict.java:91 TemplateDict.getAll
 pub fn get_all_unfrozen<'v>(
     dict: Value<'v>,
@@ -433,12 +463,12 @@ pub fn get_all_unfrozen<'v>(
 ) -> Option<Vec<Substitution>> {
     let d = dict.downcast_ref::<TemplateDict>()?;
     let items: Vec<TemplateItem<Value<'v>>> = d.substitutions.borrow().clone();
-    // Java computes a LazySubstitution in its own transient thread ("map_each callback", prints
-    // dropped): a second evaluator over the same module, with an empty call stack.
+    // Java computes a LazySubstitution in its own transient thread ("map_each callback", the
+    // default print handler): a second evaluator over the same module, with an empty call stack.
     let semantics = ThreadContext::get(eval)
         .map(|c| c.semantics.clone())
         .unwrap_or_else(|_| Arc::new(StarlarkSemantics::default()));
-    let thread = ThreadContext::new(Phase::Other, semantics, Arc::new(NoopEvents));
+    let thread = ThreadContext::new(Phase::Other, semantics, Arc::new(DefaultPrintHandler));
     let mut transient = blaze_starlark::eval::new_evaluator(
         eval.module(),
         &thread,

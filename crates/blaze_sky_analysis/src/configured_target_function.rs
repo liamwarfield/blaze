@@ -619,7 +619,6 @@ fn create_configured_target(
             let starlark_exec_transition =
                 match crate::dependency_resolver::load_starlark_exec_transition_provider(
                     Some(&**configuration.get_options()),
-                    services,
                     env,
                 )? {
                     Ok(Some(t)) => t,

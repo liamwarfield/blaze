@@ -63,6 +63,8 @@ impl ExecException {
     /// `getFailureDetail(String message)`.
     pub fn get_failure_detail(&self, message: &str) -> Option<FailureDetail> {
         match self {
+            // Java: com/google/devtools/build/lib/actions/UserExecException.java:38 UserExecException.getFailureDetail
+            // Java: com/google/devtools/build/lib/actions/TestExecException.java:30 TestExecException.getFailureDetail
             ExecException::User(e) => {
                 let mut d = e.failure_detail.clone();
                 d.message = message.to_string();
@@ -105,6 +107,7 @@ fn message_with_cause(message: &str, cause: Option<&str>) -> String {
 #[derive(Debug, Clone)]
 pub struct UserExecException {
     pub message: String,
+    // Java: com/google/devtools/build/lib/actions/UserExecException.java:42 UserExecException.getFailureDetail
     pub failure_detail: FailureDetail,
     /// This is a `TestExecException` (see [`test_exec_exception`]).
     ///
@@ -114,6 +117,7 @@ pub struct UserExecException {
 
 impl UserExecException {
     /// `new UserExecException(FailureDetail)`.
+    // Java: com/google/devtools/build/lib/actions/UserExecException.java:27 UserExecException.<init>
     pub fn new(failure_detail: FailureDetail) -> UserExecException {
         UserExecException {
             message: failure_detail.message.clone(),
@@ -122,6 +126,7 @@ impl UserExecException {
         }
     }
     /// `new UserExecException(Throwable cause, FailureDetail)`.
+    // Java: com/google/devtools/build/lib/actions/UserExecException.java:32 UserExecException.<init>
     pub fn with_cause(cause: &dyn fmt::Display, failure_detail: FailureDetail) -> Self {
         UserExecException {
             message: message_with_cause(&failure_detail.message, Some(&cause.to_string())),

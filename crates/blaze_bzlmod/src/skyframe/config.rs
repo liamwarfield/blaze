@@ -13,7 +13,6 @@ use blaze_bzlmod_model::{
 use blaze_cmdline::RepositoryName;
 use blaze_optdefs::misc::repository_options as ro;
 use blaze_skyframe::{ComputeError, Environment};
-use blaze_starlark::StarlarkSemantics;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
@@ -170,8 +169,6 @@ pub struct BzlmodConfig {
     pub output_base: PathBuf,
     /// The install base (holds `embedded_tools`, the `@bazel_tools` repo).
     pub install_base: PathBuf,
-    /// `PrecomputedValue.STARLARK_SEMANTICS`.
-    pub starlark_semantics: StarlarkSemantics,
     /// `ModuleFileFunction.REGISTRIES` (never empty).
     pub registries: IndexSet<String>,
     /// `RegistryFunction.MODULE_MIRRORS`.
@@ -300,7 +297,6 @@ impl BzlmodConfig {
         working_directory: &Path,
         output_base: &Path,
         install_base: &Path,
-        starlark_semantics: StarlarkSemantics,
         client_env: IndexMap<String, String>,
         nonstrict_repo_env: IndexMap<String, String>,
         registry_fetcher: Arc<dyn RegistryFetcher>,
@@ -394,6 +390,8 @@ impl BzlmodConfig {
                 IndexMap::new()
             };
 
+        // PORT: skipped (rust-idiom): a server-lifetime settable holder; the repository functions are made per command and capture its value (BazelRepositoryModule.java:138/:140); IncludeScanningModule's two holders: see crates/blaze_rules/src/includescanning: MutableSupplier.<init>, MutableSupplier.get, MutableSupplier.set, MutableSupplier.toString
+        // Java: com/google/devtools/build/lib/skyframe/MutableSupplier.java:24 MutableSupplier
         let nonstrict_repo_env = Arc::new(nonstrict_repo_env);
         let registry_factory: Arc<dyn RegistryFactory> =
             Arc::new(RegistryFactoryImpl::new(Box::new(move || {
@@ -404,7 +402,6 @@ impl BzlmodConfig {
             workspace_root: workspace_root.to_path_buf(),
             output_base: output_base.to_path_buf(),
             install_base: install_base.to_path_buf(),
-            starlark_semantics,
             registries,
             module_mirrors,
             ignore_dev_deps: repo_options.ignore_dev_dependency,

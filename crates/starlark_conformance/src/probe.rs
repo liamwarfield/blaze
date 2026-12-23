@@ -58,6 +58,14 @@ impl blaze_starlark::thread::StarlarkEvents for Collect {
     fn warn(&self, _location: Option<&blaze_starlark::error::Location>, message: &str) {
         panic!("the probe got a warning: {message}");
     }
+
+    // PORT: StarlarkProbe's thread has a print handler only and posts no events; like a
+    // warning, an error event fails the probe run. A check of the test harness, not product
+    // code and not a stand-in for an unported route: kept as it is by root's ruling of
+    // 2026-12-22 16:16.
+    fn error(&self, _location: Option<&blaze_starlark::error::Location>, message: &str) {
+        panic!("the probe got an error event: {message}");
+    }
 }
 
 /// `SYNTAX file:line:col: message` (Java `SyntaxError.toString`) for an error of parsing or

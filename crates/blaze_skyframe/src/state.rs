@@ -83,12 +83,15 @@ pub enum LookupOutcome<'a> {
 
 /// A lookup's sink: takes the value (and returns true), or an exception (and returns whether it
 /// handled it, Java `tryHandleExceptionInternal`).
+// Java: com/google/devtools/build/skyframe/state/Lookup.java:57 Lookup.acceptValueInternal
+// Java: com/google/devtools/build/skyframe/state/Lookup.java:69 Lookup.tryHandleExceptionInternal
 type Handler<'a> = Box<dyn FnMut(LookupOutcome<'_>) -> bool + 'a>;
 
 /// A pending lookup of a task.
 // Java: com/google/devtools/build/skyframe/state/Lookup.java:26 Lookup
 struct Lookup<'a> {
     parent: usize,
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:35 Lookup.key
     key: SkyKey,
     handler: Handler<'a>,
 }
@@ -192,10 +195,12 @@ impl<'a> Tasks<'_, 'a> {
         self.add_lookup(
             key,
             Box::new(move |outcome| match outcome {
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:90 Lookup.ConsumerLookup.acceptValueInternal
                 LookupOutcome::Value(v) => {
                     (sink.take().expect("one result per lookup"))(v);
                     true
                 }
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:95 Lookup.ConsumerLookup.tryHandleExceptionInternal
                 LookupOutcome::Exception(_) => false,
             }),
         );
@@ -220,10 +225,16 @@ impl<'a> Tasks<'_, 'a> {
         self.add_lookup(
             key,
             Box::new(move |outcome| match outcome {
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:134 Lookup.ValueOrExceptionLookup.acceptValueInternal
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:186 Lookup.ValueOrException2Lookup.acceptValueInternal
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:249 Lookup.ValueOrException3Lookup.acceptValueInternal
                 LookupOutcome::Value(v) => {
                     (sink.take().expect("one result per lookup"))(Ok(v));
                     true
                 }
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:139 Lookup.ValueOrExceptionLookup.tryHandleExceptionInternal
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:191 Lookup.ValueOrException2Lookup.tryHandleExceptionInternal
+                // Java: com/google/devtools/build/skyframe/state/Lookup.java:254 Lookup.ValueOrException3Lookup.tryHandleExceptionInternal
                 LookupOutcome::Exception(e) => match catch(e) {
                     Some(t) => {
                         (sink.take().expect("one result per lookup"))(Err(t));
@@ -308,6 +319,13 @@ impl QueryDepCallback for Indexed<'_> {
 pub trait LookupEnvironment {
     /// Requests one key and offers its result to `callback` (Java's unary `Lookup.doLookup`,
     /// `getValue` / `getValueOrThrow`); false when the result is not available or not handled.
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:48 Lookup.doLookup
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:80 Lookup.ConsumerLookup.doLookup
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:115 Lookup.ValueOrExceptionLookup.doLookup
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:167 Lookup.ValueOrException2Lookup.doLookup
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:229 Lookup.ValueOrException3Lookup.doLookup
+    // PORT: Java's subclasses split doLookup by lookup kind over any environment; here each
+    // environment's impl is the body, and the lookup kind is the callback it offers to.
     fn look_up_one(
         &mut self,
         key: &SkyKey,
@@ -403,6 +421,10 @@ pub struct Driver<'a> {
 
 impl fmt::Debug for Driver<'_> {
     // Java: com/google/devtools/build/skyframe/state/Driver.java:130 Driver.toString
+    // Java: com/google/devtools/build/skyframe/state/Lookup.java:275 Lookup.toString
+    // PORT: a lookup prints as its key only. Java prints `<Subclass>{parent=..., key=...}`;
+    // here a lookup has no subclass (its kind is the handler closure), and its parent is an
+    // index into the task tree whose state machine has no printable form.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Driver")
             .field("ready", &self.state.ready)

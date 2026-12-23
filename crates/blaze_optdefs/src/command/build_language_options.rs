@@ -1785,7 +1785,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "blaze_starlark::StarlarkSemantics is a typed struct of the declared keys: it has no toBuilder().setBool for an undeclared key such as the test's \"-test\" (ConsistencyTest.java:112); declared keys are set by set_flag"]
+    #[ignore = "not applicable (root, 2026-12-13, docs/not-ported.md, a StarlarkSemantics value under a key no option declares): blaze_starlark::StarlarkSemantics has one typed field per declared key; ConsistencyTest.java:112"]
     fn can_get_builder_from_instance() {}
 
     #[test]

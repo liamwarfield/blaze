@@ -120,13 +120,11 @@ impl NativeFunc {
 #[derive(
     Derivative,
     ProvidesStaticType,
-    Display,
     NoSerialize,
     Allocative,
     crate::StarlarkPagable
 )]
 #[derivative(Debug)]
-#[display("<built-in function {}>", name)] // BLAZE PATCH 0009: Java BuiltinFunction.repr
 pub(crate) struct NativeFunction {
     #[derivative(Debug = "ignore")]
     pub(crate) function: NativeFunc,
@@ -166,6 +164,19 @@ impl NativeFunction {
         } // BLAZE PATCH 0101
     } // BLAZE PATCH 0101
 } // BLAZE PATCH 0101
+
+/// BLAZE PATCH 0009, 0104: Java `BuiltinFunction.repr` (BuiltinFunction.java:191-202). Java's // BLAZE PATCH 0104
+/// method form names the receiver's type when the receiver object is a `StarlarkValue`; a // BLAZE PATCH 0104
+/// function with a Java receiver class (patch 0101) is a method of such an object (the // BLAZE PATCH 0104
+/// `@StarlarkBuiltin` class, whose name is `Starlark.type` of the object), any other a global. // BLAZE PATCH 0104
+impl std::fmt::Display for NativeFunction { // BLAZE PATCH 0104
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { // BLAZE PATCH 0104
+        match &self.java_receiver { // BLAZE PATCH 0104
+            Some(receiver) => write!(f, "<built-in method {} of {} value>", self.name, receiver), // BLAZE PATCH 0104
+            None => write!(f, "<built-in function {}>", self.name), // BLAZE PATCH 0009
+        } // BLAZE PATCH 0104
+    } // BLAZE PATCH 0104
+} // BLAZE PATCH 0104
 
 impl AllocFrozenValue for NativeFunction {
     fn alloc_frozen_value(self, heap: &FrozenHeap) -> FrozenValue {

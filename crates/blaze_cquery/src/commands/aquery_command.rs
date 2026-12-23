@@ -198,3 +198,57 @@ fn create_failure_result(message: &str, detailed_code: action_query::Code) -> De
         })),
     })
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:33 QueryCommandUtilsTest
+#[cfg(test)]
+mod query_command_utils_test {
+    use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:37 QueryCommandUtilsTest.setFunctions
+    fn set_functions() -> HashMap<String, Arc<dyn QueryFunction<KeyedConfiguredTargetValue>>> {
+        let mut function_map: HashMap<String, Arc<dyn QueryFunction<KeyedConfiguredTargetValue>>> =
+            HashMap::new();
+        for query_function in functions() {
+            function_map.insert(query_function.get_name(), query_function);
+        }
+        for query_function in aquery_functions() {
+            function_map.insert(query_function.get_name(), query_function);
+        }
+        function_map
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:53 QueryCommandUtilsTest.testAqueryCommandGetTopLevelTargets_skyframeState_targetLabelSpecified
+    #[test]
+    fn test_aquery_command_get_top_level_targets_skyframe_state_target_label_specified() {
+        let function_map = set_functions();
+        let query = "//some_target";
+        let expr = QueryParser::parse_with_functions(query, &function_map).unwrap();
+        let exception = get_top_level_targets(
+            /* universe_scope= */ &[],
+            Some(&expr),
+            /* query_current_skyframe_state= */ true,
+        )
+        .expect_err("QueryException");
+        assert!(
+            exception
+                .get_message()
+                .contains(&format!("Error while parsing '{query}")),
+            "{}",
+            exception.get_message()
+        );
+        assert!(
+            exception
+                .get_message()
+                .contains("with --skyframe_state is currently not supported"),
+            "{}",
+            exception.get_message()
+        );
+        match &exception.get_failure_detail().category {
+            Some(Category::ActionQuery(ActionQuery { code })) => assert_eq!(
+                *code,
+                action_query::Code::TopLevelTargetsWithSkyframeStateNotSupported as i32
+            ),
+            other => panic!("not an ActionQuery failure detail: {other:?}"),
+        }
+    }
+}

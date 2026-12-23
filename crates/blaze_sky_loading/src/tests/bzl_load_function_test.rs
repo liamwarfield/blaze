@@ -1691,24 +1691,95 @@ fn transitive_digest_matches_java_formula() {
     );
 }
 
-// Not a Java test: the bundled @_builtins exports.bzl and STARLARK_BUILTINS evaluate without
-// error on Bazel's Starlark environment (the rule-definition builtins the bundled files call),
-// with builtins injection on (`--experimental_builtins_bzl_path=%bundled%`, the default).
+// Not a Java test: the bundled @_builtins exports.bzl and STARLARK_BUILTINS evaluate on Bazel's
+// Starlark environment (the rule-definition builtins the bundled files call), with builtins
+// injection on (`--experimental_builtins_bzl_path=%bundled%`, the default), and hold what the
+// pinned files define. Expected names and values are read from the pinned
+// src/main/starlark/builtins_bzl/exports.bzl (the union of common/exports.bzl and
+// bazel/exports.bzl), never from Blaze's output.
 #[test]
 fn builtins_exports_evaluate() {
     let mut s = TestSetup::with_bazel_rules(FakeRepos::default());
     s.semantics.experimental_builtins_bzl_path = "%bundled%".to_owned();
     let evaluator = s.evaluator();
+    let exports_key = exports_entrypoint_key();
+    let builtins_key = StarlarkBuiltinsKey::key(false);
     let result = evaluate(
         &evaluator,
         vec![
-            SkyKey::new(exports_entrypoint_key()),
-            SkyKey::new(StarlarkBuiltinsKey::key(false)),
+            SkyKey::new(exports_key.clone()),
+            SkyKey::new(builtins_key.clone()),
         ],
         false,
         Arc::new(StoredEventHandler::new()),
     );
     assert!(!result.has_error(), "{:?}", result);
+
+    // The three dicts of exports.bzl:32-34.
+    let exports = result.get(&exports_key).expect("exports.bzl");
+    let module = exports.get_module();
+    let dict = |name: &str| -> Vec<(String, String)> {
+        let value = module.get(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let dict = starlark::values::dict::DictRef::from_value(value.value())
+            .unwrap_or_else(|| panic!("{name} is not a dict"));
+        dict.iter()
+            .map(|(k, v)| {
+                (
+                    k.unpack_str().expect("string key").to_owned(),
+                    v.get_type().to_owned(),
+                )
+            })
+            .collect()
+    };
+    // common/exports.bzl:17-26 and bazel/exports.bzl:46-51.
+    let mut toplevel_names: Vec<String> = dict("exported_toplevels")
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    toplevel_names.sort();
+    assert_eq!(
+        toplevel_names,
+        [
+            "_builtins_dummy",
+            "apple_common",
+            "cc_common",
+            "java_common",
+            "proto_common_do_not_use",
+            "py_internal",
+        ]
+    );
+    let toplevels = dict("exported_toplevels");
+    assert!(toplevels.contains(&("_builtins_dummy".to_owned(), "string".to_owned())));
+    assert!(toplevels.contains(&("cc_common".to_owned(), "struct".to_owned())));
+    // bazel/exports.bzl:22-37 and 53-58: cc_toolchain_suite (a lambda) and the 14 removed rules
+    // (one def); common/exports.bzl:34 adds none.
+    let rules = dict("exported_rules");
+    assert_eq!(rules.len(), 15, "{rules:?}");
+    assert!(rules.contains(&("cc_toolchain_suite".to_owned(), "function".to_owned())));
+    assert!(rules.contains(&("cc_library".to_owned(), "function".to_owned())));
+    assert!(rules.contains(&("objc_library".to_owned(), "function".to_owned())));
+    // common/exports.bzl:37 and bazel/exports.bzl:60 are both empty at the pin.
+    assert!(dict("exported_to_java").is_empty());
+
+    // Injection applied: the .bzl toplevel `_builtins_dummy` (natively "original value",
+    // GenericRules.java:57) is the exported "overridden value", and the BUILD toplevel
+    // `cc_library` is the exported Starlark function.
+    let builtins = result.get(&builtins_key).expect("STARLARK_BUILTINS");
+    assert_eq!(
+        builtins.predeclared_for_build_bzl["_builtins_dummy"]
+            .value
+            .value()
+            .unpack_str(),
+        Some("overridden value")
+    );
+    assert_eq!(
+        builtins.predeclared_for_build["cc_library"]
+            .value
+            .value()
+            .get_type(),
+        "function"
+    );
+    assert!(builtins.exported_to_java.is_empty());
 }
 
 // Not a Java test: `--experimental_starlark_type_checking` reaches BZL_LOAD. Java's

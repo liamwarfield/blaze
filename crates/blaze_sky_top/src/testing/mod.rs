@@ -7,6 +7,7 @@
 
 pub mod actions_test_util;
 pub mod analysis_mock;
+pub mod analysis_test_util;
 pub mod build_view_test_case;
 pub mod configuration_test_case;
 pub mod cpp;

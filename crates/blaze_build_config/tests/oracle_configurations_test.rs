@@ -161,12 +161,23 @@ fn empty_options_checksum() {
 /// ~/.cache/blaze/work/config-cluster/hash-probe/run.sh, out/oracle-{range,strl,strr}.err,
 /// 2026-12-13; the configurations of that workspace: hash-probe/out/oracle-config.txt). The transition is loaded through `--experimental_exec_config`, the one way the
 /// harness loads a transition by label; only the loading options carry that flag.
+///
+/// A nested None prints `None` (NoneType.java:39) and a nested dict its repr (Dict.java:649), the
+/// texts of the Strings `"None"` and `'{"a": 1}'`: oracle probe
+/// ~/.cache/blaze/work/config-cluster/hash-probe/run2.sh, out2/oracle-{none,snone,dict,sdict}.err
+/// (2026-12-13, exit 37, the same `BuildConfigurationKey` for each pair). A `def` prints its name
+/// and parameter names (StarlarkFunction.java:238) and a builtin its name (BuiltinFunction.java:206),
+/// the texts of `"f(x, y)"` and `"len"`: out2/oracle-{fn,sfn,bfn,sbfn}.err, the same probe.
 #[test]
 fn bytecode_optimizers_transition_checksums() {
     const RANGE_OR_LIST_TEXT: &str =
         "bd8296935b544f6e2fa013b2dfd819663ae5140dd353dd61ce0dbd1bbdb11be6";
     const RANGE_REPR_STRING: &str =
         "163813ac83d5e4b3b8610d983d566b12f9b9363b04ed71d3d724a53fe67be45c";
+    const NONE_TEXT: &str = "65ee878e028d880199de19c0386a3fd01184afa5290c2117665f7fb3c0c78f2d";
+    const DICT_TEXT: &str = "0740d90ba24c52e77565bd75474557a744865098b29fc53e84f4034b8a11b8ce";
+    const FUNCTION_TEXT: &str = "a9ddcf441e952278c2e6394d6e01335e69ed7bccd652a70a2f10a8a86cb5cbe3";
+    const BUILTIN_TEXT: &str = "ee6fd287dbe002aa9f26733a95ea2337e59a18fd122241b8a37c987a70a39119";
     let semantics = Arc::new(StarlarkSemantics::default());
     let top = top_level(&[]);
     assert_eq!(top.checksum(), BROTLI_TOP_LEVEL);
@@ -178,6 +189,14 @@ fn bytecode_optimizers_transition_checksums() {
         ("range", "range(3)", RANGE_OR_LIST_TEXT),
         ("strl", "\"[0, 1, 2]\"", RANGE_OR_LIST_TEXT),
         ("strr", "\"range(3)\"", RANGE_REPR_STRING),
+        ("none", "None", NONE_TEXT),
+        ("snone", "\"None\"", NONE_TEXT),
+        ("dict", "{\"a\": 1}", DICT_TEXT),
+        ("sdict", "'{\"a\": 1}'", DICT_TEXT),
+        ("fn", "f", FUNCTION_TEXT),
+        ("sfn", "\"f(x, y)\"", FUNCTION_TEXT),
+        ("bfn", "len", BUILTIN_TEXT),
+        ("sbfn", "\"len\"", BUILTIN_TEXT),
     ] {
         let mut t = blaze_sky_top::testing::build_view_test_case::BuildViewTestCase::new();
         t.scratch.file("tp/BUILD", &[]);
@@ -187,6 +206,8 @@ fn bytecode_optimizers_transition_checksums() {
         t.scratch.file(
             "tp/t.bzl",
             &[
+                "def f(x, y):",
+                "    return x",
                 "def _impl(settings, attr):",
                 &body,
                 "t = transition(implementation = _impl, inputs = [], outputs = [\"//command_line_option:bytecode_optimizers\"])",
@@ -215,6 +236,59 @@ fn bytecode_optimizers_transition_checksums() {
         let got = test_trimming_trim(&split["k"]).checksum().to_owned();
         assert_eq!(got, expected, "{case} FAILED: got {got}");
     }
+}
+
+/// A transition that sets `--copt` to `["a", None]` converts each element from its `toString`
+/// (FunctionTransitionUtil.java:690-715), so the None element becomes the string `None`: the
+/// configuration equals the one for `["a", "None"]`. Oracle probe
+/// ~/.cache/blaze/work/config-cluster/hash-probe/run2.sh, out2/oracle-{cnone,csnone}.cq
+/// (2026-12-13, `cquery 'deps(//tp:c_<case>)'`: the dependency `//tp:leaf (a3d3b26)` in both).
+#[test]
+fn copt_none_element_converts_from_its_text() {
+    let semantics = Arc::new(StarlarkSemantics::default());
+    let from = test_trimming_trim(&top_level(&[]));
+    assert_eq!(from.checksum(), BROTLI_TRIMMED);
+    let mut checksums = Vec::new();
+    for (case, value) in [("cnone", "[\"a\", None]"), ("csnone", "[\"a\", \"None\"]")] {
+        let mut t = blaze_sky_top::testing::build_view_test_case::BuildViewTestCase::new();
+        t.scratch.file("tp/BUILD", &[]);
+        let body = format!("    return {{\"//command_line_option:copt\": {value}}}");
+        t.scratch.file(
+            "tp/t.bzl",
+            &[
+                "def _impl(settings, attr):",
+                &body,
+                "t = transition(implementation = _impl, inputs = [], outputs = [\"//command_line_option:copt\"])",
+            ],
+        );
+        let handler = t.event_handler();
+        let transition = t
+            .skyframe_executor()
+            .get_starlark_exec_transition(
+                &top_level(&["--experimental_exec_config=//tp:t.bzl%t"]),
+                handler,
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .expect("a Starlark transition");
+        let split = blaze_build_config::function_transition_util::function_split_transition_split(
+            &from,
+            &transition,
+            /* allow_immutable_flag_changes= */ false,
+            /* is_exec_transition_provider= */ false,
+            &semantics,
+            &NoopEventHandler,
+        )
+        .unwrap_or_else(|_| panic!("{case}: interrupted"));
+        assert_eq!(split.len(), 1, "{case}");
+        let result = split.values().next().unwrap();
+        checksums.push(test_trimming_trim(result).checksum().to_owned());
+    }
+    assert_eq!(checksums[0], checksums[1], "cnone FAILED");
+    assert!(
+        checksums[0].starts_with("a3d3b26"),
+        "cnone FAILED: got {}",
+        checksums[0]
+    );
 }
 
 // -------------------------------------------------------------------------------------------

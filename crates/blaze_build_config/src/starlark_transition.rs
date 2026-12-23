@@ -69,10 +69,13 @@ pub enum JavaObject {
     /// A Starlark `Dict` (also a `java.util.Map`). Its only source is [`to_java_object`] of a
     /// dict: no option value converts to it ([`JavaObject::from_option_value`]).
     Map(Vec<(JavaObject, JavaObject)>),
-    /// A `StarlarkSet` (a `set` from Starlark, or a `string_set` setting's value, which
-    /// `Starlark.fromJava` turns into a `StarlarkSet`): elements in insertion order. Either way
-    /// its elements are valid Starlark values (strings for a `string_set` setting).
+    /// A `StarlarkSet` (a `set` from Starlark, such as one a transition stored in a setting):
+    /// elements in insertion order, each a valid Starlark value.
     Set(Vec<JavaObject>),
+    /// A Java `Set` that is not a Starlark value: a `string_set` setting's command-line or
+    /// default value (`Types.STRING_SET`'s set of strings), in insertion order.
+    /// `Starlark.fromJava` copies it into a new, mutable `StarlarkSet`.
+    JavaSet(Vec<JavaObject>),
     /// An option value whose Java class implements `StarlarkValue` (enums such as
     /// `CompilationMode` and `TriState`): Starlark sees the object itself.
     StarlarkValue(OptionValue),
@@ -134,32 +137,34 @@ impl PartialEq for JavaObject {
 }
 
 impl JavaObject {
-    /// Java `String.valueOf(object)`.
+    /// Java `String.valueOf(object)`. A `JavaObject` is a value as a transition's Starlark code
+    /// sees it, so [`JavaObject::Null`] is `Starlark.NONE` wherever its text is taken: nested in a
+    /// dict or list, or an element of a list option's value. A top-level None is turned into Java
+    /// null only when the option is set (FunctionTransitionUtil.java:665-667), and its text is
+    /// never taken.
     pub fn java_to_string(&self) -> String {
         match self {
-            JavaObject::Null => "null".to_string(),
+            // Java: net/starlark/java/eval/NoneType.java:39 NoneType.toString
+            JavaObject::Null => "None".to_string(),
             JavaObject::Bool(b) => b.to_string(),
             JavaObject::Int(i) => i.to_string(),
             JavaObject::BigInt(i) => i.to_string(),
             JavaObject::Float(f) => blaze_options::value::java_double_to_string(*f),
             JavaObject::Str(s) => s.clone(),
             JavaObject::Label(l) => l.to_string(),
-            JavaObject::List(l) => {
+            // A Java Set prints like a list (AbstractCollection.toString).
+            JavaObject::List(l) | JavaObject::JavaSet(l) => {
                 blaze_options::value::java_list_to_string(l.iter().map(|e| e.java_to_string()))
             }
             // Java: net/starlark/java/eval/Tuple.java:139 Tuple.toString (the Starlark repr).
             // Java: net/starlark/java/eval/StarlarkSet.java:225 StarlarkSet.toString
             // Java: net/starlark/java/eval/StarlarkList.java:272 StarlarkList.toString
-            JavaObject::StarlarkList(_) | JavaObject::Tuple(_) | JavaObject::Set(_) => {
-                self.starlark_repr()
-            }
-            JavaObject::Map(m) => {
-                let entries: Vec<String> = m
-                    .iter()
-                    .map(|(k, v)| format!("{}={}", k.java_to_string(), v.java_to_string()))
-                    .collect();
-                format!("{{{}}}", entries.join(", "))
-            }
+            // Java: net/starlark/java/eval/Dict.java:649 Dict.toString (a `Map` is always a
+            // Starlark Dict, see the variant)
+            JavaObject::StarlarkList(_)
+            | JavaObject::Tuple(_)
+            | JavaObject::Set(_)
+            | JavaObject::Map(_) => self.starlark_repr(),
             JavaObject::StarlarkValue(v) | JavaObject::Other(v) => v.java_to_string(),
             // RangeList does not override toString, so it prints as a Java collection
             // (`[0, 1, 2]`), not as its repr (`range(0, 3)`).
@@ -181,6 +186,48 @@ impl JavaObject {
                 None => unreachable!(
                     "RangeList.toString (RangeList.java:54): a range kept without its Starlark \
                      object; only owner-less test values have none"
+                ),
+            },
+            // The name and the parameter names in parentheses, without `*` or `**`.
+            // Java: net/starlark/java/eval/StarlarkFunction.java:238 StarlarkFunction.toString
+            JavaObject::StarlarkObject {
+                type_name, object, ..
+            } if type_name == starlark::values::function::FUNCTION_TYPE => match object {
+                Some(f) => {
+                    let name = starlark::eval::DefModule::def_name(f.value())
+                        .expect("a value of type function is a def or a lambda");
+                    let params: Vec<String> = starlark::eval::DefModule::def_parameters(f.value())
+                        .expect("a value of type function is a def or a lambda")
+                        .into_iter()
+                        .map(|p| p.name)
+                        .collect();
+                    format!("{name}({})", params.join(", "))
+                }
+                // As for a range above: only owner-less test values keep no object.
+                None => unreachable!(
+                    "StarlarkFunction.toString (StarlarkFunction.java:238): a function kept \
+                     without its Starlark object; only owner-less test values have none"
+                ),
+            },
+            // The method name, for a native function (`len`) and a bound method (`[].append`).
+            // Java: net/starlark/java/eval/BuiltinFunction.java:206 BuiltinFunction.toString
+            JavaObject::StarlarkObject {
+                type_name,
+                object,
+                repr,
+                ..
+            } if type_name == starlark::values::function::BUILTIN_FUNCTION_TYPE => match object {
+                Some(f) => match starlark::values::function::java_builtin_key(f.value()) {
+                    Some((_, method_name)) => method_name,
+                    // PORT: `java_builtin_key` names every native function and bound method; a
+                    // value of this type that is neither has no Java BuiltinFunction to follow
+                    // and keeps its repr.
+                    None => repr.clone(),
+                },
+                // As for a range above: only owner-less test values keep no object.
+                None => unreachable!(
+                    "BuiltinFunction.toString (BuiltinFunction.java:206): a builtin kept \
+                     without its Starlark object; only owner-less test values have none"
                 ),
             },
             // PORT: see the variant: its repr.
@@ -231,6 +278,9 @@ impl JavaObject {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            // A non-Starlark Set prints its toString().
+            // Java: net/starlark/java/eval/Printer.java:210 Printer.repr
+            JavaObject::JavaSet(_) => self.java_to_string(),
             // Java: net/starlark/java/eval/StarlarkSet.java:216 StarlarkSet.repr
             JavaObject::Set(l) => {
                 if l.is_empty() {
@@ -264,7 +314,7 @@ impl JavaObject {
             JavaObject::List(_) | JavaObject::StarlarkList(_) => "list",
             JavaObject::Tuple(_) => "tuple",
             JavaObject::Map(_) => "dict",
-            JavaObject::Set(_) => "set",
+            JavaObject::Set(_) | JavaObject::JavaSet(_) => "set",
             // Java: net/starlark/java/eval/Starlark.java:337 Starlark.classType
             JavaObject::StarlarkValue(v) => java_starlark_class(v)
                 .expect("a StarlarkValue option value")
@@ -347,7 +397,7 @@ impl JavaObject {
             // `TestOptions.testTimeout`), which `function_transition_util::map_option_value`
             // converts to the field's type first; no fragment option of Bazel 9.3.2 has a Set
             // type (survey of every class extending FragmentOptions).
-            JavaObject::Map(_) | JavaObject::Set(_) => {
+            JavaObject::Map(_) | JavaObject::Set(_) | JavaObject::JavaSet(_) => {
                 blaze_util::check_state!(false, "a Map or Set object as a native option value");
                 unreachable!()
             }
@@ -622,9 +672,12 @@ pub fn from_java_in<'v>(
 /// object; equality is by content and a frozen value is never mutated, so Starlark code cannot
 /// tell the copy from the object.
 ///
-/// PORT: a set is not handled here: `JavaObject::Set` stands both for a `StarlarkSet` (stored
-/// by a transition: frozen in Java) and for a Java `Set` (a string_set setting's command-line
-/// value: copied into a mutable `StarlarkSet` in Java), so it stays a mutable copy.
+/// A set a transition stored (`JavaObject::Set`, a `StarlarkSet`) is frozen the same way; a
+/// `string_set` setting's command-line or default value (`JavaObject::JavaSet`, a Java `Set`) is
+/// copied into a new, mutable set (`StarlarkSet.copyOf(mu, ..)`). Oracle (Bazel 9.3.2,
+/// ~/.cache/blaze/work/config-cluster/frozen-probe/set-run.sh, 2026-12-22,
+/// out/oracle-set-<case>.err): `.add` on a stored set fails with "Error in add: trying to mutate
+/// a frozen set value"; on a command-line or default value it succeeds.
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:436 RegularTransition.createBuildSettingsDict
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:556 RegularTransition.evaluate
 // Java: net/starlark/java/eval/Starlark.java:198 Starlark.fromJava
@@ -633,7 +686,10 @@ fn from_java_input<'v>(
     module: &starlark::environment::Module<'v>,
 ) -> Option<Value<'v>> {
     match x {
-        JavaObject::StarlarkList(_) | JavaObject::Map(_) | JavaObject::Tuple(_) => {
+        JavaObject::StarlarkList(_)
+        | JavaObject::Map(_)
+        | JavaObject::Tuple(_)
+        | JavaObject::Set(_) => {
             let frozen = starlark::environment::Module::with_temp_heap(|temp| {
                 let value = from_java_in(x, &temp)?;
                 temp.set("value", value);
@@ -699,14 +755,22 @@ fn from_java_with<'v>(
             Some(heap.alloc(AllocDict(entries)))
         }
         // A StarlarkSet is a StarlarkValue: Starlark.fromJava returns it unchanged (Starlark.java:201
-        // `valid(x)`), its int elements included. A string_set setting's Java Set goes through
-        // StarlarkSet.copyOf (Starlark.java:218), whose checkValid passes its strings: the same
-        // set.
+        // `valid(x)`), its int elements included.
         // Java: net/starlark/java/eval/Starlark.java:198 Starlark.fromJava
         JavaObject::Set(l) => {
             let mut elems = Vec::with_capacity(l.len());
             for e in l {
                 elems.push(from_java_with(e, heap, module)?);
+            }
+            starlark::values::set::alloc_set(heap, elems).ok()
+        }
+        // A Java Set: StarlarkSet.copyOf (Starlark.java:218) checks each element with
+        // Starlark.checkValid.
+        // Java: net/starlark/java/eval/StarlarkSet.java StarlarkSet.copyOf
+        JavaObject::JavaSet(l) => {
+            let mut elems = Vec::with_capacity(l.len());
+            for e in l {
+                elems.push(check_valid(e, heap)?);
             }
             starlark::values::set::alloc_set(heap, elems).ok()
         }
@@ -772,6 +836,8 @@ fn is_from_java_convertible(x: &JavaObject) -> bool {
             .all(|(k, v)| is_from_java_convertible(k) && is_from_java_convertible(v)),
         // A StarlarkSet is a StarlarkValue (see from_java).
         JavaObject::Set(l) => l.iter().all(is_from_java_convertible),
+        // A Java Set: StarlarkSet.copyOf's checkValid of each element.
+        JavaObject::JavaSet(l) => l.iter().all(is_valid),
         JavaObject::Other(_) => false,
         // A StarlarkValue.
         JavaObject::StarlarkObject { .. } => true,
@@ -1883,7 +1949,10 @@ fn starlark_java_class_name(value: &JavaObject) -> String {
         } => {
             starlark_object_java_class_name(type_name, object.as_ref().map(OwnedFrozenValue::value))
         }
-        JavaObject::List(_) | JavaObject::StarlarkValue(_) | JavaObject::Other(_) => {
+        JavaObject::List(_)
+        | JavaObject::JavaSet(_)
+        | JavaObject::StarlarkValue(_)
+        | JavaObject::Other(_) => {
             unreachable!("an option value object is named by java_class_name")
         }
     }
@@ -2016,6 +2085,12 @@ pub(crate) fn java_class_name(value: &JavaObject) -> String {
             "com.google.common.collect.RegularImmutableList"
         }
         .to_owned(),
+        // PORT: invariant, Blaze's own: a string_set setting's Java Set always converts
+        // (`Starlark.fromJava` copies a Set of strings), so no error names its class.
+        JavaObject::JavaSet(_) => {
+            blaze_util::check_state!(false, "a string_set setting's value named by its class");
+            unreachable!()
+        }
         other => starlark_java_class_name(other),
     }
 }
@@ -2464,6 +2539,107 @@ mod tests {
         });
     }
 
+    /// `toString()` of a None and of a dict that a transition nests in a stored dict or list:
+    /// `NoneType.toString` and the dict's repr. Oracle: hash-probe/run2.sh, cases none, dict and
+    /// cnone (oracle_configurations_test.rs).
+    #[test]
+    fn nested_none_and_dict_java_to_string_follow_their_java_classes() {
+        let frozen = starlark::environment::Module::with_temp_heap(|module| {
+            let ast = starlark::syntax::AstModule::parse(
+                "t.bzl",
+                "n = None\nd = {\"a\": 1, \"b\": None}\nl = [\"a\", None]\n".to_owned(),
+                &starlark::syntax::Dialect::Extended,
+            )
+            .unwrap();
+            let globals = starlark::environment::Globals::standard();
+            let mut eval = starlark::eval::Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            module.freeze()
+        })
+        .unwrap();
+        for (name, text) in [
+            ("n", "None"),
+            ("d", "{\"a\": 1, \"b\": None}"),
+            ("l", "[\"a\", None]"),
+        ] {
+            let owned = frozen.get(name).unwrap();
+            let java = to_java_object_owned(owned.value(), Some(&owned));
+            assert_eq!(java.java_to_string(), text, "{name}");
+        }
+        // The elements of a list option's value are converted one by one from their text.
+        let owned = frozen.get("l").unwrap();
+        let java = to_java_object_owned(owned.value(), Some(&owned));
+        let JavaObject::StarlarkList(list) = &java else {
+            panic!("a list: {java:?}")
+        };
+        let elements: Vec<String> = list.iter().map(JavaObject::java_to_string).collect();
+        assert_eq!(elements, ["a", "None"]);
+    }
+
+    /// `toString()` of functions a transition nests in a stored dict or list: a `def` prints its
+    /// name and its parameter names (ordinary, keyword-only, then the `*` and `**` names, as Java's
+    /// resolver orders them, Resolver.java:1107-1117), a builtin its method name (a native function or a bound method). Oracle:
+    /// hash-probe/run2.sh, cases fn and bfn (oracle_configurations_test.rs).
+    #[test]
+    fn nested_functions_java_to_string_follow_their_java_classes() {
+        let frozen = starlark::environment::Module::with_temp_heap(|module| {
+            let ast = starlark::syntax::AstModule::parse(
+                "t.bzl",
+                "def f(x, y):\n    return x\n\
+                 g = len\nm = [].append\nl = lambda: 1\n"
+                    .to_owned(),
+                &starlark::syntax::Dialect::Extended,
+            )
+            .unwrap();
+            let globals = starlark::environment::Globals::standard();
+            let mut eval = starlark::eval::Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            module.freeze()
+        })
+        .unwrap();
+        // Every case is checked before the test fails, and the texts are named on one line.
+        let mut mismatches = Vec::new();
+        for (name, text) in [
+            ("f", "f(x, y)"),
+            ("g", "len"),
+            ("m", "append"),
+            ("l", "lambda()"),
+        ] {
+            let owned = frozen.get(name).unwrap();
+            let got = to_java_object_owned(owned.value(), Some(&owned)).java_to_string();
+            if got != text {
+                mismatches.push(format!("{name}: got {got:?}, want {text:?}"));
+            }
+        }
+        assert!(mismatches.is_empty(), "FAILED: {}", mismatches.join("; "));
+    }
+
+    /// A `def` with `*` and `**` parameters prints them under their own names after the
+    /// keyword-only ones (Java's resolver binds the `*` and `**` parameters last,
+    /// Resolver.java:1107-1117; StarlarkFunction.java:238 prints getParameterNames).
+    #[test]
+    fn nested_def_with_star_parameters_java_to_string_names_them() {
+        let frozen = starlark::environment::Module::with_temp_heap(|module| {
+            let ast = starlark::syntax::AstModule::parse(
+                "t.bzl",
+                "def h(x, y, *a, k = 1, **kw):\n    return x\n".to_owned(),
+                &starlark::syntax::Dialect::Extended,
+            )
+            .unwrap();
+            let globals = starlark::environment::Globals::standard();
+            let mut eval = starlark::eval::Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            module.freeze()
+        })
+        .unwrap();
+        let owned = frozen.get("h").unwrap();
+        let java = to_java_object_owned(owned.value(), Some(&owned));
+        assert_eq!(java.java_to_string(), "h(x, y, k, a, kw)");
+    }
+
     /// A range converted without its owner keeps no object; printing it is the unreachable arm
     /// (no product path converts without the owner).
     #[test]
@@ -2504,7 +2680,7 @@ mod tests {
             ("a", "range(0, 3)", "[0, 1, 2]"),
             ("b", "range(1, 7, 2)", "[1, 3, 5]"),
             ("c", "range(0, 0)", "[]"),
-            ("d", "{\"Opt\": range(0, 3)}", "{Opt=[0, 1, 2]}"),
+            ("d", "{\"Opt\": range(0, 3)}", "{\"Opt\": range(0, 3)}"),
         ] {
             let owned = frozen.get(name).unwrap();
             let java = to_java_object_owned(owned.value(), Some(&owned));

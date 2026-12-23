@@ -50,6 +50,7 @@ pub mod skyfocus;
 pub mod skyframe_build_view;
 pub mod skyframe_error_processor;
 pub mod skyframe_executor;
+pub mod skyframe_incremental_build_monitor;
 pub mod skyframe_progress_receiver;
 pub mod target_pattern_phase;
 #[cfg(any(test, feature = "testing"))]

@@ -136,6 +136,20 @@ impl StarlarkEvents for StderrPrint {
     fn warn(&self, location: Option<&Location>, message: &str) {
         self.debug(location, message);
     }
+
+    // PORT: Java has no route for an error event on this thread:
+    // StarlarkOutputFormatterCallback.java:184 and :226 (`StarlarkThread.createTransient`)
+    // creates it with no `EventHandler`, and it runs no export hook (BzlLoadFunction.java:1426),
+    // so Java posts no error event on it. In Blaze the only poster (blaze_packages
+    // rule_class_functions.rs:1375, a rule's export) returns early at :1346 without a
+    // `BzlInitThreadContext`, which this thread never has.
+    fn error(&self, _location: Option<&Location>, message: &str) {
+        unreachable!(
+            "StarlarkEvents::error on the cquery output formatter's thread \
+             (StarlarkOutputFormatterCallback.java:184, :226): no event handler and no export hook \
+             (BzlLoadFunction.java:1426) in Java, so nothing posts an error event on it: {message}"
+        )
+    }
 }
 
 /// The configured target of a `target` argument (Java: the parameter's declared type

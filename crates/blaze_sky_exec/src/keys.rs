@@ -364,6 +364,10 @@ impl Key for TargetCompletionKey {
 /// `AspectCompletionKey`: a top-level aspect whose requested output groups must be built.
 // Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:41 AspectCompletionValue.AspectCompletionKey
 #[derive(Clone, PartialEq, Eq, Hash)]
+// (`functionName` is `Key::FUNCTION`; `keys` is built by the callers.)
+// Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:53 AspectCompletionValue.AspectCompletionKey.functionName
+// Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:35 AspectCompletionValue.keys
+// PORT: skipped, shareability only matters to remote analysis caching (unported!): AspectCompletionValue.AspectCompletionKey.valueIsShareable
 pub struct AspectCompletionKey {
     /// `topLevelArtifactContext().outputGroups()` (the requested output groups, in order).
     pub output_groups: OutputGroupSet,

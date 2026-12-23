@@ -100,7 +100,8 @@ impl<'v> StarlarkValue<'v> for PlatformCommon {
 }
 
 /// Registers the analysis-capable `platform_common` (Java `PlatformBootstrap`).
-// Java: com/google/devtools/build/lib/starlarkbuildapi/platform/PlatformBootstrap.java:33 PlatformBootstrap.addBindingsToBuilder
+// Java: com/google/devtools/build/lib/starlarkbuildapi/platform/PlatformBootstrap.java:30 PlatformBootstrap.addBindingsToBuilder
+// PORT: skipped (rust-idiom), the module binds the one fixed `platform_common` value, so there is no field to construct: PlatformBootstrap.<init>
 #[starlark_module]
 pub fn register_platform_common(builder: &mut GlobalsBuilder) {
     const platform_common: PlatformCommon = PlatformCommon;

@@ -672,7 +672,9 @@ fn raw_call<'v, V: ValueLifetimeless>(
     }
     let mut factory = provider.new_starlark_info_factory(provider_value);
     // Java: RawArgumentProcessor.addNamedArg
-    for (name, value) in args.names_map()? {
+    // The named arguments in Java's order, a name given twice kept twice (Eval.java:724-757).
+    for item in args.java_named_args() {
+        let (name, value) = item?;
         factory.add_named_arg(name.as_str(), value)?;
     }
     // Java: RawArgumentProcessor.call
@@ -2118,7 +2120,6 @@ result = "|".join([
     }
 
     #[test]
-    #[ignore = "starlark-rust rejects a name repeated through **kwargs (Arguments::names_map) before the provider's argument processor sees it"]
     fn provider_with_duplicate_fields_error() {
         let src = "p = provider(fields = ['a', 'b'])\np(a = 1, b = 2, **dict(b = 3))\n";
         let e = error_message(exec_bzl(

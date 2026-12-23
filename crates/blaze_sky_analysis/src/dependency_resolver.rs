@@ -9,7 +9,6 @@
 //! instead of restarting, so `State` lives for one `compute` call; it is kept because its parts
 //! (stored events, transitive state) are shared by the steps exactly as in Java.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blaze_analysis::analysis_services::AnalysisServices;
@@ -39,7 +38,6 @@ use blaze_packages::target::Target;
 use blaze_skyframe::{Environment, Interrupted};
 use blaze_starlark::Location;
 use indexmap::IndexMap;
-use parking_lot::Mutex;
 
 use crate::producers::dependency_context_producer::{
     DependencyContext, produce_dependency_context_with_compatibility_check,
@@ -342,7 +340,6 @@ impl DependencyResolver {
             self.target_and_configuration
                 .get_configuration()
                 .map(|c| &**c.get_options()),
-            services,
             env,
         )?
         .map_err(CaughtException::StarlarkExecTransitionLoading)?
@@ -697,18 +694,15 @@ pub fn get_dependency_context(
 /// The Starlark exec transition (as a `StarlarkAttributeTransitionProvider`).
 ///
 /// Returns `Ok(None)` where Java returns null (Skyframe deps missing), `Ok(Some(None))` when the
-/// build has no Starlark exec transition.
-///
-/// PORT: a file in `@_builtins` is evaluated by the bundled loader of `blaze_build_config`
-/// (Java: BZL_LOAD with `keyForBuiltins`), whose result is memoized here per
-/// `--experimental_exec_config` value and Starlark semantics (what Java's BZL_LOAD node of the
-/// file depends on; the file itself is compiled in), for the life of the build arena
-/// (`blaze_util::build_arena`, decision D7); another file is requested through BZL_LOAD
-/// (`keyForBuild`), as in Java.
+/// build has no Starlark exec transition. The .bzl file is requested through BZL_LOAD
+/// (`keyForBuiltins` for a file in `@_builtins`, else `keyForBuild`), a dependency edge of the
+/// requesting node, and each call wraps the transition it finds in a new provider, as Java does;
+/// the provider is identified by the definition it wraps (StarlarkAttributeTransitionProvider
+/// .java:67-68), which is one per frozen `transition()` value
+/// (`blaze_analysis::config::transitions::starlark_defined_config_transition_of`).
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:78 StarlarkExecTransitionLoader.loadStarlarkExecTransition
 pub fn load_starlark_exec_transition_provider(
     options: Option<&BuildOptions>,
-    services: &AnalysisServices,
     env: &mut Environment<'_>,
 ) -> Result<
     Result<
@@ -717,46 +711,14 @@ pub fn load_starlark_exec_transition_provider(
     >,
     Interrupted,
 > {
-    #[derive(Default)]
-    // Keyed by the flag and the semantics: Java's BZL_LOAD node of the builtins file depends on
-    // STARLARK_SEMANTICS, so with a graph kept across commands a semantics change loads it
-    // again; the arena outlives such a change.
-    #[allow(clippy::type_complexity)]
-    struct Loaded(
-        Mutex<
-            HashMap<
-                (String, blaze_starlark::StarlarkSemantics),
-                Option<Arc<StarlarkAttributeTransitionProvider>>,
-            >,
-        >,
-    );
-    impl blaze_util::build_arena::ArenaSlot for Loaded {
-        const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
-            blaze_util::build_arena::ReleaseOrder::State;
-        // The providers hold the transition through a `StarlarkCallable`, which does not own
-        // the module's heap; the module's `BzlLoadValue` (a dependency of the requesting node)
-        // owns it during the command, and a later command may load another module (decision
-        // D7, amended 2026-11-26): one command.
-        const PER_COMMAND: bool = true;
-    }
-    let loaded = blaze_util::build_arena::slot::<Loaded>();
     let Some(options) = options else {
         return Ok(Ok(Some(None)));
     };
     if *options == *EMPTY_OPTIONS {
         return Ok(Ok(Some(None)));
     }
-    let user_ref = options
-        .get::<CoreOptions>()
-        .expect("CoreOptions")
-        .starlark_exec_config
-        .clone();
-    let user_ref = (user_ref, (*services.starlark_semantics).clone());
-    // Java asks Skyframe for the .bzl file's BZL_LOAD value every time (a dependency edge of
-    // the requesting node); the memo only keeps one provider per file.
     let loader = EnvironmentBzlFileLoader {
         env: std::cell::RefCell::new(env),
-        loaded_user_file: std::cell::Cell::new(false),
         interrupted: std::cell::Cell::new(false),
     };
     let transition =
@@ -773,25 +735,17 @@ pub fn load_starlark_exec_transition_provider(
                 return Err(Interrupted);
             }
         };
-    if !loader.loaded_user_file.get()
-        && let Some(p) = loaded.0.lock().get(&user_ref)
-    {
-        return Ok(Ok(Some(p.clone())));
-    }
-    let provider = transition.map(|t| Arc::new(StarlarkAttributeTransitionProvider::new_exec(t)));
-    if loader.loaded_user_file.get() {
-        return Ok(Ok(Some(provider)));
-    }
-    Ok(Ok(Some(
-        loaded.0.lock().entry(user_ref).or_insert(provider).clone(),
-    )))
+    // new StarlarkExecTransitionProvider((StarlarkDefinedConfigTransition) transition)
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:113 StarlarkExecTransitionLoader.loadStarlarkExecTransition
+    Ok(Ok(Some(transition.map(|t| {
+        Arc::new(StarlarkAttributeTransitionProvider::new_exec(t))
+    }))))
 }
 
 /// `(bzlKey) -> (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class)`.
 // Java: com/google/devtools/build/lib/skyframe/DependencyResolver.java:404 DependencyResolver.evaluate
 struct EnvironmentBzlFileLoader<'e, 'a> {
     env: std::cell::RefCell<&'e mut Environment<'a>>,
-    loaded_user_file: std::cell::Cell<bool>,
     /// The last `get_value` was interrupted.
     interrupted: std::cell::Cell<bool>,
 }
@@ -825,7 +779,6 @@ impl blaze_build_config::starlark_transition::BzlFileLoader for EnvironmentBzlFi
         let key = if for_builtins {
             blaze_sky_loading::bzl_load::BzlLoadKey::key_for_builtins(bzl_file.clone())
         } else {
-            self.loaded_user_file.set(true);
             blaze_sky_loading::bzl_load::BzlLoadKey::key_for_build(bzl_file.clone())
         };
         let mut env = self.env.borrow_mut();

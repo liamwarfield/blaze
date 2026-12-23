@@ -2919,13 +2919,9 @@ mod tests {
         assert_eq!(command_line, expected_command_line);
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/ProcessWrapperTest.java:96
     // ProcessWrapperTest.testProcessWrapperCommandLineBuilder_withExecutionInfo
-    #[test]
-    #[ignore = "this crate's process-wrapper builder has no addExecutionInfo (repository rules \
-                have no execution info); the test is ported with the full builder in \
-                blaze_exec/tests/local_process_wrapper_test.rs"]
-    fn test_process_wrapper_command_line_builder_with_execution_info() {}
+    // (ProcessWrapperTest.java:96) runs as blaze_exec/tests/local_process_wrapper_test.rs:76
+    // test_process_wrapper_command_line_builder_with_execution_info.
 
     /// The command line `execute` builds for the three states of Java's `ProcessWrapper`:
     /// options absent (`killDelay == null`), `--local_termination_grace_seconds=15` (the

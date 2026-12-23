@@ -1992,6 +1992,39 @@ fn delete_dirty_cleaned_value() {
     tester.evaluator.delete_dirty(0);
 }
 
+/// `Evaluator::delete_matching_for_testing` deletes only what its predicate selects: a node that
+/// is dirty and was not evaluated since it was dirtied survives, and its next evaluation
+/// change-prunes it. `Evaluator::delete` would have deleted it too (Java's isDirty clause,
+/// AbstractInMemoryMemoizingEvaluator.java:219), and `mid` would then run from scratch and fail.
+///
+/// PORT: Blaze only (a test hook; the analysis harness's case of 2026-12-22).
+#[test]
+fn delete_matching_for_testing_keeps_a_dirty_node_which_is_then_change_pruned() {
+    let tester = MemoizingTester::new();
+    let leaf = nk("leaf");
+    tester.add_dependency("top", "mid");
+    tester.add_dependency_key(k("mid"), leaf.clone());
+    tester.set_key(leaf.clone(), "leafy");
+    tester.set("other", "other");
+    assert_eq!(tester.eval_and_get(false, &k("top")), "leafy");
+    assert_eq!(tester.eval_and_get(false, &k("other")), "other");
+    // Mark leaf changed, but don't actually change it, and evaluate only leaf: mid and top stay
+    // dirty. mid gives an error if it runs from scratch.
+    tester.get_or_create(leaf.clone(), /* mark_as_modified= */ true);
+    tester.set_has_error("mid", true);
+    tester.invalidate();
+    assert_eq!(tester.eval_and_get(false, &leaf), "leafy");
+    assert_eq!(tester.get_dirty_keys(), key_set(&[k("mid"), k("top")]));
+    tester
+        .evaluator
+        .delete_matching_for_testing(|key, _| *key == k("other"));
+    let r = tester.eval(false, &[k("top")]);
+    assert!(!r.has_error(), "{r:?}");
+    assert_eq!(*r.get(&T("top")).unwrap(), "leafy");
+    assert_eq!(tester.get_deleted_keys(), key_set(&[k("other")]));
+    assert!(tester.get_dirty_keys().is_empty());
+}
+
 // Java: MemoizingEvaluatorTest.deleteNonexistentValues
 #[test]
 fn delete_nonexistent_values() {

@@ -1,12 +1,14 @@
 //! Port of `lib/actions/ActionOutputDirectoryHelper.java`: creates the output directories of
 //! actions, replacing files or symlinks left in the way by earlier builds.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 
 use blaze_actions::Artifact;
+use blaze_options::caffeine_spec::{CaffeineSpec, UNSET_INT};
 use blaze_vfs::{Path, PathFragment, Symlinks};
+use indexmap::IndexMap;
 use parking_lot::Mutex;
 
 /// Whether a directory was found or created in this invocation.
@@ -19,14 +21,52 @@ enum DirectoryState {
 
 /// Helper class to create directories for action outputs.
 ///
-/// PORT: Java bounds `knownDirectories` with a Caffeine cache (`--directory_creation_cache`,
-/// default `maximumSize=10000`); an evicted entry only makes a later call re-check the
-/// directory, so the map here is unbounded. Java's `Striped<Lock>` (64 stripes) guarding the
-/// check-then-delete of `forceCreateDirectoryAndParents` is one lock.
+/// PORT: Java's `Striped<Lock>` (64 stripes) guarding the check-then-delete of
+/// `forceCreateDirectoryAndParents` is one lock.
 // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:39 ActionOutputDirectoryHelper
 pub struct ActionOutputDirectoryHelper {
-    known_directories: Mutex<HashMap<PathFragment, DirectoryState>>,
+    known_directories: Mutex<KnownDirectories>,
     output_directory_deletion_lock: Mutex<()>,
+}
+
+/// `knownDirectories`: the Caffeine cache of `--directory_creation_cache`
+/// (`BuildRequestOptions.directoryCreationCacheSpec`, default `maximumSize=100000`), seen as a
+/// map. An entry missing from it only makes a later call look at the directory again.
+///
+/// PORT: of the spec only `maximumSize` bounds the map here; which entry goes when the map is
+/// full is Blaze's own (Caffeine's W-TinyLFU order is not ported), as is the moment (at once,
+/// where Caffeine evicts in its maintenance). `expireAfterWrite`, `expireAfterAccess`, weak or
+/// soft keys and values and `recordStats` keep entries that Caffeine could drop; nothing reads
+/// the statistics. The keys that make Caffeine throw are ported in
+/// [`ActionOutputDirectoryHelper::from_spec`].
+// Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:46 ActionOutputDirectoryHelper.knownDirectories
+struct KnownDirectories {
+    map: IndexMap<PathFragment, DirectoryState>,
+    /// `maximumSize`; `None` when the spec sets none (an unbounded cache).
+    maximum_size: Option<usize>,
+}
+
+impl KnownDirectories {
+    fn contains_key(&self, key: &PathFragment) -> bool {
+        self.map.contains_key(key)
+    }
+
+    fn get(&self, key: &PathFragment) -> Option<&DirectoryState> {
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: PathFragment, state: DirectoryState) {
+        self.map.insert(key, state);
+        if let Some(maximum_size) = self.maximum_size {
+            while self.map.len() > maximum_size {
+                self.map.swap_remove_index(0);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &PathFragment) {
+        self.map.swap_remove(key);
+    }
 }
 
 /// An exception that occurred while attempting to create an output directory.
@@ -65,12 +105,72 @@ impl Default for ActionOutputDirectoryHelper {
 }
 
 impl ActionOutputDirectoryHelper {
-    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:52 ActionOutputDirectoryHelper.<init>
+    /// An unbounded helper.
+    ///
+    /// PORT: no Java counterpart (Java's constructor takes the spec,
+    /// [`ActionOutputDirectoryHelper::from_spec`]). Kept for the construction sites that do not
+    /// yet use the command's helper (`CommandEnvironment.getOutputDirectoryHelper`, made from
+    /// `--directory_creation_cache`); they move to it in their own step.
     pub fn new() -> ActionOutputDirectoryHelper {
         ActionOutputDirectoryHelper {
-            known_directories: Mutex::new(HashMap::new()),
+            known_directories: Mutex::new(KnownDirectories {
+                map: IndexMap::new(),
+                maximum_size: None,
+            }),
             output_directory_deletion_lock: Mutex::new(()),
         }
+    }
+
+    /// `new ActionOutputDirectoryHelper(cacheBuilderSpec)`: `knownDirectories` is
+    /// `Caffeine.from(spec).initialCapacity(availableProcessors()).build().asMap()`.
+    ///
+    /// Panics, as Java throws `IllegalStateException` (the server crashes; the oracle, recorded
+    /// on 2026-12-22 under `~/.cache/blaze/work/exec-6/dcc-probe/rec/`, exits 37 with these
+    /// messages), when the spec sets `initialCapacity` (Caffeine refuses a second
+    /// `initialCapacity`), `maximumWeight` (no weigher is given) or `refreshAfterWrite` (the
+    /// cache is not a loading one), checked in that order.
+    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:52 ActionOutputDirectoryHelper.<init>
+    pub fn from_spec(cache_builder_spec: &CaffeineSpec) -> ActionOutputDirectoryHelper {
+        // Caffeine.from(spec) copied initialCapacity; the second initialCapacity call refuses it.
+        // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:56 ActionOutputDirectoryHelper.<init>
+        // Java (Caffeine 3.1.8): com/github/benmanes/caffeine/cache/Caffeine.java:297 Caffeine.initialCapacity
+        if i64::from(cache_builder_spec.initial_capacity) != UNSET_INT {
+            panic!(
+                "java.lang.IllegalStateException: initial capacity was already set to {}",
+                cache_builder_spec.initial_capacity
+            );
+        }
+        // build(): requireWeightWithWeigher, then requireNonLoadingCache.
+        // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:57 ActionOutputDirectoryHelper.<init>
+        // Java (Caffeine 3.1.8): com/github/benmanes/caffeine/cache/Caffeine.java:1042 Caffeine.build
+        if cache_builder_spec.maximum_weight != UNSET_INT {
+            panic!("java.lang.IllegalStateException: maximumWeight requires weigher");
+        }
+        // Java (Caffeine 3.1.8): com/github/benmanes/caffeine/cache/Caffeine.java:1043 Caffeine.build
+        if cache_builder_spec.refresh_after_write.is_some() {
+            panic!("java.lang.IllegalStateException: refreshAfterWrite requires a LoadingCache");
+        }
+        let maximum_size = (cache_builder_spec.maximum_size != UNSET_INT).then(|| {
+            usize::try_from(cache_builder_spec.maximum_size)
+                .expect("CaffeineSpec.parse refuses a negative maximumSize")
+        });
+        ActionOutputDirectoryHelper {
+            known_directories: Mutex::new(KnownDirectories {
+                map: IndexMap::new(),
+                maximum_size,
+            }),
+            output_directory_deletion_lock: Mutex::new(()),
+        }
+    }
+
+    /// `createForTesting()`: Java's comment says `maximumSize=10000` matches the
+    /// `--directory_creation_cache` default, which is `maximumSize=100000`
+    /// (BuildRequestOptions.java:306); the value is Java's.
+    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:62 ActionOutputDirectoryHelper.createForTesting
+    pub fn create_for_testing() -> ActionOutputDirectoryHelper {
+        ActionOutputDirectoryHelper::from_spec(
+            &CaffeineSpec::parse("maximumSize=10000").expect("a valid spec"),
+        )
     }
 
     /// Creates output directories, including missing ancestor directories, for the given set of

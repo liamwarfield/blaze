@@ -38,7 +38,7 @@ pub const TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING: SkyFunctionName =
 /// (`ACTION_CONFLICTS.set(injectable(), actionConflicts)`). Its node is a dependency of every
 /// `ACTION_LOOKUP_CONFLICT_DETECTION` node, so a new set of conflicts invalidates the verdicts a
 /// kept graph still holds (review round 2, S2-4).
-// Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:43 ArtifactConflictFinder.ACTION_CONFLICTS
+// Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:44 ArtifactConflictFinder.ACTION_CONFLICTS
 pub static ACTION_CONFLICTS: Precomputed<ActionConflictsValue> =
     Precomputed::new("action_conflicts");
 
@@ -112,22 +112,24 @@ impl PartialEq for ActionConflictsValue {
 
 /// A marker for an `ActionLookupValue` which is known to be transitively error-free from action
 /// conflict issues.
-// Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:31 ActionLookupConflictFindingValue
+// Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:32 ActionLookupConflictFindingValue
+// PORT: skipped (rust-idiom), the private constructor of the singleton is the unit struct: ActionLookupConflictFindingValue.<init>
 #[derive(Clone, Debug, Default)]
 pub struct ActionLookupConflictFindingValue;
 
 /// `ActionLookupConflictFindingValue.Key`.
 // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:50 ActionLookupConflictFindingValue.Key
+// PORT: skipped (rust-idiom), keys are compared by value and not interned: ActionLookupConflictFindingValue.Key.<init>, ActionLookupConflictFindingValue.Key.create, ActionLookupConflictFindingValue.Key.intern, ActionLookupConflictFindingValue.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ActionLookupConflictFindingKey(pub ActionLookupKeyRef);
 
 impl ActionLookupConflictFindingKey {
-    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:37 ActionLookupConflictFindingValue.key
+    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:38 ActionLookupConflictFindingValue.key
     pub fn key(lookup_key: ActionLookupKeyRef) -> Self {
         ActionLookupConflictFindingKey(lookup_key)
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:41 ActionLookupConflictFindingValue.key
+    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:42 ActionLookupConflictFindingValue.key
     pub fn key_of_artifact(artifact: &Artifact) -> Self {
         blaze_util::check_argument!(!artifact.is_source_artifact(), "{}", artifact);
         Self::key(
@@ -153,6 +155,7 @@ impl fmt::Debug for ActionLookupConflictFindingKey {
 
 impl Key for ActionLookupConflictFindingKey {
     type Value = ActionLookupConflictFindingValue;
+    // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingValue.java:68 ActionLookupConflictFindingValue.Key.functionName
     const FUNCTION: SkyFunctionName = ACTION_LOOKUP_CONFLICT_FINDING;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:98 SkyFunctions.ACTION_LOOKUP_CONFLICT_FINDING (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;

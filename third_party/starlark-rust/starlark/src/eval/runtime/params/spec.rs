@@ -1493,7 +1493,9 @@ impl<'s, V> JavaArgs<'s, V> {
 impl<V: Copy> ParametersSpec<V> { // BLAZE PATCH 0065
     /// BLAZE PATCH 0065: the parameters as Java's `StarlarkFunction` lists them (ordinary, // BLAZE PATCH 0065
     /// keyword-only, `*args`, `**kwargs`): each name with its role and its default value. // BLAZE PATCH 0065
-    pub(crate) fn blaze_java_parameters(&self) -> Vec<(String, crate::eval::compiler::def::DefParameterRole, Option<V>)> { // BLAZE PATCH 0065
+    /// BLAZE PATCH 0106: `star_name(i)` is the source identifier of the `*` or `**` parameter at // BLAZE PATCH 0106
+    /// index `i` (the spec itself names them `*args` and `**kwargs`). // BLAZE PATCH 0106
+    pub(crate) fn blaze_java_parameters(&self, star_name: impl Fn(usize) -> String) -> Vec<(String, crate::eval::compiler::def::DefParameterRole, Option<V>)> { // BLAZE PATCH 0065, 0106
         use crate::eval::compiler::def::DefParameterRole; // BLAZE PATCH 0065
         let default_of = |i: usize| match &self.param_kinds[i] { // BLAZE PATCH 0065
             ParameterKind::Defaulted(v) => Some(*v), // BLAZE PATCH 0065
@@ -1511,14 +1513,13 @@ impl<V: Copy> ParametersSpec<V> { // BLAZE PATCH 0065
                 result.push((self.param_names[i].clone(), DefParameterRole::KeywordOnly, default_of(i))); // BLAZE PATCH 0065
             } // BLAZE PATCH 0065
         } // BLAZE PATCH 0065
-        // The names of `*args` and `**kwargs` are kept with their stars; Java's are the bare // BLAZE PATCH 0065
-        // identifiers. // BLAZE PATCH 0065
-        let bare = |name: &str| name.trim_start_matches('*').to_owned(); // BLAZE PATCH 0065
+        // Java binds `*a` and `**kw` by their own identifiers, after the keyword-only parameters // BLAZE PATCH 0106
+        // (net/starlark/java/syntax/Resolver.java:1106-1117). // BLAZE PATCH 0106
         if let Some(i) = args { // BLAZE PATCH 0065
-            result.push((bare(&self.param_names[i]), DefParameterRole::Varargs, None)); // BLAZE PATCH 0065
+            result.push((star_name(i), DefParameterRole::Varargs, None)); // BLAZE PATCH 0106
         } // BLAZE PATCH 0065
         if let Some(i) = kwargs { // BLAZE PATCH 0065
-            result.push((bare(&self.param_names[i]), DefParameterRole::Kwargs, None)); // BLAZE PATCH 0065
+            result.push((star_name(i), DefParameterRole::Kwargs, None)); // BLAZE PATCH 0106
         } // BLAZE PATCH 0065
         result // BLAZE PATCH 0065
     } // BLAZE PATCH 0065

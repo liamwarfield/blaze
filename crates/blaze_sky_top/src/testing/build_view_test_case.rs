@@ -707,6 +707,13 @@ pub struct BuildViewTestCase {
     loading_only: bool,
     /// `AnalysisTestCase.analysisResult`.
     analysis_result: Option<AnalysisResult>,
+    /// `AnalysisTestCase.universeConfig` and `execConfig` (the `Analysis` kind): the
+    /// configurations of the last successful update, which later failed updates and
+    /// `useConfiguration` leave as they are.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:154 AnalysisTestCase.universeConfig
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:155 AnalysisTestCase.execConfig
+    universe_config: Option<Arc<BuildConfigurationValue>>,
+    universe_exec_config: Option<Arc<BuildConfigurationValue>>,
     /// `AnalysisTestCase.delegatingSyscallCache` (used by the `Analysis` kind only), kept across
     /// the executors of the test case as Java's field is.
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:163 AnalysisTestCase.delegatingSyscallCache
@@ -852,6 +859,8 @@ impl BuildViewTestCase {
             state: None,
             loading_only: false,
             analysis_result: None,
+            universe_config: None,
+            universe_exec_config: None,
             // `delegatingSyscallCache.setDelegate(SyscallCache.NO_CACHE)` (the delegate a new
             // DelegatingSyscallCache starts with).
             // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:170 AnalysisTestCase.createMocks
@@ -1538,8 +1547,12 @@ impl BuildViewTestCase {
         // analysis services, so none outlives its command: a later command builds it again from
         // the target and services it has then.
         // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:354 BuildViewForTesting.getRuleContextForTesting
+        // PORT: Blaze only. `delete` also takes every dirty node (Java's `isDirty()` clause,
+        // AbstractInMemoryMemoizingEvaluator.java:219); Java's harness deletes nothing here
+        // (AnalysisTestCase.useConfiguration, AnalysisTestCase.java:282), so the nodes the next
+        // command finds dirty must stay to be change-pruned: only the rule context nodes go.
         if let Some(evaluator) = self.incremental.current_evaluator() {
-            evaluator.delete(|k, _| {
+            evaluator.delete_matching_for_testing(|k, _| {
                 k.function_name()
                     == <crate::testing::rule_context_for_testing::RuleContextForTestingKey as Key>::FUNCTION
             });
@@ -1735,7 +1748,8 @@ impl BuildViewTestCase {
         }
         // Values the last build cleared are deleted now, before the files are noted.
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4480 SkyframeExecutor.invalidateFilesUnderPathForTesting
-        self.incremental.drop_configured_targets_now();
+        let event_handler = self.event_handler();
+        self.incremental.drop_configured_targets_now(event_handler);
         self.pending_files.add(modified_file_set);
         self.end_command();
     }
@@ -1936,6 +1950,15 @@ impl BuildViewTestCase {
             self.rule_class_providers.as_deref(),
         )
         .unwrap_or_else(|e| panic!("cannot create the SkyframeExecutor: {e}"));
+        // workspaceStatusActionFactory = new AnalysisTestUtil.DummyWorkspaceStatusActionFactory(),
+        // given to the executor's builder (setWorkspaceStatusActionFactory).
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:302 BuildViewTestCase.initializeSkyframeExecutor
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:183 AnalysisTestCase.createMocks
+        if let Some(services) = executor.get_analysis_services() {
+            let _ = services.workspace_status_action_factory.set(Arc::new(
+                crate::testing::analysis_test_util::DummyWorkspaceStatusActionFactory,
+            ));
+        }
         *self.rule_context_services.lock() = executor.get_analysis_services().cloned();
         // Java: createBuildOptionsForTesting evaluates the main repository mapping. Java's
         // SkyframeQueryHelper (loading-only mode) creates its executor and syncs it, and
@@ -1949,6 +1972,30 @@ impl BuildViewTestCase {
             panic!("InvalidConfigurationException: Cannot find main repository mapping: {e:?}");
         }
         executor
+    }
+
+    /// `createBuildOptions(args)`: the build options of `args` (native and Starlark flags) parsed
+    /// by PARSED_FLAGS in the test's executor; no configuration is created.
+    ///
+    /// PORT: Java's `skyframeExecutor` exists without configurations; the harness holds an
+    /// executor only together with its configurations (module documentation), so without one
+    /// an executor over the current options is made for this call and dropped after it.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
+    pub fn create_build_options(
+        &mut self,
+        args: &[&str],
+    ) -> Result<BuildOptions, blaze_build_config::fragment::InvalidConfigurationException> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        if let Some(state) = &self.state {
+            return self.create_build_options_for_testing(&state.executor, args);
+        }
+        let options = Arc::new(self.parse_options());
+        let build_options = Arc::new(blaze_build_config::top_level::create_build_options(
+            &self.configuration_provider(),
+            &options,
+        ));
+        let executor = self.new_executor(&options, &build_options);
+        self.create_build_options_for_testing(&executor, args)
     }
 
     /// `SkyframeExecutor.createBuildOptionsForTesting(reporter, args)`: the build options of
@@ -2083,7 +2130,32 @@ impl BuildViewTestCase {
             self.check_fail_fast();
             return Ok(());
         }
-        // Java: createConfiguration.
+        if self.kind == TestCaseKind::Analysis {
+            // AnalysisTestCase.useConfiguration creates no configuration: BuildView.update sets
+            // the baseline and creates them; getTargetConfiguration and getExecConfiguration
+            // read the last successful update's.
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:282 AnalysisTestCase.useConfiguration
+            self.state = Some(ExecutorState {
+                executor,
+                target_config: None,
+                exec_config: None,
+                build_options,
+                options,
+            });
+            self.check_fail_fast();
+            return Ok(());
+        }
+        // Java: createConfiguration, after setBaselineConfiguration.
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:458 BuildViewTestCase.createConfiguration
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:194 ConfigurationTestCase.createConfiguration
+        executor
+            .set_baseline_configuration(&build_options, self.event_handler())
+            .map_err(|e| match e {
+                crate::skyframe_executor::AdjustForExecError::InvalidConfiguration(e) => e,
+                crate::skyframe_executor::AdjustForExecError::Interrupted => {
+                    panic!("InterruptedException")
+                }
+            })?;
         let target_config =
             executor.create_configuration(self.event_handler(), build_options.clone(), false)?;
         let exec_config = if self.kind == TestCaseKind::Configuration {
@@ -2126,6 +2198,13 @@ impl BuildViewTestCase {
     /// `getTargetConfiguration()`.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1924 BuildViewTestCase.getTargetConfiguration
     pub fn get_target_configuration(&mut self) -> Arc<BuildConfigurationValue> {
+        if self.kind == TestCaseKind::Analysis {
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:351 AnalysisTestCase.getTargetConfiguration
+            return self
+                .universe_config
+                .clone()
+                .expect("NullPointerException: no successful update yet (universeConfig)");
+        }
         self.state()
             .target_config
             .clone()
@@ -2135,6 +2214,13 @@ impl BuildViewTestCase {
     /// `getExecConfiguration()`.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1928 BuildViewTestCase.getExecConfiguration
     pub fn get_exec_configuration(&mut self) -> Arc<BuildConfigurationValue> {
+        if self.kind == TestCaseKind::Analysis {
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:355 AnalysisTestCase.getExecConfiguration
+            return self
+                .universe_exec_config
+                .clone()
+                .expect("NullPointerException: no successful update yet (execConfig)");
+        }
         self.state()
             .exec_config
             .clone()
@@ -2831,6 +2917,21 @@ impl BuildViewTestCase {
         );
         self.check_fail_fast();
         let result = result?;
+        if self.kind == TestCaseKind::Analysis {
+            // universeConfig = analysisResult.getConfiguration(); execConfig =
+            // skyframeExecutor.getConfiguration(reporter, AnalysisTestUtil.execOptions(...)).
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:437 AnalysisTestCase.update
+            let universe_config = result.get_configuration().clone();
+            let handler = self.event_handler();
+            let executor = &self.state.as_ref().expect("executor state").executor;
+            let exec_options =
+                exec_options(executor, universe_config.get_options(), handler.clone());
+            let exec_config = executor
+                .get_configuration(handler, Arc::new(exec_options), false)
+                .unwrap_or_else(|e| panic!("InvalidConfigurationException: {}", e.get_message()));
+            self.universe_config = Some(universe_config);
+            self.universe_exec_config = Some(exec_config);
+        }
         self.analysis_result = Some(result);
         self.result_graph = None;
         Ok(self.analysis_result.as_ref().expect("analysis result"))
@@ -2918,6 +3019,7 @@ impl BuildViewTestCase {
         // scan sees the nodes their creation evaluated (the platforms), as Java's does.
         // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:233 BuildViewForTesting.update
         self.populate_action_lookup_key_map_and_get_diff();
+        let is_analysis = self.kind == TestCaseKind::Analysis;
         let state = self.state();
         let options = BuildViewUpdateOptions {
             keep_going,
@@ -2933,12 +3035,18 @@ impl BuildViewTestCase {
             // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
             coverage_artifacts: None,
         };
-        let build_options = state
-            .target_config
-            .as_ref()
-            .expect("the target configuration (none in loading-only mode)")
-            .get_options()
-            .clone();
+        // AnalysisTestCase.update passes the options of useConfiguration (`buildOptions`).
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:419 AnalysisTestCase.update
+        let build_options = if is_analysis {
+            state.build_options.clone()
+        } else {
+            state
+                .target_config
+                .as_ref()
+                .expect("the target configuration (none in loading-only mode)")
+                .get_options()
+                .clone()
+        };
         // Java passes AnalysisTestUtil.TOP_LEVEL_ARTIFACT_CONTEXT (output groups
         // OutputGroupInfo.DEFAULT_GROUPS) to BuildView.update as `topLevelOptions`.
         // PORT: Blaze's BuildView.update reads it from the executor (see

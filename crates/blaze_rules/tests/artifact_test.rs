@@ -5,8 +5,8 @@
 
 use blaze_actions::actions::artifact::Artifact;
 use blaze_actions::{ArtifactOwner, ArtifactRoot};
-use blaze_packages::types::FileType;
 use blaze_rules::cpp::cpp_file_types::{CPP_HEADER, CPP_SOURCE};
+use blaze_rules::java::java_target_attributes::JAVA_SOURCE;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, Root, UnixFileSystem};
 
 fn path(fs: &FileSystemRef, p: &str) -> Path {
@@ -30,11 +30,7 @@ fn test_get_filename() {
     let generated_header = create_artifact(&root, &path(&fs, "/foo/bar.proto.h"));
     let generated_cc = create_artifact(&root, &path(&fs, "/foo/bar.proto.cc"));
     let a_c_plus_plus_file = create_artifact(&root, &path(&fs, "/foo/bar.cc"));
-    // JavaSemantics.JAVA_SOURCE is `FileType.of(".java")` (JavaSemantics.java:34). blaze_rules
-    // keeps it as a private function of java_target_attributes.rs, so the test builds the same
-    // file type.
-    let java_source = FileType::of(&[".java"]);
-    assert!(java_source.apply(java_file.get_filename()));
+    assert!(JAVA_SOURCE.apply(java_file.get_filename()));
     assert!(CPP_HEADER.matches(generated_header.get_filename()));
     assert!(CPP_SOURCE.matches(generated_cc.get_filename()));
     assert!(CPP_SOURCE.matches(a_c_plus_plus_file.get_filename()));

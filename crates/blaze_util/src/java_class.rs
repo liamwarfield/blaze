@@ -424,12 +424,18 @@ pub fn object_to_string(class: &str, hash_code: i32) -> String {
 ///
 /// PORT: java-identity-hash. Java assigns the hash per object and per JVM run (two oracle runs
 /// print different values); an address-derived 31-bit value stands in for it (decisions
-/// 2026-12-03 17:32, ruling (2)), fixed for the object's life and different between objects.
-/// The one copy of the formula in the tree (root, 2026-12-13).
+/// 2026-12-03 17:32, ruling (2)), fixed for the object's life. The low 31 address bits are kept
+/// and the higher bits folded onto them, so two addresses in one 2 GiB-aligned region always get
+/// different values, however close they are (statics and small values may lie a few bytes
+/// apart); values at the same address (zero-sized ones) share a hash, which no two Java objects
+/// do. Java's number is arbitrary and differs from run to run, so no expected output or test
+/// may depend on the value (none in crates/ did when the formula last changed, by grep,
+/// 2026-12-13); only equality between hashes of one run may be relied on. The one copy of the
+/// formula in the tree (root, 2026-12-13).
 // Java (JDK): java/lang/System.java System.identityHashCode
 pub fn identity_hash_code_of_address(address: usize) -> i32 {
     let address = address as u64;
-    (((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff) as i32
+    ((address ^ (address >> 31)) as u32 & 0x7fff_ffff) as i32
 }
 
 /// [`identity_hash_code_of_address`] of `object`.
@@ -457,7 +463,18 @@ mod tests {
         assert!(identity_hash_code(&*a) >= 0);
         assert_eq!(identity_hash_code(&*a), identity_hash_code(&*a));
         assert_ne!(identity_hash_code(&*a), identity_hash_code(&*b));
-        assert_eq!(identity_hash_code_of_address(0x10), 1);
+        assert_eq!(identity_hash_code_of_address(0x10), 0x10);
+    }
+
+    // Objects closer than 16 bytes (here two u8 a byte apart) still get different hashes.
+    #[test]
+    fn identity_hash_codes_differ_for_adjacent_objects() {
+        let bytes = [0u8; 2];
+        assert_ne!(identity_hash_code(&bytes[0]), identity_hash_code(&bytes[1]));
+        assert_ne!(
+            identity_hash_code_of_address(0x7f00_0000_1000),
+            identity_hash_code_of_address(0x7f00_0000_1008)
+        );
     }
 
     // Every (type, variant) has one row.

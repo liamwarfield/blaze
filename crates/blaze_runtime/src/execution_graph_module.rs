@@ -28,6 +28,7 @@ use parking_lot::Mutex;
 
 use crate::command_environment::{BlazeModuleEnvironment, CommandEnvironment};
 use crate::module::AbruptExitException;
+use blaze_util::thread_interrupt::{self, InterruptedException};
 
 /// `ACTION_DUMP_NAME`.
 pub const ACTION_DUMP_NAME: &str = "execution_graph_dump.proto.zst";
@@ -423,7 +424,23 @@ impl ActionDumpWriter {
                 Ok(()) => {}
                 Err(mpsc::TrySendError::Full(entry)) => {
                     let sw = Instant::now();
-                    let _ = sender.send(entry);
+                    if put_interruptibly(sender, entry).is_err() {
+                        // catch (InterruptedException e): a rate-limited warning; the interrupt
+                        // status is set again and the entry is not queued.
+                        if let Some(skipped) = ENQUEUE_INTERRUPTED_RATE_LIMIT.check(Instant::now())
+                        {
+                            blaze_util::server_logger::warning(
+                                "com.google.devtools.build.lib.runtime.ExecutionGraphModule$ActionDumpWriter",
+                                "enqueue",
+                                &format!(
+                                    "Interrupted while trying to put to queue{}",
+                                    ENQUEUE_INTERRUPTED_RATE_LIMIT.log_context(skipped)
+                                ),
+                                Some("java.lang.InterruptedException"),
+                            );
+                        }
+                        thread_interrupt::interrupt_current();
+                    }
                     self.blocked_millis
                         .fetch_add(sw.elapsed().as_millis() as i64, Ordering::SeqCst);
                 }
@@ -479,7 +496,10 @@ impl ActionDumpWriter {
 
     /// `shutdown(logs)`: ends the writer thread and publishes the log.
     // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:783 ActionDumpWriter.shutdown
-    pub fn shutdown(&self, logs: Option<&mut BuildToolLogCollection>) {
+    pub fn shutdown(
+        &self,
+        logs: Option<&mut BuildToolLogCollection>,
+    ) -> Result<(), InterruptedException> {
         self.enqueue_bytes(QueueEntry::InvocationCompleted);
         let blocked_ms = self.blocked_millis.load(Ordering::SeqCst);
         if blocked_ms > 100 {
@@ -487,12 +507,20 @@ impl ActionDumpWriter {
                 blocked_ms,
             ));
         }
-        if let Some(thread) = self.thread.lock().take() {
+        // thread.join()
+        let thread = self.thread.lock().take();
+        if let Some(thread) = thread {
+            if let Err(e) = join_interruptibly(&thread) {
+                // The thread is still the writer's, as Java's field still holds it.
+                *self.thread.lock() = Some(thread);
+                return Err(e);
+            }
             let _ = thread.join();
         }
         if let Some(logs) = logs {
             self.update_logs(logs);
         }
+        Ok(())
     }
 
     /// `actionShared(SharedActionEvent)`: the transformed action's outputs map to the executed
@@ -732,9 +760,14 @@ impl ExecutionGraphModule {
     // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:403 ExecutionGraphModule.afterCommand
     pub fn after_command(&self) -> Result<(), AbruptExitException> {
         // Defensively shut down in case we failed to do so under normal operation.
-        shutdown(&self.state, None);
+        let result = shutdown(&self.state, None);
         *STATE.lock() = None;
-        Ok(())
+        result.map_err(|e| {
+            crate::interrupted_failure_details::abrupt_exit_exception_with_cause(
+                "action dump shutdown interrupted",
+                Arc::new(e),
+            )
+        })
     }
 }
 
@@ -753,24 +786,88 @@ pub fn set_skyframe_executor_graph(graph: Arc<dyn blaze_skyframe::WalkableGraph>
 // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:291 ExecutionGraphModule.buildComplete
 pub fn build_complete(logs: &mut BuildToolLogCollection) {
     let state = STATE.lock().clone();
-    if let Some(state) = state {
-        shutdown(&state, Some(logs));
+    if let Some(state) = state
+        && let Err(e) = shutdown(&state, Some(logs))
+    {
+        thread_interrupt::interrupt_current();
+        // Env might be set to null by a concurrent call to shutdown (via afterCommand).
+        let local_env = state.lock().command.clone();
+        if let Some(local_env) = local_env {
+            // Inform environment that we were interrupted: this can override the existing exit
+            // code in some cases when the environment "finalizes" the exit code.
+            local_env.module_environment.exit(
+                crate::interrupted_failure_details::abrupt_exit_exception_with_cause(
+                    "action dump shutdown interrupted",
+                    Arc::new(e),
+                ),
+            );
+        }
     }
 }
 
 // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:412 ExecutionGraphModule.shutdown
-fn shutdown(state: &Arc<Mutex<ModuleState>>, logs: Option<&mut BuildToolLogCollection>) {
+fn shutdown(
+    state: &Arc<Mutex<ModuleState>>,
+    logs: Option<&mut BuildToolLogCollection>,
+) -> Result<(), InterruptedException> {
     // Writer might be set to null by a concurrent call to shutdown (via afterCommand).
     let local_writer = state.lock().writer.take();
     // Writer might never have been set if the execution phase never happened.
-    if let Some(writer) = local_writer {
-        writer.shutdown(logs);
-    }
+    let result = match local_writer {
+        Some(writer) => writer.shutdown(logs),
+        None => Ok(()),
+    };
     // finally: env = null; graph = null.
     let mut state = state.lock();
     state.command = None;
     state.skyframe_executor_graph = None;
     state.graph = None;
+    result
+}
+
+/// `logger.atWarning().atMostEvery(10, SECONDS)` of `ActionDumpWriter.enqueue`.
+static ENQUEUE_INTERRUPTED_RATE_LIMIT: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(10, blaze_util::rate_limit::TimeUnit::SECONDS);
+
+/// `LinkedBlockingQueue.put` on a full queue: waits for room. An interrupt of the waiting thread
+/// (or one already set when the call starts) ends it with `InterruptedException` and clears the
+/// interrupt status.
+///
+/// PORT: std's `SyncSender::send` cannot be woken by an interrupt, so the wait retries `try_send`
+/// between [`thread_interrupt::wait_readable`]'s interruptible short sleeps. A writer thread that
+/// has ended (its receiver dropped) takes nothing more, as before.
+// Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:741 ActionDumpWriter.enqueue
+fn put_interruptibly(
+    sender: &mpsc::SyncSender<QueueEntry>,
+    mut entry: QueueEntry,
+) -> Result<(), InterruptedException> {
+    loop {
+        if thread_interrupt::interrupted() {
+            return Err(InterruptedException);
+        }
+        match sender.try_send(entry) {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+            Err(mpsc::TrySendError::Full(e)) => {
+                entry = e;
+                thread_interrupt::wait_readable(None, None)?;
+            }
+        }
+    }
+}
+
+/// `Thread.join()`: waits while the thread is alive. An interrupt of the waiting thread ends the
+/// wait with `InterruptedException` and clears the interrupt status; a thread that has already
+/// ended is joined without looking at the interrupt status, since Java waits only while the
+/// thread is alive.
+///
+/// PORT: std's `JoinHandle::join` cannot be woken by an interrupt, so the wait checks
+/// `is_finished` between [`thread_interrupt::wait_readable`]'s interruptible short sleeps.
+// Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:789 ActionDumpWriter.shutdown
+fn join_interruptibly(thread: &std::thread::JoinHandle<()>) -> Result<(), InterruptedException> {
+    while !thread.is_finished() {
+        thread_interrupt::wait_readable(None, None)?;
+    }
+    Ok(())
 }
 
 /// The `@Subscribe` methods of [`ExecutionGraphModule`].
@@ -1297,7 +1394,7 @@ mod tests {
         let executed = [bin_artifact("t.shared")];
         let transformed = [bin_artifact("t.shared")];
         writer.action_shared(&executed, &transformed);
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         assert_eq!(
             *logged.lock(),
             [
@@ -1326,7 +1423,7 @@ mod tests {
             1_700_000_000_000,
             "foo",
         ));
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         let nodes = parse(&buffer);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].target_label, "//foo:foo");
@@ -1365,7 +1462,7 @@ mod tests {
             999_888_777,
             "foo",
         ));
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         let nodes = parse(&buffer);
         let metrics = nodes[0].metrics.as_ref().unwrap();
         assert_eq!(metrics.duration_millis, 2221);
@@ -1417,7 +1514,7 @@ mod tests {
             start,
             "top",
         ));
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         let nodes = parse(&buffer);
         assert_eq!(nodes.len(), 3);
         assert_eq!(nodes[0].index, 0);
@@ -1538,7 +1635,7 @@ mod tests {
             start_millis,
             "out3",
         ));
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
 
         let nodes = parse(&buffer);
         assert_eq!(nodes.len(), 3);
@@ -1592,7 +1689,7 @@ mod tests {
             let m = metrics(ExecKind::Local, 1);
             writer.enqueue_spawn(&spawn("//foo:foo", &outputs, vec![], &m, "local", 0, "foo"));
             // buildComplete: returns (the writer thread drains the queue after a failure).
-            writer.shutdown(None);
+            writer.shutdown(None).expect("not interrupted");
         }
     }
 
@@ -1601,7 +1698,7 @@ mod tests {
     fn shut_down_without_start_tolerated() {
         // Doesn't crash.
         let state = Arc::new(Mutex::new(ModuleState::default()));
-        shutdown(&state, Some(&mut BuildToolLogCollection::new()));
+        shutdown(&state, Some(&mut BuildToolLogCollection::new())).expect("not interrupted");
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/runtime/ExecutionGraphModuleTest.java:576 ExecutionGraphModuleTest.testSpawnWithNullOwnerLabel
@@ -1613,7 +1710,7 @@ mod tests {
         let mut node = spawn("//unused:label", &outputs, vec![], &m, "local", 0, "foo");
         node.owner_label = None;
         writer.enqueue_spawn(&node);
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         let nodes = parse(&buffer);
         assert_eq!(nodes.len(), 1);
         assert!(nodes[0].target_label.is_empty());
@@ -1629,7 +1726,7 @@ mod tests {
         node.description = "action 'progress message'";
         writer.enqueue_spawn(&node);
         writer.enqueue_action(&null_action(&out), 0, 0);
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         assert_eq!(
             parse(&buffer),
             vec![spawn_builder_node(0, 100, 200, "remote", "foo")]
@@ -1647,7 +1744,7 @@ mod tests {
         // The event's times (0, 0) through the module's nanos-to-millis converter.
         let start = 1_700_000_000_000;
         writer.enqueue_action(&action, start, start);
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         assert_eq!(
             parse(&buffer),
             vec![
@@ -1676,7 +1773,7 @@ mod tests {
         // ActionCompletionEvent(1000000, 2000000, ...): one millisecond apart.
         let start = 1_700_000_000_000;
         writer.enqueue_action(&action, start, start + 1);
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         assert_eq!(
             parse(&buffer),
             vec![Node {
@@ -1718,7 +1815,7 @@ mod tests {
             100,
             "foo2",
         ));
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         let mut second = spawn_builder_node(1, 100, 200, "remote", "foo2");
         second.retry_of = Some(0);
         assert_eq!(
@@ -1759,7 +1856,7 @@ mod tests {
                 10,
                 "foo2",
             ));
-            writer.shutdown(None);
+            writer.shutdown(None).expect("not interrupted");
             assert_eq!(
                 parse(&buffer),
                 vec![
@@ -1816,7 +1913,7 @@ mod tests {
             300,
             "foo3",
         ));
-        writer.shutdown(None);
+        writer.shutdown(None).expect("not interrupted");
         let mut third = spawn_builder_node(2, 300, 300, "remote", "foo3");
         third.dependent_index = vec![0];
         assert_eq!(
@@ -1827,5 +1924,52 @@ mod tests {
                 third,
             ]
         );
+    }
+}
+
+/// Blaze-only tests of the interruptible waits (the Java tests have no interrupted shutdown).
+#[cfg(test)]
+mod interruptible_wait_tests {
+    use super::*;
+
+    /// An interrupt of the joining thread ends the wait on a live thread and clears the status.
+    #[test]
+    fn blaze_only_join_of_a_live_thread_ends_on_interrupt() {
+        let (release, wait) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        thread_interrupt::interrupt_current();
+        assert_eq!(join_interruptibly(&thread), Err(InterruptedException));
+        assert!(!thread_interrupt::is_current_interrupted());
+        release.send(()).unwrap();
+        thread.join().unwrap();
+    }
+
+    /// A thread that has ended is joined even when the joining thread is interrupted, and the
+    /// status stays set.
+    #[test]
+    fn blaze_only_join_of_an_ended_thread_ignores_the_interrupt() {
+        let thread = std::thread::spawn(|| {});
+        while !thread.is_finished() {
+            std::thread::yield_now();
+        }
+        thread_interrupt::interrupt_current();
+        assert_eq!(join_interruptibly(&thread), Ok(()));
+        assert!(thread_interrupt::interrupted());
+        thread.join().unwrap();
+    }
+
+    /// An interrupt ends the wait for room in a full queue and clears the status.
+    #[test]
+    fn blaze_only_put_on_a_full_queue_ends_on_interrupt() {
+        let (sender, _receiver) = mpsc::sync_channel::<QueueEntry>(1);
+        sender.try_send(QueueEntry::InvocationCompleted).unwrap();
+        thread_interrupt::interrupt_current();
+        assert_eq!(
+            put_interruptibly(&sender, QueueEntry::InvocationCompleted),
+            Err(InterruptedException)
+        );
+        assert!(!thread_interrupt::is_current_interrupted());
     }
 }

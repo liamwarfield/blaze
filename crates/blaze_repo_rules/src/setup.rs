@@ -57,7 +57,6 @@ pub struct FetchSetup<'a> {
     pub output_base: &'a StdPath,
     pub install_base: &'a StdPath,
     pub repo_options: &'a RepositoryOptions,
-    pub starlark_semantics: StarlarkSemantics,
     pub client_env: IndexMap<String, String>,
     /// Java `CommandEnvironment.getRepoEnv()`.
     pub repo_env: IndexMap<String, String>,
@@ -114,17 +113,28 @@ fn to_path(fs: &FileSystemRef, p: &StdPath) -> Path {
 /// wrapper, overrides) plus the Skyframe function registrations of the bzlmod, loading and
 /// repository functions. `rule_set_objects`: the rule sets' objects of the Starlark
 /// environment.
+///
+/// `starlark_semantics`: PORT: this stand-alone evaluator's own injection of
+/// `PrecomputedValue.STARLARK_SEMANTICS`; it stands for SkyframeExecutor.preparePackageLoading's
+/// (SkyframeExecutor.java:1723 calls setStarlarkSemantics, :1525) for that evaluator.
 pub fn create_evaluator(
     setup: FetchSetup<'_>,
+    starlark_semantics: StarlarkSemantics,
     rule_set_objects: blaze_packages::builtins::RuleSetObjects,
 ) -> Result<FetchEvaluator, String> {
-    create_evaluator_with(setup, &CommandInputs::default(), rule_set_objects)
+    create_evaluator_with(
+        setup,
+        &CommandInputs::default(),
+        starlark_semantics,
+        rule_set_objects,
+    )
 }
 
 /// [`create_evaluator`] with the command inputs [`FetchSetup`] does not carry.
 pub fn create_evaluator_with(
     setup: FetchSetup<'_>,
     inputs: &CommandInputs<'_>,
+    starlark_semantics: StarlarkSemantics,
     rule_set_objects: blaze_packages::builtins::RuleSetObjects,
 ) -> Result<FetchEvaluator, String> {
     let RepositoryFunctions {
@@ -159,7 +169,7 @@ pub fn create_evaluator_with(
     let builder = inject_loading_precomputed(
         builder,
         &loading_config,
-        setup.starlark_semantics,
+        starlark_semantics,
         repository_overrides,
     );
     let builder = register_repo_rules_functions(builder, services);
@@ -649,7 +659,6 @@ pub fn prepare_repository_functions_with(
         setup.working_directory,
         setup.output_base,
         setup.install_base,
-        setup.starlark_semantics.clone(),
         setup.client_env.clone(),
         setup.nonstrict_repo_env.clone(),
         fetcher,

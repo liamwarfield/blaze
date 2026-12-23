@@ -944,6 +944,37 @@ mod tests {
         assert_eq!(recording.err_as_latin1(), "\u{c3}\u{a9}\n");
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/util/io/RecordingOutErrTest.java:34 RecordingOutErrTest.testRecordingOutErrRecords
+    #[test]
+    fn test_recording_out_err_records() {
+        let out_err = RecordingOutErr::new();
+
+        out_err.out_err().print_out("Test");
+        out_err.out_err().print_out_ln("out1");
+        // `new PrintWriter(outErr.getOutputStream())`, `println`, `flush`: the line and the
+        // platform line separator ("\n" on Linux).
+        let writer = out_err.get_output_stream();
+        writer.write(b"Testout2\n").unwrap();
+        writer.flush().unwrap();
+
+        out_err.out_err().print_err("Test");
+        out_err.out_err().print_err_ln("err1");
+        let writer = out_err.get_error_stream();
+        writer.write(b"Testerr2\n").unwrap();
+        writer.flush().unwrap();
+
+        assert_eq!(out_err.out_as_latin1(), "Testout1\nTestout2\n");
+        assert_eq!(out_err.err_as_latin1(), "Testerr1\nTesterr2\n");
+
+        assert!(out_err.has_recorded_output());
+
+        out_err.reset();
+
+        assert!(out_err.out_as_latin1().is_empty());
+        assert!(out_err.err_as_latin1().is_empty());
+        assert!(!out_err.has_recorded_output());
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/util/AnsiStrippingOutputStreamTest.java AnsiStrippingOutputStreamTest.doesNotFailHorribly
     #[test]
     fn does_not_fail_horribly() {

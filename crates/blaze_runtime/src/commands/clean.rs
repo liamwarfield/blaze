@@ -77,6 +77,7 @@ fn create_failure_detail(message: &str, detailed_code: Code) -> FailureDetail {
     }
 }
 
+// PORT: skipped (rust-idiom): the private constructor of a static-only class: InterruptedFailureDetails.<init>
 // Java: com/google/devtools/build/lib/util/InterruptedFailureDetails.java:30 InterruptedFailureDetails.detailedExitCode
 fn interrupted_detailed_exit_code(message: &str) -> DetailedExitCode {
     DetailedExitCode::of(FailureDetail {

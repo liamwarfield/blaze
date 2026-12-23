@@ -1,4 +1,5 @@
-//! The parts of `java.lang.ProcessBuilder` and `java.lang.Process` (JDK 21, Linux) that
+//! The parts of `java.lang.ProcessBuilder` and `java.lang.Process` (JDK 25.0.1, Linux; the methods
+//! ported here are as in 21.0.9 apart from the removed security-manager checks) that
 //! `JavaSubprocessFactory` uses, with the JDK's error texts and its PATH search semantics.
 //!
 //! The JDK child (`childproc.c`) changes directory, closes every inherited descriptor above 2,
@@ -96,8 +97,8 @@ impl JavaProcessBuilder {
     }
 
     /// `environment().put(key, value)`, with `ProcessEnvironment`'s validation.
-    // Java: java/lang/ProcessEnvironment.java StringEnvironment.put / validateVariable /
-    // validateValue (JDK 21)
+    // Java (JDK 25.0.1): java.base/java/lang/ProcessEnvironment.java:242 StringEnvironment.put,
+    // :112 validateVariable, :120 validateValue
     pub fn environment_put(&mut self, key: &str, value: &str) -> &mut Self {
         if key.contains('=') || key.contains('\0') {
             panic!("IllegalArgumentException: Invalid environment variable name: \"{key}\"");
@@ -131,7 +132,8 @@ impl JavaProcessBuilder {
     }
 
     /// `ProcessBuilder.start()`.
-    // Java: java/lang/ProcessBuilder.java start (JDK 21)
+    // Java (JDK 25.0.1): java.base/java/lang/ProcessBuilder.java:1045 ProcessBuilder.start (and
+    // the private start(Redirect[]) at :1057)
     pub fn start(&self) -> io::Result<JavaProcess> {
         if self.command.is_empty() {
             panic!("IndexOutOfBoundsException: Index 0 out of bounds for length 0");
@@ -160,7 +162,8 @@ impl JavaProcessBuilder {
         }
     }
 
-    // Java: java/lang/ProcessImpl.java start / forkAndExec (JDK 21, Linux). Returns the
+    // Java (JDK 25.0.1): java.base/java/lang/ProcessImpl.java:147 ProcessImpl.start and :291
+    // ProcessImpl.<init> (forkAndExec, :282), Linux. Returns the
     // low-level exception message on failure.
     fn start_impl(&self) -> Result<JavaProcess, String> {
         // stdin: always a pipe (Bazel never redirects it).
@@ -440,7 +443,8 @@ impl ExecPlan {
     }
 
     // Java: src/java.base/unix/native/libjava/childproc.c JDK_execvpe /
-    // execve_with_shell_fallback (JDK 21). Returns the child's pid, or the `errno` of the last
+    // execve_with_shell_fallback (native code, in no src.zip; read at JDK 21, not re-checked at
+    // 25). Returns the child's pid, or the `errno` of the last
     // attempt as the JDK child reports it.
     fn spawn(&self, dir: Option<&std::ffi::CStr>, stdio: [libc::c_int; 3]) -> io::Result<i32> {
         if self.empty_file {
@@ -694,7 +698,8 @@ impl JavaProcess {
         state.exit_code.unwrap()
     }
 
-    // Java: java/lang/ProcessImpl.java destroy(boolean) (JDK 21, Linux)
+    // Java (JDK 25.0.1): java.base/java/lang/ProcessImpl.java:458 ProcessImpl.destroy(boolean),
+    // Linux
     fn destroy_impl(&self, force: bool) {
         // Signal only a child not yet reaped: once reaped, its pid may belong to another
         // process. The reap takes the same lock, so the pid stays ours while we hold it.
@@ -724,7 +729,7 @@ impl JavaProcess {
     }
 
     /// `Process.waitFor()`.
-    // Java: java/lang/ProcessImpl.java waitFor (JDK 21)
+    // Java (JDK 25.0.1): java.base/java/lang/ProcessImpl.java:419 ProcessImpl.waitFor
     pub fn wait_for(&self) -> Result<i32, InterruptedException> {
         loop {
             {
@@ -738,7 +743,8 @@ impl JavaProcess {
     }
 
     /// `Process.waitFor(long, TimeUnit.MILLISECONDS)`.
-    // Java: java/lang/ProcessImpl.java waitFor(long, TimeUnit) (JDK 21)
+    // Java (JDK 25.0.1): java.base/java/lang/ProcessImpl.java:431 ProcessImpl.waitFor(long,
+    // TimeUnit)
     pub fn wait_for_millis(&self, timeout_millis: i64) -> Result<bool, InterruptedException> {
         if self.state.lock().has_exited(self.pid) {
             return Ok(true);

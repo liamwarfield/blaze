@@ -92,15 +92,21 @@ pub fn handle_uncaught_exception(payload: &(dyn Any + Send), kind: CrashContextK
     let message = panic_message(payload);
     match get_default_uncaught_exception_handler() {
         Some(handler) => handler(&message, kind),
-        None => {
-            let thread = std::thread::current();
-            eprintln!(
-                "Exception in thread \"{}\" {}",
-                thread.name().unwrap_or("<unnamed>"),
-                message
-            );
-        }
+        None => eprintln!("{}", default_uncaught_exception_line(&message)),
     }
+}
+
+/// The line the JVM's own default prints for an exception that escaped a thread, naming the
+/// Java thread this OS thread acts as (`Thread.getName()`): an evaluation helper thread acts as
+/// the worker that started it (`profiler::thread_metadata`), so the line names the worker, not
+/// the helper's own OS name.
+// Java (JDK): java/lang/ThreadGroup.java:578 ThreadGroup.uncaughtException
+fn default_uncaught_exception_line(message: &str) -> String {
+    format!(
+        "Exception in thread \"{}\" {}",
+        crate::profiler::thread_metadata::current_thread_name(),
+        message
+    )
 }
 
 /// Held by the tests that send a panic to the default handler, which is one for the whole
@@ -145,5 +151,31 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    // A helper OS thread that adopts a worker's Java thread is named as that worker in the
+    // line; before it adopts, as itself.
+    #[test]
+    fn default_line_names_the_java_thread_of_a_helper_thread() {
+        let (own, adopted) = std::thread::Builder::new()
+            .name("skyframe-evaluator-3".into())
+            .spawn(|| {
+                let worker = crate::profiler::thread_metadata::JavaThread::current();
+                std::thread::Builder::new()
+                    .name("starlark-eval".into())
+                    .spawn(move || {
+                        let own = default_uncaught_exception_line("boom");
+                        let _adopted = worker.adopt();
+                        (own, default_uncaught_exception_line("boom"))
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(own, "Exception in thread \"starlark-eval\" boom");
+        assert_eq!(adopted, "Exception in thread \"skyframe-evaluator-3\" boom");
     }
 }

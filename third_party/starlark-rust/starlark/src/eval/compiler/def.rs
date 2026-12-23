@@ -792,12 +792,15 @@ impl<'v> DefModule<'v> {
     /// `getNumKeywordOnlyParameters`, `hasVarargs`, `hasKwargs`, `getDefaultValue`); `None` for // BLAZE PATCH 0065
     /// other values. // BLAZE PATCH 0065
     pub fn def_parameters(function: Value<'v>) -> Option<Vec<DefParameter<'v>>> { // BLAZE PATCH 0065
+        // BLAZE PATCH 0106: parameter `i` lives in local slot `i` (the slot names are the source // BLAZE PATCH 0106
+        // identifiers), so the slot names give the `*` and `**` parameters their own names. // BLAZE PATCH 0106
+        let slot_name = |def_info: FrozenAnyValue<DefInfo>| move |i: usize| def_info.used.as_slice()[i].as_str().to_owned(); // BLAZE PATCH 0106
         let params: Vec<(String, DefParameterRole, Option<Value<'v>>)> = // BLAZE PATCH 0065
             if let Some(f) = function.downcast_ref::<Def<'v>>() { // BLAZE PATCH 0065
-                f.parameters.blaze_java_parameters() // BLAZE PATCH 0065
+                f.parameters.blaze_java_parameters(slot_name(f.def_info)) // BLAZE PATCH 0065, 0106
             } else if let Some(f) = function.downcast_ref::<FrozenDef>() { // BLAZE PATCH 0065
                 f.parameters // BLAZE PATCH 0065
-                    .blaze_java_parameters() // BLAZE PATCH 0065
+                    .blaze_java_parameters(slot_name(f.def_info)) // BLAZE PATCH 0065, 0106
                     .into_iter() // BLAZE PATCH 0065
                     .map(|(n, r, d)| (n, r, d.map(|v| v.to_value()))) // BLAZE PATCH 0065
                     .collect() // BLAZE PATCH 0065

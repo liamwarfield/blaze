@@ -3,7 +3,7 @@
 use std::io;
 
 use async_trait::async_trait;
-use blaze_exec::actions::VirtualActionInput;
+use blaze_exec::actions::ActionInputRef;
 use blaze_vfs::Path;
 
 use super::merkle_tree::MerkleTreeUploadable;
@@ -40,12 +40,16 @@ pub trait MerkleTreeUploader: Send + Sync {
     ) -> io::Result<()>;
 
     /// Uploads a virtual action input to the remote cache.
+    ///
+    /// PORT: Java passes the `VirtualActionInput`; here it is the shared handle of the input
+    /// (whose `as_virtual_action_input()` is set), so that an upload can keep the input while it
+    /// streams it.
     // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeUploader.java:39 MerkleTreeUploader.uploadVirtualActionInput
     async fn upload_virtual_action_input(
         &self,
         context: &RemoteActionExecutionContext<'_>,
         digest: &Digest,
-        virtual_action_input: &dyn VirtualActionInput,
+        virtual_action_input: &ActionInputRef,
         force: bool,
     ) -> io::Result<()>;
 

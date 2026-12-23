@@ -20,10 +20,12 @@ use parking_lot::RwLock;
 ///
 /// PORT: Java also tells the `SkyKeyStateReceiver` about computations, drops nodes for
 /// `--heuristically_drop_nodes` and interns labels; none of those is ported.
-/// `ignoreInvalidations` belongs to `--discard_analysis_cache` on a server and is not ported.
+/// `ignoreInvalidations` is set only by `dropConfiguredTargetsNow`, around the empty evaluation
+/// that applies the analysis-cache delete (SequencedSkyframeExecutor.java:741 and :756); Blaze
+/// keeps it with the server's [`ActionLookupValueProgressState`] (see the field).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3493 SkyframeExecutor.SkyframeProgressReceiver
-#[derive(Default)]
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:243 SequencedSkyframeExecutor.newSkyframeProgressReceiver
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:249 SequencedSkyframeExecutor.SequencedSkyframeProgressReceiver
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1171 SkyframeExecutor.newSkyframeProgressReceiver
 pub struct SkyframeProgressReceiver {
     /// This receiver is only needed for execution, so it is null otherwise.
@@ -33,6 +35,22 @@ pub struct SkyframeProgressReceiver {
     evaluated_counts: parking_lot::Mutex<crate::skyframe_build_view::EvaluatedCounts>,
     /// The build view's conflict-check inputs (see the type).
     action_lookup_state: Arc<ActionLookupValueProgressState>,
+    /// The executor's `incrementalBuildMonitor` (the server's cell, or the executor's own).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:448 SkyframeExecutor.incrementalBuildMonitor
+    incremental_build_monitor:
+        crate::skyframe_incremental_build_monitor::IncrementalBuildMonitorCell,
+}
+
+impl Default for SkyframeProgressReceiver {
+    fn default() -> SkyframeProgressReceiver {
+        SkyframeProgressReceiver {
+            execution_progress_receiver: RwLock::default(),
+            evaluated_counts: parking_lot::Mutex::default(),
+            action_lookup_state: Arc::default(),
+            incremental_build_monitor:
+                crate::skyframe_incremental_build_monitor::new_incremental_build_monitor_cell(),
+        }
+    }
 }
 
 /// The fields of `SkyframeBuildView` that its `ActionLookupValueProgressReceiver` sets: they live
@@ -50,6 +68,17 @@ pub struct ActionLookupValueProgressState {
     /// executed.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:156 SkyframeBuildView.dirtiedActionLookupKeys
     dirtied_action_lookup_keys: parking_lot::Mutex<std::collections::HashSet<SkyKey>>,
+    /// `SkyframeProgressReceiver.ignoreInvalidations`: this flag is needed in order to avoid
+    /// invalidating legacy data when we clear the analysis cache because of
+    /// --discard_analysis_cache flag. For that case we want to keep the legacy data but get rid of
+    /// the Skyframe data.
+    ///
+    /// PORT: Java's receiver is the server's; Blaze makes a receiver per executor, and the server's
+    /// sync that opens the window (`dropConfiguredTargetsNow`) does not hold the executor's
+    /// receiver, so the flag lives with the state every receiver of the server shares (an
+    /// executor without a server has its own, which nothing sets).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3499 SkyframeProgressReceiver.ignoreInvalidations
+    ignore_invalidations: std::sync::atomic::AtomicBool,
 }
 
 impl ActionLookupValueProgressState {
@@ -60,6 +89,13 @@ impl ActionLookupValueProgressState {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1442 SkyframeBuildView.clearInvalidatedActionLookupKeys
     pub fn clear_invalidated_action_lookup_keys(&self) {
         self.dirtied_action_lookup_keys.lock().clear();
+    }
+
+    /// `progressReceiver.ignoreInvalidations = value`.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:741 SequencedSkyframeExecutor.dropConfiguredTargetsNow
+    pub fn set_ignore_invalidations(&self, value: bool) {
+        self.ignore_invalidations
+            .store(value, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -74,6 +110,22 @@ impl SkyframeProgressReceiver {
         self.action_lookup_state = action_lookup_state;
         self
     }
+    /// This receiver over the server's incremental build monitor (see the field).
+    pub fn with_incremental_build_monitor(
+        mut self,
+        incremental_build_monitor: crate::skyframe_incremental_build_monitor::IncrementalBuildMonitorCell,
+    ) -> SkyframeProgressReceiver {
+        self.incremental_build_monitor = incremental_build_monitor;
+        self
+    }
+
+    /// The executor's incremental build monitor (see the field).
+    pub fn incremental_build_monitor(
+        &self,
+    ) -> &crate::skyframe_incremental_build_monitor::IncrementalBuildMonitorCell {
+        &self.incremental_build_monitor
+    }
+
     /// `action_count_by_mnemonic` is the server's (see `EvaluatedCounts`).
     pub fn new(
         action_count_by_mnemonic: Arc<parking_lot::Mutex<indexmap::IndexMap<String, i32>>>,
@@ -99,6 +151,13 @@ impl SkyframeProgressReceiver {
 
     fn execution_progress_receiver(&self) -> Option<Arc<dyn EvaluationProgressReceiver>> {
         self.execution_progress_receiver.read().clone()
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3499 SkyframeProgressReceiver.ignoreInvalidations
+    fn ignore_invalidations(&self) -> bool {
+        self.action_lookup_state
+            .ignore_invalidations
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The counts of the nodes evaluated so far (`SkyframeBuildView.getEvaluatedCounts`).
@@ -145,24 +204,43 @@ impl SkyframeProgressReceiver {
 
 impl EvaluationProgressReceiver for SkyframeProgressReceiver {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3505 SkyframeProgressReceiver.dirtied
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:251 SequencedSkyframeProgressReceiver.dirtied
     fn dirtied(&self, sky_key: &SkyKey, _dirty_type: blaze_skyframe::DirtyType) {
-        // PORT: `ignoreInvalidations` (--discard_analysis_cache on a server) is not ported.
-        // skyframeBuildView.getProgressReceiver().dirtied(skyKey, dirtyType)
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1470 ActionLookupValueProgressReceiver.dirtied
-        if crate::skyframe_build_view::is_action_lookup_key(sky_key) {
-            // If the value was just dirtied and not deleted, then it may not be truly invalid,
-            // since it may later get re-validated. Therefore adding the key to
-            // dirtiedConfiguredTargetKeys is provisional--if the key is later evaluated and the
-            // value found to be clean, then we remove it from the set.
-            self.action_lookup_state
-                .dirtied_action_lookup_keys
-                .lock()
-                .insert(sky_key.clone());
+        // super.dirtied(skyKey, dirtyType)
+        if !self.ignore_invalidations() {
+            // skyframeBuildView.getProgressReceiver().dirtied(skyKey, dirtyType)
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1470 ActionLookupValueProgressReceiver.dirtied
+            if crate::skyframe_build_view::is_action_lookup_key(sky_key) {
+                // If the value was just dirtied and not deleted, then it may not be truly
+                // invalid, since it may later get re-validated. Therefore adding the key to
+                // dirtiedConfiguredTargetKeys is provisional--if the key is later evaluated and
+                // the value found to be clean, then we remove it from the set.
+                self.action_lookup_state
+                    .dirtied_action_lookup_keys
+                    .lock()
+                    .insert(sky_key.clone());
+            }
+        }
+        // The Sequenced receiver tracks dirty FileKeys (also while invalidations are ignored).
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:254 SequencedSkyframeProgressReceiver.dirtied
+        if sky_key.function_name()
+            == <blaze_sky_loading::file::FileKey as blaze_skyframe::Key>::FUNCTION
+        {
+            // PORT: Java's monitor is always set here: a sync replaces it before the invalidations
+            // it records are applied, and it is taken only at the command's end
+            // (drainChangedFiles); a cell without a monitor (taken) has nothing to count into.
+            if let Some(monitor) = self.incremental_build_monitor.lock().as_mut() {
+                monitor.report_invalidated_file_value();
+            }
         }
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3521 SkyframeProgressReceiver.enqueueing
     fn enqueueing(&self, sky_key: &SkyKey) {
+        if self.ignore_invalidations() {
+            return;
+        }
+        // PORT: skyframeBuildView.getProgressReceiver().enqueueing is the default no-op.
         if let Some(execution_progress_receiver) = self.execution_progress_receiver() {
             execution_progress_receiver.enqueueing(sky_key);
         }
@@ -177,6 +255,12 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
         new_error: Option<&ErrorInfo>,
         direct_deps: Option<&GroupedDeps>,
     ) {
+        // PORT: the `--heuristically_drop_nodes` removals and the `SkyKeyStateReceiver` call
+        // that Java makes before this check are not ported (type documentation).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3578 SkyframeProgressReceiver.evaluated
+        if self.ignore_invalidations() {
+            return;
+        }
         // skyframeBuildView.getProgressReceiver().evaluated(...)
         // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1481 ActionLookupValueProgressReceiver.evaluated
         if state.version_changed()
@@ -251,11 +335,28 @@ mod tests {
     #[derive(Default)]
     struct RecordingReceiver {
         change_pruned: Mutex<Vec<SkyKey>>,
+        enqueueing: Mutex<Vec<SkyKey>>,
+        evaluated: Mutex<Vec<SkyKey>>,
     }
 
     impl EvaluationProgressReceiver for RecordingReceiver {
         fn change_pruned(&self, sky_key: &SkyKey) {
             self.change_pruned.lock().push(sky_key.clone());
+        }
+
+        fn enqueueing(&self, sky_key: &SkyKey) {
+            self.enqueueing.lock().push(sky_key.clone());
+        }
+
+        fn evaluated(
+            &self,
+            sky_key: &SkyKey,
+            _state: blaze_skyframe::EvaluationState,
+            _new_value: Option<&blaze_skyframe::SkyValue>,
+            _new_error: Option<&blaze_skyframe::ErrorInfo>,
+            _direct_deps: Option<&blaze_skyframe::GroupedDeps>,
+        ) {
+            self.evaluated.lock().push(sky_key.clone());
         }
     }
 
@@ -279,5 +380,37 @@ mod tests {
         receiver.set_execution_progress_receiver(None);
         receiver.change_pruned(&key("AFTER"));
         assert_eq!(*execution.change_pruned.lock(), vec![key("PRUNED")]);
+    }
+
+    /// While `ignoreInvalidations` is set (`dropConfiguredTargetsNow`,
+    /// SequencedSkyframeExecutor.java:741-756) `enqueueing` and `evaluated` reach no receiver
+    /// (SkyframeExecutor.java:3522, :3578), and `changePruned` still does (:3640); after the
+    /// window everything is forwarded again.
+    #[test]
+    fn ignore_invalidations_window_forwards_nothing_but_change_pruned() {
+        let receiver = SkyframeProgressReceiver::default();
+        let execution = Arc::new(RecordingReceiver::default());
+        receiver.set_execution_progress_receiver(Some(execution.clone()));
+        let evaluated = |name: &str| {
+            receiver.evaluated(
+                &key(name),
+                blaze_skyframe::EvaluationState::SuccessVersionUnchanged,
+                None,
+                None,
+                None,
+            )
+        };
+
+        receiver.action_lookup_state.set_ignore_invalidations(true);
+        receiver.enqueueing(&key("IN"));
+        evaluated("IN");
+        receiver.change_pruned(&key("IN"));
+        receiver.action_lookup_state.set_ignore_invalidations(false);
+        receiver.enqueueing(&key("OUT"));
+        evaluated("OUT");
+
+        assert_eq!(*execution.enqueueing.lock(), vec![key("OUT")]);
+        assert_eq!(*execution.evaluated.lock(), vec![key("OUT")]);
+        assert_eq!(*execution.change_pruned.lock(), vec![key("IN")]);
     }
 }

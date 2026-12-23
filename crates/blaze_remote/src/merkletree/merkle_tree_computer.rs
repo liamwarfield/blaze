@@ -3,9 +3,12 @@
 use std::any::Any;
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Weak};
+use std::task::Poll;
 
 use blaze_actions::Artifact as BlazeArtifact;
 use blaze_collect::NestedSet;
@@ -19,6 +22,7 @@ use blaze_exec::exec::action_execution_context::SpawnCacheError;
 use blaze_protos::JavaMessage;
 use blaze_util::profiler::Profiler;
 use blaze_util::string_encoding::internal_to_unicode;
+use blaze_util::test_type::TestType;
 use blaze_vfs::{DirentType, Path, PathFragment, Symlinks};
 use futures::future::LocalBoxFuture;
 use parking_lot::Mutex;
@@ -37,6 +41,9 @@ use crate::reapi::{
 use crate::runtime::get_from_future;
 use crate::scrubber::{Scrubber, SpawnScrubber};
 use crate::util::digest_util::DigestUtil;
+use crate::util::listenable_future::{Awaited, Cause, FutureError};
+use crate::util::scoped_executor::{ScopedExecutor, TaskPanic};
+use crate::util::task_deduplicator::TaskDeduplicator;
 use crate::util::tracing_metadata_utils;
 
 // This class achieves its goals via the following observations:
@@ -72,12 +79,38 @@ type SortedInput = (PathFragment, Option<ActionInputRef>);
 /// `Predicate<PathFragment> isToolInput`.
 type IsToolInput<'a> = dyn Fn(&PathFragment) -> bool + 'a;
 
-/// The future of the root of a sub-tree (Java: `ListenableFuture<MerkleTree.RootOnly>`).
-type SubTreeFuture<'a> = LocalBoxFuture<'a, io::Result<MerkleTreeRootOnly>>;
+/// The future of the root of a sub-tree (Java: `ListenableFuture<MerkleTree.RootOnly>`): a root
+/// from the persistent cache (`immediateFuture`) or the deduplicated computation's.
+enum SubTreeFuture {
+    Immediate(MerkleTreeRootOnly),
+    Computation(Awaited<MerkleTreeRootOnly>),
+}
+
+impl SubTreeFuture {
+    /// Polls for the root; a failure is unwrapped as `getFromFuture` unwraps it.
+    fn poll_root(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<MerkleTreeRootOnly>> {
+        match self {
+            SubTreeFuture::Immediate(root) => Poll::Ready(Ok(root.clone())),
+            SubTreeFuture::Computation(awaited) => Pin::new(awaited)
+                .poll(cx)
+                .map(|outcome| outcome.map_err(unwrap_failure)),
+        }
+    }
+
+    /// Stops waiting for the root without cancelling its computation.
+    fn detach(&mut self) {
+        if let SubTreeFuture::Computation(awaited) = self {
+            awaited.detach();
+        }
+    }
+}
 
 /// `SortedInputsSupplier`.
 // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:920 MerkleTreeComputer.SortedInputsSupplier
-type SortedInputsSupplier<'a> = Box<dyn FnOnce() -> io::Result<Vec<SortedInput>> + 'a>;
+type SortedInputsSupplier<'a> = Box<dyn FnOnce() -> io::Result<Vec<SortedInput>> + Send + 'a>;
 
 // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:140 MerkleTreeComputer.TOOL_NODE_PROPERTIES
 fn tool_node_properties() -> NodeProperties {
@@ -101,9 +134,32 @@ fn root_fake_path_segment() -> PathFragment {
     PathFragment::create("root")
 }
 
-// PORT: MERKLE_TREE_BUILD_POOL and MERKLE_TREE_UPLOAD_POOL (Java: MerkleTreeComputer.java:150 and
-// :161) do not exist: the trees are built and uploaded by futures driven by the thread that
-// calls `build_for_spawn` / `build_for_files` (docs/remote.md, "Futures").
+/// `MERKLE_TREE_BUILD_POOL`: the threads that run the sub-tree computations of one call.
+///
+/// PORT: Java has one pool for the process; here each call to `build_for_spawn` /
+/// `build_for_files` has its own, of the same size, because the computations borrow that call's
+/// inputs (see `util::scoped_executor`). So, unlike Java, such a call returns only once every
+/// computation it started has finished or was cancelled: an interrupted call waits for the ones
+/// other calls joined, a failed call for the ones it left running. Owned inputs from
+/// blaze_exec's spawn runners would give Java's single pool and remove both differences
+/// (option A of the plan of 2026-12-22). MERKLE_TREE_UPLOAD_POOL (Java :161) does not exist: a
+/// computation awaits its upload on its own thread.
+// Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:150 MerkleTreeComputer.MERKLE_TREE_BUILD_POOL
+fn merkle_tree_build_pool<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+) -> ScopedExecutor<'scope> {
+    // Run with reduced parallelism in tests to reproduce potential deadlocks more easily.
+    let available_processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = std::cmp::min(
+        if TestType::is_in_test() {
+            4
+        } else {
+            usize::MAX
+        },
+        available_processors,
+    );
+    ScopedExecutor::new(scope, threads, "merkle-tree-build-")
+}
 
 /// The key of the persistent sub-tree caches (Java: `Object cacheKey`).
 ///
@@ -419,7 +475,8 @@ pub struct MerkleTreeComputer {
     empty_digest: Digest,
     empty_tree: MerkleTreeUploadable,
     // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:183 MerkleTreeComputer.inFlightComputations
-    in_flight_computations: InFlightComputations,
+    in_flight_computations:
+        TaskDeduplicator<InFlightCacheKey, InFlightAttributes, MerkleTreeRootOnly>,
     // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:185 MerkleTreeComputer.inFlightComputationSequence
     in_flight_computation_sequence: std::sync::atomic::AtomicI64,
     // PORT: the exec root, from which `spawn_path_resolver` builds the spawn's
@@ -509,143 +566,49 @@ fn can_join(ongoing: &InFlightAttributes, requested: &InFlightAttributes) -> boo
         || ongoing.sequence_number > requested.sequence_number
 }
 
-/// The state of an ongoing computation, as the callers that joined it see it.
-#[derive(Clone)]
-enum InFlightState {
-    Running,
-    Done(Result<MerkleTreeRootOnly, Arc<io::Error>>),
-    /// The caller that ran the computation went away before it finished.
-    Abandoned,
-}
-
-/// One ongoing computation (`TaskDeduplicator.RefcountedFuture`).
-struct InFlightExecution {
-    attributes: InFlightAttributes,
-    state: tokio::sync::watch::Sender<InFlightState>,
-}
-
-/// `TaskDeduplicator<InFlightCacheKey, InFlightAttributes, MerkleTree.RootOnly>`: the latest
-/// ongoing computation per key, which later callers join when `can_join` accepts its
-/// attributes. A new computation replaces the ongoing one as the one later callers can join; the
-/// replaced one keeps running for the callers that joined it.
+/// `WrappedException`: carries a computation's `IOException` (or `InterruptedException`) as the
+/// failure of its future.
 ///
-/// PORT: Java runs the computation as a task on `MERKLE_TREE_BUILD_POOL`, which keeps running
-/// until every caller has cancelled. A computation here borrows the inputs of the call that
-/// starts it, so that call runs it (its "leader"), and the callers that join wait for its result.
-/// The computation is registered when the leader first polls it, so a registered computation is
-/// always being driven; since sub-trees nest without cycles, a leader never waits for a
-/// computation that waits for one of its own. When the leader is dropped before the
-/// computation finishes, a caller that joined it starts the computation again (Java: the
-/// joined callers keep the task running) — the result is the same, only the work is repeated.
-// Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:44 TaskDeduplicator
-#[derive(Default)]
-struct InFlightComputations {
-    in_flight_tasks: Mutex<HashMap<InFlightCacheKey, Arc<InFlightExecution>>>,
-}
+/// PORT: skipped, a stack trace is not kept: MerkleTreeComputer.WrappedException.fillInStackTrace
+// Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1201 MerkleTreeComputer.WrappedException
+#[derive(Debug)]
+struct WrappedException(Arc<io::Error>);
 
-impl InFlightComputations {
-    /// `execute(key, attributes, canJoin, taskSupplier)`: the result of the ongoing computation
-    /// for `key` if `can_join` accepts its attributes, else of `task`, run by this call.
-    // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:61 TaskDeduplicator.execute
-    async fn execute(
-        &self,
-        key: InFlightCacheKey,
-        attributes: InFlightAttributes,
-        task: impl std::future::Future<Output = io::Result<MerkleTreeRootOnly>>,
-    ) -> io::Result<MerkleTreeRootOnly> {
-        let mut task = Some(task);
-        loop {
-            let (execution, is_new_holder) = {
-                let mut in_flight_tasks = self.in_flight_tasks.lock();
-                match in_flight_tasks.get(&key) {
-                    Some(ongoing)
-                        if can_join(&ongoing.attributes, &attributes)
-                            && matches!(*ongoing.state.borrow(), InFlightState::Running) =>
-                    {
-                        (ongoing.clone(), false)
-                    }
-                    _ => {
-                        // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:119 TaskDeduplicator.RefcountedFuture.<init>
-                        // PORT: skipped, each caller awaits its own future here, so dropping it cancels only that caller: TaskDeduplicator.IndividuallyCancelableFuture.<init>
-                        let execution = Arc::new(InFlightExecution {
-                            attributes,
-                            state: tokio::sync::watch::channel(InFlightState::Running).0,
-                        });
-                        in_flight_tasks.insert(key.clone(), execution.clone());
-                        (execution, true)
-                    }
-                }
-            };
-            if is_new_holder {
-                let mut leader = Leader {
-                    in_flight_tasks: &self.in_flight_tasks,
-                    key: &key,
-                    execution: &execution,
-                    finished: false,
-                };
-                let task = task.take().expect("a call runs its task at most once");
-                let result = task.await;
-                // PORT: Java runs the task on a pool, so an interrupt reaches only the caller
-                // that waits (its own future throws InterruptedException) and the others still
-                // get the result. Here the leader runs the task on its own thread, where the
-                // interrupt surfaces inside it: the joined callers are told the computation was
-                // abandoned and start it again.
-                if let Err(e) = &result
-                    && errors::is_interrupted(e)
-                {
-                    leader.finish(InFlightState::Abandoned);
-                    return result;
-                }
-                let result = result.map_err(Arc::new);
-                leader.finish(InFlightState::Done(result.clone()));
-                return result.map_err(|e| errors::shared(&e));
-            }
-            let mut receiver = execution.state.subscribe();
-            let state = receiver
-                .wait_for(|state| !matches!(state, InFlightState::Running))
-                .await
-                .map(|state| state.clone())
-                .unwrap_or(InFlightState::Abandoned);
-            match state {
-                InFlightState::Done(result) => return result.map_err(|e| errors::shared(&e)),
-                // The computation was abandoned: start it again (or join a newer one).
-                _ => continue,
-            }
-        }
+impl WrappedException {
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1202 MerkleTreeComputer.WrappedException.<init>
+    fn wrap(cause: io::Error) -> Cause {
+        Arc::new(WrappedException(Arc::new(cause)))
     }
 }
 
-/// The call that runs a registered computation; when it is dropped before the computation
-/// finished, the callers that joined are told so.
-struct Leader<'l> {
-    in_flight_tasks: &'l Mutex<HashMap<InFlightCacheKey, Arc<InFlightExecution>>>,
-    key: &'l InFlightCacheKey,
-    execution: &'l Arc<InFlightExecution>,
-    finished: bool,
-}
-
-impl Leader<'_> {
-    /// Publishes the outcome and removes the computation from the ongoing ones
-    /// (`inFlightTasks.remove(key, future)`).
-    fn finish(&mut self, state: InFlightState) {
-        self.finished = true;
-        {
-            let mut in_flight_tasks = self.in_flight_tasks.lock();
-            if in_flight_tasks
-                .get(self.key)
-                .is_some_and(|ongoing| Arc::ptr_eq(ongoing, self.execution))
-            {
-                in_flight_tasks.remove(self.key);
-            }
-        }
-        self.execution.state.send_replace(state);
+impl std::fmt::Display for WrappedException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
-impl Drop for Leader<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.finish(InFlightState::Abandoned);
+impl std::error::Error for WrappedException {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
+    }
+}
+
+/// The failure of a sub-tree future as `getFromFuture` turns it into an exception: the wrapped
+/// `IOException` / `InterruptedException` (`unwrapAndThrow`), an unchecked exception rethrown
+/// (`throwIfUnchecked`: a panic), a cancellation as `InterruptedException`.
+// Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1048 MerkleTreeComputer.getFromFuture
+fn unwrap_failure(failure: FutureError) -> io::Error {
+    match failure {
+        FutureError::Cancelled => errors::interrupted(),
+        FutureError::Execution(cause) => {
+            // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1210 MerkleTreeComputer.WrappedException.unwrapAndThrow
+            if let Some(wrapped_exception) = cause.downcast_ref::<WrappedException>() {
+                return errors::shared(&wrapped_exception.0);
+            }
+            if let Some(task_panic) = cause.downcast_ref::<TaskPanic>() {
+                panic!("{}", task_panic.0);
+            }
+            panic!("IllegalStateException: java.util.concurrent.ExecutionException: {cause}")
         }
     }
 }
@@ -680,7 +643,7 @@ impl MerkleTreeComputer {
             workspace_name: workspace_name.to_string(),
             empty_digest,
             empty_tree,
-            in_flight_computations: InFlightComputations::default(),
+            in_flight_computations: TaskDeduplicator::new(),
             in_flight_computation_sequence: std::sync::atomic::AtomicI64::new(0),
             exec_root,
         }
@@ -809,17 +772,21 @@ impl MerkleTreeComputer {
         // PORT: Java's private `getFromFuture` (MerkleTreeComputer.java:1048) unwraps the
         // `WrappedException`s of its executor tasks; errors are `io::Error` values here.
         // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1048 MerkleTreeComputer.getFromFuture
-        // PORT: skipped, the build's errors are `io::Error` values, which need no wrapping to cross an executor: MerkleTreeComputer.WrappedException.<init>, MerkleTreeComputer.WrappedException.unwrapAndThrow, MerkleTreeComputer.WrappedException.fillInStackTrace
-        let result = get_from_future(self.build(
-            all_inputs,
-            &*is_tool_input,
-            spawn_scrubber,
-            spawn_execution_context.get_input_metadata_provider(),
-            &artifact_path_resolver,
-            Some(&remote_action_execution_context),
-            Some(remote_path_resolver),
-            blob_policy,
-        ));
+        let result = std::thread::scope(|scope| {
+            let executor = merkle_tree_build_pool(scope);
+            let _closed_at_end = executor.close_on_drop();
+            get_from_future(self.build(
+                all_inputs,
+                &*is_tool_input,
+                spawn_scrubber,
+                spawn_execution_context.get_input_metadata_provider(),
+                &artifact_path_resolver,
+                Some(&remote_action_execution_context),
+                Some(remote_path_resolver),
+                blob_policy,
+                executor.clone(),
+            ))
+        });
         match result {
             Ok(merkle_tree) => Ok(merkle_tree),
             Err(e) => {
@@ -868,16 +835,21 @@ impl MerkleTreeComputer {
         sorted_inputs.sort_by(|a, b| PathFragment::hierarchical_compare(&a.0, &b.0));
         let metadata_provider = EmptyInputMetadataProvider;
         let artifact_path_resolver = PATH_ACTION_INPUT_RESOLVER;
-        let merkle_tree = get_from_future(self.build(
-            sorted_inputs,
-            &ALWAYS_FALSE,
-            /* spawn_scrubber= */ None,
-            &metadata_provider,
-            &artifact_path_resolver,
-            /* remote_action_execution_context= */ None,
-            /* remote_path_resolver= */ None,
-            BlobPolicy::KeepAndReupload,
-        ))?;
+        let merkle_tree = std::thread::scope(|scope| {
+            let executor = merkle_tree_build_pool(scope);
+            let _closed_at_end = executor.close_on_drop();
+            get_from_future(self.build(
+                sorted_inputs,
+                &ALWAYS_FALSE,
+                /* spawn_scrubber= */ None,
+                &metadata_provider,
+                &artifact_path_resolver,
+                /* remote_action_execution_context= */ None,
+                /* remote_path_resolver= */ None,
+                BlobPolicy::KeepAndReupload,
+                executor.clone(),
+            ))
+        })?;
         // BlobPolicy.KEEP_AND_REUPLOAD always results in a MerkleTree.Uploadable.
         match merkle_tree {
             MerkleTree::Uploadable(uploadable) => Ok(uploadable),
@@ -898,6 +870,7 @@ impl MerkleTreeComputer {
         remote_action_execution_context: Option<&'a RemoteActionExecutionContext<'a>>,
         remote_path_resolver: Option<&'a dyn RemotePathResolver>,
         blob_policy: BlobPolicy,
+        executor: ScopedExecutor<'a>,
     ) -> LocalBoxFuture<'a, io::Result<MerkleTree>> {
         Box::pin(async move {
             let sub_tree_roots = self
@@ -909,9 +882,11 @@ impl MerkleTreeComputer {
                     remote_action_execution_context,
                     remote_path_resolver,
                     blob_policy,
+                    executor,
                 )
                 .await?;
-            // PORT: Java runs this on an executor (MERKLE_TREE_BUILD_POOL).
+            // PORT: Java runs this on MERKLE_TREE_BUILD_POOL; here on the thread that awaits
+            // the build (a computation's or the caller's).
             self.build_with_precomputed_sub_trees(
                 &sub_tree_roots,
                 &sorted_inputs,
@@ -1216,17 +1191,18 @@ impl MerkleTreeComputer {
     // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:748 MerkleTreeComputer.precomputeSubTrees
     async fn precompute_sub_trees<'a>(
         &'a self,
-        sorted_inputs: &'a [SortedInput],
-        is_tool_input: &'a IsToolInput<'a>,
+        sorted_inputs: &[SortedInput],
+        is_tool_input: &IsToolInput<'_>,
         metadata_provider: &'a dyn InputMetadataProvider,
         artifact_path_resolver: &'a ArtifactPathResolver,
         remote_action_execution_context: Option<&'a RemoteActionExecutionContext<'a>>,
         remote_path_resolver: Option<&'a dyn RemotePathResolver>,
         blob_policy: BlobPolicy,
+        executor: ScopedExecutor<'a>,
     ) -> io::Result<HashMap<usize, MerkleTreeRootOnly>> {
-        let mut sub_tree_futures = Vec::new();
+        let mut sub_tree_futures: Vec<(usize, SubTreeFuture)> = Vec::new();
         for (index, entry) in sorted_inputs.iter().enumerate() {
-            let future = self.maybe_cache_subtree(
+            let future = match self.maybe_cache_subtree(
                 entry.1.as_ref(),
                 &entry.0,
                 is_tool_input,
@@ -1235,33 +1211,70 @@ impl MerkleTreeComputer {
                 remote_action_execution_context,
                 remote_path_resolver,
                 blob_policy,
-            )?;
+                executor.clone(),
+            ) {
+                Ok(future) => future,
+                Err(e) => {
+                    // The futures made so far are dropped, not cancelled.
+                    for (_, future) in &mut sub_tree_futures {
+                        future.detach();
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(future) = future {
-                sub_tree_futures.push(async move {
-                    let sub_tree = future.await?;
-                    Ok::<(usize, MerkleTreeRootOnly), io::Error>((index, sub_tree))
-                });
+                sub_tree_futures.push((index, future));
             }
         }
-        // `allAsList`: fails with the first failure and cancels the other futures.
-        Ok(futures::future::try_join_all(sub_tree_futures)
-            .await?
-            .into_iter()
-            .collect())
+        // `allAsList`: fails with the first failure. A failure does not cancel the other futures;
+        // only a cancel of the aggregate (dropping this future) reaches them.
+        let mut sub_tree_roots = HashMap::new();
+        let mut failure = None;
+        futures::future::poll_fn(|cx| {
+            let mut i = 0;
+            while i < sub_tree_futures.len() {
+                match sub_tree_futures[i].1.poll_root(cx) {
+                    Poll::Ready(Ok(sub_tree)) => {
+                        let (index, _) = sub_tree_futures.swap_remove(i);
+                        sub_tree_roots.insert(index, sub_tree);
+                    }
+                    Poll::Ready(Err(e)) => {
+                        sub_tree_futures.swap_remove(i);
+                        failure = Some(e);
+                        return Poll::Ready(());
+                    }
+                    Poll::Pending => i += 1,
+                }
+            }
+            if sub_tree_futures.is_empty() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        if let Some(e) = failure {
+            for (_, future) in &mut sub_tree_futures {
+                future.detach();
+            }
+            return Err(e);
+        }
+        Ok(sub_tree_roots)
     }
 
     // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:780 MerkleTreeComputer.maybeCacheSubtree
     fn maybe_cache_subtree<'a>(
         &'a self,
-        input: Option<&'a ActionInputRef>,
-        mapped_exec_path: &'a PathFragment,
-        is_tool_input: &'a IsToolInput<'a>,
+        input: Option<&ActionInputRef>,
+        mapped_exec_path: &PathFragment,
+        is_tool_input: &IsToolInput<'_>,
         metadata_provider: &'a dyn InputMetadataProvider,
         artifact_path_resolver: &'a ArtifactPathResolver,
         remote_action_execution_context: Option<&'a RemoteActionExecutionContext<'a>>,
         remote_path_resolver: Option<&'a dyn RemotePathResolver>,
         blob_policy: BlobPolicy,
-    ) -> io::Result<Option<SubTreeFuture<'a>>> {
+        executor: ScopedExecutor<'a>,
+    ) -> io::Result<Option<SubTreeFuture>> {
         let Some(input) = input else {
             return Ok(None);
         };
@@ -1282,6 +1295,7 @@ impl MerkleTreeComputer {
                 remote_action_execution_context,
                 remote_path_resolver,
                 blob_policy,
+                executor,
             )))
         } else if artifact.is_runfiles_tree() {
             let Some(runfiles_artifact_value) = metadata_provider.get_runfiles_metadata(input)
@@ -1297,6 +1311,7 @@ impl MerkleTreeComputer {
                 remote_action_execution_context,
                 remote_path_resolver,
                 blob_policy,
+                executor,
             )))
         } else if artifact.is_source_artifact() {
             let Some(metadata) = metadata_provider.get_input_metadata(input)? else {
@@ -1323,13 +1338,18 @@ impl MerkleTreeComputer {
                     // Source artifacts are not path mapped.
                     /* unmapped_exec_path= */
                     None,
-                    Box::new(move || explode_directory(input, artifact_path_resolver)),
+                    {
+                        // The computation may outlive the caller's list of inputs.
+                        let input = input.clone();
+                        Box::new(move || explode_directory(&input, artifact_path_resolver))
+                    },
                     is_tool_input(mapped_exec_path),
                     metadata_provider,
                     artifact_path_resolver,
                     remote_action_execution_context,
                     remote_path_resolver,
                     blob_policy,
+                    executor,
                 ),
             ))
         } else {
@@ -1341,14 +1361,15 @@ impl MerkleTreeComputer {
     fn compute_for_runfiles_tree_if_absent<'a>(
         &'a self,
         runfiles_artifact_value: Arc<RunfilesArtifactValue>,
-        mapped_exec_path: &'a PathFragment,
-        is_tool_input: &'a IsToolInput<'a>,
+        mapped_exec_path: &PathFragment,
+        is_tool_input: &IsToolInput<'_>,
         metadata_provider: &'a dyn InputMetadataProvider,
         artifact_path_resolver: &'a ArtifactPathResolver,
         remote_action_execution_context: Option<&'a RemoteActionExecutionContext<'a>>,
         remote_path_resolver: Option<&'a dyn RemotePathResolver>,
         blob_policy: BlobPolicy,
-    ) -> SubTreeFuture<'a> {
+        executor: ScopedExecutor<'a>,
+    ) -> SubTreeFuture {
         // A runfiles tree contains either only tool inputs or only non-tool inputs. It always
         // contains at least one artifact at its canonical location: the executable for which it
         // has been created.
@@ -1390,22 +1411,24 @@ impl MerkleTreeComputer {
             remote_action_execution_context,
             remote_path_resolver,
             blob_policy,
+            executor,
         )
     }
 
     // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:882 MerkleTreeComputer.computeForTreeArtifactIfAbsent
     fn compute_for_tree_artifact_if_absent<'a>(
         &'a self,
-        unmapped_exec_path: &'a PathFragment,
+        unmapped_exec_path: &PathFragment,
         tree_artifact_value: Arc<TreeArtifactValue>,
-        mapped_exec_path: &'a PathFragment,
-        is_tool_input: &'a IsToolInput<'a>,
+        mapped_exec_path: &PathFragment,
+        is_tool_input: &IsToolInput<'_>,
         metadata_provider: &'a dyn InputMetadataProvider,
         artifact_path_resolver: &'a ArtifactPathResolver,
         remote_action_execution_context: Option<&'a RemoteActionExecutionContext<'a>>,
         remote_path_resolver: Option<&'a dyn RemotePathResolver>,
         blob_policy: BlobPolicy,
-    ) -> SubTreeFuture<'a> {
+        executor: ScopedExecutor<'a>,
+    ) -> SubTreeFuture {
         // A tree artifact contains either only tool inputs or only non-tool inputs.
         let children = tree_artifact_value.get_children();
         let is_tool = !children.is_empty()
@@ -1441,6 +1464,7 @@ impl MerkleTreeComputer {
             remote_action_execution_context,
             remote_path_resolver,
             blob_policy,
+            executor,
         )
     }
 
@@ -1458,7 +1482,7 @@ impl MerkleTreeComputer {
     fn compute_if_absent<'a>(
         &'a self,
         cache_key: SubTreeCacheKey,
-        unmapped_exec_path: Option<&'a PathFragment>,
+        unmapped_exec_path: Option<&PathFragment>,
         sorted_inputs_supplier: SortedInputsSupplier<'a>,
         is_tool: bool,
         metadata_provider: &'a dyn InputMetadataProvider,
@@ -1466,7 +1490,8 @@ impl MerkleTreeComputer {
         remote_action_execution_context: Option<&'a RemoteActionExecutionContext<'a>>,
         remote_path_resolver: Option<&'a dyn RemotePathResolver>,
         blob_policy: BlobPolicy,
-    ) -> SubTreeFuture<'a> {
+        executor: ScopedExecutor<'a>,
+    ) -> SubTreeFuture {
         let persistent_cache: &'static SubTreeCache = if is_tool {
             LazyLock::force(&PERSISTENT_TOOL_SUB_TREE_CACHE)
         } else {
@@ -1479,9 +1504,7 @@ impl MerkleTreeComputer {
             if let Some(cached_root) = cached_root
                 && (blob_policy == BlobPolicy::Discard || cached_root.is_blobs_uploaded())
             {
-                return Box::pin(std::future::ready(Ok::<MerkleTreeRootOnly, io::Error>(
-                    cached_root,
-                )));
+                return SubTreeFuture::Immediate(cached_root);
             }
         }
         // Uploading computations are kept under a separate key so that a DISCARD computation
@@ -1513,65 +1536,81 @@ impl MerkleTreeComputer {
                 .in_flight_computation_sequence
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         };
-        let build_merkle_tree_task = async move {
-            // A concurrent computation may have completed and populated the persistent cache
-            // after this one had already passed the check above. Recheck it to avoid unnecessary
-            // work.
-            let cached_root = persistent_cache.get_if_present(&cache_key);
-            if let Some(cached_root) = cached_root
-                && (blob_policy == BlobPolicy::Discard || cached_root.is_blobs_uploaded())
-            {
-                return Ok(cached_root);
-            }
-            // Subtrees either consist entirely of tool inputs or don't contain any. The same
-            // applies to scrubbed inputs.
-            let is_tool_input: &IsToolInput<'_> =
-                if is_tool { &ALWAYS_TRUE } else { &ALWAYS_FALSE };
-            let merkle_tree = self
-                .build(
-                    sorted_inputs_supplier()?,
-                    is_tool_input,
-                    /* spawn_scrubber= */ None,
-                    metadata_provider,
-                    artifact_path_resolver,
-                    remote_action_execution_context,
-                    remote_path_resolver,
-                    blob_policy,
-                )
-                .await?;
-            if let MerkleTree::Uploadable(uploadable) = &merkle_tree
-                && let Some(merkle_tree_uploader) = &self.merkle_tree_uploader
-            {
-                // PORT: Java passes its (possibly null) context on; a tree with sub-trees is
-                // never built without one.
-                let Some(remote_action_execution_context) = remote_action_execution_context else {
-                    panic!("NullPointerException: remoteActionExecutionContext");
-                };
-                merkle_tree_uploader
-                    .ensure_inputs_present(
-                        remote_action_execution_context,
-                        uploadable,
-                        blob_policy == BlobPolicy::KeepAndReupload,
-                        remote_path_resolver,
-                    )
-                    .await?;
-            }
-            // Move the computed root to the persistent cache so that it can be reused by later
-            // builds.
-            persistent_cache.compute(cache_key, |old_root| {
-                // Don't downgrade the cached root from one indicating that its blobs have been
-                // uploaded.
-                match old_root {
-                    Some(old_root) if old_root.is_blobs_uploaded() => old_root.clone(),
-                    _ => merkle_tree.root().clone(),
-                }
-            });
-            Ok::<MerkleTreeRootOnly, io::Error>(merkle_tree.root().clone())
-        };
-        Box::pin(
-            self.in_flight_computations
-                .execute(key, attributes, build_merkle_tree_task),
-        )
+        let task_executor = executor.clone();
+        let build_merkle_tree_task =
+            move || -> LocalBoxFuture<'a, Result<MerkleTreeRootOnly, Cause>> {
+                Box::pin(async move {
+                    let result: io::Result<MerkleTreeRootOnly> = async {
+                        // A concurrent computation may have completed and populated the
+                        // persistent cache after this one had already passed the check above.
+                        // Recheck it to avoid unnecessary work.
+                        let cached_root = persistent_cache.get_if_present(&cache_key);
+                        if let Some(cached_root) = cached_root
+                            && (blob_policy == BlobPolicy::Discard
+                                || cached_root.is_blobs_uploaded())
+                        {
+                            return Ok(cached_root);
+                        }
+                        // Subtrees either consist entirely of tool inputs or don't contain any.
+                        // The same applies to scrubbed inputs.
+                        let is_tool_input: &IsToolInput<'_> =
+                            if is_tool { &ALWAYS_TRUE } else { &ALWAYS_FALSE };
+                        let merkle_tree = self
+                            .build(
+                                sorted_inputs_supplier()?,
+                                is_tool_input,
+                                /* spawn_scrubber= */ None,
+                                metadata_provider,
+                                artifact_path_resolver,
+                                remote_action_execution_context,
+                                remote_path_resolver,
+                                blob_policy,
+                                task_executor,
+                            )
+                            .await?;
+                        if let MerkleTree::Uploadable(uploadable) = &merkle_tree
+                            && let Some(merkle_tree_uploader) = &self.merkle_tree_uploader
+                        {
+                            // PORT: Java passes its (possibly null) context on; a tree with
+                            // sub-trees is never built without one.
+                            let Some(remote_action_execution_context) =
+                                remote_action_execution_context
+                            else {
+                                panic!("NullPointerException: remoteActionExecutionContext");
+                            };
+                            merkle_tree_uploader
+                                .ensure_inputs_present(
+                                    remote_action_execution_context,
+                                    uploadable,
+                                    blob_policy == BlobPolicy::KeepAndReupload,
+                                    remote_path_resolver,
+                                )
+                                .await?;
+                        }
+                        // Move the computed root to the persistent cache so that it can be
+                        // reused by later builds.
+                        persistent_cache.compute(cache_key, |old_root| {
+                            // Don't downgrade the cached root from one indicating that its blobs
+                            // have been uploaded.
+                            match old_root {
+                                Some(old_root) if old_root.is_blobs_uploaded() => old_root.clone(),
+                                _ => merkle_tree.root().clone(),
+                            }
+                        });
+                        Ok::<MerkleTreeRootOnly, io::Error>(merkle_tree.root().clone())
+                    }
+                    .await;
+                    result.map_err(WrappedException::wrap)
+                })
+            };
+        let build_merkle_tree_task_supplier = || executor.submit_async(build_merkle_tree_task);
+        let future = self.in_flight_computations.execute(
+            key,
+            attributes,
+            /* can_join= */ |ongoing| can_join(ongoing, &attributes),
+            build_merkle_tree_task_supplier,
+        );
+        SubTreeFuture::Computation(Awaited::new(future))
     }
 }
 
