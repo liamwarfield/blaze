@@ -113,7 +113,8 @@ pub struct LoadingFunctionsConfig {
     pub cross_repository_label_violation_strategy: CrossRepositoryLabelViolationStrategy,
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3143 SkyframeExecutor.getBuildFilesByPriority
     pub build_files_by_priority: Vec<BuildFileName>,
-    /// Java `ruleClassProvider.getToolsRepository()`: `@bazel_tools` in Bazel.
+    /// Java `ruleClassProvider.getToolsRepository()`: `@bazel_tools` in Bazel; `None` when no
+    /// module set it (Java's null).
     pub tools_repository: Option<RepositoryName>,
     /// Bzlmod and repository fetching (REPOSITORY_MAPPING, REPOSITORY_DIRECTORY).
     pub external_repos: Arc<dyn ExternalRepos>,
@@ -190,8 +191,8 @@ impl LoadingFunctionsConfig {
             cross_repository_label_violation_strategy:
                 bazel_skyframe_executor_constants::CROSS_REPOSITORY_LABEL_VIOLATION_STRATEGY,
             build_files_by_priority,
-            // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:214
-            tools_repository: Some(BAZEL_TOOLS.clone()),
+            // Java: com/google/devtools/build/lib/skyframe/RepositoryMappingFunction.java:85 RepositoryMappingFunction.computeInternal
+            tools_repository: rule_class_provider.get_tools_repository_or_null().cloned(),
             external_repos,
             native_registry,
             digest_function,

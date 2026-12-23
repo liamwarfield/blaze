@@ -86,13 +86,13 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
     let len = b.len();
     let digit = |ch: u8, is_dec: bool| is_digit(ch, is_dec);
 
-    // Skip leading whitespaces.
+    // Whitespace before the number is passed over.
     let mut i = skip_whitespaces(b, 0);
     if i == len {
         return Err("empty String".to_string());
     }
 
-    // Scan opt significand sign.
+    // An optional `+` or `-` before the digits.
     let mut ssign = b' ';
     if matches!(b[i], b'-' | b'+') {
         ssign = b[i];
@@ -114,7 +114,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
         }
         if ch == b'N' {
             scan_symbolic(s, i, "NaN")?;
-            return Ok(f64::NAN); // ignore sign
+            return Ok(f64::NAN); // NaN has no sign
         }
         if ch == b'0' && i < len - 1 && (b[i + 1] | 0b10_0000) == b'x' {
             is_dec = false;
@@ -136,7 +136,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
     let lz = i; // first byte past the leading '0'/'.' bytes
 
     // Rest of the significand; `tnz` ends up just past its last nonzero digit.
-    let mut tnz = 0; // 0 iff absent
+    let mut tnz = 0; // stays 0 when there is no nonzero digit
     while i < len && (digit(b[i], is_dec) || b[i] == b'.') {
         let ch = b[i];
         i += 1;
@@ -147,7 +147,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
         }
     }
     check(s, i - start > usize::from(pt != 0))?; // a lone '.' is not a number
-    let stop = i; // index after the significand
+    let stop = i; // first byte past the digits
 
     // Exponent: `e` may follow a decimal significand; `p` must follow a hex one.
     let mut ep: i64 = 0;
@@ -176,7 +176,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
     check(s, is_dec | has_exp)?;
     let literal_end = i;
 
-    // Skip opt [FfDd]? suffix.
+    // An optional type letter (f, F, d, D) may end it.
     if i < len && matches!(b[i] | 0b10_0000, b'f' | b'd') {
         i += 1;
     }
@@ -211,7 +211,7 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
             // `pt` sits one past the '.', so take that position back out.
             ep -= emult;
         } else if lz < pt {
-            // lz < pt <= tnz
+            // here lz < pt and pt <= tnz
             n -= 1;
         }
     }
@@ -231,11 +231,11 @@ pub fn double_parse_double(s: &str) -> Result<f64, String> {
         }
     }
     if n > le {
-        c |= 0b1; // force a sticky bit
+        c |= 0b1; // keep the dropped digits visible to rounding
         ep += 4 * (n - le) as i64;
     }
 
-    let bl = i64::from(64 - c.leading_zeros()); // bit length
+    let bl = i64::from(64 - c.leading_zeros()); // significant bits of c
     // x = c 2^ep: below Q_MIN it rounds to zero, above E_MAX to infinity.
     if ep < Q_MIN_64 - bl {
         return Ok(if negative { -0.0 } else { 0.0 });

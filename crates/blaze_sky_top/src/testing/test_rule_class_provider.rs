@@ -48,7 +48,7 @@ pub use crate::rule_class_providers::{
 // ---------------------------------------------------------------------------------------------
 
 /// Helper class to provide a RuleClassProvider for tests (Java `TestRuleClassProvider`).
-// Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:63 TestRuleClassProvider
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:62 TestRuleClassProvider
 pub struct TestRuleClassProvider;
 
 impl TestRuleClassProvider {
@@ -61,13 +61,13 @@ impl TestRuleClassProvider {
         bazel_rule_class_provider_setup(builder.loading_builder());
         blaze_rules::register::register_factories(builder.analysis_builder());
         // Add the repository module for any unit tests that test local_repository behavior
-        // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:77 TestRuleClassProvider.addStandardRules
+        // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:69 TestRuleClassProvider.addStandardRules
         builder.add_starlark_bootstrap(Arc::new(
             blaze_repo_rules::registration::add_repository_module_toplevels,
         ));
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:84 TestRuleClassProvider.createRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:83 TestRuleClassProvider.createRuleClassProvider
     fn create_rule_class_provider() -> RuleClassProviders {
         let mut builder = ConfiguredRuleClassProviderBuilder::new();
         Self::add_standard_rules(&mut builder);
@@ -81,7 +81,7 @@ impl TestRuleClassProvider {
     }
 
     /// Returns a rule class provider (built once, as Java's static field).
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:96 TestRuleClassProvider.getRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:95 TestRuleClassProvider.getRuleClassProvider
     pub fn get_rule_class_provider() -> Arc<RuleClassProviders> {
         static RULE_CLASS_PROVIDER: OnceLock<Arc<RuleClassProviders>> = OnceLock::new();
         RULE_CLASS_PROVIDER
@@ -91,7 +91,7 @@ impl TestRuleClassProvider {
 
     /// Adds a few essential rules to a builder, such that it is usable but does not contain all
     /// the rule classes known to the production environment.
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:111 TestRuleClassProvider.addMinimalRules
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:109 TestRuleClassProvider.addMinimalRules
     ///
     /// PORT: each rule set's `init` is split over Blaze's three provider parts: the rule classes
     /// (blaze_packages), the factories and native aspects (blaze_rules), the fragments (here).
@@ -244,7 +244,7 @@ impl NativeRuleDefinition for TestingDummyRule {
 pub struct MakeVariableTester;
 
 impl RuleConfiguredTargetFactory for MakeVariableTester {
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:175 TestRuleClassProvider.MakeVariableTester.create
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:177 TestRuleClassProvider.MakeVariableTester.create
     fn create(
         &self,
         rule_context: &mut RuleContext,
@@ -302,7 +302,7 @@ impl NativeRuleDefinition for MakeVariableTesterRule {
 }
 
 /// A mock rule that requires a toolchain.
-// Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:214 TestRuleClassProvider.MockToolchainRule
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:213 TestRuleClassProvider.MockToolchainRule
 pub struct MockToolchainRule;
 
 impl RuleDefinition for MockToolchainRule {
@@ -432,7 +432,7 @@ impl NativeRuleDefinition for LiarRuleWithStarlarkProvider {
 // ---------------------------------------------------------------------------------------------
 
 /// A configured target factory for rules that cannot be built: a warning and a failing action.
-// Java: src/test/java/com/google/devtools/build/lib/testutil/UnknownRuleConfiguredTarget.java:39 UnknownRuleConfiguredTarget
+// Java: src/test/java/com/google/devtools/build/lib/testutil/UnknownRuleConfiguredTarget.java:37 UnknownRuleConfiguredTarget
 pub struct UnknownRuleConfiguredTarget;
 
 fn new_unknown_rule_configured_target() -> Arc<dyn RuleConfiguredTargetFactory> {
@@ -446,7 +446,7 @@ pub const UNKNOWN_RULE_CONFIGURED_TARGET: FactoryClass = FactoryClass {
 };
 
 impl RuleConfiguredTargetFactory for UnknownRuleConfiguredTarget {
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/UnknownRuleConfiguredTarget.java:42 UnknownRuleConfiguredTarget.create
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/UnknownRuleConfiguredTarget.java:41 UnknownRuleConfiguredTarget.create
     fn create(
         &self,
         context: &mut RuleContext,
@@ -482,14 +482,14 @@ impl RuleConfiguredTargetFactory for UnknownRuleConfiguredTarget {
 // ---------------------------------------------------------------------------------------------
 
 /// Java `MockRuleCustomBehavior`: customizes the rule class builder of a mock rule.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleCustomBehavior.java:22 MockRuleCustomBehavior
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleCustomBehavior.java:25 MockRuleCustomBehavior
 pub type MockRuleCustomBehavior =
     Arc<dyn Fn(&mut RuleClassBuilder, &dyn RuleDefinitionEnvironment) + Send + Sync>;
 
 /// Java `MockRuleCustomBehavior.CustomAttributes`: adds the attributes.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleCustomBehavior.java:33 MockRuleCustomBehavior.CustomAttributes
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleCustomBehavior.java:37 MockRuleCustomBehavior.CustomAttributes
 pub fn custom_attributes(attributes: Vec<AttributeBuilder>) -> MockRuleCustomBehavior {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleCustomBehavior.java:40 MockRuleCustomBehavior.CustomAttributes.customize
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleCustomBehavior.java:45 MockRuleCustomBehavior.CustomAttributes.customize
     Arc::new(move |builder, _env| {
         for attribute in &attributes {
             builder.add(attribute);
@@ -499,7 +499,7 @@ pub fn custom_attributes(attributes: Vec<AttributeBuilder>) -> MockRuleCustomBeh
 
 /// Container for the desired name and custom settings for this rule class (Java
 /// `MockRule.State`).
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:52 MockRule.State
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:104 MockRule.State
 #[derive(Clone)]
 pub struct MockRuleState {
     name: String,
@@ -511,7 +511,7 @@ pub struct MockRuleState {
 }
 
 /// Java `MockRule.State.Builder`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:76 MockRule.State.Builder
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:129 MockRule.State.Builder
 #[derive(Clone)]
 pub struct MockRuleStateBuilder {
     factory: FactoryClass,
@@ -529,40 +529,40 @@ impl MockRuleStateBuilder {
     pub fn new() -> Self {
         MockRuleStateBuilder {
             // The default RuleConfiguredTargetFactory for this rule class.
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:60 MockRule.State.DEFAULT_FACTORY
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:112 MockRule.State.DEFAULT_FACTORY
             factory: DEFAULT_CONFIGURED_TARGET_FACTORY,
             // The default RuleDefinition for this rule class.
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:63 MockRule.State.DEFAULT_ANCESTORS
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:115 MockRule.State.DEFAULT_ANCESTORS
             ancestors: Vec::new(),
             type_: RuleClassType::Normal,
         }
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:81 MockRule.State.Builder.factory
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:107 MockRule.State.Builder.factory
     pub fn factory(mut self, factory: FactoryClass) -> Self {
         self.factory = factory;
         self
     }
 
     /// The ancestors' definition classes.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:87 MockRule.State.Builder.ancestor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:141 MockRule.State.Builder.ancestor
     pub fn ancestor(mut self, ancestors: &[&str]) -> Self {
         self.ancestors = ancestors.iter().map(|a| (*a).to_owned()).collect();
         self
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:93 MockRule.State.Builder.type
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:109 MockRule.State.Builder.type
     pub fn type_(mut self, type_: RuleClassType) -> Self {
         self.type_ = type_;
         self
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:98 MockRule.State.Builder.define
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:152 MockRule.State.Builder.define
     pub fn define(self, rule_class_name: &str, attributes: Vec<AttributeBuilder>) -> MockRuleState {
         self.build(rule_class_name, custom_attributes(attributes))
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:103 MockRule.State.Builder.define
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:152 MockRule.State.Builder.define
     pub fn define_custom(
         self,
         rule_class_name: &str,
@@ -571,7 +571,7 @@ impl MockRuleStateBuilder {
         self.build(rule_class_name, custom_behavior)
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:107 MockRule.State.Builder.build
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:161 MockRule.State.Builder.build
     fn build(
         self,
         rule_class_name: &str,
@@ -589,7 +589,7 @@ impl MockRuleStateBuilder {
 
 /// Provides a simple way to define a mock rule (Java `MockRule`, a functional interface whose
 /// one method returns the rule's [`MockRuleState`]; Java's tests write it as a lambda).
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:48 MockRule
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:95 MockRule
 #[derive(Clone)]
 pub struct MockRule {
     define: Arc<dyn Fn() -> MockRuleState + Send + Sync>,
@@ -604,25 +604,25 @@ impl MockRule {
     }
 
     /// Sets a custom configured target factory for this mock rule.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:117 MockRule.factory
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:119 MockRule.factory
     pub fn factory(factory: FactoryClass) -> MockRuleStateBuilder {
         MockRuleStateBuilder::new().factory(factory)
     }
 
     /// Sets a custom ancestor rule definition for this mock rule.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:126 MockRule.ancestor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:141 MockRule.ancestor
     pub fn ancestor(ancestors: &[&str]) -> MockRuleStateBuilder {
         MockRuleStateBuilder::new().ancestor(ancestors)
     }
 
     /// Returns a new state for this rule class with custom attributes.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:139 MockRule.define
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:152 MockRule.define
     pub fn define(rule_class_name: &str, attributes: Vec<AttributeBuilder>) -> MockRuleState {
         MockRuleStateBuilder::new().define(rule_class_name, attributes)
     }
 
     /// Returns a new state for this rule class with arbitrary custom behavior.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:153 MockRule.define
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:152 MockRule.define
     pub fn define_custom(
         rule_class_name: &str,
         custom_behavior: MockRuleCustomBehavior,
@@ -631,7 +631,7 @@ impl MockRule {
     }
 
     /// The rule's state (Java's one abstract method, `define()`).
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:161 MockRule.define
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:157 MockRule.define
     pub fn state(&self) -> MockRuleState {
         (self.define)()
     }
@@ -641,7 +641,7 @@ impl RuleDefinition for MockRule {
     /// Builds out this rule with default attributes Blaze expects of all rules
     /// ([`default_attributes`]) plus the custom attributes defined by this implementation's
     /// state.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:172 MockRule.build
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:161 MockRule.build
     fn build(
         &self,
         builder: &mut RuleClassBuilder,
@@ -657,7 +657,7 @@ impl RuleDefinition for MockRule {
         builder.build()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:188 MockRule.getMetadata
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRule.java:241 MockRule.getMetadata
     fn get_metadata(&self) -> RuleDefinitionMetadata {
         let state = self.state();
         let ancestors: Vec<&str> = state.ancestors.iter().map(String::as_str).collect();
@@ -691,7 +691,7 @@ pub fn attribute(
 }
 
 /// Java `MockRuleDefaults.DEPS_ATTRIBUTE`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:47 MockRuleDefaults.DEPS_ATTRIBUTE
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:52 MockRuleDefaults.DEPS_ATTRIBUTE
 pub fn deps_attribute() -> AttributeBuilder {
     attribute("deps", Type::LabelList, |a| {
         a.allowed_file_types(FileTypeSet::NoFile);
@@ -699,7 +699,7 @@ pub fn deps_attribute() -> AttributeBuilder {
 }
 
 /// Java `MockRuleDefaults.DEFAULT_ATTRIBUTES`: the attributes Blaze expects of all rules.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:54 MockRuleDefaults.DEFAULT_ATTRIBUTES
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:60 MockRuleDefaults.DEFAULT_ATTRIBUTES
 pub fn default_attributes() -> Vec<AttributeBuilder> {
     vec![
         attribute("testonly", Type::Boolean, |a| {
@@ -732,7 +732,7 @@ pub fn default_attributes() -> Vec<AttributeBuilder> {
 }
 
 /// The default configured target factory of mock rules: an empty file for each output.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:78 MockRuleDefaults.DefaultConfiguredTargetFactory
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:83 MockRuleDefaults.DefaultConfiguredTargetFactory
 pub struct DefaultConfiguredTargetFactory;
 
 fn new_default_configured_target_factory() -> Arc<dyn RuleConfiguredTargetFactory> {
@@ -746,7 +746,7 @@ pub const DEFAULT_CONFIGURED_TARGET_FACTORY: FactoryClass = FactoryClass {
 };
 
 impl RuleConfiguredTargetFactory for DefaultConfiguredTargetFactory {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:80 MockRuleDefaults.DefaultConfiguredTargetFactory.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/MockRuleDefaults.java:86 MockRuleDefaults.DefaultConfiguredTargetFactory.create
     fn create(
         &self,
         rule_context: &mut RuleContext,
@@ -778,7 +778,7 @@ mod minimal_rules_tests {
     /// provider `addMinimalRules` makes has the rule classes of CoreRules, PlatformRules and
     /// ConfigRules only, the main repository as its tools repository, the runfiles prefix
     /// `test` on every part, and a prerequisite validator.
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:111 TestRuleClassProvider.addMinimalRules
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:109 TestRuleClassProvider.addMinimalRules
     #[test]
     fn add_minimal_rules_has_only_the_three_rule_sets() {
         let mut builder = ConfiguredRuleClassProviderBuilder::new();

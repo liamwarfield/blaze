@@ -114,7 +114,7 @@ fn pkg(t: &mut AnalysisTestCase, name: &str, contents: &[&str]) {
 /// `MoreAsserts.assertContainsEvent(eventCollector, Pattern, kinds...)`: the first event whose
 /// `toString()` the pattern finds, of one of `kinds`. The pattern is a predicate here (no regex
 /// crate in this crate's dependencies).
-// Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:320 MoreAsserts.assertContainsEvent
+// Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:319 MoreAsserts.assertContainsEvent
 fn assert_contains_event_pattern(
     t: &AnalysisTestCase,
     pattern: &str,

@@ -267,7 +267,7 @@ pub fn new_string_utf8(src: &[u8]) -> String {
                     | (((b2 & 0x3f) as u32) << 12)
                     | (((b3 & 0x3f) as u32) << 6)
                     | (b4 & 0x3f) as u32;
-                // shortest form check: Character.isSupplementaryCodePoint(uc)
+                // overlong, or beyond U+10FFFF: malformed (Character.isSupplementaryCodePoint(uc))
                 if is_malformed4(b2, b3, b4) || !(0x1_0000..=0x10_ffff).contains(&uc) {
                     dst.push(REPL);
                     sp -= 4;

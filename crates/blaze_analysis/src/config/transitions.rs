@@ -1963,7 +1963,8 @@ pub fn patch_test_trimming_instance(
 mod tests {
     use super::*;
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactoryTest.java composeKeys
+    // PORT: no Java counterpart: a unit test of `composeKeys` (main source,
+    // ComposingTransitionFactory.java:221); ComposingTransitionFactoryTest has no such test.
     #[test]
     fn compose_keys_absorbs_patch_keys() {
         assert_eq!(compose_keys("", "x"), "x");

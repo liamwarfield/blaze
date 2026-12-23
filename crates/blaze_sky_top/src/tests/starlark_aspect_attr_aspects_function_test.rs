@@ -586,7 +586,7 @@ options! {
 impl FragmentOptions for TestOptions {}
 
 /// `StarlarkAspectAttrAspectsFunctionTest.TestFragment.class`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:404 StarlarkAspectAttrAspectsFunctionTest.TestFragment
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:405 StarlarkAspectAttrAspectsFunctionTest.TestFragment
 static TEST_FRAGMENT: FragmentClassInfo = FragmentClassInfo {
     java_name: "com.google.devtools.build.lib.starlark.StarlarkAspectAttrAspectsFunctionTest$TestFragment",
     starlark_name: None,

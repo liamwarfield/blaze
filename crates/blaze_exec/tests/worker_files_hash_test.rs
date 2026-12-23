@@ -87,7 +87,7 @@ impl Artifact for TestArtifact {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:219 WorkerFilesHashTest.createTreeArtifact
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:226 WorkerFilesHashTest.createTreeArtifact
 fn create_tree_artifact(root_relative_path: &str) -> ActionInputRef {
     ActionInputRef::new(TestArtifact {
         exec_path: PathFragment::create("bazel-out").get_relative_str(root_relative_path),
@@ -112,7 +112,7 @@ fn normal_file(digest: &[u8], size: i64) -> FileArtifactValue {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:213 WorkerFilesHashTest.fileArtifactValue
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:220 WorkerFilesHashTest.fileArtifactValue
 fn file_artifact_value(digest: &[u8]) -> Metadata {
     Metadata::Value(normal_file(digest, 0))
 }
@@ -191,7 +191,7 @@ fn from_path(path: &str) -> ActionInputRef {
     ActionInputRef::new(BasicActionInput::from_path(path))
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:52 WorkerFilesHashTest.getWorkerFilesWithDigests_returnsToolsWithCorrectDigests
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:61 WorkerFilesHashTest.getWorkerFilesWithDigests_returnsToolsWithCorrectDigests
 #[test]
 fn get_worker_files_with_digests_returns_tools_with_correct_digests() {
     let tool1_digest = b"text1".to_vec();
@@ -217,7 +217,7 @@ fn get_worker_files_with_digests_returns_tools_with_correct_digests() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:74 WorkerFilesHashTest.getWorkerFilesWithDigests_treeArtifactTool_returnsExpanded
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:84 WorkerFilesHashTest.getWorkerFilesWithDigests_treeArtifactTool_returnsExpanded
 #[test]
 fn get_worker_files_with_digests_tree_artifact_tool_returns_expanded() {
     let tree = create_tree_artifact("tree");
@@ -262,7 +262,7 @@ fn get_worker_files_with_digests_tree_artifact_tool_returns_expanded() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:112 WorkerFilesHashTest.getWorkerFilesWithDigests_spawnWithInputsButNoTools_returnsEmpty
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:122 WorkerFilesHashTest.getWorkerFilesWithDigests_spawnWithInputsButNoTools_returnsEmpty
 #[test]
 fn get_worker_files_with_digests_spawn_with_inputs_but_no_tools_returns_empty() {
     let input_metadata_provider = FakeMetadataProvider::default();
@@ -274,7 +274,7 @@ fn get_worker_files_with_digests_spawn_with_inputs_but_no_tools_returns_empty() 
     assert!(files_with_digests.is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:123 WorkerFilesHashTest.getWorkerFilesWithDigests_missingDigestForTool_fails
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:133 WorkerFilesHashTest.getWorkerFilesWithDigests_missingDigestForTool_fails
 #[test]
 #[should_panic(expected = "MissingInputException")]
 fn get_worker_files_with_digests_missing_digest_for_tool_fails() {
@@ -284,7 +284,7 @@ fn get_worker_files_with_digests_missing_digest_for_tool_fails() {
     let _ = WorkerFilesHash::get_worker_files_with_digests(&spawn, &input_metadata_provider);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:133 WorkerFilesHashTest.getWorkerFilesWithDigests_ioExceptionForToolMetadata_fails
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFilesHashTest.java:143 WorkerFilesHashTest.getWorkerFilesWithDigests_ioExceptionForToolMetadata_fails
 #[test]
 fn get_worker_files_with_digests_io_exception_for_tool_metadata_fails() {
     let input_metadata_provider = FakeMetadataProvider {

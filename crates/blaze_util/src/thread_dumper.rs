@@ -381,7 +381,7 @@ pub fn format_instant(in_sec: i64, in_nano: u32) -> String {
     let mut buf = String::new();
     // format mostly using LocalDateTime.toString
     if in_sec >= -SECONDS_0000_TO_1970 {
-        // current era
+        // year 0000 or later
         let zero_secs = in_sec - SECONDS_PER_10000_YEARS + SECONDS_0000_TO_1970;
         let hi = zero_secs.div_euclid(SECONDS_PER_10000_YEARS) + 1;
         let lo = zero_secs.rem_euclid(SECONDS_PER_10000_YEARS);
@@ -392,7 +392,7 @@ pub fn format_instant(in_sec: i64, in_nano: u32) -> String {
         }
         buf.push_str(&ldt);
     } else {
-        // before current era
+        // before year 0000
         let zero_secs = in_sec + SECONDS_0000_TO_1970;
         let hi = zero_secs / SECONDS_PER_10000_YEARS;
         let lo = zero_secs % SECONDS_PER_10000_YEARS;

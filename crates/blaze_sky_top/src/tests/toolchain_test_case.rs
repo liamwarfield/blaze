@@ -102,7 +102,7 @@ impl ToolchainTestCase {
         t
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:178 ToolchainTestCase.addToolchain
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:183 ToolchainTestCase.addToolchain
     pub fn add_toolchain_with_type(
         &mut self,
         package_name: &str,
@@ -136,7 +136,7 @@ impl ToolchainTestCase {
             .append_file(&format!("{package_name}/BUILD"), &lines);
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:198 ToolchainTestCase.addToolchain
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:205 ToolchainTestCase.addToolchain
     pub fn add_toolchain(
         &mut self,
         package_name: &str,
@@ -156,7 +156,7 @@ impl ToolchainTestCase {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:216 ToolchainTestCase.addOptionalToolchain
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:222 ToolchainTestCase.addOptionalToolchain
     pub fn add_optional_toolchain(
         &mut self,
         package_name: &str,
@@ -177,7 +177,7 @@ impl ToolchainTestCase {
     }
 
     /// The toolchain half of `createToolchains` (the fields are set in [`Self::new`]).
-    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:233 ToolchainTestCase.createToolchains
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:240 ToolchainTestCase.createToolchains
     fn create_toolchains(&mut self) {
         self.rewrite_module_dot_bazel(&[
             "register_toolchains(\"//toolchain:toolchain_1\", \"//toolchain:toolchain_2\")\n",
@@ -253,7 +253,7 @@ toolchain_type(name = "workspace_suffix_toolchain")
     ///
     /// Analysis is enabled for the evaluation, as Java's tests do
     /// (`getSkyframeBuildView().enableAnalysis(true)`, then `false` in `finally`).
-    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:310 ToolchainTestCase.requestToolchainsFromSkyframe
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:312 ToolchainTestCase.requestToolchainsFromSkyframe
     pub fn evaluate_key<K: Key + Clone>(&mut self, key: &K) -> EvaluationResult {
         let services = self
             .base
@@ -281,7 +281,7 @@ toolchain_type(name = "workspace_suffix_toolchain")
     /// `FakeRegistry` keeps the module files in memory, see `build_view_test_case.rs`). The module
     /// file is written where an index registry keeps it, and `source.json` is the `local_path`
     /// repo spec `FakeRegistry.getRepoSpec` returns: `moduleRoot/<name>+<version>`.
-    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java FakeRegistry.addModule
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java:52 FakeRegistry.addModule
     pub fn add_registry_module(&mut self, name: &str, version: &str, module_file_lines: &[&str]) {
         let root = self.module_root();
         let root = root.get_path_string();
@@ -312,7 +312,7 @@ struct Constraints {
     defaulted_constraint: ConstraintValueInfo,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:104 ToolchainTestCase.createConstraints
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:105 ToolchainTestCase.createConstraints
 fn create_constraints(t: &mut BuildViewTestCase) -> Constraints {
     t.scratch.file(
         "constraints/BUILD",
@@ -440,7 +440,7 @@ pub fn optional_requirement(toolchain_type: Label) -> ToolchainTypeRequirement {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:73 ToolchainTestCase.collectToolchainLabels
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:76 ToolchainTestCase.collectToolchainLabels
 pub fn collect_toolchain_labels(
     toolchains: &[DeclaredToolchainInfo],
     package_root: Option<&PackageIdentifier>,
@@ -452,7 +452,7 @@ pub fn collect_toolchain_labels(
         .collect()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:81 ToolchainTestCase.filterLabel
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:84 ToolchainTestCase.filterLabel
 pub fn filter_label(package_root: Option<&PackageIdentifier>, label: &Label) -> bool {
     let Some(package_root) = package_root else {
         return true;

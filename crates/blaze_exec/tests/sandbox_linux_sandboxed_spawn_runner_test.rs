@@ -160,7 +160,7 @@ fn create_command_environment(sandbox_flags: &[&str]) -> Fixture {
     let install_base = std::path::Path::new(&home).join(ORACLE_INSTALL_BASE);
     // SpawnRunnerTestUtil.copyToolIntoPath: `checkState(sourceToolFile.exists(), "tool not
     // found")`: a missing tool fails the test.
-    // Java: src/test/java/com/google/devtools/build/lib/sandbox/SpawnRunnerTestUtil.java:196 SpawnRunnerTestUtil.copyToolIntoPath
+    // Java: src/test/java/com/google/devtools/build/lib/sandbox/SpawnRunnerTestUtil.java:189 SpawnRunnerTestUtil.copyToolIntoPath
     let tool = install_base.join("linux-sandbox");
     assert!(
         tool.exists(),

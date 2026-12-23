@@ -56,7 +56,7 @@ fn bytes_of(events: &StoredEventHandler, kind: EventKind) -> Vec<u8> {
         .collect()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:38 StreamedTestOutputTest.testEmptyFile
+// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:39 StreamedTestOutputTest.testEmptyFile
 #[test]
 fn test_empty_file() {
     let f = Fixture::new();
@@ -72,7 +72,7 @@ fn test_empty_file() {
     assert!(bytes_of(&events, EventKind::Stderr).is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:52 StreamedTestOutputTest.testNoHeaderOutputsEntireFile
+// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:53 StreamedTestOutputTest.testNoHeaderOutputsEntireFile
 #[test]
 fn test_no_header_outputs_entire_file() {
     let f = Fixture::new();
@@ -88,7 +88,7 @@ fn test_no_header_outputs_entire_file() {
     assert!(bytes_of(&events, EventKind::Stderr).is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:66 StreamedTestOutputTest.testOnlyOutputsContentsAfterHeaderWhenPresent
+// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:67 StreamedTestOutputTest.testOnlyOutputsContentsAfterHeaderWhenPresent
 #[test]
 fn test_only_outputs_contents_after_header_when_present() {
     let f = Fixture::new();
@@ -104,7 +104,7 @@ fn test_only_outputs_contents_after_header_when_present() {
     assert!(bytes_of(&events, EventKind::Stderr).is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:86 StreamedTestOutputTest.testWatcherDoneAfterClose
+// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:88 StreamedTestOutputTest.testWatcherDoneAfterClose
 // PORT: `getFileWatcher().isAlive()` is false once close() returned: close() joins the watcher
 // thread, and the scope would not end otherwise.
 #[test]
@@ -118,7 +118,7 @@ fn test_watcher_done_after_close() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:99 StreamedTestOutputTest.testInterruptWaitsForWatcherToClose
+// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:101 StreamedTestOutputTest.testInterruptWaitsForWatcherToClose
 #[test]
 fn test_interrupt_waits_for_watcher_to_close() {
     let f = Fixture::new();
@@ -134,7 +134,7 @@ fn test_interrupt_waits_for_watcher_to_close() {
     assert!(thread_interrupt::interrupted());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:118 StreamedTestOutputTest.testOutputsFileWithHeaderRegardlessOfInterrupt
+// Java: src/test/java/com/google/devtools/build/lib/exec/StreamedTestOutputTest.java:121 StreamedTestOutputTest.testOutputsFileWithHeaderRegardlessOfInterrupt
 #[test]
 fn test_outputs_file_with_header_regardless_of_interrupt() {
     let f = Fixture::new();

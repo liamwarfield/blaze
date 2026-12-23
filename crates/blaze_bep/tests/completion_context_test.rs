@@ -2,7 +2,8 @@
 //!
 //! fileset_noExpansion and fileset_withExpansion are not ported: filesets are dead at the pin
 //! (root's ruling, 2026-12-04: only Google's unreleased fileset rule creates them;
-//! `completion_context.rs` checks that no artifact is a fileset).
+//! `completion_context.rs` checks that no artifact is a fileset; `dead at the pin` in
+//! docs/not-ported.md, row of 2026-12-22, 21:58).
 
 use std::any::Any;
 use std::fmt;

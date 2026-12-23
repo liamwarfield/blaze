@@ -17,7 +17,7 @@ use crate::testing::test_rule_class_provider::{
 };
 
 /// `createRuleClassProvider()`: the standard test rules and `DummyTestFragment`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:34 StarlarkTransitionCompositionTest.createRuleClassProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:35 StarlarkTransitionCompositionTest.createRuleClassProvider
 fn set_up() -> BuildViewTestCase {
     let mut builder = ConfiguredRuleClassProviderBuilder::new();
     TestRuleClassProvider::add_standard_rules(&mut builder);
@@ -50,7 +50,7 @@ fn dummy_test_options_of(options: &BuildOptions) -> &DummyTestOptions {
 }
 
 /// `optionsOf(target)`: its `--foo` and `--bar`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:108 StarlarkTransitionCompositionTest.optionsOf
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:107 StarlarkTransitionCompositionTest.optionsOf
 fn foo_bar_of(t: &mut BuildViewTestCase, target: &ConfiguredTarget) -> (String, String) {
     let configuration = get_configuration(t, target);
     let options = dummy_test_options_of(configuration.get_options());
@@ -243,7 +243,7 @@ fn write_rule_with_attribute_transition(t: &mut BuildViewTestCase, composed_tran
     t.scratch.file("test/BUILD", ATTR_BUILD);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:112 StarlarkTransitionCompositionTest.ruleTransitionStarlarkThenStarlark
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:112 StarlarkTransitionCompositionTest.ruleTransition_starlarkThenStarlark
 #[test]
 fn rule_transition_starlark_then_starlark() {
     let mut t = set_up();
@@ -258,7 +258,7 @@ fn rule_transition_starlark_then_starlark() {
     assert_eq!(bar, "foo_set_to_bar");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:139 StarlarkTransitionCompositionTest.attributeTransitionStarlarkThenStarlark
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:139 StarlarkTransitionCompositionTest.attributeTransition_starlarkThenStarlark
 #[test]
 fn attribute_transition_starlark_then_starlark() {
     let mut t = set_up();
@@ -272,7 +272,7 @@ fn attribute_transition_starlark_then_starlark() {
     assert!(!is_exec_configuration(&mut t, &dep));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:150 StarlarkTransitionCompositionTest.attributeTransitionStarlarkThenExec
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:150 StarlarkTransitionCompositionTest.attributeTransition_starlarkThenExec
 #[test]
 fn attribute_transition_starlark_then_exec() {
     let mut t = set_up();
@@ -285,7 +285,7 @@ fn attribute_transition_starlark_then_exec() {
     assert!(foo_bar_of(&mut t, &dep).0.is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:161 StarlarkTransitionCompositionTest.attributeTransitionExecThenStarlark
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:161 StarlarkTransitionCompositionTest.attributeTransition_execThenStarlark
 #[test]
 fn attribute_transition_exec_then_starlark() {
     let mut t = set_up();
@@ -298,7 +298,7 @@ fn attribute_transition_exec_then_starlark() {
     assert!(is_exec_configuration(&mut t, &dep));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:172 StarlarkTransitionCompositionTest.attributeTransitionStarlarkThenExecThenStarlark
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:172 StarlarkTransitionCompositionTest.attributeTransition_starlarkThenExecThenStarlark
 #[test]
 fn attribute_transition_starlark_then_exec_then_starlark() {
     let mut t = set_up();
@@ -316,7 +316,7 @@ fn attribute_transition_starlark_then_exec_then_starlark() {
     assert!(foo.is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:184 StarlarkTransitionCompositionTest.attributeTransitionStarlarkThenStarlarkThenExec
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:184 StarlarkTransitionCompositionTest.attributeTransition_starlarkThenStarlarkThenExec
 #[test]
 fn attribute_transition_starlark_then_starlark_then_exec() {
     let mut t = set_up();
@@ -334,7 +334,7 @@ fn attribute_transition_starlark_then_starlark_then_exec() {
     assert!(bar.is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:196 StarlarkTransitionCompositionTest.attributeTransitionExecThenStarlarkThenStarlark
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:196 StarlarkTransitionCompositionTest.attributeTransition_execThenStarlarkThenStarlark
 #[test]
 fn attribute_transition_exec_then_starlark_then_starlark() {
     let mut t = set_up();
@@ -353,7 +353,7 @@ fn attribute_transition_exec_then_starlark_then_starlark() {
     assert!(is_exec_configuration(&mut t, &dep));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:209 StarlarkTransitionCompositionTest.attributeTransitionSplitComposedWithSplit
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkTransitionCompositionTest.java:209 StarlarkTransitionCompositionTest.attributeTransition_splitComposedWithSplit
 #[test]
 fn attribute_transition_split_composed_with_split() {
     let mut t = set_up();

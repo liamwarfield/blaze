@@ -548,7 +548,7 @@ mod tests {
     use super::{MapBasedActionGraph, RegisterActionError};
 
     /// `ActionsTestUtil.NULL_ARTIFACT_OWNER`.
-    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java NULL_ARTIFACT_OWNER
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:357 ActionsTestUtil.NULL_ARTIFACT_OWNER
     #[derive(Debug)]
     struct NullArtifactOwner;
 
@@ -772,7 +772,7 @@ mod tests {
         check_prefix_conflict_names_registered_generating_action(5000);
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:47 MapBasedActionGraphTest.testSmoke
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:49 MapBasedActionGraphTest.testSmoke
     #[test]
     fn test_smoke() {
         let action_key_context = ActionKeyContext::new();
@@ -791,7 +791,7 @@ mod tests {
         register(&mut action_graph, &action2);
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:76 MapBasedActionGraphTest.testNoActionConflictWhenUnregisteringSharedAction
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:78 MapBasedActionGraphTest.testNoActionConflictWhenUnregisteringSharedAction
     #[test]
     fn test_no_action_conflict_when_unregistering_shared_action() {
         let action_key_context = ActionKeyContext::new();
@@ -806,7 +806,7 @@ mod tests {
         register(&mut action_graph, &other_action);
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:180 MapBasedActionGraphTest.testSharedActionStressTest
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:170 MapBasedActionGraphTest.testSharedActionStressTest
     // PORT: Java's `ActionRegisterer` registers from 200 threads of an `AbstractQueueVisitor`
     // into a concurrent graph; Blaze's `MapBasedActionGraph` is single-threaded (`&mut self`, its
     // callers own it), so the same 10,000 registrations (half of them an action already
@@ -844,7 +844,7 @@ mod tests {
         }
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:187 MapBasedActionGraphTest.testActionConflictShowsIsShareable
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:177 MapBasedActionGraphTest.testActionConflictShowsIsShareable
     #[test]
     fn test_action_conflict_shows_is_shareable() {
         let action_key_context = ActionKeyContext::new();

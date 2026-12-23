@@ -487,7 +487,7 @@ impl<'a> Parser<'a> {
                 if self.at(p, n, b'/') {
                     p = self.parse_hierarchical(p, n)?;
                 } else {
-                    // An opaque URI.
+                    // No slash after the scheme: the rest is opaque.
                     let q = self.scan_stop(p, n, b"#");
                     if q <= p {
                         return Err(self.fail_expecting("scheme-specific part", Some(p)));
@@ -605,7 +605,7 @@ impl<'a> Parser<'a> {
         }
         if q < n {
             if reg_chars {
-                // A registry name.
+                // Not host and port: the raw text is kept as the authority.
                 self.uri.raw_authority = Some(self.input[p..n].to_string());
             } else if let Some(x) = ex {
                 // The server parse's error (URI.java:3350; in practice a bad IPv6 literal).
@@ -1022,7 +1022,7 @@ impl JavaUri {
     }
 
     /// The 7-argument `URI` constructor: builds the string (quoting illegal characters) and
-    /// parses it with a server-based authority required.
+    /// parses it, requiring a host-and-port authority.
     // Java (JDK): java/net/URI.java:727 URI.<init> (JDK 25.0.1 source)
     pub fn from_components(
         scheme: Option<&str>,
@@ -1508,8 +1508,8 @@ mod tests {
         );
     }
 
-    // The message echoes the input with its U+0020 runs trimmed and collapsed; the index counts
-    // the original input.
+    // The message echoes the input with its U+0020 runs trimmed and collapsed; the index is a
+    // position in the untrimmed input.
     #[test]
     fn syntax_error_input_is_trimmed_of_spaces() {
         assert_eq!(
@@ -1734,7 +1734,7 @@ mod uri_tests {
         );
     }
 
-    // `new URI("http", userInfo, host, port, "/x", null, null)`: a host that is not a server
+    // `new URI("http", ui, h, p, "/x", null, null)`: a host that is not a server
     // fails at Java's index into the built string.
     #[test]
     fn from_components_host_errors_name_the_hostname_index() {
@@ -1961,7 +1961,7 @@ mod uri_tests {
         );
     }
 
-    // `new URI("http", userInfo, host, port, "/x", null, null)` requires a server.
+    // `new URI("http", ui, h, p, "/x", null, null)` requires a server.
     #[test]
     fn from_components_requires_a_server() {
         let build = |u: Option<&str>, h: &str, port: i32, q: Option<&str>, f: Option<&str>| {

@@ -116,7 +116,7 @@ fn assert_contains_at_least_in_order(actual: &[String], expected: &[&str]) {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:62 CompileBuildVariablesTest.testPresenceOfBasicVariables
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:64 CompileBuildVariablesTest.testPresenceOfBasicVariables
 #[test]
 fn test_presence_of_basic_variables() {
     let mut t = BuildViewTestCase::new();
@@ -140,7 +140,7 @@ fn test_presence_of_basic_variables() {
     assert!(output_file.contains("_objs/bin/bin"), "{output_file}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:82 CompileBuildVariablesTest.testPresenceOfConfigurationCompileFlags
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:84 CompileBuildVariablesTest.testPresenceOfConfigurationCompileFlags
 #[test]
 fn test_presence_of_configuration_compile_flags() {
     let mut t = BuildViewTestCase::new();
@@ -161,7 +161,7 @@ fn test_presence_of_configuration_compile_flags() {
     assert_contains_at_least_in_order(&user_copts, &["-foo", "-bar"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:103 CompileBuildVariablesTest.testPresenceOfUserCompileFlags
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:104 CompileBuildVariablesTest.testPresenceOfUserCompileFlags
 #[test]
 fn test_presence_of_user_compile_flags() {
     let mut t = BuildViewTestCase::new();
@@ -249,7 +249,7 @@ fn test_per_file_copts_are_in_user_compile_flags() {
     assert_eq!(copts, ["-foo"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:185 CompileBuildVariablesTest.testHostPerFileCoptsAreInUserCompileFlags
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:186 CompileBuildVariablesTest.testHostPerFileCoptsAreInUserCompileFlags
 #[test]
 fn test_host_per_file_copts_are_in_user_compile_flags() {
     let mut t = BuildViewTestCase::new();
@@ -276,7 +276,7 @@ fn test_host_per_file_copts_are_in_user_compile_flags() {
     assert!(!copts.iter().any(|c| c == "-baz"), "{copts:?}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:209 CompileBuildVariablesTest.testPresenceOfSysrootBuildVariable
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:210 CompileBuildVariablesTest.testPresenceOfSysrootBuildVariable
 #[test]
 fn test_presence_of_sysroot_build_variable() {
     let mut t = BuildViewTestCase::new();
@@ -298,7 +298,7 @@ fn test_presence_of_sysroot_build_variable() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:229 CompileBuildVariablesTest.testTargetSysrootWithoutPlatforms
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:230 CompileBuildVariablesTest.testTargetSysrootWithoutPlatforms
 #[test]
 fn test_target_sysroot_without_platforms() {
     let mut t = BuildViewTestCase::new();
@@ -324,7 +324,7 @@ fn test_target_sysroot_without_platforms() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:250 CompileBuildVariablesTest.testTargetSysrootWithPlatforms
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:251 CompileBuildVariablesTest.testTargetSysrootWithPlatforms
 #[test]
 fn test_target_sysroot_with_platforms() {
     let mut t = BuildViewTestCase::new();
@@ -369,7 +369,7 @@ fn fission_set_up(features: &[&str], extra_options: &[&str]) -> BuildViewTestCas
     t
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:274 CompileBuildVariablesTest.testPresenceOfPerObjectDebugFileBuildVariable
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:276 CompileBuildVariablesTest.testPresenceOfPerObjectDebugFileBuildVariable
 #[test]
 fn test_presence_of_per_object_debug_file_build_variable() {
     let mut t = fission_set_up(&[cpp_rule_classes::PER_OBJECT_DEBUG_INFO], &[]);
@@ -385,7 +385,7 @@ fn test_presence_of_per_object_debug_file_build_variable() {
         .expect("ExpansionException");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:297 CompileBuildVariablesTest.testPresenceOfIsUsingFissionVariable
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:300 CompileBuildVariablesTest.testPresenceOfIsUsingFissionVariable
 #[test]
 fn test_presence_of_is_using_fission_variable() {
     let mut t = fission_set_up(&[cpp_rule_classes::PER_OBJECT_DEBUG_INFO], &[]);
@@ -400,7 +400,7 @@ fn test_presence_of_is_using_fission_variable() {
         .expect("ExpansionException");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:319 CompileBuildVariablesTest.testPresenceOfIsUsingFissionAndPerDebugObjectFileVariablesWithThinlto
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:323 CompileBuildVariablesTest.testPresenceOfIsUsingFissionAndPerDebugObjectFileVariablesWithThinlto
 #[test]
 fn test_presence_of_is_using_fission_and_per_debug_object_file_variables_with_thinlto() {
     let mut t = fission_set_up(
@@ -454,7 +454,7 @@ fn test_presence_of_is_using_fission_and_per_debug_object_file_variables_with_th
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:375 CompileBuildVariablesTest.testPresenceOfPerObjectDebugFileBuildVariableUsingLegacyFields
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:377 CompileBuildVariablesTest.testPresenceOfPerObjectDebugFileBuildVariableUsingLegacyFields
 #[test]
 fn test_presence_of_per_object_debug_file_build_variable_using_legacy_fields() {
     let mut t = fission_set_up(&[cpp_rule_classes::PER_OBJECT_DEBUG_INFO], &[]);
@@ -469,7 +469,7 @@ fn test_presence_of_per_object_debug_file_build_variable_using_legacy_fields() {
         .expect("ExpansionException");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:398 CompileBuildVariablesTest.testPresenceOfMinOsVersionBuildVariable
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:401 CompileBuildVariablesTest.testPresenceOfMinOsVersionBuildVariable
 #[test]
 fn test_presence_of_min_os_version_build_variable() {
     let mut t = BuildViewTestCase::new();
@@ -489,7 +489,7 @@ fn test_presence_of_min_os_version_build_variable() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:416 CompileBuildVariablesTest.testExternalIncludePathsVariable
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:419 CompileBuildVariablesTest.testExternalIncludePathsVariable
 #[test]
 fn test_external_include_paths_variable() {
     let mut t = BuildViewTestCase::new();
@@ -600,7 +600,7 @@ fn test_external_include_paths_variable() {
     assert_eq!(actual, expected);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:502 CompileBuildVariablesTest.removeOutDirectory
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CompileBuildVariablesTest.java:503 CompileBuildVariablesTest.removeOutDirectory
 fn remove_out_directory(s: &str) -> String {
     s.replace("blaze-out", "").replace("bazel-out", "")
 }

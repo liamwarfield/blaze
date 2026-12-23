@@ -88,7 +88,7 @@ struct Fixture {
     spy_collector: WorkerProcessMetricsCollector,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:57 WorkerProcessMetricsCollectorTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:54 WorkerProcessMetricsCollectorTest.setUp
 fn set_up_with(ps: Option<ResourceSnapshot>, cgroups: Option<ResourceSnapshot>) -> Fixture {
     let clock = Arc::new(ManualClock {
         current_time: AtomicI64::new(DEFAULT_CLOCK_START_TIME),
@@ -179,7 +179,7 @@ fn new_status() -> Arc<WorkerProcessStatus> {
     Arc::new(WorkerProcessStatus::new())
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:118 WorkerProcessMetricsCollectorTest.testRegisterWorker_insertDifferent
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:112 WorkerProcessMetricsCollectorTest.testRegisterWorker_insertDifferent
 #[test]
 fn test_register_worker_insert_different() {
     let f = set_up();
@@ -247,7 +247,7 @@ fn test_register_worker_insert_different() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:168 WorkerProcessMetricsCollectorTest.testRegisterWorker_insertMultiplex
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:161 WorkerProcessMetricsCollectorTest.testRegisterWorker_insertMultiplex
 #[test]
 fn test_register_worker_insert_multiplex() {
     let f = set_up();
@@ -311,7 +311,7 @@ fn test_register_worker_insert_multiplex() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:221 WorkerProcessMetricsCollectorTest.testRegisterWorker_insertSame
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:213 WorkerProcessMetricsCollectorTest.testRegisterWorker_insertSame
 #[test]
 fn test_register_worker_insert_same() {
     let f = set_up();
@@ -369,7 +369,7 @@ fn test_register_worker_insert_same() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:274 WorkerProcessMetricsCollectorTest.testCollectMetrics
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:266 WorkerProcessMetricsCollectorTest.testCollectMetrics
 #[test]
 fn test_collect_metrics() {
     let f = set_up();
@@ -550,7 +550,7 @@ fn resource_usage_fixture(use_cgroups: Option<bool>) -> (Fixture, i64) {
     (f, collection_time)
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:423 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_windows
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:407 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_windows
 #[test]
 fn test_collect_resource_usage_windows() {
     let (f, collection_time) = resource_usage_fixture(None);
@@ -564,7 +564,7 @@ fn test_collect_resource_usage_windows() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:438 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_darwin_usingPs
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:423 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_darwin_usingPs
 #[test]
 fn test_collect_resource_usage_darwin_using_ps() {
     let (f, collection_time) = resource_usage_fixture(None);
@@ -577,7 +577,7 @@ fn test_collect_resource_usage_darwin_using_ps() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:454 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_linux_usingPs
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:440 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_linux_usingPs
 #[test]
 fn test_collect_resource_usage_linux_using_ps() {
     let (f, collection_time) = resource_usage_fixture(Some(false));
@@ -591,7 +591,7 @@ fn test_collect_resource_usage_linux_using_ps() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:471 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_linux_usingCgroups
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:458 WorkerProcessMetricsCollectorTest.testCollectResourceUsage_linux_usingCgroups
 #[test]
 fn test_collect_resource_usage_linux_using_cgroups() {
     let (f, collection_time) = resource_usage_fixture(Some(true));
@@ -617,7 +617,7 @@ fn new_worker_metrics(id: i32, status: WorkerStatus, memory_in_kb: i32) -> Worke
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:488 WorkerProcessMetricsCollectorTest.testWorkerMetricsPublishComparator_compare
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:477 WorkerProcessMetricsCollectorTest.testWorkerMetricsPublishComparator_compare
 #[test]
 fn test_worker_metrics_publish_comparator_compare() {
     use std::cmp::Ordering::{Greater, Less};
@@ -647,7 +647,7 @@ fn test_worker_metrics_publish_comparator_compare() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:513 WorkerProcessMetricsCollectorTest.testLimitWorkerMetricsToPublish
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerProcessMetricsCollectorTest.java:501 WorkerProcessMetricsCollectorTest.testLimitWorkerMetricsToPublish
 #[test]
 fn test_limit_worker_metrics_to_publish() {
     let alive1 = new_worker_metrics(1, WorkerStatus::Alive, 200);

@@ -28,7 +28,7 @@ struct Fixture {
     global_output_base: Path,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:53 SandboxedWorkerProxyTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:51 SandboxedWorkerProxyTest.setUp
 fn set_up() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
@@ -89,7 +89,7 @@ fn work_dir_of(f: &Fixture, mnemonic: &str, multiplexer_id: i32) -> Path {
         .get_child("execroot")
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:230 SandboxedWorkerProxyTest.createSandboxedWorkerProxies
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:238 SandboxedWorkerProxyTest.createSandboxedWorkerProxies
 fn create_sandboxed_worker_proxies(
     f: &Fixture,
     mnemonic: &str,
@@ -102,7 +102,7 @@ fn create_sandboxed_worker_proxies(
         .collect()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:256 SandboxedWorkerProxyTest.createFakedSandboxedWorkerProxy
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:261 SandboxedWorkerProxyTest.createFakedSandboxedWorkerProxy
 fn create_faked_sandboxed_worker_proxy(f: &Fixture) -> Arc<dyn Worker> {
     let (key, factory) = multiplex_sandboxed_key(f, "Mnem");
     let multiplexer = WorkerMultiplexer::new(
@@ -119,7 +119,7 @@ fn create_faked_sandboxed_worker_proxy(f: &Fixture) -> Arc<dyn Worker> {
     factory.create(&key).unwrap()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:66 SandboxedWorkerProxyTest.prepareExecution_createsFilesInSandbox
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:63 SandboxedWorkerProxyTest.prepareExecution_createsFilesInSandbox
 #[test]
 fn prepare_execution_creates_files_in_sandbox() {
     let f = set_up();
@@ -164,7 +164,7 @@ fn prepare_execution_creates_files_in_sandbox() {
     assert!(sandbox_dir.get_child("very").is_directory());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:102 SandboxedWorkerProxyTest.putRequest_setsSandboxDir
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:103 SandboxedWorkerProxyTest.putRequest_setsSandboxDir
 #[test]
 fn put_request_sets_sandbox_dir() {
     let f = set_up();
@@ -202,7 +202,7 @@ fn put_request_sets_sandbox_dir() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:127 SandboxedWorkerProxyTest.finishExecution_copiesOutputs
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:129 SandboxedWorkerProxyTest.finishExecution_copiesOutputs
 #[test]
 fn finish_execution_copies_outputs() {
     let f = set_up();
@@ -266,7 +266,7 @@ fn finish_execution_copies_outputs() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:168 SandboxedWorkerProxyTest.differentProxiesSameMultiplexerHaveSameWorkDir
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:172 SandboxedWorkerProxyTest.differentProxiesSameMultiplexerHaveSameWorkDir
 #[test]
 fn different_proxies_same_multiplexer_have_same_work_dir() {
     let f = set_up();
@@ -285,7 +285,7 @@ fn different_proxies_same_multiplexer_have_same_work_dir() {
     assert_eq!(proxy_two.get_work_dir(), &expected_work_dir_proxy_two);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:191 SandboxedWorkerProxyTest.differentProxiesDifferentMultiplexerSameMnemHaveDifferentWorkDirs
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxedWorkerProxyTest.java:196 SandboxedWorkerProxyTest.differentProxiesDifferentMultiplexerSameMnemHaveDifferentWorkDirs
 #[test]
 fn different_proxies_different_multiplexer_same_mnem_have_different_work_dirs() {
     let f = set_up();

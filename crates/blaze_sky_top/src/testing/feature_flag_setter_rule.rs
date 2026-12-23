@@ -24,11 +24,11 @@ use indexmap::IndexMap;
 use super::test_rule_class_provider::NativeRuleDefinition;
 
 /// Rule introducing a transition to set feature flags for itself and dependencies.
-// Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:43 FeatureFlagSetterRule
+// Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:40 FeatureFlagSetterRule
 pub struct FeatureFlagSetterRule;
 
 impl RuleDefinition for FeatureFlagSetterRule {
-    // Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:46 FeatureFlagSetterRule.build
+    // Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:43 FeatureFlagSetterRule.build
     fn build(
         &self,
         builder: &mut RuleClassBuilder,
@@ -60,7 +60,7 @@ impl RuleDefinition for FeatureFlagSetterRule {
             .build()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:68 FeatureFlagSetterRule.getMetadata
+    // Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:63 FeatureFlagSetterRule.getMetadata
     fn get_metadata(&self) -> RuleDefinitionMetadata {
         RuleDefinitionMetadata::builder("feature_flag_setter")
             .ancestors(&[NativeBuildRule::CLASS])
@@ -80,7 +80,7 @@ impl NativeRuleDefinition for FeatureFlagSetterRule {
 }
 
 impl RuleConfiguredTargetFactory for FeatureFlagSetterRule {
-    // Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:76 FeatureFlagSetterRule.create
+    // Java: src/test/java/com/google/devtools/build/lib/rules/config/FeatureFlagSetterRule.java:73 FeatureFlagSetterRule.create
     fn create(
         &self,
         rule_context: &mut RuleContext,

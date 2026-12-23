@@ -69,7 +69,7 @@ fn starlark_exec_flag_bad_references_loaded_bzl() {
 ///
 /// PORT: Java asks the build view for the target's prerequisites; here they are the
 /// `ConfiguredTargetKey` edges of the target's node in the graph.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java BuildViewTestCase.getDirectPrerequisite
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:753 BuildViewTestCase.getDirectPrerequisite
 fn get_direct_prerequisite(
     t: &mut BuildViewTestCase,
     target: &ConfiguredTarget,

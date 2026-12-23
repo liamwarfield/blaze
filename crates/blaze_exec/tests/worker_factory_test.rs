@@ -43,7 +43,7 @@ impl Dir {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFactoryTest.java:131 WorkerFactoryTest.createWorkerKey
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerFactoryTest.java:133 WorkerFactoryTest.createWorkerKey
 fn create_worker_key(
     dir: &Dir,
     must_be_sandboxed: bool,
@@ -183,7 +183,7 @@ fn test_doomed_worker_validation() {
     WorkerMultiplexerManager::reset_for_testing();
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerManagerTest.java:44 WorkerMultiplexerManagerTest.instanceCreationRemovalTest
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerManagerTest.java:55 WorkerMultiplexerManagerTest.instanceCreationRemovalTest
 #[test]
 fn instance_creation_removal_test() {
     let _s = SERIAL.lock();

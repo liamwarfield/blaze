@@ -14,7 +14,7 @@ fn set_up() -> AnalysisTestCase {
 }
 
 /// regression test for b/9607864.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/test/InstrumentedFileManifestActionTest.java:47 InstrumentedFileManifestActionTest.testInstrumentedFileManifestConflicts
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/InstrumentedFileManifestActionTest.java:46 InstrumentedFileManifestActionTest.testInstrumentedFileManifestConflicts
 #[test]
 fn test_instrumented_file_manifest_conflicts() {
     let mut t = set_up();

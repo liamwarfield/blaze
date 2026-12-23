@@ -644,7 +644,7 @@ impl SettableSpawnResultFuture {
 
 /// The state of Java's `Phaser spawnResultConsumers`.
 struct PhaserState {
-    /// The number of registered parties.
+    /// How many parties the phaser counts.
     parties: i32,
     /// How many parties of the single phase are still to arrive.
     unarrived: i32,

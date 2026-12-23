@@ -433,7 +433,7 @@ impl BufferedOutputStream {
         }
     }
 
-    /// Flush the internal buffer.
+    /// Writes out whatever the buffer holds.
     // Java: java/io/BufferedOutputStream.java BufferedOutputStream.flushBuffer (JDK)
     fn flush_buffer(&self, buf: &mut Vec<u8>) -> io::Result<()> {
         if !buf.is_empty() {

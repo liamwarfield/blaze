@@ -310,13 +310,13 @@ fn check_certificate(cert: &Certificate, encoded: &[u8]) -> Result<(), Certifica
     let tbs = &cert.tbs_certificate;
     // CertificateAlgorithmId: AlgorithmId.parse.
     check_algorithm_id(&tbs.signature).map_err(|m| io_in_info(&m))?;
-    // Issuer name
+    // X509CertInfo.java:340
     if tbs.issuer.0.is_empty() {
         return Err(CertificateException::parsing(
             "Empty issuer DN not allowed in X509Certificates",
         ));
     }
-    // subject name
+    // X509CertInfo.java:350
     let v1 = tbs.version == x509_cert::Version::V1;
     if v1 && tbs.subject.0.is_empty() {
         return Err(CertificateException::parsing(
@@ -1146,7 +1146,7 @@ fn base64_decode(src: &[u8]) -> Result<Vec<u8>, String> {
         let b = value(raw);
         if b < 0 {
             if b == -2 {
-                // padding byte '='
+                // Base64.java:834
                 if (shiftto == 6
                     && (sp == sl || {
                         let next = src[sp];

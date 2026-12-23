@@ -44,7 +44,7 @@ fn java_format(template: &str, args: &[&str]) -> String {
 /// ([`build_view::update_with_aspects_parameters`]). It returns the result instead of storing
 /// it as `analysisResult`. The fail-fast check is the harness's: an error event fails the test
 /// (every caller keeps the fail-fast handler).
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:478 AnalysisTestCase.update
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:479 AnalysisTestCase.update
 fn update_with_aspects_parameters(
     t: &mut AnalysisTestCase,
     aspects: &[&str],
@@ -53,7 +53,10 @@ fn update_with_aspects_parameters(
 ) -> AnalysisResult {
     t.event_bus.clear();
     let handler = t.event_handler();
-    let build_options = t.get_target_configuration().get_options().clone();
+    // AnalysisTestCase.update passes the options of useConfiguration (`buildOptions`), not
+    // the target configuration (null before the first update).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:448 AnalysisTestCase.update
+    let build_options = t.get_build_options();
     let loading_options: LoadingOptions = Options::<LoadingOptions>::get_defaults();
     let analysis_options: AnalysisOptions = Options::<AnalysisOptions>::get_defaults();
     let targets: Vec<String> = labels.iter().map(|s| s.to_string()).collect();

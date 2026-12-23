@@ -68,7 +68,7 @@ pub(crate) fn compile(pattern: &[u16], f: i32) -> R<Compiled> {
         panic!("java.lang.IllegalArgumentException: Unknown flag 0x{f:x}");
     }
     let mut flags = f;
-    // Reset group index count
+    // Group numbers start from scratch for each compile.
     if (flags & UNICODE_CHARACTER_CLASS) != 0 {
         flags |= UNICODE_CASE;
     }
@@ -127,7 +127,7 @@ impl Parser {
     /// `compile()`: (root, matchRoot).
     // Java (JDK): java/util/regex/Pattern.java Pattern.compile
     fn compile(&mut self, pattern: &[u16]) -> R<(NodeId, NodeId)> {
-        // Handle canonical equivalences
+        // CANON_EQ without LITERAL: the pattern is first rewritten to its normalized forms.
         let units: Vec<u16> = if self.has(CANON_EQ) && !self.has(LITERAL) {
             super::normalizer::canon_eq_normalize(pattern)
         } else {
@@ -149,15 +149,15 @@ impl Parser {
         self.buffer = vec![0; 32];
         let match_root;
         if self.has(LITERAL) {
-            // Literal pattern handling
+            // LITERAL: the whole pattern is one string to match.
             let n = self.pattern_length;
             let buf = self.temp[..n].to_vec();
             match_root = self.new_slice(&buf, n, self.has_supplementary);
             self.nodes.set_next(match_root, LAST_ACCEPT);
         } else {
-            // Start recursive descent parsing
+            // Parse the expression from the top down.
             match_root = self.expr(LAST_ACCEPT)?;
-            // Check extra pattern characters
+            // Anything left after the expression is an error.
             if self.pattern_length != self.cursor {
                 if self.peek() == ')' as i32 {
                     return Err(self.error("Unmatched closing ')'"));
@@ -170,7 +170,7 @@ impl Parser {
                 }
             }
         }
-        // Peephole optimization
+        // Choose the start node: Boyer-Moore for a slice, else a scanning start.
         let root = match self.nodes.kind(match_root) {
             Kind::Slice { kind, .. } if kind.is_slice() => {
                 let root = self.nodes.bnm_optimize(match_root);
@@ -358,7 +358,7 @@ impl Parser {
             }
         }
         if p_len == 0 || i >= p_len - 1 {
-            // No \Q sequence found
+            // The pattern holds no `\Q`: nothing to rewrite.
             return;
         }
         let mut j = i;
@@ -408,7 +408,7 @@ impl Parser {
         }
         j = newtemp.len();
         self.pattern_length = j;
-        newtemp.push(0); // double zero termination
+        newtemp.push(0); // two zeros mark the end
         newtemp.push(0);
         self.temp = newtemp;
     }
@@ -424,7 +424,7 @@ impl Parser {
         let mut branch_conn: Option<NodeId> = None;
         loop {
             let node = self.sequence(end)?;
-            let node_tail = self.root; // double return
+            let node_tail = self.root; // second result of the call, left in `self.root`
             if prev.is_none() {
                 prev = Some(node);
                 first_tail = node_tail;
@@ -513,7 +513,7 @@ impl Parser {
                     if c == 'p' as i32 || c == 'P' as i32 {
                         let mut one_letter = true;
                         let comp = c == 'P' as i32;
-                        let c = self.next(); // Consume { if present
+                        let c = self.next(); // take the `{` when there is one
                         if c != '{' as i32 {
                             self.unread();
                         } else {
@@ -599,7 +599,7 @@ impl Parser {
         };
         let tail = tail.expect("a tail");
         self.nodes.set_next(tail, end);
-        self.root = Some(tail); // double return
+        self.root = Some(tail); // the tail goes back to the caller in `self.root`
         Ok(head)
     }
 
@@ -614,7 +614,7 @@ impl Parser {
             match c {
                 x if x == '*' as i32 || x == '+' as i32 || x == '?' as i32 || x == '{' as i32 => {
                     if first > 1 {
-                        self.cursor = prev as usize; // Unwind one character
+                        self.cursor = prev as usize; // step back by one char
                         first -= 1;
                     }
                     break;
@@ -641,7 +641,7 @@ impl Parser {
                             // no pending literals: parse the property
                             let comp = e == 'P' as i32;
                             let mut one_letter = true;
-                            let n = self.next(); // Consume { if present
+                            let n = self.next(); // take the `{` when there is one
                             if n != '{' as i32 {
                                 self.unread();
                             } else {
@@ -669,7 +669,7 @@ impl Parser {
                     } else if first == 0 {
                         return Ok(self.root.expect("an escape node"));
                     }
-                    // Unwind meta escape sequence
+                    // Go back to before the escape and end the run here.
                     self.cursor = prev as usize;
                     break;
                 }
@@ -864,7 +864,7 @@ impl Parser {
                                 self.root = Some(self.nodes.add(Kind::GraphemeBound));
                                 return Ok(-1);
                             }
-                            return illegal(self); // error missing trailing }
+                            return illegal(self); // no closing `}`: an error
                         }
                         self.unread();
                         self.unread();
@@ -1019,7 +1019,7 @@ impl Parser {
                                     Some(r) => r.union(&cl),
                                 });
                             } else {
-                                // abc&&def
+                                // `&&` followed by a bare class body (no `[`)
                                 self.unread();
                                 let cl = self.clazz(false)?;
                                 right = Some(match right {
@@ -1056,7 +1056,7 @@ impl Parser {
                             }
                         }
                     } else {
-                        // treat as a literal &
+                        // a lone `&` is an ordinary char
                         self.unread();
                         let r = self.range(&bits)?;
                         self.class_item(r, &mut prev, &mut has_bits);
@@ -1108,7 +1108,7 @@ impl Parser {
         has_bits: &mut bool,
     ) {
         match curr {
-            None => *has_bits = true, // the bits used
+            None => *has_bits = true, // the char went into the bit set
             Some(cu) => {
                 *prev = Some(match prev.take() {
                     None => cu,
@@ -1156,7 +1156,7 @@ impl Parser {
             if self.has(UNICODE_CASE) {
                 let upper = ch::to_upper_case(c);
                 let lower = ch::to_lower_case(upper);
-                // Unicode case insensitive matches
+                // UNICODE_CASE: a char with distinct cases is matched through its lower case
                 if upper != lower {
                     return p::single_u(lower);
                 }
@@ -1182,10 +1182,10 @@ impl Parser {
         if c == '\\' as i32 {
             c = self.next_escaped();
             if c == 'p' as i32 || c == 'P' as i32 {
-                // A property
+                // `\p`, or `\P` negated: a named property
                 let comp = c == 'P' as i32;
                 let mut one_letter = true;
-                // Consume { if present
+                // take the `{` when there is one
                 c = self.next();
                 if c != '{' as i32 {
                     self.unread();
@@ -1194,7 +1194,7 @@ impl Parser {
                 }
                 return Ok(Some(self.family(one_letter, comp)?));
             } else {
-                // ordinary escape
+                // any other escape
                 let isrange = self.t(self.cursor + 1) == '-' as i32;
                 self.unread();
                 c = self.escape(true, true, isrange)?;
@@ -1285,7 +1285,7 @@ impl Parser {
             }
         } else {
             let p = if let Some(block) = name.strip_prefix("In") {
-                // \p{InBlockName}
+                // `In` prefix: a Unicode block
                 p::for_unicode_block(block)
             } else if let Some(short_name) = name.strip_prefix("Is") {
                 // `\p{IsX}`: a binary property, a category or a script named X
@@ -1361,14 +1361,14 @@ impl Parser {
             c = self.skip();
             match char::from_u32(c as u32).unwrap_or('\0') {
                 ':' => {
-                    // (?:xxx) pure group
+                    // `(?:...)`: grouping without capture
                     head = self.create_group(true);
                     tail = self.root.unwrap();
                     let e = self.expr(tail)?;
                     self.nodes.set_next(head, e);
                 }
                 '=' | '!' => {
-                    // (?=xxx) and (?!xxx) lookahead
+                    // `(?=...)`, `(?!...)`: positive and negative look-ahead
                     head = self.create_group(true);
                     tail = self.root.unwrap();
                     let e = self.expr(tail)?;
@@ -1381,7 +1381,7 @@ impl Parser {
                     tail = head;
                 }
                 '>' => {
-                    // (?>xxx) independent group
+                    // `(?>...)`: atomic group
                     head = self.create_group(true);
                     tail = self.root.unwrap();
                     let e = self.expr(tail)?;
@@ -1393,10 +1393,10 @@ impl Parser {
                     tail = head;
                 }
                 '<' => {
-                    // (?<xxx) look behind
+                    // `(?<`: a named group or a look-behind
                     c = self.read();
                     if c != '=' as i32 && c != '!' as i32 {
-                        // named capturing group
+                        // `(?<name>...)`: a group with a name
                         let name = self.groupname(c)?;
                         if self.named_groups.contains_key(&name) {
                             return Err(self.error(&format!(
@@ -1441,12 +1441,12 @@ impl Parser {
                 }
                 '$' | '@' => return Err(self.error("Unknown group type")),
                 _ => {
-                    // (?xxx:) inlined match flags
+                    // `(?flags)` or `(?flags:...)`: flags set inside the pattern
                     self.unread();
                     self.add_flag();
                     c = self.read();
                     if c == ')' as i32 {
-                        return Ok(None); // Inline modifier only
+                        return Ok(None); // flags alone, no group
                     }
                     if c != ':' as i32 {
                         return Err(self.error("Unknown inline modifier"));
@@ -1458,7 +1458,7 @@ impl Parser {
                 }
             }
         } else {
-            // (xxx) a regular group
+            // plain `(...)`: a capturing group
             capturing_group = true;
             head = self.create_group(false);
             tail = self.root.unwrap();
@@ -1469,17 +1469,17 @@ impl Parser {
         self.accept(')' as i32, "Unclosed group")?;
         self.flags0 = save;
 
-        // Check for quantifiers
+        // A quantifier may follow the group.
         let node = self.closure(head)?;
         if node == head {
-            // No closure
+            // no quantifier after it
             self.root = Some(tail);
-            return Ok(Some(node)); // Dual return
+            return Ok(Some(node)); // second result in `self.root`
         }
         if head == tail {
-            // Zero length assertion
+            // head and tail are one node: a zero-width group
             self.root = Some(node);
-            return Ok(Some(node)); // Dual return
+            return Ok(Some(node)); // second result in `self.root`
         }
 
         // Loops inside a group lose their failed-position memory (a quantifier may follow).
@@ -1502,7 +1502,7 @@ impl Parser {
                         conn: tail,
                     })
                 } else {
-                    // Reluctant quantifier
+                    // lazy form of the quantifier
                     self.nodes.add(Kind::Branch {
                         atoms: vec![None, Some(head)],
                         conn: tail,
@@ -1542,7 +1542,7 @@ impl Parser {
                     self.root = Some(head);
                     Ok(Some(head))
                 } else {
-                    // Non-deterministic
+                    // otherwise: a loop node
                     let Kind::GroupHead { local_index: temp } = *self.nodes.kind(head) else {
                         unreachable!("a group starts with a GroupHead");
                     };
@@ -1563,7 +1563,7 @@ impl Parser {
                     self.local_count += 1;
                     self.nodes.set_next(tail, lp);
                     self.root = Some(lp);
-                    Ok(Some(prolog)) // Dual return
+                    Ok(Some(prolog)) // second result in `self.root`
                 }
             }
             _ => Err(self.error("Internal logic error")),
@@ -1604,7 +1604,7 @@ impl Parser {
                 'x' => self.flags0 |= COMMENTS,
                 'U' => self.flags0 |= UNICODE_CHARACTER_CLASS | UNICODE_CASE,
                 '-' => {
-                    // subFlag then fall through
+                    // `-`: the flags after it are cleared (below)
                     self.next();
                     self.sub_flag();
                     return;

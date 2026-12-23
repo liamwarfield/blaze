@@ -363,7 +363,7 @@ impl FormatSpecifier {
         if (self.c == 'b' || self.c == 'h') && flags::contains(self.flags, flags::ALTERNATE) {
             Self::fail_mismatch(flags::ALTERNATE, self.c);
         }
-        // '-' requires a width
+        // Left alignment is refused when no width is given.
         if self.width == -1 && flags::contains(self.flags, flags::LEFT_JUSTIFY) {
             self.missing_width();
         }
@@ -398,7 +398,7 @@ impl FormatSpecifier {
                 | flags::GROUP
                 | flags::PARENTHESES,
         );
-        // '-' requires a width
+        // Left alignment is refused when no width is given.
         if self.width == -1 && flags::contains(self.flags, flags::LEFT_JUSTIFY) {
             self.missing_width();
         }
@@ -420,7 +420,7 @@ impl FormatSpecifier {
                 | flags::GROUP
                 | flags::PARENTHESES,
         );
-        // '-' requires a width
+        // Left alignment is refused when no width is given.
         if self.width == -1 && flags::contains(self.flags, flags::LEFT_JUSTIFY) {
             self.missing_width();
         }
@@ -471,7 +471,7 @@ impl FormatSpecifier {
         {
             self.missing_width();
         }
-        // bad combination
+        // These flag pairs cannot be used together: plus with space, left with zero.
         if flags::contains(self.flags, flags::PLUS | flags::LEADING_SPACE)
             || flags::contains(self.flags, flags::LEFT_JUSTIFY | flags::ZERO_PAD)
         {
@@ -498,7 +498,7 @@ impl FormatSpecifier {
                         flags::to_string(self.flags)
                     );
                 }
-                // '-' requires a width
+                // Left alignment is refused when no width is given.
                 if self.width == -1 && flags::contains(self.flags, flags::LEFT_JUSTIFY) {
                     self.missing_width();
                 }
@@ -735,7 +735,7 @@ fn match_specifier(s: &[char], n: usize) -> Option<SpecifierMatch<'_>> {
     })
 }
 
-/// Finds the format specifiers of a format string.
+/// Splits a format string into its fixed text and its specifiers.
 // Java: java.base/java/util/Formatter.java:2780 Formatter.parse
 fn parse(s: &[char]) -> Vec<FormatString> {
     let mut al = Vec::new();
@@ -753,7 +753,7 @@ fn parse(s: &[char]) -> Vec<FormatString> {
         }
         i = n + 1;
         if i >= max {
-            // Trailing %
+            // The string ends right after a `%`.
             panic!("java.util.UnknownFormatConversionException: Conversion = '%'");
         }
         let c = s[i];
@@ -780,7 +780,7 @@ pub fn java_string_format(format: &str, args: &[String]) -> String {
     let mut out = String::with_capacity(format.len());
     // The argument that a `<` index means: the one used most recently.
     let mut last: i64 = -1;
-    // last ordinary index
+    // The ordinary argument used most recently (-1 before the first).
     let mut lasto: i64 = -1;
     for fs in parse(&chars) {
         let spec = match fs {
@@ -797,16 +797,16 @@ pub fn java_string_format(format: &str, args: &[String]) -> String {
             )
         };
         match spec.index {
-            // fixed string, "%n", or "%%"
+            // -2: no argument is taken (fixed text, the newline and the percent sign).
             -2 => spec.print(&mut out, None),
-            // relative index
+            // -1 (`<`): the argument the previous specifier used.
             -1 => {
                 if last < 0 || last > args.len() as i64 - 1 {
                     missing();
                 }
                 spec.print(&mut out, Some(&args[last as usize]));
             }
-            // ordinary index
+            // 0: the next argument in order.
             0 => {
                 lasto += 1;
                 last = lasto;
@@ -815,7 +815,7 @@ pub fn java_string_format(format: &str, args: &[String]) -> String {
                 }
                 spec.print(&mut out, Some(&args[lasto as usize]));
             }
-            // explicit index
+            // n (`n$`): argument n, counting from 1.
             index => {
                 last = index as i64 - 1;
                 if last > args.len() as i64 - 1 {

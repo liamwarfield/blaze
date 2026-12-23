@@ -95,7 +95,7 @@ fn append_iso_latin1(path: &Path, text: &str) {
     f.write_all(text.as_bytes()).unwrap();
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1273 DynamicSpawnStrategyTest.createFailureDetail
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1269 DynamicSpawnStrategyTest.createFailureDetail
 fn create_failure_detail(message: &str) -> FailureDetail {
     FailureDetail {
         message: message.to_string(),
@@ -220,7 +220,7 @@ struct Fixture {
     out_err: FileOutErr,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:233 DynamicSpawnStrategyTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:217 DynamicSpawnStrategyTest.setUp
 fn set_up() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let fs: FileSystemRef = UnixFileSystem::create(DigestHashFunction::Sha256);
@@ -266,7 +266,7 @@ impl Fixture {
         )
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:301 DynamicSpawnStrategyTest.createSpawnStrategyWithExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:269 DynamicSpawnStrategyTest.createSpawnStrategyWithExecutor
     fn create_spawn_strategy_with_executor(
         &self,
         local: &Arc<MockSpawnStrategy>,
@@ -354,7 +354,7 @@ fn exec_message(e: &ExecException) -> String {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:416 DynamicSpawnStrategyTest.nonRemotableSpawnRunsLocally
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:429 DynamicSpawnStrategyTest.nonRemotableSpawnRunsLocally
 #[test]
 fn non_remotable_spawn_runs_locally() {
     let f = set_up();
@@ -400,13 +400,13 @@ fn uses_strategy_by_mnemonic(execution_info: (&str, &str)) {
     assert!(!f.out().contains("MockRemoteSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:433 DynamicSpawnStrategyTest.localSpawnUsesStrategyByMnemonicWithWorkerFlagDisabled
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:447 DynamicSpawnStrategyTest.localSpawnUsesStrategyByMnemonicWithWorkerFlagDisabled
 #[test]
 fn local_spawn_uses_strategy_by_mnemonic_with_worker_flag_disabled() {
     uses_strategy_by_mnemonic(("local", "1"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:455 DynamicSpawnStrategyTest.remoteSpawnUsesStrategyByMnemonic
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:471 DynamicSpawnStrategyTest.remoteSpawnUsesStrategyByMnemonic
 #[test]
 fn remote_spawn_uses_strategy_by_mnemonic() {
     uses_strategy_by_mnemonic(("remote", "1"));
@@ -465,7 +465,7 @@ fn waits_then_sleeps(latch: &Arc<Latch>) -> DoExec {
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:477 DynamicSpawnStrategyTest.actionSucceedsIfLocalExecutionSucceedsEvenIfRemoteFailsLater
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:495 DynamicSpawnStrategyTest.actionSucceedsIfLocalExecutionSucceedsEvenIfRemoteFailsLater
 #[test]
 fn action_succeeds_if_local_execution_succeeds_even_if_remote_fails_later() {
     let (f, local, remote, result, spawn) = race(waits, waits_then_sleeps_then_fails);
@@ -481,7 +481,7 @@ fn action_succeeds_if_local_execution_succeeds_even_if_remote_fails_later() {
     assert!(!f.out().contains("MockRemoteSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:510 DynamicSpawnStrategyTest.actionSucceedsIfRemoteExecutionSucceedsEvenIfLocalFailsLater
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:529 DynamicSpawnStrategyTest.actionSucceedsIfRemoteExecutionSucceedsEvenIfLocalFailsLater
 #[test]
 fn action_succeeds_if_remote_execution_succeeds_even_if_local_fails_later() {
     let (f, local, remote, result, spawn) = race(waits_then_sleeps_then_fails, waits);
@@ -497,7 +497,7 @@ fn action_succeeds_if_remote_execution_succeeds_even_if_local_fails_later() {
     assert!(!f.out().contains("MockLocalSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:543 DynamicSpawnStrategyTest.actionSucceedsIfLocalExecutionSucceedsEvenIfRemoteRunsNothing
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:563 DynamicSpawnStrategyTest.actionSucceedsIfLocalExecutionSucceedsEvenIfRemoteRunsNothing
 #[test]
 fn action_succeeds_if_local_execution_succeeds_even_if_remote_runs_nothing() {
     let f = set_up();
@@ -517,7 +517,7 @@ fn action_succeeds_if_local_execution_succeeds_even_if_remote_runs_nothing() {
     assert!(!f.out().contains("MockRemoteSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:561 DynamicSpawnStrategyTest.actionSucceedsIfRemoteExecutionSucceedsEvenIfLocalRunsNothing
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:584 DynamicSpawnStrategyTest.actionSucceedsIfRemoteExecutionSucceedsEvenIfLocalRunsNothing
 #[test]
 fn action_succeeds_if_remote_execution_succeeds_even_if_local_runs_nothing() {
     let f = set_up();
@@ -537,7 +537,7 @@ fn action_succeeds_if_remote_execution_succeeds_even_if_local_runs_nothing() {
     assert!(!f.out().contains("MockLocalSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:579 DynamicSpawnStrategyTest.actionFailsIfLocalFailsImmediatelyEvenIfRemoteSucceedsLater
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:605 DynamicSpawnStrategyTest.actionFailsIfLocalFailsImmediatelyEvenIfRemoteSucceedsLater
 #[test]
 fn action_fails_if_local_fails_immediately_even_if_remote_succeeds_later() {
     let (f, local, remote, result, spawn) = race(waits_then_fails, waits_then_sleeps);
@@ -557,7 +557,7 @@ fn action_fails_if_local_fails_immediately_even_if_remote_succeeds_later() {
     assert!(!f.out().contains("MockRemoteSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:613 DynamicSpawnStrategyTest.actionFailsIfRemoteFailsImmediatelyEvenIfLocalSucceedsLater
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:642 DynamicSpawnStrategyTest.actionFailsIfRemoteFailsImmediatelyEvenIfLocalSucceedsLater
 #[test]
 fn action_fails_if_remote_fails_immediately_even_if_local_succeeds_later() {
     let (f, local, remote, result, spawn) = race(waits_then_sleeps, waits_then_fails);
@@ -577,7 +577,7 @@ fn action_fails_if_remote_fails_immediately_even_if_local_succeeds_later() {
     assert!(!f.out().contains("MockLocalSpawnStrategy"));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:647 DynamicSpawnStrategyTest.actionFailsIfLocalAndRemoteFail
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:679 DynamicSpawnStrategyTest.actionFailsIfLocalAndRemoteFail
 #[test]
 fn action_fails_if_local_and_remote_fail() {
     let (_f, local, remote, result, spawn) = race(waits_then_fails, waits_then_fails);
@@ -594,7 +594,7 @@ fn action_fails_if_local_and_remote_fail() {
     assert!(!remote.succeeded());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:681 DynamicSpawnStrategyTest.actionFailsIfLocalAndRemoteRunNothing
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:715 DynamicSpawnStrategyTest.actionFailsIfLocalAndRemoteRunNothing
 #[test]
 fn action_fails_if_local_and_remote_run_nothing() {
     let f = set_up();
@@ -618,7 +618,7 @@ fn action_fails_if_local_and_remote_run_nothing() {
     assert!(!remote.succeeded());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:705 DynamicSpawnStrategyTest.stopConcurrentSpawnsWaitForCompletion
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:743 DynamicSpawnStrategyTest.stopConcurrentSpawnsWaitForCompletion
 #[test]
 fn stop_concurrent_spawns_wait_for_completion() {
     let f = set_up();
@@ -664,7 +664,7 @@ fn stop_concurrent_spawns_wait_for_completion() {
     assert!(remote.succeeded());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:748 DynamicSpawnStrategyTest.noDeadlockWithSingleThreadedExecutor
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:791 DynamicSpawnStrategyTest.noDeadlockWithSingleThreadedExecutor
 #[test]
 fn no_deadlock_with_single_threaded_executor() {
     let f = set_up();
@@ -685,7 +685,7 @@ fn no_deadlock_with_single_threaded_executor() {
     assert!(remote.executed(&*spawn) || remote.executed_nothing());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:776 DynamicSpawnStrategyTest.interruptDuringExecutionDoesActuallyInterruptTheExecution
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:820 DynamicSpawnStrategyTest.interruptDuringExecutionDoesActuallyInterruptTheExecution
 #[test]
 fn interrupt_during_execution_does_actually_interrupt_the_execution() {
     let f = set_up();
@@ -722,7 +722,7 @@ fn interrupt_during_execution_does_actually_interrupt_the_execution() {
     assert!(!f.out_err.get_error_path().exists());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:881 DynamicSpawnStrategyTest.assertThatStrategyWaitsForBothSpawnsToFinish
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:879 DynamicSpawnStrategyTest.assertThatStrategyWaitsForBothSpawnsToFinish
 // Java skips these four tests (`if (true) { logger.atInfo().log("Skipping test"); return; }`,
 // TODO(b/177406907)); so do the ports.
 #[test]
@@ -737,7 +737,7 @@ fn strategy_waits_for_both_spawns_to_finish_on_failure() {}
 #[test]
 fn strategy_waits_for_both_spawns_to_finish_on_failure_even_if_interrupted() {}
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1025 DynamicSpawnStrategyTest.assertThatStrategyPropagatesException
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1039 DynamicSpawnStrategyTest.assertThatStrategyPropagatesException
 fn assert_that_strategy_propagates_exception(
     local_exec: DoExec,
     remote_exec: DoExec,
@@ -760,7 +760,7 @@ fn assert_that_strategy_propagates_exception(
     assert!(!remote.succeeded());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1047 DynamicSpawnStrategyTest.strategyPropagatesFasterLocalException
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1065 DynamicSpawnStrategyTest.strategyPropagatesFasterLocalException
 #[test]
 fn strategy_propagates_faster_local_exception() {
     assert_that_strategy_propagates_exception(
@@ -775,7 +775,7 @@ fn strategy_propagates_faster_local_exception() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1062 DynamicSpawnStrategyTest.strategyPropagatesFasterRemoteException
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1082 DynamicSpawnStrategyTest.strategyPropagatesFasterRemoteException
 #[test]
 fn strategy_propagates_faster_remote_exception() {
     assert_that_strategy_propagates_exception(
@@ -790,7 +790,7 @@ fn strategy_propagates_faster_remote_exception() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1077 DynamicSpawnStrategyTest.remoteBranchThrowsInterruptedExceptionAfterCancellation
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1099 DynamicSpawnStrategyTest.remoteBranchThrowsInterruptedExceptionAfterCancellation
 #[test]
 fn remote_branch_throws_interrupted_exception_after_cancellation() {
     let f = set_up();
@@ -838,7 +838,7 @@ fn both_started_then(latch: &Arc<Latch>, then_sleep: bool) -> DoExec {
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1116 DynamicSpawnStrategyTest.localBranchCancelsRemoteWhichThrowsInterruptedException
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1144 DynamicSpawnStrategyTest.localBranchCancelsRemoteWhichThrowsInterruptedException
 #[test]
 fn local_branch_cancels_remote_which_throws_interrupted_exception() {
     let f = set_up();
@@ -864,7 +864,7 @@ fn local_branch_cancels_remote_which_throws_interrupted_exception() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1146 DynamicSpawnStrategyTest.remoteFinishesFirstAndThrowsInterruptedExceptionDuringLocalCancellation
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1175 DynamicSpawnStrategyTest.remoteFinishesFirstAndThrowsInterruptedExceptionDuringLocalCancellation
 #[test]
 fn remote_finishes_first_and_throws_interrupted_exception_during_local_cancellation() {
     let f = set_up();
@@ -891,7 +891,7 @@ fn remote_finishes_first_and_throws_interrupted_exception_during_local_cancellat
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1178 DynamicSpawnStrategyTest.remoteBranchThrowsInterruptedExceptionBeforeStopConcurrentSpawns
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1208 DynamicSpawnStrategyTest.remoteBranchThrowsInterruptedExceptionBeforeStopConcurrentSpawns
 #[test]
 fn remote_branch_throws_interrupted_exception_before_stop_concurrent_spawns() {
     let f = set_up();
@@ -926,7 +926,7 @@ fn remote_branch_throws_interrupted_exception_before_stop_concurrent_spawns() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1209 DynamicSpawnStrategyTest.remoteBranchInterruptedAfterLocalStartsStopConcurrentSpawns
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:1240 DynamicSpawnStrategyTest.remoteBranchInterruptedAfterLocalStartsStopConcurrentSpawns
 #[test]
 fn remote_branch_interrupted_after_local_starts_stop_concurrent_spawns() {
     let f = set_up();

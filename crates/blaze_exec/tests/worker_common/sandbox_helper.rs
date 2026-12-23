@@ -10,7 +10,7 @@ use blaze_vfs::{Path, PathFragment};
 use indexmap::IndexMap;
 
 /// Helper to create sandbox inputs, outputs and worker files for the worker tests.
-// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:39 SandboxHelper
+// Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:38 SandboxHelper
 pub struct SandboxHelper {
     /// Map from workdir-relative input path to optional real file path.
     inputs: IndexMap<PathFragment, Option<Path>>,
@@ -59,7 +59,7 @@ pub fn create_empty_file(path: &Path) {
 }
 
 impl SandboxHelper {
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:58 SandboxHelper.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:55 SandboxHelper.<init>
     pub fn new(exec_root: &Path, work_dir: &Path) -> SandboxHelper {
         SandboxHelper {
             inputs: IndexMap::new(),
@@ -74,7 +74,7 @@ impl SandboxHelper {
 
     /// Adds a regular input file at `relative_path` under `work_dir`, with the real file at
     /// `workspace_path` under `exec_root`.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:67 SandboxHelper.addInputFile
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:65 SandboxHelper.addInputFile
     pub fn add_input_file(mut self, relative_path: &str, workspace_path: Option<&str>) -> Self {
         self.inputs.insert(
             PathFragment::create(relative_path),
@@ -84,7 +84,7 @@ impl SandboxHelper {
     }
 
     /// Adds a regular input file and creates the real file under `exec_root` with `contents`.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:80 SandboxHelper.addAndCreateInputFile
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:78 SandboxHelper.addAndCreateInputFile
     pub fn add_and_create_input_file(
         self,
         relative_path: &str,
@@ -103,7 +103,7 @@ impl SandboxHelper {
     }
 
     /// Adds a symlink to the inputs.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:107 SandboxHelper.addSymlink
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:105 SandboxHelper.addSymlink
     pub fn add_symlink(mut self, relative_path: &str, link_to: &str) -> Self {
         self.symlinks.insert(
             PathFragment::create(relative_path),
@@ -113,14 +113,14 @@ impl SandboxHelper {
     }
 
     /// Adds an output file without creating it.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:114 SandboxHelper.addOutput
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:112 SandboxHelper.addOutput
     pub fn add_output(mut self, relative_path: &str) -> Self {
         self.output_files.push(PathFragment::create(relative_path));
         self
     }
 
     /// Adds an output directory without creating it.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:121 SandboxHelper.addOutputDir
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:119 SandboxHelper.addOutputDir
     pub fn add_output_dir(mut self, relative_path: &str) -> Self {
         let p = if relative_path.ends_with('/') {
             relative_path.to_string()
@@ -132,7 +132,7 @@ impl SandboxHelper {
     }
 
     /// Adds a worker file that is created under `exec_root` and referenced under the `work_dir`.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:132 SandboxHelper.addWorkerFile
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:130 SandboxHelper.addWorkerFile
     pub fn add_worker_file(mut self, relative_path: &str) -> Self {
         let abs_path = self.exec_root.get_relative_str(relative_path);
         self.worker_files
@@ -141,7 +141,7 @@ impl SandboxHelper {
     }
 
     /// Adds a worker file and writes `contents` to it under `exec_root`.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:143 SandboxHelper.addAndCreateWorkerFile
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:141 SandboxHelper.addAndCreateWorkerFile
     pub fn add_and_create_worker_file(self, relative_path: &str, contents: &str) -> Self {
         let this = self.add_worker_file(relative_path);
         let abs_path = this.exec_root.get_relative_str(relative_path);
@@ -155,7 +155,7 @@ impl SandboxHelper {
     }
 
     /// Creates a file with `contents` at `relative_path` under the `work_dir`.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:157 SandboxHelper.createExecRootFile
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:155 SandboxHelper.createExecRootFile
     pub fn create_exec_root_file(self, relative_path: &str, contents: &str) -> Self {
         let abs_path = self.work_dir.get_relative_str(relative_path);
         abs_path
@@ -168,7 +168,7 @@ impl SandboxHelper {
     }
 
     /// Creates a file with `contents` at `workspace_dir_path` under the `exec_root`.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:169 SandboxHelper.createWorkspaceDirFile
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:167 SandboxHelper.createWorkspaceDirFile
     pub fn create_workspace_dir_file(self, workspace_dir_path: &str, contents: &str) -> Self {
         let abs_path = self.exec_root.get_relative_str(workspace_dir_path);
         abs_path
@@ -182,7 +182,7 @@ impl SandboxHelper {
 
     /// Creates a symlink from within the `work_dir`. The destination is just what's written into
     /// the symlink and thus relative to the created symlink.
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:182 SandboxHelper.createSymlink
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:180 SandboxHelper.createSymlink
     pub fn create_symlink(self, relative_path: &str, relative_destination: &str) -> Self {
         let from_path = self.work_dir.get_relative_str(relative_path);
         // FileSystemUtils.ensureSymbolicLink: creates the parent directories first.
@@ -197,17 +197,17 @@ impl SandboxHelper {
         self
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:188 SandboxHelper.getSandboxInputs
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:187 SandboxHelper.getSandboxInputs
     pub fn get_sandbox_inputs(&self) -> SandboxInputs {
         SandboxInputs::new(self.inputs.clone(), IndexMap::new(), self.symlinks.clone())
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:192 SandboxHelper.getSandboxOutputs
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:191 SandboxHelper.getSandboxOutputs
     pub fn get_sandbox_outputs(&self) -> SandboxOutputs {
         SandboxOutputs::create_from_sets(self.output_files.clone(), self.output_dirs.clone())
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:197 SandboxHelper.getWorkerFiles
+    // Java: src/test/java/com/google/devtools/build/lib/worker/SandboxHelper.java:196 SandboxHelper.getWorkerFiles
     pub fn get_worker_files(&self) -> BTreeSet<PathFragment> {
         self.worker_files.keys().cloned().collect()
     }

@@ -60,7 +60,7 @@ impl FileSystem for HookFs {
     fn get_digest_function(&self) -> DigestHashFunction {
         self.inner.get_digest_function()
     }
-    // Java: src/test/java/com/google/devtools/build/lib/exec/SingleBuildFileCacheTest.java:64 SingleBuildFileCacheTest.setUp (getDigest)
+    // Java: src/test/java/com/google/devtools/build/lib/exec/SingleBuildFileCacheTest.java:50 SingleBuildFileCacheTest.setUp (getDigest)
     fn get_digest(&self, path: &PathFragment) -> io::Result<Vec<u8>> {
         let digest_override = self
             .digest_overrides

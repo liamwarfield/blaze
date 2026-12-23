@@ -835,8 +835,8 @@ impl PreparedExecution {
         if merged {
             drain_changed_files();
         }
-        // skyframeExecutor.detectModifiedOutputFiles(...).
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
+        // skyframeExecutor.detectModifiedOutputFiles(...) (ExecutionTool.java:320).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
         detect_modified_output_files(&modified_output_files);
         let contexts = tool
             .contexts

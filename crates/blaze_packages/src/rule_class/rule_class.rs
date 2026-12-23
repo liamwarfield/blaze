@@ -986,9 +986,9 @@ impl RuleClass {
 /// (`AdvertisedProviderSet.EMPTY`), `configuredTargetFunction` (null) and
 /// `allowedConfigurationFragments` (empty).
 // Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1334 RuleClassTest.newRuleClass
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn new_rule_class_for_test(
+pub fn new_rule_class_for_test(
     name: &str,
     starlark_executable: bool,
     documented: bool,

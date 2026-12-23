@@ -343,7 +343,7 @@ impl Nodes {
                 self.study(*atom, info);
                 let mut temp = info.min_length.wrapping_mul(*cmin).wrapping_add(min_l);
                 if temp < min_l {
-                    temp = 0xFFFFFFF; // arbitrary large number
+                    temp = 0xFFFFFFF; // a bound no match length reaches
                 }
                 info.min_length = temp;
                 if max_v & info.max_valid {
@@ -367,7 +367,7 @@ impl Nodes {
                 let mut min_l = info.min_length;
                 let mut max_l = info.max_length;
                 let mut max_v = info.max_valid;
-                let mut min_l2 = i32::MAX; // arbitrary large enough num
+                let mut min_l2 = i32::MAX; // starts above any real length
                 let mut max_l2 = -1;
                 for atom in atoms {
                     info.reset();

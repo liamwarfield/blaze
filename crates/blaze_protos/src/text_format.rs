@@ -1950,7 +1950,7 @@ fn java_parse_big_integer(
     if cursor == len {
         return Err(NumberFormatException("Zero length BigInteger".to_string()));
     }
-    // Skip leading zeros
+    // zeros in front carry no value
     while cursor < len && bytes[cursor] == b'0' {
         cursor += 1;
     }

@@ -11,7 +11,7 @@
 use crate::tests::toolchain_test_case::{ToolchainTestCase, assert_has_toolchain_type, label};
 
 /// The Starlark `mock_toolchain_rule` (see the module comment).
-// Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:212 TestRuleClassProvider.MockToolchainRule
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestRuleClassProvider.java:213 TestRuleClassProvider.MockToolchainRule
 fn use_mock_toolchain_rule(t: &ToolchainTestCase) {
     t.scratch.overwrite_file("mock_rules/BUILD", &[]);
     t.scratch.overwrite_file(
@@ -33,7 +33,7 @@ fn use_mock_toolchain_rule(t: &ToolchainTestCase) {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:32 RuleContextTest.testToolchains
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:33 RuleContextTest.testToolchains
 #[test]
 fn test_toolchains() {
     let mut t = ToolchainTestCase::new();
@@ -73,7 +73,7 @@ fn test_toolchains() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:46 RuleContextTest.testTargetPlatformHasConstraint_mac
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:47 RuleContextTest.testTargetPlatformHasConstraint_mac
 #[test]
 fn test_target_platform_has_constraint_mac() {
     let mut t = ToolchainTestCase::new();
@@ -85,7 +85,7 @@ fn test_target_platform_has_constraint_mac() {
     assert!(!rule_context.target_platform_has_constraint(&t.linux_constraint));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:55 RuleContextTest.testTargetPlatformHasConstraint_linux
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:56 RuleContextTest.testTargetPlatformHasConstraint_linux
 #[test]
 fn test_target_platform_has_constraint_linux() {
     let mut t = ToolchainTestCase::new();
@@ -97,7 +97,7 @@ fn test_target_platform_has_constraint_linux() {
     assert!(rule_context.target_platform_has_constraint(&t.linux_constraint));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:64 RuleContextTest.testTestonlyToolchain_allowed
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:65 RuleContextTest.testTestonlyToolchain_allowed
 #[test]
 fn test_testonly_toolchain_allowed() {
     let mut t = ToolchainTestCase::new();
@@ -117,7 +117,7 @@ fn test_testonly_toolchain_allowed() {
     t.get_configured_target("//p0:p0");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:82 RuleContextTest.testTestonlyToolchain_invalid
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:83 RuleContextTest.testTestonlyToolchain_invalid
 #[test]
 fn test_testonly_toolchain_invalid() {
     let mut t = ToolchainTestCase::new();
@@ -138,7 +138,7 @@ fn test_testonly_toolchain_invalid() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:98 RuleContextTest.createTestonlyToolchain
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:99 RuleContextTest.createTestonlyToolchain
 fn create_testonly_toolchain(t: &mut ToolchainTestCase) {
     // Define a custom rule with a testonly toolchain.
     t.scratch.file(
@@ -188,7 +188,7 @@ fn create_testonly_toolchain(t: &mut ToolchainTestCase) {
     t.use_configuration(&["--extra_toolchains=//bar:all"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:145 RuleContextTest.testToolchainTypeVisibilityIsEnforced
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:146 RuleContextTest.testToolchainTypeVisibilityIsEnforced
 #[test]
 fn test_toolchain_type_visibility_is_enforced() {
     let mut t = ToolchainTestCase::new();
@@ -217,7 +217,7 @@ fn test_toolchain_type_visibility_is_enforced() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:169 RuleContextTest.testPrivateToolchainImplementationCanResolveAnywhere
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/RuleContextTest.java:170 RuleContextTest.testPrivateToolchainImplementationCanResolveAnywhere
 #[test]
 fn test_private_toolchain_implementation_can_resolve_anywhere() {
     let mut t = ToolchainTestCase::new();

@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(java_character_digit(0xFF26, 16), Some(15)); // FULLWIDTH LATIN CAPITAL F
         assert_eq!(java_character_digit(0xFF46, 16), Some(15)); // FULLWIDTH LATIN SMALL F
         assert_eq!(java_character_digit(0x00B2, 10), None); // SUPERSCRIPT TWO (No)
-        assert_eq!(java_character_digit(0xD835, 10), None); // a high surrogate
+        assert_eq!(java_character_digit(0xD835, 10), None); // half of a surrogate pair
         assert_eq!(java_character_digit(u16::from(b'5'), 1), None);
     }
 

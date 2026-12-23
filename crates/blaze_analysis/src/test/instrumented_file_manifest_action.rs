@@ -196,7 +196,7 @@ mod tests {
 
     /// Regression test for b/28261106 (`ActionTester.runTest` over FILE_A, FILE_B: equal for the
     /// same attributes, different for different ones).
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/test/InstrumentedFileManifestActionTest.java:80 InstrumentedFileManifestActionTest.testCacheKey
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/test/InstrumentedFileManifestActionTest.java:81 InstrumentedFileManifestActionTest.testCacheKey
     #[test]
     fn test_cache_key() {
         let ctx = ActionKeyContext::new();

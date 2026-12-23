@@ -302,7 +302,7 @@ pub(crate) fn get_name(code_point: i32) -> Option<String> {
     if let Some(block) = UnicodeBlock::of(code_point) {
         return Some(format!("{} {:X}", block.name().replace('_', " "), cp));
     }
-    // should never come here
+    // fallback: the code point in hex
     Some(format!("{cp:X}"))
 }
 

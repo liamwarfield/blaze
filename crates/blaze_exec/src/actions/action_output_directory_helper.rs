@@ -1,7 +1,7 @@
 //! Port of `lib/actions/ActionOutputDirectoryHelper.java`: creates the output directories of
 //! actions, replacing files or symlinks left in the way by earlier builds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -9,7 +9,6 @@ use std::sync::{Arc, OnceLock};
 use blaze_actions::Artifact;
 use blaze_options::caffeine_spec::{CaffeineSpec, UNSET_INT};
 use blaze_vfs::{Path, PathFragment, Symlinks};
-use indexmap::IndexMap;
 use parking_lot::Mutex;
 
 /// Whether a directory was found or created in this invocation.
@@ -42,7 +41,13 @@ pub struct ActionOutputDirectoryHelper {
 /// [`ActionOutputDirectoryHelper::from_spec`].
 // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:46 ActionOutputDirectoryHelper.knownDirectories
 struct KnownDirectories {
-    map: IndexMap<PathFragment, DirectoryState>,
+    /// Each entry's state and the sequence number of its insertion.
+    map: HashMap<PathFragment, (DirectoryState, u64)>,
+    /// The insertion order, oldest first: each key with the sequence number it was inserted
+    /// under. An item whose key was removed (or removed and inserted again) since is stale and
+    /// skipped.
+    order: VecDeque<(PathFragment, u64)>,
+    next_sequence: u64,
     /// `maximumSize`; `None` when the spec sets none (an unbounded cache).
     maximum_size: Option<usize>,
 }
@@ -53,22 +58,50 @@ impl KnownDirectories {
     }
 
     fn get(&self, key: &PathFragment) -> Option<&DirectoryState> {
-        self.map.get(key)
+        self.map.get(key).map(|(state, _)| state)
+    }
+
+    fn is_live(&self, key: &PathFragment, sequence: u64) -> bool {
+        self.map.get(key).is_some_and(|(_, s)| *s == sequence)
     }
 
     /// Past `maximumSize` the oldest entries go first (the map keeps insertion order; a key put
     /// again keeps its place).
     fn insert(&mut self, key: PathFragment, state: DirectoryState) {
-        self.map.insert(key, state);
+        if let Some(entry) = self.map.get_mut(&key) {
+            entry.0 = state;
+            return;
+        }
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.map.insert(key.clone(), (state, sequence));
+        self.order.push_back((key, sequence));
         if let Some(maximum_size) = self.maximum_size {
             while self.map.len() > maximum_size {
-                self.map.shift_remove_index(0);
+                let (oldest, sequence) = self
+                    .order
+                    .pop_front()
+                    .expect("every entry of the map is in the order");
+                if self.is_live(&oldest, sequence) {
+                    self.map.remove(&oldest);
+                }
             }
         }
+        self.compact();
     }
 
     fn remove(&mut self, key: &PathFragment) {
-        self.map.shift_remove(key);
+        self.map.remove(key);
+        self.compact();
+    }
+
+    /// Drops the stale items of the order once they outnumber the live ones.
+    fn compact(&mut self) {
+        if self.order.len() > 2 * self.map.len() + 16 {
+            let map = &self.map;
+            self.order
+                .retain(|(key, sequence)| map.get(key).is_some_and(|(_, s)| s == sequence));
+        }
     }
 }
 
@@ -177,7 +210,9 @@ impl ActionOutputDirectoryHelper {
         });
         ActionOutputDirectoryHelper {
             known_directories: Mutex::new(KnownDirectories {
-                map: IndexMap::new(),
+                map: HashMap::new(),
+                order: VecDeque::new(),
+                next_sequence: 0,
                 maximum_size,
             }),
             output_directory_deletion_lock: Mutex::new(()),
@@ -482,16 +517,20 @@ mod tests {
 
     fn known_directories(maximum_size: usize) -> KnownDirectories {
         KnownDirectories {
-            map: indexmap::IndexMap::new(),
+            map: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            next_sequence: 0,
             maximum_size: Some(maximum_size),
         }
     }
 
+    /// The live keys, oldest first.
     fn keys(known: &KnownDirectories) -> Vec<String> {
         known
-            .map
-            .keys()
-            .map(|k| k.get_path_string().to_owned())
+            .order
+            .iter()
+            .filter(|(k, s)| known.is_live(k, *s))
+            .map(|(k, _)| k.get_path_string().to_owned())
             .collect()
     }
 

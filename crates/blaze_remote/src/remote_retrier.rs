@@ -177,7 +177,7 @@ thread_local! {
 }
 
 impl ThreadLocalRandom {
-    /// The seed increment.
+    /// What each draw adds to the seed.
     // Java: java/util/concurrent/ThreadLocalRandom.java ThreadLocalRandom.GAMMA
     const GAMMA: u64 = 0x9e3779b97f4a7c15;
 

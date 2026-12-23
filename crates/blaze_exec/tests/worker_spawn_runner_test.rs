@@ -65,7 +65,7 @@ struct Fixture {
     spawn_metrics: SpawnMetrics,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:99 WorkerSpawnRunnerTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:100 WorkerSpawnRunnerTest.setUp
 fn set_up() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
@@ -425,7 +425,7 @@ impl InputMetadataProvider for FakeInputFileCache {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:521 WorkerSpawnRunnerTest.createWorkerSpawnRunner
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:536 WorkerSpawnRunnerTest.createWorkerSpawnRunner
 fn create_worker_spawn_runner(f: &Fixture, worker_options: WorkerOptions) -> WorkerSpawnRunner {
     create_worker_spawn_runner_at(f, f.path("/execRoot"), worker_options)
 }
@@ -520,7 +520,7 @@ fn assert_interrupted(result: Result<WorkResponse, RunnerError>) {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:111 WorkerSpawnRunnerTest.testExecInWorker_happyPath
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:113 WorkerSpawnRunnerTest.testExecInWorker_happyPath
 #[test]
 fn test_exec_in_worker_happy_path() {
     let mut f = set_up();
@@ -550,7 +550,7 @@ fn test_exec_in_worker_happy_path() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:139 WorkerSpawnRunnerTest.testExecInWorker_virtualInputs_doesntQueryInputFileCache
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:142 WorkerSpawnRunnerTest.testExecInWorker_virtualInputs_doesntQueryInputFileCache
 #[test]
 fn test_exec_in_worker_virtual_inputs_doesnt_query_input_file_cache() {
     let mut f = set_up();
@@ -602,7 +602,7 @@ fn test_exec_in_worker_virtual_inputs_doesnt_query_input_file_cache() {
     assert!(locks[0].2);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:189 WorkerSpawnRunnerTest.testExecInWorker_finishesAsyncOnInterrupt
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:198 WorkerSpawnRunnerTest.testExecInWorker_finishesAsyncOnInterrupt
 #[test]
 fn test_exec_in_worker_finishes_async_on_interrupt() {
     let mut f = set_up();
@@ -625,7 +625,7 @@ fn test_exec_in_worker_finishes_async_on_interrupt() {
     f.assert_invalidated(Some(WorkerStatus::PendingKillDueToInterruptedException));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:217 WorkerSpawnRunnerTest.testExecInWorker_sendsCancelMessageOnInterrupt
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:226 WorkerSpawnRunnerTest.testExecInWorker_sendsCancelMessageOnInterrupt
 #[test]
 fn test_exec_in_worker_sends_cancel_message_on_interrupt() {
     let mut f = set_up();
@@ -662,7 +662,7 @@ fn test_exec_in_worker_sends_cancel_message_on_interrupt() {
     f.assert_invalidated(None);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:268 WorkerSpawnRunnerTest.testExecInWorker_unsandboxedDiesOnInterrupt
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:277 WorkerSpawnRunnerTest.testExecInWorker_unsandboxedDiesOnInterrupt
 #[test]
 fn test_exec_in_worker_unsandboxed_dies_on_interrupt() {
     let mut f = set_up();
@@ -684,7 +684,7 @@ fn test_exec_in_worker_unsandboxed_dies_on_interrupt() {
     f.assert_invalidated(Some(WorkerStatus::PendingKillDueToInterruptedException));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:301 WorkerSpawnRunnerTest.testExecInWorker_noMultiplexWithDynamic
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:313 WorkerSpawnRunnerTest.testExecInWorker_noMultiplexWithDynamic
 #[test]
 fn test_exec_in_worker_no_multiplex_with_dynamic() {
     let mut f = set_up();
@@ -729,12 +729,12 @@ fn test_exec_in_worker_no_multiplex_with_dynamic() {
 }
 
 /// `logMarker(text)`.
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:547 WorkerSpawnRunnerTest.logMarker
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:563 WorkerSpawnRunnerTest.logMarker
 fn log_marker(text: &str) -> String {
     format!("---8<---8<--- {text} ---8<---8<---\n")
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:334 WorkerSpawnRunnerTest.assertRecordedResponsethrowsException
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:345 WorkerSpawnRunnerTest.assertRecordedResponsethrowsException
 fn assert_recorded_responsethrows_exception(recorded_response: &str, exception_text: &str) {
     let mut f = set_up();
     let runner = create_worker_spawn_runner(&f, worker_options());
@@ -796,19 +796,19 @@ fn assert_recorded_responsethrows_exception(recorded_response: &str, exception_t
     f.assert_invalidated(Some(WorkerStatus::PendingKillDueToUserExecException));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:377 WorkerSpawnRunnerTest.testExecInWorker_showsLogFileInException
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:392 WorkerSpawnRunnerTest.testExecInWorker_showsLogFileInException
 #[test]
 fn test_exec_in_worker_shows_log_file_in_exception() {
     assert_recorded_responsethrows_exception("Some text", "unparseable WorkResponse!\n");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:382 WorkerSpawnRunnerTest.testExecInWorker_throwsWithEmptyResponse
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:397 WorkerSpawnRunnerTest.testExecInWorker_throwsWithEmptyResponse
 #[test]
 fn test_exec_in_worker_throws_with_empty_response() {
     assert_recorded_responsethrows_exception("", "did not return a WorkResponse");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:426 WorkerSpawnRunnerTest.testExpandArgument_expandsArgumentsRecursively
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:402 WorkerSpawnRunnerTest.testExpandArgument_expandsArgumentsRecursively
 #[test]
 fn test_expand_argument_expands_arguments_recursively() {
     let f = set_up();
@@ -834,7 +834,7 @@ fn test_expand_argument_expands_arguments_recursively() {
     assert_eq!(actual, expected);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:444 WorkerSpawnRunnerTest.testExpandArgument_expandsOnlyProperArguments
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:421 WorkerSpawnRunnerTest.testExpandArgument_expandsOnlyProperArguments
 #[test]
 fn test_expand_argument_expands_only_proper_arguments() {
     let f = set_up();
@@ -855,7 +855,7 @@ fn test_expand_argument_expands_only_proper_arguments() {
     assert_eq!(actual, expected);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:457 WorkerSpawnRunnerTest.testExpandArgument_failsOnMissingFile
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:435 WorkerSpawnRunnerTest.testExpandArgument_failsOnMissingFile
 #[test]
 fn test_expand_argument_fails_on_missing_file() {
     let f = set_up();
@@ -875,7 +875,7 @@ fn test_expand_argument_fails_on_missing_file() {
     assert!(message.contains("/dir/file"), "{message}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:472 WorkerSpawnRunnerTest.testCanExec_checksRequirements
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:451 WorkerSpawnRunnerTest.testCanExec_checksRequirements
 #[test]
 fn test_can_exec_checks_requirements() {
     let f = set_up();
@@ -894,7 +894,7 @@ fn test_can_exec_checks_requirements() {
     )));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:496 WorkerSpawnRunnerTest.testCanExec_obeysAllowlist
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:481 WorkerSpawnRunnerTest.testCanExec_obeysAllowlist
 #[test]
 fn test_can_exec_obeys_allowlist() {
     let f = set_up();
@@ -944,7 +944,7 @@ fn test_can_exec_obeys_allowlist() {
     )));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:535 WorkerSpawnRunnerTest.testExpandArgument_failsOnUndeclaredInput
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerSpawnRunnerTest.java:551 WorkerSpawnRunnerTest.testExpandArgument_failsOnUndeclaredInput
 #[test]
 fn test_expand_argument_fails_on_undeclared_input() {
     let mut request_builder = WorkRequest::default();

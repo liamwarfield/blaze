@@ -121,7 +121,7 @@ impl<R: Hash + Eq + Clone + Debug, C: Hash + Eq + Clone + Debug, V: Clone> Table
     // Java: com/google/common/collect/ImmutableTable.java ImmutableTable.Builder.buildOrThrow
     // Java: com/google/common/collect/RegularImmutableTable.java RegularImmutableTable.forOrderedComponents
     pub fn is_dense(&self) -> bool {
-        // use a dense table if more than half of the cells have values
+        // Dense layout once the filled cells outnumber the empty ones.
         self.cells.len() > 1
             && self.cells.len() as u64 > (self.rows.len() as u64 * self.columns.len() as u64) / 2
     }

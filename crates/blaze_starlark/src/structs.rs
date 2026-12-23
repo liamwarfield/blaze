@@ -484,9 +484,6 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
             .unwrap_or_else(|| "struct".to_owned())
     }
 
-    /// Java: StarlarkInfoNoSchema.isImmutable
-    // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:196 StarlarkInfoNoSchema.isImmutable
-    // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:141 StarlarkInfoWithSchema.isImmutable
     /// Java `StarlarkInfoWithSchema.hashCode` without `checkHashable`: a struct nested in a
     /// hashed value (a field, a dict entry, a list element) is hashed whatever its mutability,
     /// as Java's `hashCode` of the outer value calls the inner one's `hashCode`.
@@ -516,6 +513,10 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
         Ok(())
     }
 
+    /// Java `StarlarkInfo.isImmutable`: an instance of an exported provider whose field values
+    /// are all immutable.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:197 StarlarkInfoNoSchema.isImmutable
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:142 StarlarkInfoWithSchema.isImmutable
     pub fn is_immutable(&self) -> bool {
         let exported = provider_info(self.provider.to_value()).is_none_or(|p| p.exported);
         exported && self.values.iter().all(|v| is_immutable(v.to_value()))

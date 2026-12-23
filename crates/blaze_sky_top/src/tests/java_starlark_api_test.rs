@@ -71,7 +71,7 @@ struct TargetPlatform {
     cpu: &'static str,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1935 JavaStarlarkApiTest.PlatformsParametersProvider.provideValues
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1938 JavaStarlarkApiTest.PlatformsParametersProvider.provideValues
 const LINUX: TargetPlatform = TargetPlatform {
     platform: "linux-x86_64",
     os: "linux",

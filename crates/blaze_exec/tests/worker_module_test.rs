@@ -56,7 +56,7 @@ impl Fixture {
         )
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:290 WorkerModuleTest.setupEnvironment
+    // Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:292 WorkerModuleTest.setupEnvironment
     fn setup_environment(&mut self, root_dir: &str) {
         self.stored_event_handler = Arc::new(StoredEventHandler::new());
         let root = self.path(root_dir);
@@ -103,7 +103,7 @@ fn same_pool() -> Arc<dyn blaze_exec::worker::worker_pool::WorkerPool> {
     WorkerModule::get_worker_pool().expect("workerPool")
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:72 WorkerModuleTest.buildStarting_createsPools
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:70 WorkerModuleTest.buildStarting_createsPools
 #[test]
 fn build_starting_creates_pools() {
     let _s = SEQUENTIAL.lock();
@@ -129,7 +129,7 @@ fn build_starting_creates_pools() {
     assert!(worker_dir(&f, "/outputRoot").exists());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:91 WorkerModuleTest.buildStarting_noRestartOnSandboxChange
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:92 WorkerModuleTest.buildStarting_noRestartOnSandboxChange
 #[test]
 fn build_starting_no_restart_on_sandbox_change() {
     let _s = SEQUENTIAL.lock();
@@ -154,7 +154,7 @@ fn build_starting_no_restart_on_sandbox_change() {
     assert!(a_log.exists_with(blaze_vfs::Symlinks::Nofollow));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:113 WorkerModuleTest.buildStarting_restartsOnOutputbaseChanges
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:116 WorkerModuleTest.buildStarting_restartsOnOutputbaseChanges
 #[test]
 fn build_starting_restarts_on_outputbase_changes() {
     let _s = SEQUENTIAL.lock();
@@ -192,7 +192,7 @@ fn build_starting_restarts_on_outputbase_changes() {
     assert!(old_log.exists_with(blaze_vfs::Symlinks::Nofollow));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:142 WorkerModuleTest.buildStarting_restartsOnUseCgroupsOnLinuxChanges
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:147 WorkerModuleTest.buildStarting_restartsOnUseCgroupsOnLinuxChanges
 #[test]
 fn build_starting_restarts_on_use_cgroups_on_linux_changes() {
     let _s = SEQUENTIAL.lock();
@@ -214,7 +214,7 @@ fn build_starting_restarts_on_use_cgroups_on_linux_changes() {
     assert!(!Arc::ptr_eq(&same_pool(), &old_pool));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:168 WorkerModuleTest.buildStarting_clearsLogsOnFactoryCreation
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:176 WorkerModuleTest.buildStarting_clearsLogsOnFactoryCreation
 #[test]
 fn build_starting_clears_logs_on_factory_creation() {
     let _s = SEQUENTIAL.lock();
@@ -253,7 +253,7 @@ fn restarts_on_pool_config_change(change: impl FnOnce(&mut WorkerOptions)) {
     assert!(!Arc::ptr_eq(&same_pool(), &old_pool));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:186 WorkerModuleTest.buildStarting_restartsOnNumMultiplexWorkersChanges
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:196 WorkerModuleTest.buildStarting_restartsOnNumMultiplexWorkersChanges
 #[test]
 fn build_starting_restarts_on_num_multiplex_workers_changes() {
     restarts_on_pool_config_change(|options| {
@@ -264,7 +264,7 @@ fn build_starting_restarts_on_num_multiplex_workers_changes() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:207 WorkerModuleTest.buildStarting_restartsOnNumWorkersChanges
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:219 WorkerModuleTest.buildStarting_restartsOnNumWorkersChanges
 #[test]
 fn build_starting_restarts_on_num_workers_changes() {
     restarts_on_pool_config_change(|options| {
@@ -275,7 +275,7 @@ fn build_starting_restarts_on_num_workers_changes() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:227 WorkerModuleTest.buildStarting_survivesNoWorkerDir
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:242 WorkerModuleTest.buildStarting_survivesNoWorkerDir
 #[test]
 fn build_starting_survives_no_worker_dir() {
     let _s = SEQUENTIAL.lock();
@@ -299,7 +299,7 @@ fn build_starting_survives_no_worker_dir() {
     assert!(result.is_err(), "assertThrows(IOException.class, ...)");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:247 WorkerModuleTest.buildStarting_cleansStaleTrashDirCleanedOnFirstBuild
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerModuleTest.java:267 WorkerModuleTest.buildStarting_cleansStaleTrashDirCleanedOnFirstBuild
 #[test]
 fn build_starting_cleans_stale_trash_dir_cleaned_on_first_build() {
     let _s = SEQUENTIAL.lock();

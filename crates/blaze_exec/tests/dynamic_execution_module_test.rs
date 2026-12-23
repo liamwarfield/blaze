@@ -19,7 +19,7 @@ use blaze_options::Options;
 use dynamic_common::*;
 use indexmap::IndexMap;
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:61 DynamicExecutionModuleTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:62 DynamicExecutionModuleTest.setUp
 fn options() -> DynamicExecutionOptions {
     let mut options = Options::<DynamicExecutionOptions>::get_defaults();
     options.dynamic_local_strategy = Vec::new(); // default
@@ -55,7 +55,7 @@ fn assert_same_map(a: &IndexMap<String, Vec<String>>, b: &IndexMap<String, Vec<S
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:69 DynamicExecutionModuleTest.testGetLocalStrategies_getsDefaultWithNoOptions
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:70 DynamicExecutionModuleTest.testGetLocalStrategies_getsDefaultWithNoOptions
 #[test]
 fn test_get_local_strategies_gets_default_with_no_options() {
     let options = options();
@@ -69,7 +69,7 @@ fn test_get_local_strategies_gets_default_with_no_options() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:78 DynamicExecutionModuleTest.testGetLocalStrategies_genericOptionOverridesFallbacks
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:79 DynamicExecutionModuleTest.testGetLocalStrategies_genericOptionOverridesFallbacks
 #[test]
 fn test_get_local_strategies_generic_option_overrides_fallbacks() {
     let mut options = options();
@@ -80,7 +80,7 @@ fn test_get_local_strategies_generic_option_overrides_fallbacks() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:86 DynamicExecutionModuleTest.testGetLocalStrategies_specificOptionKeepsFallbacks
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:87 DynamicExecutionModuleTest.testGetLocalStrategies_specificOptionKeepsFallbacks
 #[test]
 fn test_get_local_strategies_specific_option_keeps_fallbacks() {
     let mut options = options();
@@ -91,7 +91,7 @@ fn test_get_local_strategies_specific_option_keeps_fallbacks() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:94 DynamicExecutionModuleTest.testGetLocalStrategies_canMixSpecificsAndGenericOptions
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:95 DynamicExecutionModuleTest.testGetLocalStrategies_canMixSpecificsAndGenericOptions
 #[test]
 fn test_get_local_strategies_can_mix_specifics_and_generic_options() {
     let mut options = options();
@@ -102,7 +102,7 @@ fn test_get_local_strategies_can_mix_specifics_and_generic_options() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:102 DynamicExecutionModuleTest.canIgnoreFailure_simpleCases
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicExecutionModuleTest.java:103 DynamicExecutionModuleTest.canIgnoreFailure_simpleCases
 #[test]
 fn can_ignore_failure_simple_cases() {
     let spawn = spawn(&[], "Mnemonic", "output", false);

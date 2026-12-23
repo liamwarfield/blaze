@@ -19,7 +19,7 @@ use blaze_options::{
 };
 
 /// `DummyTestFragment.class`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:40 DummyTestFragment
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:48 DummyTestFragment
 pub static DUMMY_TEST_FRAGMENT: FragmentClassInfo = FragmentClassInfo {
     java_name: "com.google.devtools.build.lib.analysis.util.DummyTestFragment",
     starlark_name: None,
@@ -35,12 +35,12 @@ fn create(options: &BuildOptions) -> Result<Arc<dyn Fragment>, InvalidConfigurat
 }
 
 /// A fragment with test options; it holds nothing.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:40 DummyTestFragment
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:48 DummyTestFragment
 #[derive(Debug)]
 pub struct DummyTestFragment;
 
 impl DummyTestFragment {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:42 DummyTestFragment.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:49 DummyTestFragment.<init>
     pub fn new(_build_options: &BuildOptions) -> DummyTestFragment {
         DummyTestFragment
     }
@@ -57,7 +57,7 @@ impl Fragment for DummyTestFragment {
 }
 
 /// `DummyTestFragment.DummyTestOptions.class`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:45 DummyTestFragment.DummyTestOptions
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:52 DummyTestFragment.DummyTestOptions
 pub static DUMMY_TEST_OPTIONS: FragmentOptionsClassInfo =
     FragmentOptionsClassInfo::of::<DummyTestOptions>(
         "com.google.devtools.build.lib.analysis.util.DummyTestFragment$DummyTestOptions",
@@ -68,7 +68,7 @@ pub fn dummy_test_options() -> FragmentOptionsClass {
     &DUMMY_TEST_OPTIONS
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:45 DummyTestFragment.DummyTestOptions
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:52 DummyTestFragment.DummyTestOptions
 options! {
     /// The options of [`DummyTestFragment`].
     pub struct DummyTestOptions {
@@ -167,14 +167,14 @@ impl FragmentOptions for DummyTestOptions {}
 
 /// A string that is not readable by Starlark (Java `DummyTestOptions.UnreadableStringBox`, a
 /// record).
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:131 DummyTestFragment.DummyTestOptions.UnreadableStringBox
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:134 DummyTestFragment.DummyTestOptions.UnreadableStringBox
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UnreadableStringBox {
     pub value: String,
 }
 
 impl UnreadableStringBox {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:136 DummyTestFragment.DummyTestOptions.UnreadableStringBox.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:139 DummyTestFragment.DummyTestOptions.UnreadableStringBox.create
     pub fn create(value: &str) -> UnreadableStringBox {
         UnreadableStringBox {
             value: value.to_owned(),
@@ -202,12 +202,12 @@ option_field_type!(
 );
 
 /// Converts to [`UnreadableStringBox`].
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:142 DummyTestFragment.DummyTestOptions.UnreadableStringBoxConverter
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:144 DummyTestFragment.DummyTestOptions.UnreadableStringBoxConverter
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnreadableStringBoxConverter;
 
 impl Converter for UnreadableStringBoxConverter {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:144 DummyTestFragment.DummyTestOptions.UnreadableStringBoxConverter.convert
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:146 DummyTestFragment.DummyTestOptions.UnreadableStringBoxConverter.convert
     fn convert(
         &self,
         input: Option<&str>,
@@ -218,7 +218,7 @@ impl Converter for UnreadableStringBoxConverter {
         )))))
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:150 DummyTestFragment.DummyTestOptions.UnreadableStringBoxConverter.getTypeDescription
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/DummyTestFragment.java:152 DummyTestFragment.DummyTestOptions.UnreadableStringBoxConverter.getTypeDescription
     fn get_type_description(&self) -> String {
         "a string that is not readable by Starlark".to_owned()
     }

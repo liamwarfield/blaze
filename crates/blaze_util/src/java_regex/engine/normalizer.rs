@@ -318,7 +318,7 @@ fn normalize_clazz(src: &[u16], off: usize, limit: usize, dst: &mut Vec<u16>) {
 fn produce_equivalent_alternation(src: &[u16], dst: &mut Vec<Vec<u16>>) {
     let len = count_chars(src, 0, 1);
     if src.len() == len {
-        // source has one character.
+        // a single char: nothing to permute.
         linked_add(dst, src.to_vec());
         return;
     }

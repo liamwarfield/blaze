@@ -84,7 +84,7 @@ impl DerefMut for StarlarkDefinedAspectsTest {
 }
 
 impl StarlarkDefinedAspectsTest {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:167 AnalysisTestCase.createMocks
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:169 AnalysisTestCase.createMocks
     fn new() -> StarlarkDefinedAspectsTest {
         StarlarkDefinedAspectsTest {
             t: BuildViewTestCase::analysis_test_case(),
@@ -120,7 +120,7 @@ impl StarlarkDefinedAspectsTest {
     }
 
     /// `update(aspects, aspectsParameters, labels...)`.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:487 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:479 AnalysisTestCase.update
     fn update_aspects_with_params(
         &mut self,
         aspects: &[&str],
@@ -151,7 +151,10 @@ impl StarlarkDefinedAspectsTest {
         self.t.invalidate_packages();
         let loading_options: LoadingOptions = Options::<LoadingOptions>::get_defaults();
         let analysis_options: AnalysisOptions = Options::<AnalysisOptions>::get_defaults();
-        let build_options = self.t.get_target_configuration().get_options().clone();
+        // AnalysisTestCase.update passes the options of useConfiguration (`buildOptions`), not
+        // the target configuration (null before the first update).
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:448 AnalysisTestCase.update
+        let build_options = self.t.get_build_options();
         let handler = self.t.event_handler();
         let executor = self.t.skyframe_executor();
         let loading_result = match executor.load_target_patterns_with_filters(
@@ -329,7 +332,7 @@ fn starlark_provider_key(bzl: &str, provider_symbol: &str) -> ProviderKey {
 }
 
 /// `getStarlarkProvider(ProviderCollection, label, providerSymbol)` on a configured aspect.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:717 AnalysisTestCase.getStarlarkProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:715 AnalysisTestCase.getStarlarkProvider
 fn get_starlark_provider(
     target: &ConfiguredAspect,
     label: &str,

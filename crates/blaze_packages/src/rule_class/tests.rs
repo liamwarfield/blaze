@@ -354,6 +354,7 @@ fn create_parent_rule_class() -> Arc<RuleClass> {
     )
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1273 RuleClassTest.testOverrideWithWrongType
 #[test]
 #[should_panic(
     expected = "The type of the new attribute 'int' is different from the original one 'string'."
@@ -364,6 +365,7 @@ fn test_override_with_wrong_type() {
     child.override_(&attr("attr", Type::Integer));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1290 RuleClassTest.testOverrideWithRightType
 #[test]
 fn test_override_with_right_type() {
     let parent_rule_class = create_parent_rule_class();
@@ -434,6 +436,7 @@ fn test_copy_and_override_attribute_mandatory_missing() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1325 RuleClassTest.testRequiredFragmentInheritance
 #[test]
 fn test_required_fragment_inheritance() {
     let parent_rule_class = create_parent_rule_class();
@@ -463,6 +466,7 @@ fn test_required_fragment_inheritance() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1431 RuleClassTest.testBadRuleClassNames
 #[test]
 fn test_bad_rule_class_names() {
     for name in ["8abc", "!abc", "a b"] {
@@ -471,6 +475,7 @@ fn test_bad_rule_class_names() {
     }
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1442 RuleClassTest.testToolchainTypes
 #[test]
 fn test_toolchain_types() {
     let mut b = builder("ruleClass", RuleClassType::Normal, &[]);
@@ -490,6 +495,7 @@ fn test_toolchain_types() {
     assert!(types.contains(&label("//toolchain:tc2")));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1459 RuleClassTest.testExecutionPlatformConstraints
 #[test]
 fn test_execution_platform_constraints() {
     let mut b = builder("ruleClass", RuleClassType::Normal, &[]);
@@ -503,6 +509,7 @@ fn test_execution_platform_constraints() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1476 RuleClassTest.testExecutionPlatformConstraints_inheritConstraintsFromParent
 #[test]
 fn test_execution_platform_constraints_inherit_constraints_from_parent() {
     let parent = Arc::new(
@@ -523,6 +530,7 @@ fn test_execution_platform_constraints_inherit_constraints_from_parent() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1496 RuleClassTest.testExecutionPlatformConstraints_inheritAndAddConstraints
 #[test]
 fn test_execution_platform_constraints_inherit_and_add_constraints() {
     let parent = Arc::new(
@@ -543,6 +551,7 @@ fn test_execution_platform_constraints_inherit_and_add_constraints() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1517 RuleClassTest.testDeclaredExecGroups
 #[test]
 fn test_declared_exec_groups() {
     let toolchain = label("//toolchain");
@@ -568,6 +577,7 @@ fn test_declared_exec_groups() {
     assert!(cherry.exec_compatible_with.contains(&constraint));
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1547 RuleClassTest.testBuildSetting_createsDefaultAttribute
 #[test]
 fn test_build_setting_creates_default_attribute() {
     let label_flag = builder("label_flag", RuleClassType::Normal, &[])
@@ -592,6 +602,7 @@ fn test_build_setting_creates_default_attribute() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1574 RuleClassTest.testBuildSetting_doesNotCreateDefaultAttributeIfNotBuildSetting
 #[test]
 fn test_build_setting_does_not_create_default_attribute_if_not_build_setting() {
     let string_setting = builder("non_build_setting", RuleClassType::Normal, &[])
@@ -605,6 +616,7 @@ fn test_build_setting_does_not_create_default_attribute_if_not_build_setting() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1589 RuleClassTest.testBuildTooManyAttributesRejected
 #[test]
 #[should_panic(expected = "Rule class myclass declared too many attributes (202 > 200)")]
 fn test_build_too_many_attributes_rejected() {
@@ -617,6 +629,7 @@ fn test_build_too_many_attributes_rejected() {
     b.build();
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1607 RuleClassTest.testBuildTooLongAttributeNameRejected
 #[test]
 fn test_build_too_long_attribute_name_rejected() {
     let r = std::panic::catch_unwind(|| {

@@ -1086,7 +1086,7 @@ mod skyframe_focuser_test {
         EvaluatorBuilder::new().keep_edges(true).build()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/skyframe/SkyframeFocuserTest.java:285 SkyframeFocuserTest.createEdgesAndMarkDone
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/SkyframeFocuserTest.java:268 SkyframeFocuserTest.createEdgesAndMarkDone
     fn create_edges_and_mark_done(
         graph: &Evaluator,
         k: &SkyKey,

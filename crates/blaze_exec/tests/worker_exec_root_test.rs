@@ -20,7 +20,7 @@ struct Dirs {
     work_dir: Path,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:48 WorkerExecRootTest.setupTestDirs
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:44 WorkerExecRootTest.setupTestDirs
 fn setup_test_dirs() -> Dirs {
     let tmp = tempfile::tempdir().unwrap();
     let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
@@ -48,7 +48,7 @@ fn create_file_system(root: &mut WorkerExecRoot, helper: &SandboxHelper) {
     .unwrap();
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:60 WorkerExecRootTest.cleanFileSystem
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:56 WorkerExecRootTest.cleanFileSystem
 #[test]
 fn clean_file_system() {
     let d = setup_test_dirs();
@@ -84,7 +84,7 @@ fn clean_file_system() {
     assert!(!d.work_dir.get_relative_str("temp.txt").exists());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:99 WorkerExecRootTest.createsAndCleansInputSymlinks
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:95 WorkerExecRootTest.createsAndCleansInputSymlinks
 #[test]
 fn creates_and_cleans_input_symlinks() {
     let d = setup_test_dirs();
@@ -126,7 +126,7 @@ fn creates_and_cleans_input_symlinks() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:126 WorkerExecRootTest.createsOutputDirs
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:124 WorkerExecRootTest.createsOutputDirs
 #[test]
 fn creates_output_dirs() {
     let d = setup_test_dirs();
@@ -151,7 +151,7 @@ fn creates_output_dirs() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:149 WorkerExecRootTest.workspaceFilesAreNotDeleted
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:150 WorkerExecRootTest.workspaceFilesAreNotDeleted
 #[test]
 fn workspace_files_are_not_deleted() {
     let d = setup_test_dirs();
@@ -190,7 +190,7 @@ fn workspace_files_are_not_deleted() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:180 WorkerExecRootTest.recreatesEmptyFiles
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:183 WorkerExecRootTest.recreatesEmptyFiles
 #[test]
 fn recreates_empty_files() {
     let d = setup_test_dirs();
@@ -210,7 +210,7 @@ fn recreates_empty_files() {
     assert!(read_content(&d.work_dir.get_relative_str("some_file")).is_empty());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:205 WorkerExecRootTest.createsAndDeletesSiblingExternalRepoFiles
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerExecRootTest.java:208 WorkerExecRootTest.createsAndDeletesSiblingExternalRepoFiles
 #[test]
 fn creates_and_deletes_sibling_external_repo_files() {
     let d = setup_test_dirs();

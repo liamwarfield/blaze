@@ -34,7 +34,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    // Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:47 WorkerMultiplexerTest.setUp
+    // Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:52 WorkerMultiplexerTest.setUp
     fn set_up() -> Fixture {
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
@@ -53,7 +53,7 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
-    // Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:54 WorkerMultiplexerTest.tearDown
+    // Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:59 WorkerMultiplexerTest.tearDown
     fn drop(&mut self) {
         WorkerMultiplexerManager::reset_for_testing();
     }
@@ -139,7 +139,7 @@ fn get_response_async(
     std::thread::spawn(move || worker.get_response(id).unwrap())
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:59 WorkerMultiplexerTest.testGetResponse_noOutstandingRequests
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:64 WorkerMultiplexerTest.testGetResponse_noOutstandingRequests
 #[test]
 fn test_get_response_no_outstanding_requests() {
     let f = Fixture::set_up();
@@ -162,7 +162,7 @@ fn test_get_response_no_outstanding_requests() {
     assert!(multiplexer.no_outstanding_requests());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:83 WorkerMultiplexerTest.testGetResponse_basicConcurrency
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:88 WorkerMultiplexerTest.testGetResponse_basicConcurrency
 #[test]
 fn test_get_response_basic_concurrency() {
     let f = Fixture::set_up();
@@ -192,7 +192,7 @@ fn test_get_response_basic_concurrency() {
     assert!(multiplexer.no_outstanding_requests());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:115 WorkerMultiplexerTest.testGetResponse_slowMultiplexer
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:126 WorkerMultiplexerTest.testGetResponse_slowMultiplexer
 #[test]
 fn test_get_response_slow_multiplexer() {
     let f = Fixture::set_up();
@@ -238,7 +238,7 @@ fn test_get_response_slow_multiplexer() {
     assert!(multiplexer.no_outstanding_requests());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:182 WorkerMultiplexerTest.testGetResponse_slowProxy
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:196 WorkerMultiplexerTest.testGetResponse_slowProxy
 #[test]
 fn test_get_response_slow_proxy() {
     let f = Fixture::set_up();
@@ -268,7 +268,7 @@ fn test_get_response_slow_proxy() {
     assert!(multiplexer.no_outstanding_requests());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:229 WorkerMultiplexerTest.workDir_destroyMultiplexer_successfullyDestroysWorkDir
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerMultiplexerTest.java:234 WorkerMultiplexerTest.workDir_destroyMultiplexer_successfullyDestroysWorkDir
 #[test]
 fn work_dir_destroy_multiplexer_successfully_destroys_work_dir() {
     let f = Fixture::set_up();

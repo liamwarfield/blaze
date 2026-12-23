@@ -343,29 +343,148 @@ fn test_attr() {
     })
 }
 
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_patch() {}
+/// Java's `ONE_LINE_PATCH`, as a Starlark string literal's contents (`\n` escaped).
+const ONE_LINE_PATCH: &str = "@@ -1,1 +1,2 @@\\n line one\\n+line two\\n";
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:373 StarlarkRepositoryContextTest.testPatch
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_patch_in_directory() {}
+fn test_patch() {
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(
+            &s,
+            "test",
+            &format!(
+                "  foo = rctx.path('foo')\n\
+                 \x20 rctx.file(foo, 'line one\\n', False, True)\n\
+                 \x20 patch_file = rctx.path('my.patch')\n\
+                 \x20 rctx.file(rctx.path('my.patch'), '--- foo\\n+++ foo\\n' + '{ONE_LINE_PATCH}', False, True)\n\
+                 \x20 rctx.patch(patch_file, 0, directory = '', watch_patch = 'auto')"
+            ),
+            &java_env(),
+        );
+        assert_eq!(s.read(&dir.join("foo")), "line one\nline two\n");
+    })
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:385 StarlarkRepositoryContextTest.testPatchInDirectory
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_patch_in_directory_outside_of_external_repository() {}
+fn test_patch_in_directory() {
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(
+            &s,
+            "test",
+            &format!(
+                "  foo = rctx.path('sub/foo')\n\
+                 \x20 rctx.file(foo, 'line one\\n', False, True)\n\
+                 \x20 patch_file = rctx.path('my.patch')\n\
+                 \x20 rctx.file(patch_file, '--- a/foo\\n+++ b/foo\\n' + '{ONE_LINE_PATCH}', False, True)\n\
+                 \x20 rctx.patch(patch_file, 1, directory = 'sub', watch_patch = 'auto')"
+            ),
+            &java_env(),
+        );
+        assert_eq!(s.read(&dir.join("sub/foo")), "line one\nline two\n");
+    })
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:396 StarlarkRepositoryContextTest.testPatchInDirectoryOutsideOfExternalRepository
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_cannot_find_file_to_patch() {}
+fn test_patch_in_directory_outside_of_external_repository() {
+    run(|| {
+        let s = Scratch::new();
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!(
+                "  patch_file = rctx.path('my.patch')\n\
+                 \x20 rctx.file(patch_file, '--- foo\\n+++ foo\\n' + '{ONE_LINE_PATCH}', False, True)\n\
+                 \x20 rctx.patch(patch_file, 0, directory = '/other_root', watch_patch = 'auto')"
+            ),
+            "Cannot write outside of the repository directory for path /other_root",
+        );
+    })
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:412 StarlarkRepositoryContextTest.testCannotFindFileToPatch
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_patch_outside_of_external_repository() {}
+fn test_cannot_find_file_to_patch() {
+    run(|| {
+        let s = Scratch::new();
+        // PORT: Java's `/outputDir` is the repository's directory.
+        let expected = format!(
+            "Error applying patch {}/my.patch: Cannot find file to patch (near line 1), old file \
+             name (foo) doesn't exist, new file name (foo) doesn't exist.",
+            repo_dir(&s, "test").display()
+        );
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!(
+                "  patch_file = rctx.path('my.patch')\n\
+                 \x20 rctx.file(rctx.path('my.patch'), '--- foo\\n+++ foo\\n' + '{ONE_LINE_PATCH}', False, True)\n\
+                 \x20 rctx.patch(patch_file, 0, directory = '', watch_patch = 'auto')"
+            ),
+            &expected,
+        );
+    })
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:431 StarlarkRepositoryContextTest.testPatchOutsideOfExternalRepository
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_patch_error_was_thrown() {}
+fn test_patch_outside_of_external_repository() {
+    run(|| {
+        let s = Scratch::new();
+        // PORT: Java's `/outputDir` is the repository's directory.
+        let repo = repo_dir(&s, "test");
+        let expected = format!(
+            "Error applying patch {}/my.patch: Cannot patch file outside of external repository \
+             ({}), file path = \"../other_root/foo\" at line 1",
+            repo.display(),
+            repo.display()
+        );
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!(
+                "  patch_file = rctx.path('my.patch')\n\
+                 \x20 rctx.file(rctx.path('my.patch'), '--- ../other_root/foo\\n' + '+++ ../other_root/foo\\n' + '{ONE_LINE_PATCH}', False, True)\n\
+                 \x20 rctx.patch(patch_file, 0, directory = '', watch_patch = 'auto')"
+            ),
+            &expected,
+        );
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:454 StarlarkRepositoryContextTest.testPatchErrorWasThrown
+#[test]
+fn test_patch_error_was_thrown() {
+    run(|| {
+        let s = Scratch::new();
+        // PORT: Java's `/outputDir` is the repository's directory.
+        let repo = repo_dir(&s, "test");
+        let expected = format!(
+            "Error applying patch {}/my.patch: in patch applied to {}/foo: could not apply patch \
+             due to CONTENT_DOES_NOT_MATCH_TARGET, error applying change near line 1",
+            repo.display(),
+            repo.display()
+        );
+        let patch = "--- foo\\n+++ foo\\n@@ -1,6 +1,7 @@\\n line1\\n line2\\n line3\\n line4\\n\
+                     +inserted\\n line5\\n line6\\n";
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!(
+                "  foo = rctx.path('foo')\n\
+                 \x20 patch_file = rctx.path('my.patch')\n\
+                 \x20 rctx.file(foo, 'line1\\nline2\\nWRONG\\nALSO WRONG\\nline5\\nline6\\n', False, True)\n\
+                 \x20 rctx.file(rctx.path('my.patch'), '{patch}', False, True)\n\
+                 \x20 rctx.patch(patch_file, 0, directory = '', watch_patch = 'auto')"
+            ),
+            &expected,
+        );
+    })
+}
 
 /// Recording stand-in for Java's `Mockito.mock(RepositoryRemoteExecutor.class)`.
 #[derive(Default)]
@@ -477,17 +596,81 @@ fn test_remote_exec() {
     })
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:546 StarlarkRepositoryContextTest.testRename
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_rename() {}
+fn test_rename() {
+    let create_and_rename = "  rctx.file(rctx.path('foo'), 'foobar', True, True)\n\
+                             \x20 rctx.rename(rctx.path('foo'), rctx.path('bar/baz'))\n";
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(&s, "test", create_and_rename, &java_env());
+        assert!(dir.join("bar/baz").exists());
+        assert_eq!(s.read(&dir.join("bar/baz")), "foobar");
+    });
+    run(|| {
+        let s = Scratch::new();
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!("{create_and_rename}  rctx.rename(rctx.path('/foo'), rctx.path('bar'))"),
+            "Cannot write outside of the repository directory for path /foo",
+        );
+    });
+    run(|| {
+        let s = Scratch::new();
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!("{create_and_rename}  rctx.rename(rctx.path('foo'), rctx.path('/bar'))"),
+            "Cannot write outside of the repository directory for path /bar",
+        );
+    });
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:575 StarlarkRepositoryContextTest.testRenameConflict
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_rename_conflict() {}
+fn test_rename_conflict() {
+    let create_files = "  rctx.file(rctx.path('foo'), 'fooooo', True, True)\n\
+                        \x20 rctx.file(rctx.path('bar'), 'baaaar', True, True)\n\
+                        \x20 rctx.file(rctx.path('baz.d/baz'), 'baaaaz', True, True)\n";
+    // PORT: Java's `/outputDir` is the repository's directory.
+    for target in ["bar", "baz.d"] {
+        run(|| {
+            let s = Scratch::new();
+            let repo = repo_dir(&s, "test");
+            let expected = format!(
+                "Could not rename {}/foo to {}/{target}: already exists",
+                repo.display(),
+                repo.display()
+            );
+            fetch_fails_with(
+                &s,
+                "test",
+                &format!("{create_files}  rctx.rename(rctx.path('foo'), rctx.path('{target}'))"),
+                &expected,
+            );
+        });
+    }
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:603 StarlarkRepositoryContextTest.testSymlink
 #[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_symlink() {}
+fn test_symlink() {
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(
+            &s,
+            "test",
+            "  rctx.file(rctx.path('foo'), 'foobar', True, True)\n\
+             \x20 rctx.symlink(rctx.path('foo'), rctx.path('bar'))\n\
+             \x20 rctx.file('realpath.txt', repr(str(rctx.path('bar').realpath) == str(rctx.path('foo'))))",
+            &java_env(),
+        );
+        assert!(dir.join("bar").exists());
+        assert_eq!(s.read(&dir.join("bar")), "foobar");
+        assert_eq!(s.read(&dir.join("realpath.txt")), "True");
+    })
+}
 
 #[test]
 #[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]

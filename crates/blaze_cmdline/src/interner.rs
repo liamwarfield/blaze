@@ -111,3 +111,23 @@ impl<T: Eq> WeakInterner<T> {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `WeakInterner` has no global pool, the case of the Java test's name.
+    // Java: src/test/java/com/google/devtools/build/lib/concurrent/PooledInternerTest.java:43 PooledInternerTest.pooledInternerInterner_noGlobalPoolTestIntern
+    #[test]
+    fn pooled_interner_interner_no_global_pool_test_intern() {
+        let interner = WeakInterner::<String>::new();
+        let create_interned = |arg: &str| {
+            let value = arg.to_string();
+            interner.intern(stable_hash(&value), value)
+        };
+        let key_to_intern1 = create_interned("HelloWorld");
+
+        // An equal value made while the first is alive comes back as that same instance.
+        assert!(Arc::ptr_eq(&create_interned("HelloWorld"), &key_to_intern1));
+    }
+}

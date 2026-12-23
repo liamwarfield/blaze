@@ -28,7 +28,7 @@ struct TargetPlatform {
     cpu: &'static str,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:50 JavaConfiguredTargetsTest.platformParameters
+// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:51 JavaConfiguredTargetsTest.platformParameters
 const LINUX: TargetPlatform = TargetPlatform {
     platform: "linux-default",
     os: "linux",
@@ -47,7 +47,7 @@ const DARWIN: TargetPlatform = TargetPlatform {
 
 /// The class's `useConfiguration` override: the target platform set up, then given as
 /// `--platforms` and `--extra_execution_platforms` after the given flags.
-// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:59 JavaConfiguredTargetsTest.useConfiguration
+// Java: src/test/java/com/google/devtools/build/lib/bazel/rules/java/JavaConfiguredTargetsTest.java:61 JavaConfiguredTargetsTest.useConfiguration
 fn use_configuration(t: &mut BuildViewTestCase, target: &TargetPlatform, args: &[&str]) {
     setup_platform(
         &t.mock_tools_config,

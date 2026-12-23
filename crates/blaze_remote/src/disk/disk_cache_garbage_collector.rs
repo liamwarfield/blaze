@@ -258,7 +258,7 @@ fn format_two_decimals(value: f64) -> String {
         digits.push(fraction.get(i).copied().unwrap_or(0));
     }
     if fraction.get(2).copied().unwrap_or(0) >= 5 {
-        // Round half up.
+        // The third decimal is 5 or more: add one to the last kept digit, carrying.
         let mut i = digits.len();
         loop {
             if i == 0 {

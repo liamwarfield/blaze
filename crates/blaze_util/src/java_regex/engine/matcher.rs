@@ -1235,7 +1235,7 @@ impl<'p> Matcher<'p> {
         ret
     }
 
-    /// `GroupCurly.match0`: aggressive group match.
+    /// `GroupCurly.match0`: the greedy case.
     // Java (JDK): java/util/regex/Pattern.java Pattern.GroupCurly.match0
     fn group_curly_match0(&mut self, g: &GroupCurlyNode, i: i32, j: i32) -> bool {
         let (mut i, mut j) = (i, j);
@@ -1290,7 +1290,7 @@ impl<'p> Matcher<'p> {
                     }
                     return true;
                 }
-                // backing off
+                // give back one repetition
                 i -= k;
                 if g.capture {
                     self.groups[g.group_index + 1] = i;
@@ -1496,7 +1496,7 @@ impl<'p> Matcher<'p> {
         }
         let mut j = self.groups[group_index];
         let k = self.groups[group_index + 1];
-        let group_size_chars = k - j; // Group size in chars
+        let group_size_chars = k - j; // chars the group matched
         // An unset group makes the reference fail.
         if j < 0 {
             return false;
@@ -1564,7 +1564,7 @@ impl<'p> Matcher<'p> {
             0
         };
         let from = (i.wrapping_sub(rmax_chars)).max(start_index);
-        // Set end boundary
+        // the look-behind may not reach past `i`
         self.lookbehind_to = i;
         // With transparent bounds the lookbehind may read before the region.
         if self.transparent_bounds {

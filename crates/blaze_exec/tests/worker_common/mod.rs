@@ -177,7 +177,7 @@ pub fn create_worker_key_mnemonic(
 
 /// `WorkerTestUtils.FakeSubprocess`: a process whose stdout is `bytes` and whose stdin is
 /// recorded.
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerTestUtils.java:243 WorkerTestUtils.FakeSubprocess
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerTestUtils.java:244 WorkerTestUtils.FakeSubprocess
 pub struct FakeSubprocess {
     input: parking_lot::Mutex<Option<Box<dyn std::io::Read + Send>>>,
     pub output: Arc<parking_lot::Mutex<Vec<u8>>>,

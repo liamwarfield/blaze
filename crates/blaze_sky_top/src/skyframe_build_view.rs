@@ -285,6 +285,7 @@ pub fn configure_targets(
         // building targets together that haven't been built before.
         let analysis_traversal_result = collect_action_lookup_values_in_build(
             skyframe_executor.get_walkable_graph().as_ref(),
+            non_incremental_graph(skyframe_executor),
             ct_keys,
             &aspect_keys,
         );
@@ -783,6 +784,22 @@ impl ActionLookupValuesTraversal {
                 .downcast::<blaze_analysis::analysis_services::WorkspaceStatusValue>()
                 .unwrap_or_else(|_| panic!("BUILD_INFO value"));
             self.accumulate_action_lookup_value(value.actions.clone());
+        } else if key.function_name()
+            == <blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey as Key>::FUNCTION
+        {
+            let value = value
+                .downcast::<blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionValue>()
+                .unwrap_or_else(|_| panic!("ACTION_TEMPLATE_EXPANSION value of {:?}", key));
+            self.accumulate_action_lookup_value(
+                blaze_sky_exec::analysis_seam::ActionLookupValue::get_actions(&*value).to_vec(),
+            );
+        } else if key.function_name().0
+            == blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME
+        {
+            let value = value
+                .downcast::<blaze_analysis::coverage_report_value::CoverageReportValue>()
+                .unwrap_or_else(|_| panic!("COVERAGE_REPORT value of {:?}", key));
+            self.accumulate_action_lookup_value(value.actions.clone());
         } else {
             panic!("IllegalStateException: not an ActionLookupKey: {:?}", key);
         }
@@ -823,6 +840,27 @@ pub fn is_action_lookup_key(key: &SkyKey) -> bool {
         || name == ASPECT
         || name == TOP_LEVEL_ASPECTS
         || name == <blaze_analysis::analysis_services::WorkspaceStatusKey as Key>::FUNCTION
+}
+
+/// `key instanceof ActionLookupKey` for every kind of key: those of [`is_action_lookup_key`] and
+/// the keys whose values only execution (`ActionTemplateExpansionKey`) or coverage
+/// (`CoverageReportValue.COVERAGE_REPORT_KEY`) evaluates, which the non-incremental sweep meets.
+// Java: com/google/devtools/build/lib/actions/ActionLookupKey.java:33 ActionLookupKey
+fn is_any_action_lookup_key(key: &SkyKey) -> bool {
+    is_action_lookup_key(key)
+        || key.function_name()
+            == <blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey as Key>::FUNCTION
+        || key.function_name().0 == blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME
+}
+
+/// `tracksStateForIncrementality() ? none : memoizingEvaluator` (an executor without server
+/// state tracks, as Java's default `trackIncrementalState`).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3689 SkyframeExecutor.collectActionLookupValuesInBuild
+fn non_incremental_graph(skyframe_executor: &SkyframeExecutor) -> Option<&Evaluator> {
+    let tracks = skyframe_executor
+        .incremental_state()
+        .is_none_or(|state| state.tracks_state_for_incrementality());
+    (!tracks).then(|| &**skyframe_executor.get_evaluator())
 }
 
 /// The actions of the value of an `ActionLookupKey` when the value is an `ActionLookupValue`
@@ -883,6 +921,9 @@ pub(crate) fn action_lookup_value_actions(
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4274 TransitiveActionLookupKeysCollector
 fn collect_action_lookup_values_in_build(
     walkable_graph: &dyn WalkableGraph,
+    // `tracksStateForIncrementality() ? none : memoizingEvaluator`: the graph whose done nodes
+    // the non-incremental sweep visits (see [`non_incremental_graph`]).
+    non_incremental_graph: Option<&Evaluator>,
     top_level_ct_keys: &[ConfiguredTargetKey],
     aspect_keys: &[AspectKey],
 ) -> ActionLookupValuesTraversal {
@@ -896,6 +937,20 @@ fn collect_action_lookup_values_in_build(
         blaze_util::profiler::ProfilerTask::INFO,
         "skyframeExecutor.collectActionLookupValuesInBuild",
     );
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3689 SkyframeExecutor.collectActionLookupValuesInBuild
+    if let Some(evaluator) = non_incremental_graph {
+        // For non-incremental builds, do a parallel sweep over the whole graph.
+        // PORT: sequential (`for_each_done_value`: the done nodes that have a value); the order
+        // of Java's `parallelForEach` is not defined either.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3691 SkyframeExecutor.collectActionLookupValuesInBuild
+        let mut alv_traversal = ActionLookupValuesTraversal::default();
+        evaluator.for_each_done_value(|key, value| {
+            if is_any_action_lookup_key(key) {
+                alv_traversal.accumulate_key(key, value.clone());
+            }
+        });
+        return alv_traversal;
+    }
     const SEEN_SHARDS: usize = 128;
     let seen: Vec<Mutex<FastHashSet<SkyKey>>> = (0..SEEN_SHARDS)
         .map(|_| Mutex::new(FastHashSet::default()))
@@ -1563,6 +1618,12 @@ pub fn analyze_and_execute_targets(
         let evaluator = Arc::downgrade(skyframe_executor.get_evaluator());
         let analysis_services = skyframe_executor.get_analysis_services().cloned();
         Box::new(move || {
+            // The evaluation that runs this callback holds the evaluator.
+            let non_incremental_graph = (!tracks_state_for_incrementality).then(|| {
+                evaluator
+                    .upgrade()
+                    .expect("IllegalStateException: the evaluator of the running evaluation")
+            });
             analysis_finished_callback(
                 should_discard_analysis_cache.then(|| ClearAnalysisCache {
                     evaluator: evaluator.clone(),
@@ -1572,6 +1633,7 @@ pub fn analyze_and_execute_targets(
                 event_handler.as_ref(),
                 &build_result_listener,
                 walkable_graph.as_ref(),
+                non_incremental_graph.as_deref(),
                 &ct_keys,
                 /* measured_analysis_time= */
                 analysis_work_timer.elapsed().as_millis() as i64,
@@ -1930,6 +1992,9 @@ fn analysis_finished_callback(
     event_bus: &dyn ExtendedEventHandler,
     build_result_listener: &crate::build_result_listener::BuildResultListener,
     walkable_graph: &dyn WalkableGraph,
+    // `tracksStateForIncrementality() ? none : memoizingEvaluator` (see
+    // `collect_action_lookup_values_in_build`).
+    non_incremental_graph: Option<&Evaluator>,
     configured_target_keys: &[ConfiguredTargetKey],
     measured_analysis_time: i64,
     conflict_checking_mode: crate::execution_seam::ConflictCheckingMode,
@@ -1949,6 +2014,7 @@ fn analysis_finished_callback(
             .collect();
         let mut build_graph_metrics_builder = collect_action_lookup_values_in_build(
             walkable_graph,
+            non_incremental_graph,
             configured_target_keys,
             &aspect_keys,
         )

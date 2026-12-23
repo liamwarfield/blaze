@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""usage: scripts/jdk-short-comments [--jdk DIR] [--guava DIR] [--min N] [--all] RUST_FILE_OR_DIR... | help
+
+Whole-comment comparison for SHORT comments (re-check 5, N4f): finds Rust comment lines that
+are, word for word, a whole comment line of the JDK or Guava sources. Runs of five or six
+words (scripts/jdk-comment-overlap, scripts/remote/jdk-overlap-sweep) cannot see a comment
+of two to five words; this tool compares whole lines instead.
+
+Java side (every .java file under --jdk, default ~/.cache/blaze/work/jdk-skew-audit/25.0.1,
+and under --guava, default ~/.cache/blaze/work/review-skew-57p/guava): every comment line:
+each `//` comment, and each line of a `/* */` or `/** */` block (Javadoc included) with its
+leading `*` removed; also each whole block comment joined to one line, so a short Javadoc
+that spans lines counts too. Licence headers are included (stricter).
+
+Rust side: only .rs files that cite a JDK or Guava source (a path such as
+`java/util/regex/Pattern.java` or `com/google/common/...java`, or a bare `Foo.java` that names
+a JDK or Guava file), unless --all. Comment lines (`//`, `///`, `//!`) and trailing ` // `
+comments; marker lines (`// Java...`, `// Java (JDK):`) and lines that are only a code span
+(`Character.isDigit(int)`.) are skipped; line cites
+(`Foo.java:12`, `(:12)`, `:12-14`) and the words `PORT:`, `Java:` are stripped first.
+
+A line is a hit when, case and punctuation ignored (words are runs of [a-z0-9_], so an
+identifier such as DEFAULT_INITIAL_CAPACITY is one word):
+  eq      the Rust comment line equals a whole Java comment line or whole block comment,
+          of at least --min words (default 2);
+  within  a whole Java `//` comment of at least 3 words stands inside a longer Rust comment
+          line (the Rust line adds words before or after it);
+  part    the whole Rust comment line, of 3 to 8 words, is a run inside one comment line of a
+          Java file the Rust file cites (a clause of a longer Java comment, e.g. its opening
+          words); shown only for cited files, where it is not a coincidence.
+
+Output, one row per hit, tab-separated, no comment text (cite file and line only):
+  RUST_FILE:LINE  KIND  FOLLOWS  WORDS  JAVA_FILE:LINE  OTHER_JAVA_FILES
+FOLLOWS is `yes` when the Rust file cites one of the Java files that hold that comment (by
+path or by its `Foo.java` name), else `no` (a coincidence by root's ruling of 2026-12-22,
+21:26, unless read otherwise); JAVA_FILE is a cited one when there is one. OTHER_JAVA_FILES
+is the count of further Java files that hold the same comment line. Exit 1 when any row has
+FOLLOWS yes, else 0.
+"""
+import os
+import re
+import sys
+
+JAVA_PATH_RE = re.compile(r"(?:java|javax|sun|jdk|com/sun|com/google/common)/[A-Za-z0-9_/]+\.java")
+BARE_JAVA_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\.java\b")
+CITE_RE = re.compile(r"[A-Za-z0-9_/$.]*\.java(?::\d+(?:-\d+)?)?|\(\s*:\d+(?:-\d+)?\s*\)|(?<![A-Za-z0-9]):\d+(?:-\d+)?")
+TAG_RE = re.compile(r"\b(?:PORT|Java)\s*(?:\([^)]*\))?\s*:")
+
+
+def words(text):
+    return re.findall(r"[a-z0-9_]+", text.lower())
+
+
+def java_comment_lines(src):
+    """(line number, kind, normalized words) for every comment line and whole block."""
+    out = []
+    for m in re.finditer(r"/\*.*?\*/|//[^\n]*", src, re.S):
+        start = src.count("\n", 0, m.start()) + 1
+        body = m.group(0)
+        if body.startswith("//"):
+            w = words(body[2:])
+            if w:
+                out.append((start, "line", w))
+            continue
+        inner = body[2:-2]
+        if inner.startswith("*"):
+            inner = inner[1:]
+        parts = inner.split("\n")
+        for k, part in enumerate(parts):
+            w = words(re.sub(r"^\s*\*", "", part))
+            if w:
+                out.append((start + k, "block", w))
+        w = words(" ".join(re.sub(r"^\s*\*", "", p) for p in parts))
+        if w and len(parts) > 1:
+            out.append((start, "block", w))
+    return out
+
+
+def java_files(top):
+    for root, _, names in sorted(os.walk(top)):
+        for name in sorted(names):
+            if name.endswith(".java"):
+                yield os.path.join(root, name)
+
+
+def rel_name(path, top):
+    rel = os.path.relpath(path, top)
+    first = rel.split("/", 1)
+    # The JDK extract has a module directory first (java.base/...); drop it.
+    if len(first) == 2 and "." in first[0] and not first[0].startswith("com"):
+        return first[1]
+    return rel
+
+
+def rust_files(args):
+    for a in args:
+        if os.path.isdir(a):
+            for root, dirs, names in sorted(os.walk(a)):
+                dirs[:] = [d for d in dirs if d != "target"]
+                for name in sorted(names):
+                    if name.endswith(".rs"):
+                        yield os.path.join(root, name)
+        else:
+            yield a
+
+
+def rust_comment_lines(text):
+    for i, line in enumerate(text.split("\n"), 1):
+        s = line.lstrip()
+        if s.startswith("//"):
+            body = re.sub(r"^//[/!]?", "", s)
+        else:
+            m = re.search(r"\s//[/!]?\s(.*)$", line)
+            if not m or line.count('"') % 2 == 1:
+                continue
+            body = m.group(1)
+        if re.match(r"\s*Java\b", body) and re.match(r"\s*Java(?:\s*\([^)]*\))?\s*:", body):
+            continue
+        # A comment that is only a code span (`Character.isDigit(int)`.) names an API; not wording.
+        if re.fullmatch(r"\s*`[^`]*`[.,:;]?\s*", body):
+            continue
+        body = TAG_RE.sub(" ", CITE_RE.sub(" ", body))
+        w = words(body)
+        if w:
+            yield i, w
+
+
+def main(argv):
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    jdk = os.path.expanduser("~/.cache/blaze/work/jdk-skew-audit/25.0.1")
+    guava = os.path.expanduser("~/.cache/blaze/work/review-skew-57p/guava")
+    least = 2
+    every = False
+    while argv and argv[0] in ("--jdk", "--guava", "--min", "--all"):
+        if argv[0] == "--all":
+            every = True
+            argv = argv[1:]
+            continue
+        if argv[0] == "--jdk":
+            jdk = argv[1]
+        elif argv[0] == "--guava":
+            guava = argv[1]
+        else:
+            least = int(argv[1])
+        argv = argv[2:]
+    if not argv:
+        print(__doc__.strip())
+        return 2
+
+    eq = {}  # normalized line -> {java rel: first line}
+    inline = {}  # normalized `//` comment of >= 3 words -> {java rel: first line}
+    bare = {}  # Foo.java -> set of rel names
+    paths = {}  # rel -> path
+    for top in (jdk, guava):
+        if not os.path.isdir(top):
+            print(f"jdk-short-comments: no such directory: {top}", file=sys.stderr)
+            return 2
+        for path in java_files(top):
+            rel = rel_name(path, top)
+            bare.setdefault(os.path.basename(rel), set()).add(rel)
+            paths.setdefault(rel, path)
+            src = open(path, encoding="utf-8", errors="replace").read()
+            for ln, kind, w in java_comment_lines(src):
+                if len(w) < least:
+                    continue
+                key = " ".join(w)
+                eq.setdefault(key, {}).setdefault(rel, ln)
+                if kind == "line" and len(w) >= 3:
+                    inline.setdefault(key, {}).setdefault(rel, ln)
+    runs_cache = {}  # rel -> {run of 3..8 words inside one comment line: line}
+
+    def runs_of(rel):
+        if rel not in runs_cache:
+            runs = {}
+            src = open(paths[rel], encoding="utf-8", errors="replace").read()
+            for ln, kind, w in java_comment_lines(src):
+                for size in range(3, min(8, len(w)) + 1):
+                    for i in range(len(w) - size + 1):
+                        runs.setdefault(" ".join(w[i : i + size]), ln)
+            runs_cache[rel] = runs
+        return runs_cache[rel]
+
+    rows = 0
+    follows_rows = 0
+    for rust in rust_files(argv):
+        text = open(rust, encoding="utf-8", errors="replace").read()
+        cited = set(JAVA_PATH_RE.findall(text))
+        # Bazel's own paths (markers) are not JDK names, even when a basename is shared.
+        for b in BARE_JAVA_RE.findall(re.sub(r"(?:com/google/devtools|src/(?:main|test|tools))/[A-Za-z0-9_/]+\.java", " ", text)):
+            for rel in bare.get(b + ".java", ()):
+                cited.add(rel)
+        cited_base = {os.path.basename(c) for c in cited}
+        if not cited and not every:
+            continue
+
+        def pick(locs):
+            mine = [r for r in sorted(locs) if r in cited or os.path.basename(r) in cited_base]
+            first = mine[0] if mine else sorted(locs)[0]
+            return ("yes" if mine else "no"), first, locs[first], len(locs) - 1
+
+        for ln, w in rust_comment_lines(text):
+            key = " ".join(w)
+            hit = None
+            if len(w) >= least and key in eq:
+                hit = ("eq", len(w)) + pick(eq[key])
+            else:
+                for size in range(3, len(w)):
+                    for i in range(len(w) - size + 1):
+                        cand = " ".join(w[i : i + size])
+                        if cand in inline:
+                            h = ("within", size) + pick(inline[cand])
+                            if hit is None or (h[2] == "yes" and hit[2] == "no") or (h[2] == hit[2] and h[1] > hit[1]):
+                                hit = h
+            if (hit is None or hit[2] == "no") and 3 <= len(w) <= 8:
+                for rel in sorted(r for r in cited if r in paths):
+                    if key in runs_of(rel):
+                        hit = ("part", len(w), "yes", rel, runs_of(rel)[key], 0)
+                        break
+            if hit:
+                kind, n, fol, jf, jl, more = hit
+                rows += 1
+                follows_rows += fol == "yes"
+                print(f"{rust}:{ln}\t{kind}\t{fol}\t{n}\t{jf}:{jl}\t{more}")
+    print(f"jdk-short-comments: {rows} row(s), {follows_rows} in a file that cites the Java file", file=sys.stderr)
+    return 1 if follows_rows else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

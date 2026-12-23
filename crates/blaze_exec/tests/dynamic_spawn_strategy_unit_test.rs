@@ -113,7 +113,7 @@ impl Spawn for SpawnRef {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:732 DynamicSpawnStrategyUnitTest.createDynamicSpawnStrategy
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:702 DynamicSpawnStrategyUnitTest.createDynamicSpawnStrategy
 fn create_dynamic_spawn_strategy(
     execution_policy: ExecutionPolicy,
     post_processing: Arc<dyn PostProcessingSpawn>,
@@ -168,7 +168,7 @@ fn finished_events(context: &TestContext) -> Vec<DynamicExecutionFinishedEvent> 
         .collect()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:141 DynamicSpawnStrategyUnitTest.exec_remoteOnlySpawn_doesNotExecLocalPostProcessingSpawn
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:144 DynamicSpawnStrategyUnitTest.exec_remoteOnlySpawn_doesNotExecLocalPostProcessingSpawn
 #[test]
 fn exec_remote_only_spawn_does_not_exec_local_post_processing_spawn() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -190,7 +190,7 @@ fn exec_remote_only_spawn_does_not_exec_local_post_processing_spawn() {
     assert_eq!(remote.exec_count(), 1);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:161 DynamicSpawnStrategyUnitTest.exec_remoteOnlySpawn_noneCanExec_fails
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:166 DynamicSpawnStrategyUnitTest.exec_remoteOnlySpawn_noneCanExec_fails
 #[test]
 fn exec_remote_only_spawn_none_can_exec_fails() {
     let spawn = spawn(&[], "TheThing", OUTPUT1, false);
@@ -213,7 +213,7 @@ fn exec_remote_only_spawn_none_can_exec_fails() {
     assert!(local.no_interactions());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:185 DynamicSpawnStrategyUnitTest.exec_localOnlySpawn_runsLocalPostProcessingSpawn
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:191 DynamicSpawnStrategyUnitTest.exec_localOnlySpawn_runsLocalPostProcessingSpawn
 #[test]
 fn exec_local_only_spawn_runs_local_post_processing_spawn() {
     let spawn = spawn(&["command"], "Mnemonic", OUTPUT1, false);
@@ -249,7 +249,7 @@ fn exec_local_only_spawn_runs_local_post_processing_spawn() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:208 DynamicSpawnStrategyUnitTest.exec_localOnlySpawn_noneCanExec_fails
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:216 DynamicSpawnStrategyUnitTest.exec_localOnlySpawn_noneCanExec_fails
 #[test]
 fn exec_local_only_spawn_none_can_exec_fails() {
     let spawn = spawn(&[], "ThisMnemonic1", OUTPUT1, false);
@@ -273,7 +273,7 @@ fn exec_local_only_spawn_none_can_exec_fails() {
     assert!(remote.no_interactions());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:235 DynamicSpawnStrategyUnitTest.exec_localOnlySpawnWithNonExecutablePostProcessingSpawn_doesNotExecLocalSpawn
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:246 DynamicSpawnStrategyUnitTest.exec_localOnlySpawnWithNonExecutablePostProcessingSpawn_doesNotExecLocalSpawn
 #[test]
 fn exec_local_only_spawn_with_non_executable_post_processing_spawn_does_not_exec_local_spawn() {
     let spawn = spawn(&[], "ThisMnemonic1", OUTPUT1, false);
@@ -329,7 +329,7 @@ fn test_exec_failed_local_spawn_does_not_exec_local_post_processing_spawn(failed
     assert_eq!(remote.exec_count(), 0);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:292 DynamicSpawnStrategyUnitTest.exec_failedLocalSpawn_doesNotExecLocalPostProcessingSpawn
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:293 DynamicSpawnStrategyUnitTest.exec_failedLocalSpawn_doesNotExecLocalPostProcessingSpawn
 #[test]
 fn exec_failed_local_spawn_does_not_exec_local_post_processing_spawn() {
     test_exec_failed_local_spawn_does_not_exec_local_post_processing_spawn(
@@ -342,7 +342,7 @@ fn exec_failed_local_spawn_does_not_exec_local_post_processing_spawn() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:303 DynamicSpawnStrategyUnitTest.exec_nonZeroExitCodeLocalSpawn_doesNotExecLocalPostProcessingSpawn
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:304 DynamicSpawnStrategyUnitTest.exec_nonZeroExitCodeLocalSpawn_doesNotExecLocalPostProcessingSpawn
 #[test]
 fn exec_non_zero_exit_code_local_spawn_does_not_exec_local_post_processing_spawn() {
     test_exec_failed_local_spawn_does_not_exec_local_post_processing_spawn(
@@ -355,7 +355,7 @@ fn exec_non_zero_exit_code_local_spawn_does_not_exec_local_post_processing_spawn
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:338 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_runsLocalPostProcessingSpawn
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:340 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_runsLocalPostProcessingSpawn
 #[test]
 fn exec_run_anywhere_spawn_runs_local_post_processing_spawn() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -396,7 +396,7 @@ fn exec_run_anywhere_spawn_runs_local_post_processing_spawn() {
     assert_eq!(keys(&results), keys(&[successful(), successful()]));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:375 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_localWins
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:379 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_localWins
 #[test]
 fn exec_run_anywhere_spawn_local_wins() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -435,7 +435,7 @@ fn exec_run_anywhere_spawn_local_wins() {
     assert_eq!(events[0].local_branch_name, "local");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:415 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_remoteWins
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:419 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_remoteWins
 #[test]
 fn exec_run_anywhere_spawn_remote_wins() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -491,7 +491,7 @@ impl IgnoreFailureCheck for IgnorableCheck {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:455 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_allowsIgnoringFailure
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:459 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_allowsIgnoringFailure
 #[test]
 fn exec_run_anywhere_spawn_allows_ignoring_failure() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -525,7 +525,7 @@ fn exec_run_anywhere_spawn_allows_ignoring_failure() {
     assert_eq!(keys(&results), keys(&[successful()]));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:500 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_notAlwaysIgnoringFailure
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:506 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_notAlwaysIgnoringFailure
 #[test]
 fn exec_run_anywhere_spawn_not_always_ignoring_failure() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -559,7 +559,7 @@ fn exec_run_anywhere_spawn_not_always_ignoring_failure() {
     assert_eq!(keys(&results), keys(&[successful(), successful()]));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:545 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_excludeTools_onlyRemote
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:553 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_excludeTools_onlyRemote
 #[test]
 fn exec_run_anywhere_spawn_exclude_tools_only_remote() {
     let spawn = spawn(&[], "TheThing", OUTPUT1, true);
@@ -586,7 +586,7 @@ fn exec_run_anywhere_spawn_exclude_tools_only_remote() {
     assert_eq!(local.exec_count(), 0);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:575 DynamicSpawnStrategyUnitTest.waitBranches_givesDebugOutputIfBothCancelled
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:583 DynamicSpawnStrategyUnitTest.waitBranches_givesDebugOutputIfBothCancelled
 #[test]
 fn wait_branches_gives_debug_output_if_both_cancelled() {
     let spawn = spawn(&[], "Mnemonic", "/foo", false);
@@ -611,7 +611,7 @@ fn wait_branches_gives_debug_output_if_both_cancelled() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:605 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_localCantExec_runsRemote
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:616 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_localCantExec_runsRemote
 #[test]
 fn exec_run_anywhere_spawn_local_cant_exec_runs_remote() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -639,7 +639,7 @@ fn exec_run_anywhere_spawn_local_cant_exec_runs_remote() {
     assert_eq!(local.exec_count(), 0);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:632 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_remoteCantExec_runsLocal
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:645 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_remoteCantExec_runsLocal
 #[test]
 fn exec_run_anywhere_spawn_remote_cant_exec_runs_local() {
     let spawn = spawn(&[], "Mnemonic", OUTPUT1, false);
@@ -677,7 +677,7 @@ fn exec_run_anywhere_spawn_remote_cant_exec_runs_local() {
     assert_eq!(remote.exec_count(), 0);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:660 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_noneCanExec_fails
+// Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyUnitTest.java:676 DynamicSpawnStrategyUnitTest.exec_runAnywhereSpawn_noneCanExec_fails
 #[test]
 fn exec_run_anywhere_spawn_none_can_exec_fails() {
     let spawn = spawn(&[], "ThisMnemonic1", OUTPUT1, false);

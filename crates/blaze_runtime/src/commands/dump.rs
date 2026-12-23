@@ -136,9 +136,26 @@ impl DumpCommand {
             out.println("");
         }
 
-        if dump_options.starlark_memory.is_some() {
-            // The InstrumentationOutput is only created here; dumpStarlarkHeap opens its stream
-            // only when there is an allocation tracker.
+        if let Some(starlark_memory) = &dump_options.starlark_memory {
+            // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1645 BlazeRuntime.getInstrumentationOutputFactory
+            let factory = env
+                .get_runtime()
+                .get_instrumentation_output_factory()
+                .clone();
+            let output_env =
+                crate::instrumentation_output_factory::InstrumentationOutputEnv::of(env);
+            let reporter = env.get_reporter().clone();
+            // dumpStarlarkHeap opens this output's stream only when there is an allocation
+            // tracker, so the output is made and not written.
+            let _starlark_heap_output = factory.create_instrumentation_output(
+                /* name= */ "starlark_heap",
+                &blaze_vfs::PathFragment::create(starlark_memory),
+                crate::instrumentation_output_factory::DestinationRelativeTo::WORKSPACE_OR_HOME,
+                &output_env,
+                &mut |m| reporter.handle(&Event::warn(m)),
+                /* append= */ None,
+                /* internal= */ None,
+            );
             // PORT: Blaze has no AllocationTracker (Java installs one only when the server runs
             // with the allocation instrumenter's Java agent), so `workspace.getAllocationTracker()`
             // is null.

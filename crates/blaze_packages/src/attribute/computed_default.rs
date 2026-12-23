@@ -965,8 +965,8 @@ fn starlark_lookup_table_order(
 /// dependencies' values; a repeated key replaces the earlier value in place.
 // PORT: java-hash-order. Java collects into `Maps.newHashMapWithExpectedSize(depMaps.size())` and
 // callers iterate it (`values()` in ComputedDefault.getPossibleValues, the copy constructor in
-// StarlarkComputedDefaultTemplate.computePossibleValues); the entries are returned in that
-// map's iteration order.
+// StarlarkComputedDefaultTemplate.computePossibleValues); the entries come back in the order
+// that map walks them.
 // Java: com/google/devtools/build/lib/packages/Attribute.java:1182 Attribute.ComputationStrategy.computeValuesForAllCombinations
 fn compute_values_for_all_combinations<E>(
     dependencies: &[String],

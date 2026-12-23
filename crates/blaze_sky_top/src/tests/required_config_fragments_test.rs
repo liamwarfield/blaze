@@ -540,7 +540,7 @@ impl ConfiguredAspectFactory for AspectWithConfigFragmentRequirements {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/RequiredConfigFragmentsTest.java:323 RequiredConfigFragmentsTest.ASPECT_WITH_CONFIG_FRAGMENT_REQUIREMENTS
+// Java: src/test/java/com/google/devtools/build/lib/analysis/RequiredConfigFragmentsTest.java:324 RequiredConfigFragmentsTest.ASPECT_WITH_CONFIG_FRAGMENT_REQUIREMENTS
 static ASPECT_WITH_CONFIG_FRAGMENT_REQUIREMENTS: LazyLock<
     Arc<AspectWithConfigFragmentRequirements>,
 > = LazyLock::new(|| Arc::new(AspectWithConfigFragmentRequirements));

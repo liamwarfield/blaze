@@ -4349,7 +4349,7 @@ fn is_restricted_header(key: &str, value: &str) -> bool {
     ];
     let key = key.to_lowercase();
     if RESTRICTED.contains(&key.as_str()) || key == "via" {
-        // Allow "Connection: close".
+        // `Connection` is let through when its value is `close`.
         return !(key == "connection" && value.eq_ignore_ascii_case("close"));
     }
     key.starts_with("sec-")

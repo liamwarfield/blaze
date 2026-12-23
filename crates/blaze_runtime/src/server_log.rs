@@ -92,10 +92,10 @@ pub fn load_properties(bytes: &[u8]) -> HashMap<String, String> {
                 if !is_comment_line {
                     line.push(c);
                 }
-                // Flip the preceding backslash flag.
+                // An unescaped backslash escapes the next character.
                 preceding_backslash = c == '\\' && !preceding_backslash;
             } else {
-                // Reached EOL.
+                // End of a line.
                 if is_comment_line || line.is_empty() {
                     is_comment_line = false;
                     is_new_line = true;
@@ -180,7 +180,7 @@ fn load_convert(chars: &[char]) -> String {
             c = chars[i];
             i += 1;
             if c == 'u' {
-                // Read the xxxx.
+                // Four hex digits follow.
                 if i + 4 > chars.len() {
                     panic!("IllegalArgumentException: Malformed \\uxxxx encoding.");
                 }

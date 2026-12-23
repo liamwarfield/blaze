@@ -42,7 +42,7 @@ const HEADER_MODULES_FEATURES: &str = "header_modules_feature_configuration";
 const SUPPORTS_PIC: &str = "supports_pic";
 
 /// `EMPTY_HEADER_DATA`.
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:70 CppIncludeScanningContextImplTest.EMPTY_HEADER_DATA
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:72 CppIncludeScanningContextImplTest.EMPTY_HEADER_DATA
 fn empty_header_data() -> IncludeScanningHeaderData {
     IncludeScanningHeaderData::new(
         /* path_to_declared_header= */ Default::default(),
@@ -54,7 +54,7 @@ fn empty_header_data() -> IncludeScanningHeaderData {
 }
 
 /// The fixture with `setupCppSupport` (`@Before`).
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:78 CppIncludeScanningContextImplTest.setupCppSupport
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:81 CppIncludeScanningContextImplTest.setupCppSupport
 fn new_test() -> BuildViewTestCase {
     let t = BuildViewTestCase::new();
     BazelMockCcSupport.setup_cc_toolchain_config_with(
@@ -64,7 +64,7 @@ fn new_test() -> BuildViewTestCase {
     t
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:291 CppIncludeScanningContextImplTest.writeTreeRuleBzl
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:298 CppIncludeScanningContextImplTest.writeTreeRuleBzl
 fn write_tree_rule_bzl(t: &BuildViewTestCase, file: &str) {
     t.scratch.file(
         file,
@@ -78,7 +78,7 @@ fn write_tree_rule_bzl(t: &BuildViewTestCase, file: &str) {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:327 CppIncludeScanningContextImplTest.getCppCompileAction
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:331 CppIncludeScanningContextImplTest.getCppCompileAction
 fn get_cpp_compile_action(t: &mut BuildViewTestCase, label: &str) -> blaze_actions::ActionRef {
     let actions: Vec<blaze_actions::ActionRef> = t
         .get_actions(label)
@@ -204,7 +204,7 @@ impl ScannerSupplier for MockScannerSupplier {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:305 CppIncludeScanningContextImplTest.createIncludeScanningContext
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:313 CppIncludeScanningContextImplTest.createIncludeScanningContext
 fn create_include_scanning_context(
     include_scanner: Arc<dyn IncludeScanner>,
 ) -> CppIncludeScanningContextImpl {
@@ -220,7 +220,7 @@ fn create_include_scanning_context(
 /// Java `environmentWithValues(values)`: an `AbstractSkyFunctionEnvironmentForTesting` that
 /// answers a key in `values` with its value and any other key with null (a missing value, so
 /// `valuesMissing()` turns true).
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:350 CppIncludeScanningContextImplTest.environmentWithValues
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:352 CppIncludeScanningContextImplTest.environmentWithValues
 struct TestEnvironment {
     tree_values: Vec<(Artifact, Arc<TreeArtifactValue>)>,
     values_missing: bool,
@@ -278,7 +278,7 @@ impl DiscoveryEnvironment for TestEnvironment {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:335 CppIncludeScanningContextImplTest.emptyEnvironment
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:339 CppIncludeScanningContextImplTest.emptyEnvironment
 fn empty_environment() -> TestEnvironment {
     TestEnvironment {
         tree_values: Vec::new(),
@@ -286,7 +286,7 @@ fn empty_environment() -> TestEnvironment {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:339 CppIncludeScanningContextImplTest.environmentWithTreeValue
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:343 CppIncludeScanningContextImplTest.environmentWithTreeValue
 fn environment_with_tree_value(tree: &Artifact, tree_files: &[Artifact]) -> TestEnvironment {
     let value = TreeArtifactValue {
         // treeValue.putChild(treeFile, mock(FileArtifactValue.class)): the metadata is not read.
@@ -334,7 +334,7 @@ impl InputMetadataProvider for NoInputMetadata {
 /// Java `ActionsTestUtil.createContextForInputDiscovery(new DummyExecutor(),
 /// NullEventHandler.INSTANCE, new ActionKeyContext(), new FileOutErr(),
 /// scratch.resolve("/execroot"), environment, DiscoveredModulesPruner.DEFAULT)`.
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:315 CppIncludeScanningContextImplTest.createActionExecutionContext
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:320 CppIncludeScanningContextImplTest.createActionExecutionContext
 struct TestDiscoveryContext {
     exec_root: Path,
     environment: Mutex<TestEnvironment>,
@@ -416,7 +416,7 @@ cc_library(
 // Tests
 // ---------------------------------------------------------------------------------------------
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:89 CppIncludeScanningContextImplTest.treeArtifactHeader_scansExpandedArtifact
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:91 CppIncludeScanningContextImplTest.treeArtifactHeader_scansExpandedArtifact
 #[test]
 fn tree_artifact_header_scans_expanded_artifact() {
     let mut t = new_test();
@@ -442,7 +442,7 @@ fn tree_artifact_header_scans_expanded_artifact() {
     assert_eq!(include_scanner.captured_sources(), vec![header_tree_file]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:124 CppIncludeScanningContextImplTest.treeArtifactAndRegularHeader_scansRegularAndExpandedArtifact
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:133 CppIncludeScanningContextImplTest.treeArtifactAndRegularHeader_scansRegularAndExpandedArtifact
 #[test]
 fn tree_artifact_and_regular_header_scans_regular_and_expanded_artifact() {
     let mut t = new_test();
@@ -495,7 +495,7 @@ cc_library(
     assert!(captured.contains(&header), "{captured:?}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:162 CppIncludeScanningContextImplTest.sourceFileAddedByScanner_notReturnedAsInput
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:179 CppIncludeScanningContextImplTest.sourceFileAddedByScanner_notReturnedAsInput
 #[test]
 fn source_file_added_by_scanner_not_returned_as_input() {
     let mut t = new_test();
@@ -541,7 +541,7 @@ cc_library(
     assert!(!result.contains(&source_file), "{result:?}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:220 CppIncludeScanningContextImplTest.treeFileArtifactAddedByScanner_returnsParentTreeArtifact
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:221 CppIncludeScanningContextImplTest.treeFileArtifactAddedByScanner_returnsParentTreeArtifact
 #[test]
 fn tree_file_artifact_added_by_scanner_returns_parent_tree_artifact() {
     let mut t = new_test();
@@ -589,7 +589,7 @@ cc_library(
     assert!(!result.contains(&header_tree_file), "{result:?}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:263 CppIncludeScanningContextImplTest.treeArtifactHeader_missingValue_returnsNull
+// Java: src/test/java/com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImplTest.java:266 CppIncludeScanningContextImplTest.treeArtifactHeader_missingValue_returnsNull
 #[test]
 fn tree_artifact_header_missing_value_returns_null() {
     let mut t = new_test();

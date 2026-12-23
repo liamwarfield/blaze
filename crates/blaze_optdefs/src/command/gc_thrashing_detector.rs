@@ -1,4 +1,7 @@
 //! `GcThrashingDetector.Limit` from `com/google/devtools/build/lib/runtime/GcThrashingDetector.java`.
+//!
+//! The nine tests of `GcThrashingDetectorTest` are not ported: they drive the detector itself,
+//! which Blaze does not port (`jvm` in docs/not-ported.md, row of 2026-12-22, 21:58).
 
 use super::prelude::*;
 

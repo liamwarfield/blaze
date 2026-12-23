@@ -178,7 +178,7 @@ fn starlark_info_create(key: ProviderKey, values: &[(&str, String)]) -> OwnedFro
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:150 TestAspects.collectAspectData
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:159 TestAspects.collectAspectData
 fn collect_aspect_data(me: &str, rule_context: &RuleContext) -> NestedSet<String> {
     let mut result: NestedSetBuilder<String> = NestedSetBuilder::new_builder(Order::STABLE_ORDER);
     result.add(me.to_owned());
@@ -236,7 +236,7 @@ impl RuleConfiguredTargetFactory for FileProviderForwardingRuleFactory {
 pub struct DummyRuleFactory;
 
 impl RuleConfiguredTargetFactory for DummyRuleFactory {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:197 TestAspects.DummyRuleFactory.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:198 TestAspects.DummyRuleFactory.create
     fn create(
         &self,
         rule_context: &mut RuleContext,
@@ -356,7 +356,7 @@ pub const FILE_PROVIDER_FORWARDING_RULE_FACTORY: FactoryClass = FactoryClass {
 // ---------------------------------------------------------------------------------------------
 
 /// Java `BaseAspect.create`: an `AspectInfo` with the aspect's data.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:274 TestAspects.BaseAspect.create
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:277 TestAspects.BaseAspect.create
 fn base_aspect_create(
     rule_context: &mut RuleContext,
     parameters: &AspectParameters,
@@ -443,7 +443,7 @@ fn native(aspect: Arc<dyn NativeAspectClass>) -> AspectClass {
 }
 
 /// `createAttrAspects(ImmutableList.of(...))`: a fixed list of attribute names.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:861 TestAspects.createAttrAspects
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:863 TestAspects.createAttrAspects
 fn create_attr_aspects(
     attr_aspects: &[&str],
 ) -> blaze_packages::aspect::aspect_propagation_edges_supplier::AspectPropagationEdgesSupplier<String>
@@ -464,7 +464,7 @@ fn create_attr_aspects(
 
 /// `createToolchainsAspects(ImmutableList.of(...))`: a fixed list of toolchain types, as labels
 /// relative to the main repository's package `quux`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:871 TestAspects.createToolchainsAspects
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:873 TestAspects.createToolchainsAspects
 fn create_toolchains_aspects(
     toolchains_aspects: &[&str],
 ) -> blaze_packages::aspect::aspect_propagation_edges_supplier::AspectPropagationEdgesSupplier<Label>
@@ -621,19 +621,19 @@ pub struct ExtraAttributeAspect {
 
 impl ExtraAttributeAspect {
     /// Java `ExtraAttributeAspect.PROVIDER`'s key.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:423 TestAspects.ExtraAttributeAspect.PROVIDER
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:425 TestAspects.ExtraAttributeAspect.PROVIDER
     pub fn provider_key() -> ProviderKey {
         fake_label_key("Provider")
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:432 TestAspects.ExtraAttributeAspect.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:433 TestAspects.ExtraAttributeAspect.<init>
     pub fn new(
         dep_label: &str,
         apply_to_files: bool,
         required_aspect_providers: Vec<StarlarkProviderIdentifier>,
     ) -> ExtraAttributeAspect {
         let dep_label = Label::parse_canonical_unchecked(dep_label);
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:469 TestAspects.ExtraAttributeAspect.getName
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:470 TestAspects.ExtraAttributeAspect.getName
         let name = format!(
             "{}_{}_{}",
             "ExtraAttributeAspect",
@@ -654,7 +654,7 @@ impl NativeAspectClass for ExtraAttributeAspect {
         &self.name
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:474 TestAspects.ExtraAttributeAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:475 TestAspects.ExtraAttributeAspect.getDefinition
     fn get_definition(&self, _aspect_parameters: &AspectParameters) -> Arc<AspectDefinition> {
         let this = registered_native_aspect(self.get_name());
         let mut aspect_definition = AspectDefinition::builder(native(this));
@@ -717,12 +717,12 @@ pub struct DepsVisitingFileAspect {
 
 impl DepsVisitingFileAspect {
     /// Java `DepsVisitingFileAspect.PROVIDER`'s key.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:498 TestAspects.DepsVisitingFileAspect.PROVIDER
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:500 TestAspects.DepsVisitingFileAspect.PROVIDER
     pub fn provider_key() -> ProviderKey {
         fake_label_key("AspectProvider")
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:506 TestAspects.DepsVisitingFileAspect.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:507 TestAspects.DepsVisitingFileAspect.<init>
     pub fn new(dep_attr: &str, toolchain_type: &str) -> DepsVisitingFileAspect {
         // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:532 TestAspects.DepsVisitingFileAspect.getName
         let name = format!(
@@ -759,7 +759,7 @@ impl NativeAspectClass for DepsVisitingFileAspect {
 }
 
 impl ConfiguredAspectFactory for DepsVisitingFileAspect {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:512 TestAspects.DepsVisitingFileAspect.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:513 TestAspects.DepsVisitingFileAspect.create
     fn create(
         &self,
         _target_label: &Label,
@@ -815,7 +815,7 @@ pub struct AllAttributesAspect;
 native_aspect_class!(
     AllAttributesAspect,
     "AllAttributesAspect",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:590 TestAspects.AllAttributesAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:591 TestAspects.AllAttributesAspect.getDefinition
     |_: &AllAttributesAspect, _: &AspectParameters| ALL_ATTRIBUTES_ASPECT_DEFINITION.clone(),
     base_create::<AllAttributesAspect>
 );
@@ -827,7 +827,7 @@ pub struct AllAttributesWithToolAspect;
 native_aspect_class!(
     AllAttributesWithToolAspect,
     "AllAttributesWithToolAspect",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:604 TestAspects.AllAttributesWithToolAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:605 TestAspects.AllAttributesWithToolAspect.getDefinition
     |_: &AllAttributesWithToolAspect, _: &AspectParameters| {
         ALL_ATTRIBUTES_WITH_TOOL_ASPECT_DEFINITION.clone()
     },
@@ -902,7 +902,7 @@ impl blaze_packages::starlark_defs::aspect::StarlarkNativeAspectClass
 native_aspect_class!(
     StarlarkNativeAspectWithProvider,
     "StarlarkNativeAspectWithProvider",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:663 TestAspects.StarlarkNativeAspectWithProvider.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:664 TestAspects.StarlarkNativeAspectWithProvider.getDefinition
     |_: &StarlarkNativeAspectWithProvider, _: &AspectParameters| {
         let mut builder = AspectDefinition::builder(native(
             STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone() as Arc<dyn NativeAspectClass>,
@@ -912,7 +912,7 @@ native_aspect_class!(
         )]);
         builder.build()
     },
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:671 TestAspects.StarlarkNativeAspectWithProvider.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:672 TestAspects.StarlarkNativeAspectWithProvider.create
     |_: &StarlarkNativeAspectWithProvider,
      _: &Label,
      _: &ConfiguredTarget,
@@ -934,12 +934,12 @@ pub struct ParametrizedAspectWithProvider;
 
 impl ParametrizedAspectWithProvider {
     /// The parameters of a rule: its `aspect_attr`.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:719 TestAspects.ParametrizedAspectWithProvider.getDefaultParametersExtractor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:718 TestAspects.ParametrizedAspectWithProvider.getDefaultParametersExtractor
     pub fn get_default_parameters_extractor(&self) -> AspectParametersExtractor {
         PARAMETRIZED_ASPECT_WITH_PROVIDER_EXTRACTOR.clone()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:731 TestAspects.ParametrizedAspectWithProvider.getParamAttributes
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:729 TestAspects.ParametrizedAspectWithProvider.getParamAttributes
     pub fn get_param_attributes(&self) -> Vec<String> {
         vec!["aspect_attr".to_owned()]
     }
@@ -950,12 +950,12 @@ impl ParametrizedAspectWithProvider {
 impl blaze_packages::starlark_defs::aspect::StarlarkNativeAspectClass
     for ParametrizedAspectWithProvider
 {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:719 TestAspects.ParametrizedAspectWithProvider.getDefaultParametersExtractor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:718 TestAspects.ParametrizedAspectWithProvider.getDefaultParametersExtractor
     fn get_default_parameters_extractor(&self) -> AspectParametersExtractor {
         ParametrizedAspectWithProvider::get_default_parameters_extractor(self)
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:731 TestAspects.ParametrizedAspectWithProvider.getParamAttributes
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:729 TestAspects.ParametrizedAspectWithProvider.getParamAttributes
     fn get_param_attributes(&self) -> indexmap::IndexSet<String> {
         ParametrizedAspectWithProvider::get_param_attributes(self)
             .into_iter()
@@ -981,7 +981,7 @@ static PARAMETRIZED_ASPECT_WITH_PROVIDER_EXTRACTOR: LazyLock<AspectParametersExt
 native_aspect_class!(
     ParametrizedAspectWithProvider,
     "ParametrizedAspectWithProvider",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:692 TestAspects.ParametrizedAspectWithProvider.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:693 TestAspects.ParametrizedAspectWithProvider.getDefinition
     |_: &ParametrizedAspectWithProvider, aspect_parameters: &AspectParameters| {
         let mut builder = AspectDefinition::builder(native(
             PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER.clone() as Arc<dyn NativeAspectClass>,
@@ -999,7 +999,7 @@ native_aspect_class!(
         }
         builder.build()
     },
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:708 TestAspects.ParametrizedAspectWithProvider.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:707 TestAspects.ParametrizedAspectWithProvider.create
     |_: &ParametrizedAspectWithProvider,
      _: &Label,
      _: &ConfiguredTarget,
@@ -1019,7 +1019,7 @@ pub struct ParametrizedDefinitionAspect;
 native_aspect_class!(
     ParametrizedDefinitionAspect,
     "ParametrizedDefinitionAspect",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:740 TestAspects.ParametrizedDefinitionAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:741 TestAspects.ParametrizedDefinitionAspect.getDefinition
     |_: &ParametrizedDefinitionAspect, aspect_parameters: &AspectParameters| {
         let mut builder = AspectDefinition::builder(native(
             PARAMETRIZED_DEFINITION_ASPECT.clone() as Arc<dyn NativeAspectClass>
@@ -1075,7 +1075,7 @@ pub struct WarningAspect;
 native_aspect_class!(
     WarningAspect,
     "WarningAspect",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:822 TestAspects.WarningAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:823 TestAspects.WarningAspect.getDefinition
     |_: &WarningAspect, _: &AspectParameters| WARNING_ASPECT_DEFINITION.clone(),
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:811 TestAspects.WarningAspect.create
     |_: &WarningAspect,
@@ -1096,7 +1096,7 @@ pub struct ErrorAspect;
 native_aspect_class!(
     ErrorAspect,
     "ErrorAspect",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:851 TestAspects.ErrorAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:852 TestAspects.ErrorAspect.getDefinition
     |_: &ErrorAspect, _: &AspectParameters| ERROR_ASPECT_DEFINITION.clone(),
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:841 TestAspects.ErrorAspect.create
     |_: &ErrorAspect,
@@ -1117,9 +1117,9 @@ pub struct FalseAdvertisementAspect;
 native_aspect_class!(
     FalseAdvertisementAspect,
     "FalseAdvertisementAspect",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:891 TestAspects.FalseAdvertisementAspect.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:892 TestAspects.FalseAdvertisementAspect.getDefinition
     |_: &FalseAdvertisementAspect, _: &AspectParameters| FALSE_ADVERTISEMENT_DEFINITION.clone(),
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:896 TestAspects.FalseAdvertisementAspect.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:897 TestAspects.FalseAdvertisementAspect.create
     |_: &FalseAdvertisementAspect,
      _: &Label,
      _: &ConfiguredTarget,
@@ -1159,13 +1159,13 @@ impl TransitiveInfoProvider for AspectApplyingToFilesProvider {
 native_aspect_class!(
     AspectApplyingToFiles,
     "AspectApplyingToFiles",
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:1168 TestAspects.AspectApplyingToFiles.getDefinition
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:1169 TestAspects.AspectApplyingToFiles.getDefinition
     |_: &AspectApplyingToFiles, _: &AspectParameters| {
         let mut builder = AspectDefinition::builder(native(Arc::new(AspectApplyingToFiles)));
         builder.apply_to_files(true);
         builder.build()
     },
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:1173 TestAspects.AspectApplyingToFiles.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:1174 TestAspects.AspectApplyingToFiles.create
     |_: &AspectApplyingToFiles,
      _: &Label,
      ct: &ConfiguredTarget,
@@ -1198,7 +1198,7 @@ pub static BAR_PROVIDER_ASPECT: LazyLock<Arc<BarProviderAspect>> =
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:321 TestAspects.SIMPLE_STARLARK_NATIVE_ASPECT
 pub static SIMPLE_STARLARK_NATIVE_ASPECT: LazyLock<Arc<SimpleStarlarkNativeAspect>> =
     LazyLock::new(|| Arc::new(SimpleStarlarkNativeAspect));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:323 TestAspects.PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:324 TestAspects.PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER
 pub static PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER: LazyLock<
     Arc<ParametrizedAspectWithProvider>,
 > = LazyLock::new(|| Arc::new(ParametrizedAspectWithProvider));
@@ -1208,14 +1208,14 @@ pub static STARLARK_NATIVE_ASPECT_WITH_PROVIDER: LazyLock<Arc<StarlarkNativeAspe
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:409 TestAspects.EXTRA_ATTRIBUTE_ASPECT
 pub static EXTRA_ATTRIBUTE_ASPECT: LazyLock<Arc<ExtraAttributeAspect>> =
     LazyLock::new(|| Arc::new(ExtraAttributeAspect::new("//extra", false, Vec::new())));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:411 TestAspects.EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:413 TestAspects.EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER
 pub static EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER: LazyLock<
     Arc<ExtraAttributeAspectRequiringProvider>,
 > = LazyLock::new(|| Arc::new(ExtraAttributeAspectRequiringProvider));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:560 TestAspects.PACKAGE_GROUP_ATTRIBUTE_ASPECT
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:556 TestAspects.PACKAGE_GROUP_ATTRIBUTE_ASPECT
 pub static PACKAGE_GROUP_ATTRIBUTE_ASPECT: LazyLock<Arc<PackageGroupAttributeAspect>> =
     LazyLock::new(|| Arc::new(PackageGroupAttributeAspect));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:570 TestAspects.COMPUTED_ATTRIBUTE_ASPECT
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:566 TestAspects.COMPUTED_ATTRIBUTE_ASPECT
 pub static COMPUTED_ATTRIBUTE_ASPECT: LazyLock<Arc<ComputedAttributeAspect>> =
     LazyLock::new(|| Arc::new(ComputedAttributeAspect));
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:579 TestAspects.ATTRIBUTE_ASPECT
@@ -1224,23 +1224,23 @@ pub static ATTRIBUTE_ASPECT: LazyLock<Arc<AttributeAspect>> =
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:595 TestAspects.ALL_ATTRIBUTES_ASPECT
 pub static ALL_ATTRIBUTES_ASPECT: LazyLock<Arc<AllAttributesAspect>> =
     LazyLock::new(|| Arc::new(AllAttributesAspect));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:609 TestAspects.ALL_ATTRIBUTES_WITH_TOOL_ASPECT
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:610 TestAspects.ALL_ATTRIBUTES_WITH_TOOL_ASPECT
 pub static ALL_ATTRIBUTES_WITH_TOOL_ASPECT: LazyLock<Arc<AllAttributesWithToolAspect>> =
     LazyLock::new(|| Arc::new(AllAttributesWithToolAspect));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:791 TestAspects.PARAMETRIZED_DEFINITION_ASPECT
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:785 TestAspects.PARAMETRIZED_DEFINITION_ASPECT
 pub static PARAMETRIZED_DEFINITION_ASPECT: LazyLock<Arc<ParametrizedDefinitionAspect>> =
     LazyLock::new(|| Arc::new(ParametrizedDefinitionAspect));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:793 TestAspects.ASPECT_REQUIRING_PROVIDER
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:788 TestAspects.ASPECT_REQUIRING_PROVIDER
 pub static ASPECT_REQUIRING_PROVIDER: LazyLock<Arc<AspectRequiringProvider>> =
     LazyLock::new(|| Arc::new(AspectRequiringProvider));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:794 TestAspects.ASPECT_REQUIRING_PROVIDER_SETS
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:789 TestAspects.ASPECT_REQUIRING_PROVIDER_SETS
 pub static ASPECT_REQUIRING_PROVIDER_SETS: LazyLock<Arc<AspectRequiringProviderSets>> =
     LazyLock::new(|| Arc::new(AspectRequiringProviderSets));
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:828 TestAspects.WARNING_ASPECT
 pub static WARNING_ASPECT: LazyLock<Arc<WarningAspect>> = LazyLock::new(|| Arc::new(WarningAspect));
 // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:857 TestAspects.ERROR_ASPECT
 pub static ERROR_ASPECT: LazyLock<Arc<ErrorAspect>> = LazyLock::new(|| Arc::new(ErrorAspect));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:905 TestAspects.FALSE_ADVERTISEMENT_ASPECT
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:907 TestAspects.FALSE_ADVERTISEMENT_ASPECT
 pub static FALSE_ADVERTISEMENT_ASPECT: LazyLock<Arc<FalseAdvertisementAspect>> =
     LazyLock::new(|| Arc::new(FalseAdvertisementAspect));
 
@@ -1281,19 +1281,19 @@ fn simple_definition(aspect: Arc<dyn NativeAspectClass>) -> Arc<AspectDefinition
     AspectDefinition::builder(native(aspect)).build()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:327 TestAspects.SIMPLE_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:328 TestAspects.SIMPLE_ASPECT_DEFINITION
 static SIMPLE_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| simple_definition(SIMPLE_ASPECT.clone()));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:329 TestAspects.FOO_PROVIDER_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:330 TestAspects.FOO_PROVIDER_ASPECT_DEFINITION
 static FOO_PROVIDER_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| simple_definition(FOO_PROVIDER_ASPECT.clone()));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:331 TestAspects.BAR_PROVIDER_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:332 TestAspects.BAR_PROVIDER_ASPECT_DEFINITION
 static BAR_PROVIDER_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| simple_definition(BAR_PROVIDER_ASPECT.clone()));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:333 TestAspects.SIMPLE_STARLARK_NATIVE_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:334 TestAspects.SIMPLE_STARLARK_NATIVE_ASPECT_DEFINITION
 static SIMPLE_STARLARK_NATIVE_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| simple_definition(SIMPLE_STARLARK_NATIVE_ASPECT.clone()));
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:413 TestAspects.EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:414 TestAspects.EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_DEFINITION
 static EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| {
         let mut builder =
@@ -1307,7 +1307,7 @@ static EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_DEFINITION: LazyLock<Arc<Aspect
             )]);
         builder.build()
     });
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:562 TestAspects.PACKAGE_GROUP_ATTRIBUTE_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:558 TestAspects.PACKAGE_GROUP_ATTRIBUTE_ASPECT_DEFINITION
 static PACKAGE_GROUP_ATTRIBUTE_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| {
         let mut builder = AspectDefinition::builder(native(PACKAGE_GROUP_ATTRIBUTE_ASPECT.clone()));
@@ -1335,7 +1335,7 @@ static ALL_ATTRIBUTES_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> = LazyL
     builder.propagate_to_attributes(create_attr_aspects(&["*"]));
     builder.build()
 });
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:611 TestAspects.ALL_ATTRIBUTES_WITH_TOOL_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:612 TestAspects.ALL_ATTRIBUTES_WITH_TOOL_ASPECT_DEFINITION
 static ALL_ATTRIBUTES_WITH_TOOL_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| {
         let mut builder =
@@ -1351,7 +1351,7 @@ static ALL_ATTRIBUTES_WITH_TOOL_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition
             );
         builder.build()
     });
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:795 TestAspects.ASPECT_REQUIRING_PROVIDER_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:791 TestAspects.ASPECT_REQUIRING_PROVIDER_DEFINITION
 static ASPECT_REQUIRING_PROVIDER_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| {
         let mut builder = AspectDefinition::builder(native(ASPECT_REQUIRING_PROVIDER.clone()));
@@ -1362,7 +1362,7 @@ static ASPECT_REQUIRING_PROVIDER_DEFINITION: LazyLock<Arc<AspectDefinition>> =
             .propagate_to_attributes(create_attr_aspects(&["foo"]));
         builder.build()
     });
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:800 TestAspects.ASPECT_REQUIRING_PROVIDER_SETS_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:796 TestAspects.ASPECT_REQUIRING_PROVIDER_SETS_DEFINITION
 static ASPECT_REQUIRING_PROVIDER_SETS_DEFINITION: LazyLock<Arc<AspectDefinition>> =
     LazyLock::new(|| {
         let mut builder = AspectDefinition::builder(native(ASPECT_REQUIRING_PROVIDER_SETS.clone()));
@@ -1372,7 +1372,7 @@ static ASPECT_REQUIRING_PROVIDER_SETS_DEFINITION: LazyLock<Arc<AspectDefinition>
         ]);
         builder.build()
     });
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:830 TestAspects.WARNING_ASPECT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:829 TestAspects.WARNING_ASPECT_DEFINITION
 static WARNING_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> = LazyLock::new(|| {
     let mut builder = AspectDefinition::builder(native(WARNING_ASPECT.clone()));
     builder.propagate_to_attributes(create_attr_aspects(&["bar"]));
@@ -1384,7 +1384,7 @@ static ERROR_ASPECT_DEFINITION: LazyLock<Arc<AspectDefinition>> = LazyLock::new(
     builder.propagate_to_attributes(create_attr_aspects(&["bar"]));
     builder.build()
 });
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:907 TestAspects.FALSE_ADVERTISEMENT_DEFINITION
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:909 TestAspects.FALSE_ADVERTISEMENT_DEFINITION
 static FALSE_ADVERTISEMENT_DEFINITION: LazyLock<Arc<AspectDefinition>> = LazyLock::new(|| {
     let mut builder = AspectDefinition::builder(native(FALSE_ADVERTISEMENT_ASPECT.clone()));
     builder.advertise_provider(&[StarlarkProviderIdentifier::for_key(required_provider_key())]);
@@ -1420,7 +1420,7 @@ fn label_list_with_aspect(name: &str, aspect: Arc<dyn NativeAspectClass>) -> Att
 }
 
 /// Java `TEST_ASPECT_PARAMETERS_EXTRACTOR`: `baz` when it is a non-empty string attribute.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:962 TestAspects.TEST_ASPECT_PARAMETERS_EXTRACTOR
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:959 TestAspects.TEST_ASPECT_PARAMETERS_EXTRACTOR
 static TEST_ASPECT_PARAMETERS_EXTRACTOR: LazyLock<AspectParametersExtractor> =
     LazyLock::new(|| {
         AspectParametersExtractor::new(|rule: &Rule| {

@@ -98,7 +98,7 @@ pub fn matches(pattern: &str, s: &str) -> bool {
     regex.matches(s)
 }
 
-/// One element of the regular expression Java compiles a wildcard into.
+/// One element of the regex Java compiles a wildcard into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
     /// A literal character.
@@ -110,7 +110,7 @@ enum Token {
     AnyMany,
 }
 
-/// The regular expression of a wildcard, as Java builds it: "*" becomes `.*`, "?" becomes `.`,
+/// The regex Java builds from a wildcard: "*" becomes `.*`, "?" becomes `.`,
 /// regexp metacharacters allowed in wildcards are escaped, and "(" / ")" are dropped.
 ///
 /// PORT: Java compiles a `java.util.regex.Pattern`; the expression only ever contains literals,

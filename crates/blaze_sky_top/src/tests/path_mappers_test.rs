@@ -38,7 +38,7 @@ mod fake_action_execution_context {
     use indexmap::IndexMap;
 
     /// `FakeActionInputFileCache` with no inputs: every lookup answers null.
-    // Java: src/test/java/com/google/devtools/build/lib/exec/util/FakeActionInputFileCache.java FakeActionInputFileCache
+    // Java: src/test/java/com/google/devtools/build/lib/exec/util/FakeActionInputFileCache.java:38 FakeActionInputFileCache
     pub struct FakeActionInputFileCache;
 
     impl InputMetadataProvider for FakeActionInputFileCache {

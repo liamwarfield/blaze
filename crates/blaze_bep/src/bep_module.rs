@@ -205,14 +205,43 @@ impl BuildEvent for BuildEventPost {
     }
 }
 
+/// The format of a build event file.
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:162 BuildEventServiceModule.BuildEventFileType
+#[allow(clippy::upper_case_acronyms)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildEventFileType {
+    TEXT,
+    JSON,
+    BINARY,
+}
+
+/// Opens the stream of a `--build_event_*_file`.
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1016 BuildEventServiceModule.BuildEventOutputStreamFactory
+pub trait BuildEventOutputStreamFactory: Send + Sync {
+    // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1017 BuildEventServiceModule.BuildEventOutputStreamFactory.create
+    fn create(
+        &self,
+        event_file_type: BuildEventFileType,
+        file_path: &str,
+    ) -> std::io::Result<Box<dyn Write + Send>>;
+}
+
 /// Where the BEP files go and what the command environment contributes.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BepCommandContext {
-    /// `DestinationRelativeTo.WORKSPACE_OR_HOME`: relative `--build_event_*_file` paths are
-    /// resolved against the workspace (`env.getWorkspace()`).
-    pub workspace_or_home: blaze_vfs::Path,
+    /// `buildEventOutputStreamFactory`: the command's (the runtime's instrumentation output
+    /// factory, relative to the workspace).
+    pub output_stream_factory: Arc<dyn BuildEventOutputStreamFactory>,
     /// `CommonCommandOptions.oomMessage`.
     pub oom_message: String,
+}
+
+impl std::fmt::Debug for BepCommandContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BepCommandContext")
+            .field("oom_message", &self.oom_message)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Builds the streamer of a command (the BEP part of `BuildEventServiceModule.beforeCommand`).
@@ -286,8 +315,8 @@ impl BuildEventStreamerBuilder {
         let mut errors = Vec::new();
 
         if !bes_stream_options.build_event_text_file.is_empty() {
-            match open_output(
-                &ctx.workspace_or_home,
+            match ctx.output_stream_factory.create(
+                BuildEventFileType::TEXT,
                 &bes_stream_options.build_event_text_file,
             ) {
                 Ok(out) => transports.push(Arc::new(TextFormatFileTransport::new(
@@ -308,8 +337,8 @@ impl BuildEventStreamerBuilder {
             }
         }
         if !bes_stream_options.build_event_binary_file.is_empty() {
-            match open_output(
-                &ctx.workspace_or_home,
+            match ctx.output_stream_factory.create(
+                BuildEventFileType::BINARY,
                 &bes_stream_options.build_event_binary_file,
             ) {
                 Ok(out) => transports.push(Arc::new(BinaryFormatFileTransport::new(
@@ -330,8 +359,8 @@ impl BuildEventStreamerBuilder {
             }
         }
         if !bes_stream_options.build_event_json_file.is_empty() {
-            match open_output(
-                &ctx.workspace_or_home,
+            match ctx.output_stream_factory.create(
+                BuildEventFileType::JSON,
                 &bes_stream_options.build_event_json_file,
             ) {
                 Ok(out) => transports.push(Arc::new(JsonFormatFileTransport::new(
@@ -421,26 +450,9 @@ impl ThrowingBuildEventArtifactUploaderSupplier {
     }
 }
 
-// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1029 BuildEventServiceModule.BuildEventOutputStreamFactoryImpl.create
-// The factory itself (an interface with one implementation, made per command) is this function
-// with the base it closes over.
-// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1017 BuildEventServiceModule.BuildEventOutputStreamFactory.create
-// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1024 BuildEventServiceModule.BuildEventOutputStreamFactoryImpl.<init>
-// PORT: skipped (rust-idiom): one implementation called directly: BuildEventServiceModule.createBuildEventOutputStreamFactory
+// The factory's implementation is the runtime's (blaze_runtime commands/bep.rs), as Java's
+// BuildEventOutputStreamFactoryImpl reads the command environment.
 // PORT: skipped, test-only hooks (@VisibleForTesting): BuildEventServiceModule.setBuildEventOutputStreamFactory, BuildEventServiceModule.getBepTransports
-// Java: com/google/devtools/build/lib/runtime/LocalInstrumentationOutput.java:64 LocalInstrumentationOutput.createOutputStream
-fn open_output(base: &blaze_vfs::Path, file_path: &str) -> std::io::Result<Box<dyn Write + Send>> {
-    // createInstrumentationOutput(..., DestinationRelativeTo.WORKSPACE_OR_HOME, ...,
-    // createParent=true): env.getWorkspace().getRelative(destination).
-    let path = base.get_relative(&blaze_vfs::PathFragment::create(file_path));
-    // if (createParent) path.getParentDirectory().createDirectoryAndParents();
-    if let Some(parent) = path.get_parent_directory() {
-        parent.create_directory_and_parents()?;
-    }
-    // new BufferedOutputStream(path.getOutputStream())
-    let f = path.get_output_stream()?;
-    Ok(Box::new(std::io::BufWriter::new(f)))
-}
 
 /// A transport that could not be created: `reportError(reporter, moduleEnvironment, message,
 /// exception, BES_LOCAL_WRITE_ERROR)` in `createBepTransports`.

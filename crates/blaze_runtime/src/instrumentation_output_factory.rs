@@ -88,6 +88,24 @@ pub struct InstrumentationOutputEnv {
 }
 
 impl InstrumentationOutputEnv {
+    /// A view from its parts. Java's tests read them from the environment of
+    /// `BlazeRuntimeWrapper.newCommand()`, which Blaze does not have.
+    pub fn new(
+        options: Arc<OptionsParsingResult>,
+        output_base: Path,
+        workspace: Option<Path>,
+        working_directory: Path,
+        file_system: FileSystemRef,
+    ) -> Self {
+        InstrumentationOutputEnv {
+            options,
+            output_base,
+            workspace,
+            working_directory,
+            file_system,
+        }
+    }
+
     /// The view of `env`.
     pub fn of(env: &CommandEnvironment) -> Self {
         InstrumentationOutputEnv {

@@ -67,7 +67,7 @@ const RULES: [[bool; LAST_TYPE + 1]; LAST_TYPE + 1] = {
     rules
 };
 
-// Hangul syllables
+// Precomposed Korean syllable block.
 const SYLLABLE_BASE: i32 = 0xAC00;
 const LCOUNT: i32 = 19;
 const VCOUNT: i32 = 21;
@@ -118,9 +118,9 @@ pub(crate) fn next_boundary(src: &[u16], off: i32, limit: i32) -> i32 {
         }
 
         if gb11 && t0 == ZWJ && t1 == EXTENDED_PICTOGRAPHIC {
-            // continue for gb11
+            // rule GB11: no break inside an emoji ZWJ sequence
         } else if ri_count % 2 == 1 && t0 == RI && t1 == RI {
-            // continue for gb12
+            // rules GB12/GB13: regional indicators pair up
         } else if RULES[t0][t1] {
             if ret > off {
                 break;
@@ -163,7 +163,7 @@ fn get_type(cp: i32) -> usize {
     if cp < 0x007F {
         // ASCII
         if cp < 32 {
-            // Control characters
+            // C0 range (below U+0020)
             if cp == 0x000D {
                 return CR;
             }
@@ -243,7 +243,7 @@ fn get_type(cp: i32) -> usize {
             if cp == 0x0E33 || cp == 0x0EB3 {
                 return SPACINGMARK;
             }
-            // hangul jamo
+            // Korean conjoining letters, U+1100..U+11FF
             if (0x1100..=0x11FF).contains(&cp) {
                 if cp <= 0x115F {
                     return L;
@@ -253,7 +253,7 @@ fn get_type(cp: i32) -> usize {
                 }
                 return T;
             }
-            // hangul syllables
+            // precomposed Korean syllable: LV or LVT by its index
             let sindex = cp - SYLLABLE_BASE;
             if (0..SCOUNT).contains(&sindex) {
                 if sindex % TCOUNT == 0 {
@@ -261,11 +261,11 @@ fn get_type(cp: i32) -> usize {
                 }
                 return LVT;
             }
-            // hangul jamo_extended A
+            // Korean conjoining letters, extension block A
             if (0xA960..=0xA97C).contains(&cp) {
                 return L;
             }
-            // hangul jamo_extended B
+            // Korean conjoining letters, extension block B (and the listed others)
             if (0xD7B0..=0xD7C6).contains(&cp) || cp == 0x16D63 || (0x16D67..=0x16D6A).contains(&cp)
             {
                 return V;

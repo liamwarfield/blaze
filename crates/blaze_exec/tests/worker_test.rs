@@ -37,7 +37,7 @@ fn serialize_response_to_proto_bytes(response: &WorkResponse) -> Vec<u8> {
     buf
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerTest.java:71 WorkerTest.createTestWorker
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerTest.java:70 WorkerTest.createTestWorker
 fn create_test_worker(
     output_stream_bytes: Vec<u8>,
     protocol_format: WorkerProtocolFormat,
@@ -191,7 +191,7 @@ fn test_get_response_destroyed_worker_throws() {
     assert!(matches!(response(&test_worker, 0), Err(WorkerError::Io(_))));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerTest.java:193 WorkerTest.verifyGetResponseFailure
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerTest.java:192 WorkerTest.verifyGetResponseFailure
 fn verify_get_response_failure(response_string: &str, expected_error: &str) {
     let test_worker = create_test_worker(
         format!("{response_string}\n").into_bytes(),

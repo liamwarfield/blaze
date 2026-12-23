@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use crate::testing::{BuildViewTestCase, base_artifact_names};
 
 /// `@Before createBuildFilesAndHostPlatform`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:145 StarlarkRuleImplementationFunctionsTest.createBuildFilesAndHostPlatform
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:146 StarlarkRuleImplementationFunctionsTest.createBuildFilesAndHostPlatform
 fn set_up() -> BuildViewTestCase {
     let mut t = BuildViewTestCase::new();
     t.scratch
@@ -113,7 +113,7 @@ fn check_eval_error_contains(t: &mut BuildViewTestCase, msg: &str, lines: &[&str
     t.with_rule_context_eval("//foo:foo", |ev| ev.check_eval_error_contains(msg, lines));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:421 StarlarkRuleImplementationFunctionsTest.testCreateSpawnActionShellCommandList
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:422 StarlarkRuleImplementationFunctionsTest.testCreateSpawnActionShellCommandList
 #[test]
 fn test_create_spawn_action_shell_command_list() {
     let mut t = set_up();
@@ -136,7 +136,7 @@ fn test_create_spawn_action_shell_command_list() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:488 StarlarkRuleImplementationFunctionsTest.testCreateSpawnActionUnknownParam
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:489 StarlarkRuleImplementationFunctionsTest.testCreateSpawnActionUnknownParam
 #[test]
 fn test_create_spawn_action_unknown_param() {
     let mut t = set_up();
@@ -150,7 +150,7 @@ fn test_create_spawn_action_unknown_param() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:521 StarlarkRuleImplementationFunctionsTest.testRunShellArgumentsWithCommandSequence
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:522 StarlarkRuleImplementationFunctionsTest.testRunShellArgumentsWithCommandSequence
 #[test]
 fn test_run_shell_arguments_with_command_sequence() {
     let mut t = set_up();
@@ -166,7 +166,7 @@ fn test_run_shell_arguments_with_command_sequence() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1045 StarlarkRuleImplementationFunctionsTest.testBadParamTypeErrorMessage
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1046 StarlarkRuleImplementationFunctionsTest.testBadParamTypeErrorMessage
 #[test]
 fn test_bad_param_type_error_message() {
     let mut t = set_up();
@@ -196,7 +196,7 @@ fn only_template_expansion_action(actions: &[ActionRef]) -> &TemplateExpansionAc
         .expect("ClassCastException: not a TemplateExpansionAction")
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1056 StarlarkRuleImplementationFunctionsTest.testCreateTemplateAction
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1057 StarlarkRuleImplementationFunctionsTest.testCreateTemplateAction
 #[test]
 fn test_create_template_action() {
     let mut t = set_up();
@@ -225,7 +225,7 @@ fn test_create_template_action() {
     assert!(!action.make_executable());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1079 StarlarkRuleImplementationFunctionsTest.testCreateTemplateActionUnicode
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1080 StarlarkRuleImplementationFunctionsTest.testCreateTemplateActionUnicode
 #[test]
 fn test_create_template_action_unicode() {
     // The following array contains bytes that represent a string of length two when treated as
@@ -265,7 +265,7 @@ fn runfile_artifact_names(t: &mut BuildViewTestCase, label: &str, expr: &str) ->
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1104 StarlarkRuleImplementationFunctionsTest.testRunfilesAddFromDependencies
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1105 StarlarkRuleImplementationFunctionsTest.testRunfilesAddFromDependencies
 #[test]
 fn test_runfiles_add_from_dependencies() {
     let mut t = set_up();
@@ -277,7 +277,7 @@ fn test_runfiles_add_from_dependencies() {
     assert!(names.iter().any(|n| n == "libjl.jar"), "{names:?}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1112 StarlarkRuleImplementationFunctionsTest.testRunfilesBadListGenericType
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1113 StarlarkRuleImplementationFunctionsTest.testRunfilesBadListGenericType
 #[test]
 fn test_runfiles_bad_list_generic_type() {
     let mut t = set_up();
@@ -288,7 +288,7 @@ fn test_runfiles_bad_list_generic_type() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1120 StarlarkRuleImplementationFunctionsTest.testRunfilesBadSetGenericType
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1121 StarlarkRuleImplementationFunctionsTest.testRunfilesBadSetGenericType
 #[test]
 fn test_runfiles_bad_set_generic_type() {
     let mut t = set_up();
@@ -299,7 +299,7 @@ fn test_runfiles_bad_set_generic_type() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1128 StarlarkRuleImplementationFunctionsTest.testRunfilesBadMapGenericType
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1129 StarlarkRuleImplementationFunctionsTest.testRunfilesBadMapGenericType
 #[test]
 fn test_runfiles_bad_map_generic_type() {
     let mut t = set_up();
@@ -323,7 +323,7 @@ fn test_runfiles_bad_map_generic_type() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1145 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromArtifact
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1146 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromArtifact
 #[test]
 fn test_runfiles_artifacts_from_artifact() {
     let mut t = set_up();
@@ -335,7 +335,7 @@ fn test_runfiles_artifacts_from_artifact() {
     assert!(names.iter().any(|n| n == "t.exe"), "{names:?}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1152 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromIterableArtifacts
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1153 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromIterableArtifacts
 #[test]
 fn test_runfiles_artifacts_from_iterable_artifacts() {
     let mut t = set_up();
@@ -347,7 +347,7 @@ fn test_runfiles_artifacts_from_iterable_artifacts() {
     assert_eq!(names, ["a.txt", "b.img"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1160 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromNestedSetArtifacts
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1161 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromNestedSetArtifacts
 #[test]
 fn test_runfiles_artifacts_from_nested_set_artifacts() {
     let mut t = set_up();
@@ -359,7 +359,7 @@ fn test_runfiles_artifacts_from_nested_set_artifacts() {
     assert_eq!(names, ["a.txt", "b.img"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1169 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromDefaultAndFiles
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1170 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromDefaultAndFiles
 #[test]
 fn test_runfiles_artifacts_from_default_and_files() {
     let mut t = set_up();
@@ -374,7 +374,7 @@ fn test_runfiles_artifacts_from_default_and_files() {
     assert_eq!(names, ["libjl.jar", "gl.a", "gl.gcgox"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1181 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromSymlink
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1182 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromSymlink
 #[test]
 fn test_runfiles_artifacts_from_symlink() {
     let mut t = set_up();
@@ -386,7 +386,7 @@ fn test_runfiles_artifacts_from_symlink() {
     assert_eq!(names, ["a.txt"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1189 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromRootSymlink
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1190 StarlarkRuleImplementationFunctionsTest.testRunfilesArtifactsFromRootSymlink
 #[test]
 fn test_runfiles_artifacts_from_root_symlink() {
     let mut t = set_up();
@@ -398,7 +398,7 @@ fn test_runfiles_artifacts_from_root_symlink() {
     assert_eq!(names, ["a.txt"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1202 StarlarkRuleImplementationFunctionsTest.testRunfilesBadKeywordArguments
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:1203 StarlarkRuleImplementationFunctionsTest.testRunfilesBadKeywordArguments
 #[test]
 fn test_runfiles_bad_keyword_arguments() {
     let mut t = set_up();
@@ -409,7 +409,7 @@ fn test_runfiles_bad_keyword_arguments() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2556 StarlarkRuleImplementationFunctionsTest.testMultipleLazyArgsMixedWithStrings
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2557 StarlarkRuleImplementationFunctionsTest.testMultipleLazyArgsMixedWithStrings
 #[test]
 fn test_multiple_lazy_args_mixed_with_strings() {
     let mut t = set_up();
@@ -483,7 +483,7 @@ fn param_file_write_action_for_action(
     None
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2581 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFile
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2582 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFile
 #[test]
 fn test_lazy_args_with_param_file() {
     let mut t = set_up();
@@ -520,7 +520,7 @@ fn test_lazy_args_with_param_file() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2611 StarlarkRuleImplementationFunctionsTest.testWriteArgsToParamFile
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2612 StarlarkRuleImplementationFunctionsTest.testWriteArgsToParamFile
 #[test]
 fn test_write_args_to_param_file() {
     let mut t = set_up();
@@ -543,7 +543,7 @@ fn test_write_args_to_param_file() {
     assert_eq!(param_action.get_arguments().unwrap(), ["--foo"]);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2632 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFileInvalidFormatString
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2633 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFileInvalidFormatString
 #[test]
 fn test_lazy_args_with_param_file_invalid_format_string() {
     let mut t = set_up();
@@ -561,7 +561,7 @@ fn test_lazy_args_with_param_file_invalid_format_string() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2645 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFileInvalidFormat
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2646 StarlarkRuleImplementationFunctionsTest.testLazyArgsWithParamFileInvalidFormat
 #[test]
 fn test_lazy_args_with_param_file_invalid_format() {
     let mut t = set_up();
@@ -586,7 +586,7 @@ fn assert_fail_fast(t: &mut BuildViewTestCase, label: &str) -> String {
         .unwrap_or_default()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2796 StarlarkRuleImplementationFunctionsTest.testLazyArgsObjectImmutability
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2797 StarlarkRuleImplementationFunctionsTest.testLazyArgsObjectImmutability
 #[test]
 fn test_lazy_args_object_immutability() {
     let mut t = set_up();
@@ -623,7 +623,7 @@ fn test_lazy_args_object_immutability() {
     assert!(e.contains("trying to mutate a frozen Args value"), "{e}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2948 StarlarkRuleImplementationFunctionsTest.testArgsBuiltTwiceWithExternalLabel
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:2949 StarlarkRuleImplementationFunctionsTest.testArgsBuiltTwiceWithExternalLabel
 #[test]
 fn test_args_built_twice_with_external_label() {
     let mut t = set_up();
@@ -652,7 +652,7 @@ fn test_args_built_twice_with_external_label() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4150 StarlarkRuleImplementationFunctionsTest.testParamFileHasDirectoryAsInput
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4151 StarlarkRuleImplementationFunctionsTest.testParamFileHasDirectoryAsInput
 #[test]
 fn test_param_file_has_directory_as_input() {
     let mut t = set_up();
@@ -686,7 +686,7 @@ fn test_param_file_has_directory_as_input() {
 // `def mock(mandatory, optional=None, *, mandatory_key, optional_key='x')`, the test's
 // `@StarlarkMethod` (Java: `defineTestMethods`, `Starlark.addMethods(env, this)`): returns its
 // arguments as a dict.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:116 StarlarkRuleImplementationFunctionsTest.mock
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:131 StarlarkRuleImplementationFunctionsTest.mock
 #[starlark::starlark_module]
 fn test_methods(builder: &mut starlark::environment::GlobalsBuilder) {
     fn mock<'v>(
@@ -707,7 +707,7 @@ fn test_methods(builder: &mut starlark::environment::GlobalsBuilder) {
 }
 
 /// `defineTestMethods()`: binds `mock` in the test module.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:240 StarlarkRuleImplementationFunctionsTest.defineTestMethods
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:243 StarlarkRuleImplementationFunctionsTest.defineTestMethods
 fn define_test_methods(ev: &mut blaze_analysis::starlark::testing::RuleContextEval<'_, '_>) {
     static TEST_METHODS: std::sync::OnceLock<starlark::environment::Globals> =
         std::sync::OnceLock::new();
@@ -741,7 +741,7 @@ fn mock_params(
 }
 
 /// `checkStarlarkFunctionError(errorSubstring, line)`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:248 StarlarkRuleImplementationFunctionsTest.checkStarlarkFunctionError
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:251 StarlarkRuleImplementationFunctionsTest.checkStarlarkFunctionError
 fn check_starlark_function_error(t: &mut BuildViewTestCase, error_substring: &str, line: &str) {
     let message = t.with_rule_context_eval("//foo:foo", |ev| {
         define_test_methods(ev);
@@ -772,7 +772,7 @@ fn create_test_spawn_action(ev: &mut blaze_analysis::starlark::testing::RuleCont
 }
 
 /// `assertArtifactFilenames(artifacts, expected...)`: the file names contain at least `expected`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:225 StarlarkRuleImplementationFunctionsTest.assertArtifactFilenames
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:227 StarlarkRuleImplementationFunctionsTest.assertArtifactFilenames
 fn assert_artifact_filenames(artifacts: &[blaze_actions::Artifact], expected: &[&str]) {
     let filenames: Vec<String> = artifacts
         .iter()
@@ -964,7 +964,7 @@ fn matches_java(pattern: &str, value: &str) -> bool {
 }
 
 /// `assertMatches(description, expectedPattern, computedValue)`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:883 StarlarkRuleImplementationFunctionsTest.assertMatches
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:882 StarlarkRuleImplementationFunctionsTest.assertMatches
 fn assert_matches(description: &str, expected_pattern: &str, computed_value: &str) {
     assert!(
         matches_java(expected_pattern, computed_value),
@@ -973,7 +973,7 @@ fn assert_matches(description: &str, expected_pattern: &str, computed_value: &st
 }
 
 /// `runExpansion(command, expectedPattern)`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:876 StarlarkRuleImplementationFunctionsTest.runExpansion
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:875 StarlarkRuleImplementationFunctionsTest.runExpansion
 fn run_expansion(
     ev: &mut blaze_analysis::starlark::testing::RuleContextEval<'_, '_>,
     command: &str,
@@ -1087,7 +1087,7 @@ fn expand_target_file_contents(t: &mut BuildViewTestCase) -> String {
 
 /// `getMyInfoFromTarget(getConfiguredTarget(label))`: the `//myinfo:myinfo.bzl` `MyInfo` of the
 /// target.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:233 StarlarkRuleImplementationFunctionsTest.getMyInfoFromTarget
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:235 StarlarkRuleImplementationFunctionsTest.getMyInfoFromTarget
 fn my_info(t: &mut BuildViewTestCase, label: &str) -> starlark::values::OwnedFrozenValue {
     let target = t
         .get_configured_target(label)
@@ -1322,7 +1322,7 @@ fn get_digest_mode(command_line: &CommandLineRef, output_paths_mode: OutputPaths
 }
 
 /// `NON_TRIVIAL_PATH_MAPPER`: `path.subFragment(0, 1).getChild("cfg").getRelative(path.subFragment(2))`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4068 StarlarkRuleImplementationFunctionsTest.NON_TRIVIAL_PATH_MAPPER
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4072 StarlarkRuleImplementationFunctionsTest.NON_TRIVIAL_PATH_MAPPER
 struct NonTrivialPathMapper;
 
 impl PathMapper for NonTrivialPathMapper {
@@ -1334,7 +1334,7 @@ impl PathMapper for NonTrivialPathMapper {
 }
 
 /// `getArguments(commandLine, pathMapper)`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4071 StarlarkRuleImplementationFunctionsTest.getArguments
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:4075 StarlarkRuleImplementationFunctionsTest.getArguments
 fn get_arguments(command_line: &CommandLineRef, path_mapper: &dyn PathMapper) -> Vec<String> {
     command_line.arguments_with(None, path_mapper).unwrap()
 }
@@ -4772,7 +4772,7 @@ fn starlark_custom_command_line_key_computation_list_of_labels_repo_mapping_chan
     assert_eq!(get_digest(command_line1), get_digest(command_line2));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3695 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_nestedSetOfLabels_repoMappingChanges_relevant
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3696 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_nestedSetOfLabels_repoMappingChanges_relevant
 #[test]
 fn starlark_custom_command_line_key_computation_nested_set_of_labels_repo_mapping_changes_relevant()
 {

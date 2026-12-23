@@ -171,8 +171,10 @@ impl RuleDefinitionEnvironment for ToolsEnv {
 }
 
 /// An unset tools repository read.
-// PORT: Java's getter returns null and its reader fails where it uses the value; Blaze fails at
-// the read. No module at the pin leaves it unset in a runtime that reads it.
+// PORT: Java's getter returns null and its reader fails where it uses the value; Blaze's
+// `get_tools_repository` (and the rule definitions' environment) fails at the read instead. The
+// reader that accepts null (RepositoryMappingFunction.java:85) uses
+// `get_tools_repository_or_null`.
 fn null_tools_repository() -> ! {
     panic!("NullPointerException: toolsRepository is null (setToolsRepository was not called)")
 }
@@ -289,6 +291,14 @@ impl RuleClassProvider {
         self.tools_repository
             .as_ref()
             .unwrap_or_else(|| null_tools_repository())
+    }
+
+    /// [`Self::get_tools_repository`] for a reader that accepts an unset value.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:745 ConfiguredRuleClassProvider.getToolsRepository
+    // PORT: Java's getter returns null when no module set the tools repository; this form gives
+    // that `None` to the readers that check for null (RepositoryMappingFunction.java:85).
+    pub fn get_tools_repository_or_null(&self) -> Option<&RepositoryName> {
+        self.tools_repository.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:757 ConfiguredRuleClassProvider.getBuiltinsBzlPackagePathInSource

@@ -365,7 +365,7 @@ impl RecordingEventBus {
 }
 
 /// `AnalysisTestCase.Flag`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:110 AnalysisTestCase.Flag
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:117 AnalysisTestCase.Flag
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flag {
     KeepGoing,
@@ -528,7 +528,7 @@ impl DiffAwareness for HarnessDiffAwareness {
 }
 
 /// The test case's `TimestampGranularityMonitor` clock: `BlazeClock.instance()`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:321 BuildViewTestCase.initializeSkyframeExecutor
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
 struct HarnessClock;
 
 impl blaze_util::profiler::Clock for HarnessClock {
@@ -728,6 +728,9 @@ pub struct BuildViewTestCase {
     result_graph: Option<Arc<DetachedGraph>>,
     /// The token of the harness's current command ([`IncrementalCommand::command_token`]).
     command_token: u64,
+    /// The `trackIncrementalState` of the harness's commands (true, Java's default; see
+    /// [`BuildViewTestCase::set_track_incremental_state_for_testing`]).
+    track_incremental_state: bool,
     /// `tsgm` (BuildViewTestCase.java:321).
     tsgm: Arc<TimestampGranularityMonitor>,
     /// The action lookup nodes and their versions as the last
@@ -774,7 +777,7 @@ impl BuildViewTestCase {
     }
 
     /// `@Before` of `FoundationTestCase` and `AnalysisTestCase.createMocks`.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:167 AnalysisTestCase.createMocks
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:169 AnalysisTestCase.createMocks
     pub fn analysis_test_case() -> BuildViewTestCase {
         Self::create(TestCaseKind::Analysis)
     }
@@ -863,7 +866,7 @@ impl BuildViewTestCase {
             universe_exec_config: None,
             // `delegatingSyscallCache.setDelegate(SyscallCache.NO_CACHE)` (the delegate a new
             // DelegatingSyscallCache starts with).
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:170 AnalysisTestCase.createMocks
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:169 AnalysisTestCase.createMocks
             delegating_syscall_cache: Arc::new(
                 blaze_vfs::syscall_cache::DelegatingSyscallCache::new(),
             ),
@@ -871,6 +874,7 @@ impl BuildViewTestCase {
             pending_files,
             result_graph: None,
             command_token: 1,
+            track_incremental_state: true,
             tsgm: Arc::new(TimestampGranularityMonitor::new(Arc::new(HarnessClock))),
             current_action_lookup_keys: std::collections::HashMap::new(),
             previous_proxy_node_keys: std::collections::HashSet::new(),
@@ -932,7 +936,7 @@ impl BuildViewTestCase {
         s
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:111 FoundationTestCase.assertNoEvents
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:122 FoundationTestCase.assertNoEvents
     pub fn assert_no_events(&self) {
         let events_string = self.events_to_string();
         assert!(events_string.is_empty(), "{events_string}");
@@ -1000,7 +1004,7 @@ impl BuildViewTestCase {
         }
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:380 MoreAsserts.assertContainsEventWithFrequency
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:474 MoreAsserts.assertContainsEventWithFrequency
     pub fn assert_contains_event_with_frequency(
         &self,
         expected_message: &str,
@@ -1020,7 +1024,7 @@ impl BuildViewTestCase {
     }
 
     /// `assertContainsEventsInOrder`.
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:400 MoreAsserts.assertContainsEventsInOrder
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:431 MoreAsserts.assertContainsEventsInOrder
     pub fn assert_contains_events_in_order(&self, expected_messages: &[&str]) {
         let events: Vec<String> = self
             .event_collector
@@ -1053,13 +1057,13 @@ impl BuildViewTestCase {
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:632 BuildViewTestCase.getDefaultsForConfiguration
     fn get_defaults_for_configuration(&self) -> Vec<String> {
         match self.kind {
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:183 ConfigurationTestCase.parseBuildOptionsWithTestOptions
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:199 ConfigurationTestCase.parseBuildOptionsWithTestOptions
             TestCaseKind::BuildView | TestCaseKind::Configuration => PRODUCT_SPECIFIC_FLAGS
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
             TestCaseKind::Analysis => {
-                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:291 AnalysisTestCase.useConfiguration
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:282 AnalysisTestCase.useConfiguration
                 let mut args = Vec::new();
                 if self.default_flags.contains(Flag::PublicVisibility) {
                     args.push("--default_visibility=public".to_string());
@@ -1119,7 +1123,7 @@ impl BuildViewTestCase {
             // creates them first; its delete then also removes the new target configuration's
             // node unless it is the active one, and the node is evaluated again, an equal value,
             // on its next request).
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:683 BuildViewTestCase.createBuildView
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:669 BuildViewTestCase.createBuildView
             self.incremental.handle_analysis_invalidating_change();
             self.new_build_view_for_testing();
             // Java creates the configurations here.
@@ -1227,7 +1231,7 @@ impl BuildViewTestCase {
     /// configured target of `label` (Java `new StarlarkRuleContext(getRuleContextForStarlark(
     /// getConfiguredTarget(label)), null)`), with the .bzl environment's symbols predeclared.
     /// Panics (Java: the exception `createRuleContext` throws) if the target does not analyze.
-    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:113 StarlarkRuleContextTest.createRuleContext
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:114 StarlarkRuleContextTest.createRuleContext
     pub fn with_rule_context_eval<R>(
         &mut self,
         label: &str,
@@ -1278,7 +1282,7 @@ impl BuildViewTestCase {
     /// `ruleContext.getRuleContext().getAnalysisEnvironment().getRegisteredActions()`: the actions
     /// the evaluation registered, built once the test module is frozen (see blaze_analysis
     /// `starlark::testing::with_rule_context_evaluator_registering_actions`).
-    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:113 StarlarkRuleContextTest.createRuleContext
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:114 StarlarkRuleContextTest.createRuleContext
     pub fn with_rule_context_eval_registering_actions<R>(
         &mut self,
         label: &str,
@@ -1473,10 +1477,19 @@ impl BuildViewTestCase {
     /// creating the target configuration would fail. [`Self::get_target_configuration`] and the
     /// analysis methods fail in this mode.
     ///
+    /// Runs the harness's next commands with `--[no]track_incremental_state`: when false, each
+    /// command evaluates on a new graph without edges, as `decideKeepIncrementalState` and
+    /// `createEvaluator` arrange it for such a command.
+    ///
+    /// PORT: no Java counterpart; Java's analysis tests always track incremental state.
+    pub fn set_track_incremental_state_for_testing(&mut self, track: bool) {
+        self.track_incremental_state = track;
+    }
+
     /// PORT: Java's query helper is not a `BuildViewTestCase`; Blaze's query helper
     /// (blaze_query_testing) is built on this harness, and this mode is the part of it Java's
     /// helper has.
-    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:86 SkyframeQueryHelper.setUp
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:118 SkyframeQueryHelper.setUp
     pub fn use_loading_only_mode(&mut self) {
         self.loading_only = true;
         // Java's SkyframeQueryHelper builds its own executor: a new graph.
@@ -1487,10 +1500,10 @@ impl BuildViewTestCase {
     /// (`BuildViewTestCase`, `ConfigurationTestCase`) or the test case's `delegatingSyscallCache`
     /// (`AnalysisTestCase`, and the loading-only mode, which stands for `SkyframeQueryHelper`'s
     /// executor: its delegate is `NO_CACHE` until a test sets one).
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:336 BuildViewTestCase.initializeSkyframeExecutor
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:123 ConfigurationTestCase.initializeSkyframeExecutor
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:208 AnalysisTestCase.createSkyframeExecutor
-    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:407 SkyframeQueryHelper.createSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:87 ConfigurationTestCase.initializeSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:200 AnalysisTestCase.createSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:386 SkyframeQueryHelper.createSkyframeExecutor
     fn executor_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
         if self.loading_only {
             return self.delegating_syscall_cache.clone();
@@ -1576,7 +1589,7 @@ impl BuildViewTestCase {
     fn reset_graph(&mut self) {
         self.drop_graph();
         // Java builds a new BuildViewForTesting with the new executor.
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
         self.new_build_view_for_testing();
     }
 
@@ -1784,7 +1797,7 @@ impl BuildViewTestCase {
     ///
     /// PORT: the executor is built by the next request (module documentation).
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:374 SkyframeQueryHelper.useRuleClassProvider
-    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:355 SkyframeQueryHelper.initTargetPatternEvaluator
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:319 SkyframeQueryHelper.initTargetPatternEvaluator
     pub fn use_rule_class_provider_for_loading(
         &mut self,
         rule_class_provider: Arc<RuleClassProviders>,
@@ -1904,9 +1917,9 @@ impl BuildViewTestCase {
                 command_token: self.command_token,
                 tsgm: self.tsgm.clone(),
                 batch: false,
-                track_incremental_state: true,
+                track_incremental_state: self.track_incremental_state,
                 // `if (discardAnalysisCache) buildView.clearAnalysisCache(...)` after the update.
-                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:432 AnalysisTestCase.update
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:448 AnalysisTestCase.update
                 discard_analysis_cache: options
                     .get_options::<AnalysisOptions>()
                     .is_some_and(|o| o.discard_analysis_cache),
@@ -1952,8 +1965,8 @@ impl BuildViewTestCase {
         .unwrap_or_else(|e| panic!("cannot create the SkyframeExecutor: {e}"));
         // workspaceStatusActionFactory = new AnalysisTestUtil.DummyWorkspaceStatusActionFactory(),
         // given to the executor's builder (setWorkspaceStatusActionFactory).
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:302 BuildViewTestCase.initializeSkyframeExecutor
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:183 AnalysisTestCase.createMocks
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:169 AnalysisTestCase.createMocks
         if let Some(services) = executor.get_analysis_services() {
             let _ = services.workspace_status_action_factory.set(Arc::new(
                 crate::testing::analysis_test_util::DummyWorkspaceStatusActionFactory,
@@ -1964,7 +1977,7 @@ impl BuildViewTestCase {
         // SkyframeQueryHelper (loading-only mode) creates its executor and syncs it, and
         // evaluates nothing before the test's first query: a value read here would outlive the
         // files the test writes next in the kept graph.
-        // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:355 SkyframeQueryHelper.initTargetPatternEvaluator
+        // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:319 SkyframeQueryHelper.initTargetPatternEvaluator
         if !self.loading_only
             && let Err(e) =
                 executor.get_main_repo_mapping(false, LOADING_PHASE_THREADS, self.event_handler())
@@ -2096,7 +2109,7 @@ impl BuildViewTestCase {
                 // PORT: the skipped arguments are parsed by PARSED_FLAGS (the same Starlark
                 // options parser, ParsedFlagsFunction), and its Starlark options are added to
                 // the native options.
-                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:311 AnalysisTestCase.useConfiguration
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:282 AnalysisTestCase.useConfiguration
                 let starlark =
                     self.create_build_options_for_testing(&executor, options.get_skipped_args())?;
                 let mut builder = build_options.to_builder();
@@ -2146,8 +2159,8 @@ impl BuildViewTestCase {
             return Ok(());
         }
         // Java: createConfiguration, after setBaselineConfiguration.
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:458 BuildViewTestCase.createConfiguration
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:194 ConfigurationTestCase.createConfiguration
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:453 BuildViewTestCase.createConfiguration
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:188 ConfigurationTestCase.createConfiguration
         executor
             .set_baseline_configuration(&build_options, self.event_handler())
             .map_err(|e| match e {
@@ -2258,7 +2271,7 @@ impl BuildViewTestCase {
         } else {
             // createBuildOptions(args) is createBuildOptionsForTesting, which loads the Starlark
             // build settings.
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:463 BuildViewTestCase.createBuildOptions
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
             let mut all_args = self.get_defaults_for_configuration();
             all_args.extend(args.iter().map(|s| s.to_string()));
             self.ensure_executor();
@@ -2838,7 +2851,7 @@ impl BuildViewTestCase {
     }
 
     /// `AnalysisTestCase.update(aspects, aspectsParameters, labels...)`.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:478 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:479 AnalysisTestCase.update
     pub fn update_with_aspects_parameters(
         &mut self,
         aspects: &[&str],
@@ -2920,7 +2933,7 @@ impl BuildViewTestCase {
         if self.kind == TestCaseKind::Analysis {
             // universeConfig = analysisResult.getConfiguration(); execConfig =
             // skyframeExecutor.getConfiguration(reporter, AnalysisTestUtil.execOptions(...)).
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:437 AnalysisTestCase.update
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:448 AnalysisTestCase.update
             let universe_config = result.get_configuration().clone();
             let handler = self.event_handler();
             let executor = &self.state.as_ref().expect("executor state").executor;
@@ -2987,7 +3000,7 @@ impl BuildViewTestCase {
                 .expect("LoadingOptions")
         };
         // AnalysisOptions viewOptions = optionsParser.getOptions(AnalysisOptions.class)
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:376 AnalysisTestCase.update
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
         let analysis_options: AnalysisOptions = self
             .parse_options()
             .get_options::<AnalysisOptions>()
@@ -3017,7 +3030,7 @@ impl BuildViewTestCase {
         // BuildViewForTesting.update scans the graph after loading, before BuildView.update. The
         // executor and the configurations of createBuildView exist from `state()` above, so the
         // scan sees the nodes their creation evaluated (the platforms), as Java's does.
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:233 BuildViewForTesting.update
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:215 BuildViewForTesting.update
         self.populate_action_lookup_key_map_and_get_diff();
         let is_analysis = self.kind == TestCaseKind::Analysis;
         let state = self.state();
@@ -3032,11 +3045,11 @@ impl BuildViewTestCase {
             extra_action_top_level_only: analysis_options.extra_action_top_level_only,
             extra_action_filter: analysis_options.extra_action_filter.clone(),
             // new BuildViewForTesting(directories, ruleClassProvider, skyframeExecutor, null)
-            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
             coverage_artifacts: None,
         };
         // AnalysisTestCase.update passes the options of useConfiguration (`buildOptions`).
-        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:419 AnalysisTestCase.update
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:448 AnalysisTestCase.update
         let build_options = if is_analysis {
             state.build_options.clone()
         } else {
@@ -3114,7 +3127,7 @@ impl BuildViewTestCase {
         self.get_generating_action(artifact)
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:356 AnalysisTestCase.ensureUpdateWasCalled
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:359 AnalysisTestCase.ensureUpdateWasCalled
     pub fn ensure_update_was_called(&self) {
         blaze_util::check_state!(
             self.analysis_result.is_some(),
@@ -3293,7 +3306,7 @@ impl BuildViewTestCase {
 ///
 /// PORT: the reader is process-wide (Java: a static of `EvalException`); every test's files are
 /// at absolute paths of the one real file system, so the readers of concurrent tests agree.
-// Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:88 FoundationTestCase.initializeFileSystemAndDirectories
+// Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:79 FoundationTestCase.initializeFileSystemAndDirectories
 fn install_source_reader(fs: &blaze_vfs::FileSystemRef) {
     let fs = fs.clone();
     blaze_starlark::error::set_source_reader_supplier(Arc::new(move |loc| {

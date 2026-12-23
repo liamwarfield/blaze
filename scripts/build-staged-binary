@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Usage: scripts/build-staged-binary MANIFEST OUT_BINARY [--give-up-after MINUTES] [--check-only]
+#        scripts/build-staged-binary help
+#   Root's tool. Builds the `blaze` binary of the tree WITH an owner's staged files in place,
+#   copies it to OUT_BINARY (and writes OUT_BINARY.sha256), and puts the tree back as it was.
+#   Nothing is landed. It is for a before/after probe of a step that has not landed yet.
+#
+#   MANIFEST: one line per file, fields separated by blanks, `#` lines and empty lines skipped:
+#       <staged absolute path> <repo-relative target path> <sha256 of the staged file>
+#   A target that does not exist yet is created for the build and removed afterwards.
+#
+#   Order of work:
+#     1. The manifest is checked before any lock is taken: every staged file exists, is not
+#        empty and has the sha256 the manifest names; every target path lies inside the
+#        repository; no target is newer than its staged copy (a stale copy would wipe out
+#        what landed since; the owner makes it again from the target as it is now).
+#     2. The tree lock is taken exclusively through the gate (as a wide scripts/try-swap step
+#        does), then both Cargo slots, tried without blocking every 15 seconds. If both are
+#        not free within --give-up-after minutes (default 20) it exits 3 with nothing changed.
+#     3. Step 1's checks are run again under the lock, each target is backed up, the staged
+#        files are copied in, and `scripts/cargo-capped build -p blaze` runs.
+#     4. Whatever happens (build error, signal), every target is put back and touched, new
+#        targets are removed, and the staged copies are touched so that they stay fresh for
+#        the owner's own step (the same rule as scripts/try-swap's restore).
+#   --check-only does step 1 and stops.
+#   Exit: 0 binary written; 1 the build failed (its last lines are printed); 2 bad argument
+#   or bad manifest; 3 gave up waiting for the Cargo slots.
+set -euo pipefail
+me="build-staged-binary"
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 2 ]]; then sed -n '2,27p' "$0"; exit 0; fi
+manifest="$1"; out="$2"; shift 2
+give_up=20; check_only=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --give-up-after) give_up="$2"; shift 2 ;;
+    --check-only) check_only=1; shift ;;
+    *) echo "$me: bad argument: $1" >&2; exit 2 ;;
+  esac
+done
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+[[ -s "$manifest" ]] || { echo "$me: manifest missing or empty: $manifest" >&2; exit 2; }
+[[ "$out" == /* ]] || { echo "$me: OUT_BINARY must be an absolute path: $out" >&2; exit 2; }
+[[ -d "$(dirname -- "$out")" ]] || { echo "$me: no such directory: $(dirname -- "$out")" >&2; exit 2; }
+
+staged=(); targets=()
+read_manifest() {
+  staged=(); targets=()
+  local s t h rest got rel n=0
+  while read -r s t h rest; do
+    [[ -z "${s:-}" || "$s" == \#* ]] && continue
+    n=$((n + 1))
+    [[ -n "${t:-}" && -n "${h:-}" && -z "${rest:-}" ]] || { echo "$me: manifest line $n: want three fields" >&2; return 2; }
+    [[ "$s" == /* ]] || { echo "$me: manifest line $n: staged path is not absolute: $s" >&2; return 2; }
+    [[ -s "$s" ]] || { echo "$me: staged file missing or empty: $s" >&2; return 2; }
+    got="$(sha256sum -- "$s" | cut -d' ' -f1)"
+    [[ "$got" == "$h" ]] || { echo "$me: sha256 of $s is $got, the manifest names $h" >&2; return 2; }
+    rel="$(realpath -m --relative-to="$root" -- "$root/$t")"
+    [[ "$rel" == "$t" && "$t" != ../* && "$t" != /* && "$t" != target/* && "$t" != .git/* ]] \
+      || { echo "$me: manifest line $n: target is not a plain path inside the repository: $t" >&2; return 2; }
+    if [[ -e "$root/$t" && "$root/$t" -nt "$s" ]]; then
+      echo "$me: stale staged copy: $t changed after $s was written" >&2; return 2
+    fi
+    staged+=("$s"); targets+=("$root/$t")
+  done < "$manifest"
+  [[ ${#staged[@]} -gt 0 ]] || { echo "$me: the manifest names no file" >&2; return 2; }
+  if [[ "$(printf '%s\n' "${targets[@]}" | sort | uniq -d | wc -l)" -ne 0 ]]; then
+    echo "$me: a target is named twice" >&2; return 2
+  fi
+}
+read_manifest || exit 2
+echo "$me: manifest ok, ${#staged[@]} files"
+[[ $check_only -eq 1 ]] && exit 0
+
+lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
+exec 4>"$lockdir/tree-gate" 5>"$lockdir/tree-step"
+flock -x 4
+flock -x 5
+exec 4>&-
+export BLAZE_TREE_LOCK_HELD=1
+echo "$me: tree lock held at $(date '+%H:%M:%S')"
+deadline=$(( $(date +%s) + give_up * 60 ))
+while :; do
+  exec 6>"$lockdir/cargo-slot-1" 7>"$lockdir/cargo-slot-2"
+  if flock -n 6 && flock -n 7; then break; fi
+  exec 6>&- 7>&-
+  if [[ $(date +%s) -ge $deadline ]]; then
+    echo "$me: Cargo slots still busy after $give_up minutes; nothing changed" >&2
+    exit 3
+  fi
+  sleep 15
+done
+export BLAZE_CARGO_SLOT_HELD=1
+echo "$me: both Cargo slots held at $(date '+%H:%M:%S')"
+# The tree may have changed while this waited.
+read_manifest || exit 2
+
+backups=(); created=(); restored=0
+restore() {
+  [[ $restored -eq 0 ]] || return 0
+  restored=1
+  local pb t b s
+  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -e "$b" ]] && mv -- "$b" "$t" && touch -- "$t"; done
+  for t in "${created[@]}"; do rm -f -- "$t"; done
+  for s in "${staged[@]}"; do [[ -s "$s" ]] && touch -- "$s"; done
+  echo "$me: tree restored at $(date '+%H:%M:%S') (${#backups[@]} files put back, ${#created[@]} new files removed)"
+}
+trap restore EXIT
+trap 'exit 130' TERM INT HUP
+for i in "${!staged[@]}"; do
+  s="${staged[$i]}"; t="${targets[$i]}"
+  if [[ -e "$t" ]]; then
+    b="$(mktemp "${t}.swap.XXXXXX")"; cp -p -- "$t" "$b"; backups+=("$t=$b")
+  else
+    mkdir -p -- "$(dirname -- "$t")"
+    created+=("$t")
+  fi
+  cp -- "$s" "$t"
+done
+echo "$me: ${#staged[@]} staged files in; building"
+log="$(mktemp "${out}.build-log.XXXXXX")"
+rc=0
+"$root/scripts/cargo-capped" build -p blaze > "$log" 2>&1 || rc=$?
+if [[ $rc -ne 0 ]] || grep -qE '^error' "$log" || ! grep -q 'Finished' "$log"; then
+  grep -E '^(error|warning)|-->' "$log" | head -40
+  tail -3 "$log"
+  echo "$me: build failed (log: $log)" >&2
+  exit 1
+fi
+tmp="$(mktemp "${out}.tmp.XXXXXX")"
+cp -- "$root/target/debug/blaze" "$tmp"
+[[ -s "$tmp" ]] || { echo "$me: the built binary is empty" >&2; exit 1; }
+chmod +x -- "$tmp"
+mv -- "$tmp" "$out"
+( cd -- "$(dirname -- "$out")" && sha256sum -- "$(basename -- "$out")" > "$(basename -- "$out").sha256" )
+grep -E 'Finished' "$log" | tail -1
+echo "$me: warning lines in the build log: $(grep -cE '^warning' "$log" || true)"
+echo "$me: wrote $out, sha256 $(cut -c1-16 "${out}.sha256")"

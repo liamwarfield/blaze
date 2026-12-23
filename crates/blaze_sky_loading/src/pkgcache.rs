@@ -1,7 +1,6 @@
 //! Port of `PathPackageLocator` (the parts Skyframe loading reads).
 //!
-//! Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java. Not ported yet:
-//! `getWorkspaceFile`.
+//! Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java.
 
 use blaze_vfs::syscall_cache::{DirentTypeWithSkip, SyscallCache, status_to_dirent_type};
 use std::fmt;

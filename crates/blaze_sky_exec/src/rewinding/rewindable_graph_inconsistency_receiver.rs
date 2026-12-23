@@ -71,24 +71,41 @@ impl RewindableGraphInconsistencyReceiver {
     }
 }
 
-/// `listChildren(otherKeys)`: at most [`LOGGED_CHILDREN_LIMIT`] keys.
-// Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:104 RewindableGraphInconsistencyReceiver.listChildren
+/// `listChildren(otherKeys)`: the keys as a collection prints them when there are at most
+/// [`LOGGED_CHILDREN_LIMIT`], else the first [`LOGGED_CHILDREN_LIMIT`] and the number left out.
+// Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:175 RewindableGraphInconsistencyReceiver.listChildren
 fn list_children(children: &[SkyKey]) -> String {
-    let shown: Vec<String> = children
-        .iter()
-        .take(LOGGED_CHILDREN_LIMIT)
-        .map(|k| format!("{k:?}"))
-        .collect();
-    if children.len() > LOGGED_CHILDREN_LIMIT {
-        // Java: com/google/devtools/build/lib/util/StringUtil.java:93 StringUtil.listItemsWithLimit
-        format!(
-            "{} ...(omitting {} more item(s))",
-            shown.join(", "),
-            children.len() - LOGGED_CHILDREN_LIMIT
-        )
-    } else {
-        format!("[{}]", shown.join(", "))
+    let items: Vec<String> = children.iter().map(|k| format!("{k:?}")).collect();
+    if children.len() <= LOGGED_CHILDREN_LIMIT {
+        return format!("[{}]", items.join(", "));
     }
+    let mut out = String::new();
+    list_items_with_limit(&mut out, LOGGED_CHILDREN_LIMIT, &items);
+    out
+}
+
+/// `StringUtil.listItemsWithLimit(appendTo, limit, items)`: appends the first `limit` items
+/// joined by `", "`, then ` ...(omitting N more item(s))` when there are more; returns
+/// `append_to`. A `limit` of 0 is an `IllegalStateException`.
+///
+/// PORT: Java's `StringUtil` lives in lib/util; its one caller at the pin is
+/// `RewindableGraphInconsistencyReceiver.listChildren` (:185), so it is ported beside it. The
+/// items are already their `toString()`.
+// Java: com/google/devtools/build/lib/util/StringUtil.java:93 StringUtil.listItemsWithLimit
+fn list_items_with_limit<'a>(
+    append_to: &'a mut String,
+    limit: usize,
+    items: &[String],
+) -> &'a mut String {
+    blaze_util::check_state!(limit > 0);
+    append_to.push_str(&items[..items.len().min(limit)].join(", "));
+    if items.len() > limit {
+        append_to.push_str(&format!(
+            " ...(omitting {} more item(s))",
+            items.len() - limit
+        ));
+    }
+    append_to
 }
 
 // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:156 RewindableGraphInconsistencyReceiver.unexpectedInconsistency
@@ -263,4 +280,22 @@ fn is_type_that_depends_on_rewindable_nodes(key: &SkyKey) -> bool {
 fn is_top_level_action_lookup_key_wrapper(key: &SkyKey) -> bool {
     key.downcast::<TargetCompletionKey>().is_some()
         || key.downcast::<AspectCompletionKey>().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    // Java: src/test/java/com/google/devtools/build/lib/util/StringUtilTest.java:57 StringUtilTest.listItemsWithLimit
+    #[test]
+    fn list_items_with_limit() {
+        let items = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+
+        let mut s = String::from("begin/");
+        super::list_items_with_limit(&mut s, 3, &items(&["a", "b", "c"])).push_str("/end");
+        assert_eq!(s, "begin/a, b, c/end");
+
+        let mut s = String::from("begin/");
+        super::list_items_with_limit(&mut s, 3, &items(&["a", "b", "c", "d", "e"]))
+            .push_str("/end");
+        assert_eq!(s, "begin/a, b, c ...(omitting 2 more item(s))/end");
+    }
 }

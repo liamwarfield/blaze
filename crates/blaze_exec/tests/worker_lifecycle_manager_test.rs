@@ -47,7 +47,7 @@ struct Fixture {
     factory: Arc<WorkerFactory>,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:58 WorkerLifecycleManagerTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:59 WorkerLifecycleManagerTest.setUp
 fn set_up() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let fs = fs();
@@ -109,7 +109,7 @@ fn manager(pool: &Arc<WorkerPoolImpl>, options: &WorkerOptions) -> WorkerLifecyc
 /// `BlazeClock.instance().now()` once for the class.
 const DEFAULT_INSTANT_MILLIS: i64 = 0;
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:555 WorkerLifecycleManagerTest.createWorkerMetric
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:561 WorkerLifecycleManagerTest.createWorkerMetric
 fn create_worker_metric(
     worker: &Arc<dyn Worker>,
     process_id: i64,
@@ -130,7 +130,7 @@ fn create_worker_metric(
     Arc::new(wm)
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:571 WorkerLifecycleManagerTest.createMultiplexWorkerMetric
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:577 WorkerLifecycleManagerTest.createMultiplexWorkerMetric
 fn create_multiplex_worker_metric(
     workers: &[&Arc<dyn Worker>],
     process_id: i64,
@@ -188,25 +188,25 @@ fn do_nothing(limit_mb: i32, with_metrics: bool) {
     assert!(w1.get_status().is_valid());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:63 WorkerLifecycleManagerTest.testEvictWorkers_doNothing_lowMemoryUsage
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:64 WorkerLifecycleManagerTest.testEvictWorkers_doNothing_lowMemoryUsage
 #[test]
 fn test_evict_workers_do_nothing_low_memory_usage() {
     do_nothing(1000 * 100, true);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:89 WorkerLifecycleManagerTest.testEvictWorkers_doNothing_zeroThreshold
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:91 WorkerLifecycleManagerTest.testEvictWorkers_doNothing_zeroThreshold
 #[test]
 fn test_evict_workers_do_nothing_zero_threshold() {
     do_nothing(0, true);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:115 WorkerLifecycleManagerTest.testEvictWorkers_doNothing_emptyMetrics
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:119 WorkerLifecycleManagerTest.testEvictWorkers_doNothing_emptyMetrics
 #[test]
 fn test_evict_workers_do_nothing_empty_metrics() {
     do_nothing(1, false);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:140 WorkerLifecycleManagerTest.testGetEvictionCandidates_selectOnlyWorker
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:146 WorkerLifecycleManagerTest.testGetEvictionCandidates_selectOnlyWorker
 #[test]
 fn test_get_eviction_candidates_select_only_worker() {
     let _s = SEQUENTIAL.lock();
@@ -230,7 +230,7 @@ fn test_get_eviction_candidates_select_only_worker() {
     assert_eq!(status(&w1), Status::KilledDueToMemoryPressure);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:165 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictLargestWorkers
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:174 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictLargestWorkers
 #[test]
 fn test_get_eviction_candidates_evict_largest_workers() {
     let _s = SEQUENTIAL.lock();
@@ -266,7 +266,7 @@ fn test_get_eviction_candidates_evict_largest_workers() {
     assert_eq!(status(&w3), Status::KilledDueToMemoryPressure);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:211 WorkerLifecycleManagerTest.testGetEvictionCandidates_numberOfWorkersIsMoreThanDefaultNumTests
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:214 WorkerLifecycleManagerTest.testGetEvictionCandidates_numberOfWorkersIsMoreThanDefaultNumTests
 #[test]
 fn test_get_eviction_candidates_number_of_workers_is_more_than_default_num_tests() {
     let _s = SEQUENTIAL.lock();
@@ -297,7 +297,7 @@ fn test_get_eviction_candidates_number_of_workers_is_more_than_default_num_tests
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:253 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictWorkerWithSameMenmonicButDifferentKeys
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:255 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictWorkerWithSameMenmonicButDifferentKeys
 #[test]
 fn test_get_eviction_candidates_evict_worker_with_same_menmonic_but_different_keys() {
     let _s = SEQUENTIAL.lock();
@@ -334,7 +334,7 @@ fn test_get_eviction_candidates_evict_worker_with_same_menmonic_but_different_ke
     assert!(w3.get_status().is_valid());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:295 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictOnlyIdleWorkers
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:300 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictOnlyIdleWorkers
 #[test]
 fn test_get_eviction_candidates_evict_only_idle_workers() {
     let _s = SEQUENTIAL.lock();
@@ -366,7 +366,7 @@ fn test_get_eviction_candidates_evict_only_idle_workers() {
     assert!(w3.get_status().is_valid());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:335 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictDifferentWorkerKeys
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:340 WorkerLifecycleManagerTest.testGetEvictionCandidates_evictDifferentWorkerKeys
 #[test]
 fn test_get_eviction_candidates_evict_different_worker_keys() {
     let _s = SEQUENTIAL.lock();
@@ -414,7 +414,7 @@ fn test_get_eviction_candidates_evict_different_worker_keys() {
     assert!(w4.get_status().is_valid());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:386 WorkerLifecycleManagerTest.testGetEvictionCandidates_testDoomedWorkers
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:392 WorkerLifecycleManagerTest.testGetEvictionCandidates_testDoomedWorkers
 #[test]
 fn test_get_eviction_candidates_test_doomed_workers() {
     let _s = SEQUENTIAL.lock();
@@ -452,7 +452,7 @@ fn test_get_eviction_candidates_test_doomed_workers() {
     assert_eq!(status(&w2), Status::KilledDueToMemoryPressure);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:430 WorkerLifecycleManagerTest.testGetEvictionCandidates_testDoomedAndIdleWorkers
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:439 WorkerLifecycleManagerTest.testGetEvictionCandidates_testDoomedAndIdleWorkers
 #[test]
 fn test_get_eviction_candidates_test_doomed_and_idle_workers() {
     let _s = SEQUENTIAL.lock();
@@ -490,7 +490,7 @@ fn test_get_eviction_candidates_test_doomed_and_idle_workers() {
     assert!(w[4].get_status().is_valid());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:481 WorkerLifecycleManagerTest.evictWorkers_testMultiplexWorkers
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:489 WorkerLifecycleManagerTest.evictWorkers_testMultiplexWorkers
 #[test]
 fn evict_workers_test_multiplex_workers() {
     let _s = SEQUENTIAL.lock();
@@ -518,7 +518,7 @@ fn evict_workers_test_multiplex_workers() {
     assert_eq!(status(&w1), Status::KilledDueToMemoryPressure);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:513 WorkerLifecycleManagerTest.evictWorkers_doomMultiplexWorker
+// Java: src/test/java/com/google/devtools/build/lib/worker/WorkerLifecycleManagerTest.java:521 WorkerLifecycleManagerTest.evictWorkers_doomMultiplexWorker
 #[test]
 fn evict_workers_doom_multiplex_worker() {
     let _s = SEQUENTIAL.lock();

@@ -274,7 +274,10 @@ fn update_with_aspects_parameters(
     // Java: invalidateFilesUnderPathForTesting(EVERYTHING_MODIFIED).
     t.invalidate_packages();
     let handler = t.event_handler();
-    let target_options = t.get_target_configuration().get_options().clone();
+    // AnalysisTestCase.update passes the options of useConfiguration (`buildOptions`), not
+    // the target configuration (null before the first update).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:419 AnalysisTestCase.update
+    let target_options = t.get_build_options();
     let loading_options: LoadingOptions = Options::<LoadingOptions>::get_defaults();
     let analysis_options: AnalysisOptions = Options::<AnalysisOptions>::get_defaults();
     let targets: Vec<String> = labels.iter().map(|s| s.to_string()).collect();

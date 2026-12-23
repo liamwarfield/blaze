@@ -80,7 +80,7 @@ fn skip_fully(in_: &mut dyn Read, n: i64) -> io::Result<()> {
         }
         let skipped = in_.read(&mut buf[..skip])?;
         if skipped == 0 {
-            // Reached EOF
+            // The input has no bytes left.
             break;
         }
         total_skipped += skipped as i64;

@@ -315,9 +315,9 @@ impl SeekableByteChannel for FileChannel {
         if new_size < 0 {
             panic!("IllegalArgumentException: Negative size");
         }
-        // get current size
+        // the file's length now
         let size = self.size()?;
-        // get current position
+        // the read/write offset now
         let mut p = self.position()?;
         // Shrink only; a larger size leaves the file as it is.
         if new_size < size {

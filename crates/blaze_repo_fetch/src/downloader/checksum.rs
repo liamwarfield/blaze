@@ -199,7 +199,6 @@ fn java_base64_decode(data: &str) -> Result<Vec<u8>, String> {
         sp += 1;
         if b < 0 {
             if b == -2 {
-                // padding byte '='
                 // Base64.java:834-845: '=' right after a whole group, or after two characters
                 // without a second '=' next, is the error below; otherwise decoding stops here.
                 if shiftto == 6

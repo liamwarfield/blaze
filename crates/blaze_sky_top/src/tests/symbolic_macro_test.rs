@@ -215,7 +215,7 @@ fn assert_macro_has_attributes(r#macro: &MacroInstance, attribute_names: &[&str]
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:2355 SymbolicMacroTest.assertMacroDoesNotHaveAttributes
+// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:2354 SymbolicMacroTest.assertMacroDoesNotHaveAttributes
 fn assert_macro_does_not_have_attributes(r#macro: &MacroInstance, attribute_names: &[&str]) {
     for attribute_name in attribute_names {
         assert!(
@@ -396,7 +396,7 @@ my_macro(name="abc")
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:271 SymbolicMacroTest.macroTargetName_canBeNamePlusSeparatorPlusSomething
+// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:272 SymbolicMacroTest.macroTargetName_canBeNamePlusSeparatorPlusSomething
 #[test]
 fn macro_target_name_can_be_name_plus_separator_plus_something() {
     // @TestParameters({"{separator: '_'}", "{separator: '-'}", "{separator: '.'}"})
@@ -450,7 +450,7 @@ fn macro_target_name_cannot_be_lib_prefix_of_name() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:309 SymbolicMacroTest.macroTargetName_cannotBeInvalidSeparatorPlusSomething
+// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:310 SymbolicMacroTest.macroTargetName_cannotBeInvalidSeparatorPlusSomething
 #[test]
 fn macro_target_name_cannot_be_invalid_separator_plus_something() {
     // @TestParameters({"{separator: ''}", "{separator: '@'}"})
@@ -468,7 +468,7 @@ fn macro_target_name_cannot_be_invalid_separator_plus_something() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:319 SymbolicMacroTest.macroTargetName_cannotBeNamePlusSeparatorPlusNothing
+// Java: src/test/java/com/google/devtools/build/lib/analysis/SymbolicMacroTest.java:320 SymbolicMacroTest.macroTargetName_cannotBeNamePlusSeparatorPlusNothing
 #[test]
 fn macro_target_name_cannot_be_name_plus_separator_plus_nothing() {
     // @TestParameters({"{separator: '_'}", "{separator: '-'}", "{separator: '.'}"})

@@ -324,6 +324,7 @@ pub fn java_double_to_string(d: f64) -> String {
     }
 }
 
+// PORT: skipped (dead-at-pin): statement printing is reached only from Node.prettyPrint / toString of a statement (Node.java:105, :117) and DefStatement.toString (DefStatement.java:51), which no caller at the pin uses (NodePrinterTest only); printNode's expression branch is expr_to_string below, its statement, file and comment branches are not ported: NodePrinter.printStmt, NodePrinter.printSuite, NodePrinter.printIndent, NodePrinter.printDefSignature, NodePrinter.printNode
 /// Java `Expression.toString` (Node.prettyPrint, overridden by several node classes).
 // Java: net/starlark/java/syntax/NodePrinter.java:313 NodePrinter.printExpr
 pub fn expr_to_string(e: &Expr) -> String {

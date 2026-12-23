@@ -19,7 +19,7 @@ use blaze_vfs::Path;
 use crate::testing::scratch::Scratch;
 
 /// Java `FakeRegistry` (see the module documentation).
-// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java:43 FakeRegistry
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java:39 FakeRegistry
 pub struct FakeRegistry<'a> {
     scratch: &'a Scratch,
     /// `rootPath` (`moduleRoot`).
@@ -38,7 +38,7 @@ impl<'a> FakeRegistry<'a> {
 
     /// `addModule(key, moduleFileLines...)`: the module file is the lines joined with `\n`
     /// (UTF-8, as `FakeRegistry.getModuleFile`).
-    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java:56 FakeRegistry.addModule
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java:52 FakeRegistry.addModule
     pub fn add_module(&self, key: &ModuleKey, module_file_lines: &[&str]) -> &Self {
         let dir = format!(
             "{}/modules/{}/{}",

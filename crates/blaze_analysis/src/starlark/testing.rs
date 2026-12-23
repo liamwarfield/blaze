@@ -147,7 +147,7 @@ fn run<R>(
         // Java's BazelEvaluationTestCase module has a BazelModuleContext for its label
         // (`//test:label`) with an empty repository mapping: `Label()` at its top level resolves
         // against that package.
-        // Java: src/test/java/com/google/devtools/build/lib/starlark/util/BazelEvaluationTestCase.java:198 BazelEvaluationTestCase.newModule
+        // Java: src/test/java/com/google/devtools/build/lib/starlark/util/BazelEvaluationTestCase.java:188 BazelEvaluationTestCase.newModule
         // BazelModuleContext.create(createFakeModuleKeyForTesting(label), RepositoryMapping.EMPTY,
         // label.toString(), loads = [], bzlTransitiveDigest = new byte[0], ...)
         let module_context = std::sync::Arc::new(blaze_packages::bzl_context::BazelModuleContext {

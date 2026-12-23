@@ -592,7 +592,7 @@ pub fn guava_maps_capacity(expected_size: usize) -> i32 {
         // (int) ceil(expectedSize / 0.75)
         return (expected_size as f64 / 0.75).ceil() as i32;
     }
-    i32::MAX // any large value
+    i32::MAX // saturates for sizes of 2^30 and up
 }
 
 /// The entries of a `java.util.HashMap` whose table starts with `table_size` slots, in

@@ -305,7 +305,7 @@ mod tests {
         Label::parse_canonical_unchecked(s)
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/DeclaredToolchainInfoTest.java toolchainInfo_overlappingConstraintsError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/DeclaredToolchainInfoTest.java:33 DeclaredToolchainInfoTest.toolchainInfo_overlappingConstraintsError
     #[test]
     fn toolchain_info_overlapping_constraints_error() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:basic"));
@@ -352,7 +352,7 @@ mod tests {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/DeclaredToolchainInfoTest.java toolchainInfo_equalsTester
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/DeclaredToolchainInfoTest.java:72 DeclaredToolchainInfoTest.toolchainInfo_equalsTester
     #[test]
     fn toolchain_info_equals_tester() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:setting1"));

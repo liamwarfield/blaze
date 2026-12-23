@@ -914,6 +914,12 @@ fn run_build_with_bep(
         sibling_repository_layout: build_language_options.experimental_sibling_repository_layout,
         collector: collector.clone(),
         event_reporter: env.get_reporter().clone(),
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1645 BlazeRuntime.getInstrumentationOutputFactory
+        instrumentation_output_factory: env
+            .get_runtime()
+            .get_instrumentation_output_factory()
+            .clone(),
+        instrumentation_output_env: crate::instrumentation_output_factory::InstrumentationOutputEnv::of(env),
         explanation: build_request_options
             .explanation_path
             .as_ref()
@@ -2041,6 +2047,10 @@ struct RuntimeExecutionPhase {
     /// `--explain`: `request.getBuildOptions().explanationPath` and
     /// `request.getOptionsDescription()`.
     explanation: Option<(PathFragment, String)>,
+    /// `runtime.getInstrumentationOutputFactory()` and the parts of `env` it reads, for the
+    /// explanation file.
+    instrumentation_output_factory: Arc<crate::instrumentation_output_factory::InstrumentationOutputFactory>,
+    instrumentation_output_env: crate::instrumentation_output_factory::InstrumentationOutputEnv,
     /// Java's `BuildResult result` of `BuildTool.processRequest`, which `buildTargets` fills.
     build_result: RefCell<BuildResult>,
     /// Whether `execute_build` reached `ExecutionTool.nonCatastrophicFinalizations` ("Show
@@ -2437,13 +2447,18 @@ impl RuntimeExecutionPhase {
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:804 ExecutionTool.installExplanationHandler
     fn install_explanation_handler(&self) -> Option<InstalledExplanationHandler> {
         let (explanation_path, all_options) = self.explanation.as_ref()?;
-        // InstrumentationOutputFactory.createInstrumentationOutput("explain", explanationPath,
-        // DestinationRelativeTo.WORKSPACE_OR_HOME, ...).createOutputStream()
-        let handler = match self
-            .workspace
-            .get_relative(explanation_path)
-            .get_output_stream()
-        {
+        let instrumentation_output = self
+            .instrumentation_output_factory
+            .create_instrumentation_output(
+                /* name= */ "explain",
+                /* destination= */ explanation_path,
+                crate::instrumentation_output_factory::DestinationRelativeTo::WORKSPACE_OR_HOME,
+                &self.instrumentation_output_env,
+                &mut |m| self.reporter.handle(&Event::warn(m)),
+                /* append= */ None,
+                /* internal= */ None,
+            );
+        let handler = match instrumentation_output.create_output_stream() {
             Ok(log) => Arc::new(ExplanationHandler::new(log, all_options)),
             Err(e) => {
                 self.reporter.handle(&Event::warn(format!(

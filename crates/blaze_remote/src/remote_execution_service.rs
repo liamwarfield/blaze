@@ -860,8 +860,8 @@ fn report_background_upload_error(
     }
 }
 
-/// `RejectedExecutionException` of `OutputUploadTask.start()`: the background task executor has
-/// been shut down.
+/// `RejectedExecutionException` of `OutputUploadTask.start()`: the executor of background
+/// uploads takes no more tasks.
 // Java: java/util/concurrent/RejectedExecutionException.java RejectedExecutionException
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RejectedExecutionException;

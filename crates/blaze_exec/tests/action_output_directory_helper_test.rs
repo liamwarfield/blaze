@@ -152,7 +152,7 @@ fn create_output_directories_creates_expected_directories() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:126 ActionOutputDirectoryHelperTest.createOutputDirectories_makesOutputDirectoryWritable
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:128 ActionOutputDirectoryHelperTest.createOutputDirectories_makesOutputDirectoryWritable
 #[test]
 fn create_output_directories_makes_output_directory_writable() {
     let dirs = TestDirs::new();
@@ -174,7 +174,7 @@ fn create_output_directories_makes_output_directory_writable() {
     assert!(parent_dir.is_executable().unwrap());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:143 ActionOutputDirectoryHelperTest.createOutputDirectories_overwritesExistingFileAtParentPath
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:145 ActionOutputDirectoryHelperTest.createOutputDirectories_overwritesExistingFileAtParentPath
 #[test]
 fn create_output_directories_overwrites_existing_file_at_parent_path() {
     let dirs = TestDirs::new();
@@ -200,7 +200,7 @@ fn create_output_directories_overwrites_existing_file_at_parent_path() {
     assert!(parent_path.is_executable().unwrap());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:160 ActionOutputDirectoryHelperTest.createOutputDirectories_overwritesExistingFileAtGrandparentPath
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:162 ActionOutputDirectoryHelperTest.createOutputDirectories_overwritesExistingFileAtGrandparentPath
 #[test]
 fn create_output_directories_overwrites_existing_file_at_grandparent_path() {
     let dirs = TestDirs::new();
@@ -263,7 +263,7 @@ fn assert_cause_is_injected(cause: &io::Error, id: usize) {
 /// `new DelegateFileSystem(delegate) {}`, and, with a `failing_path`, the file system of
 /// `createFileSystemInjectingException(failingPath, injectedException)`: `createDirectory` and
 /// `createDirectoryAndParents` of `failing_path` throw the injected exception.
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:255 ActionOutputDirectoryHelperTest.createFileSystemInjectingException
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:256 ActionOutputDirectoryHelperTest.createFileSystemInjectingException
 #[derive(Debug)]
 struct DelegateFileSystem {
     delegate: FileSystemRef,
@@ -449,7 +449,7 @@ impl FileSystem for DelegateFileSystem {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:255 ActionOutputDirectoryHelperTest.createFileSystemInjectingException
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:256 ActionOutputDirectoryHelperTest.createFileSystemInjectingException
 fn create_file_system_injecting_exception(
     exec_root: &Path,
     failing_path: PathFragment,
@@ -501,7 +501,7 @@ fn create_output_directories_io_exception_when_creating_directory_fails() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:236 ActionOutputDirectoryHelperTest.invalidateTreeArtifactDirectoryCreation_onlyInvalidatesTreeArtifactDirs
+// Java: src/test/java/com/google/devtools/build/lib/actions/ActionOutputDirectoryHelperTest.java:238 ActionOutputDirectoryHelperTest.invalidateTreeArtifactDirectoryCreation_onlyInvalidatesTreeArtifactDirs
 #[test]
 fn invalidate_tree_artifact_directory_creation_only_invalidates_tree_artifact_dirs() {
     let dirs = TestDirs::new();

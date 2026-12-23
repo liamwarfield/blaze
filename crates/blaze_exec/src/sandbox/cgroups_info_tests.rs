@@ -8,7 +8,7 @@ struct Scratch {
     root: String,
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:42 CgroupsInfoTest.setUp
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:38 CgroupsInfoTest.setUp
 fn set_up() -> Scratch {
     let tmp = tempfile::tempdir().unwrap();
     let root = format!("{}/fake_root", tmp.path().to_str().unwrap());
@@ -34,7 +34,7 @@ impl Scratch {
         path.to_string()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:345 CgroupsInfoTest.createFakeAbsoluteFile
+    // Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:342 CgroupsInfoTest.createFakeAbsoluteFile
     fn create_fake_absolute_file(&self, file_name: &str, contents: &[&str]) -> String {
         self.file(&format!("{}{file_name}", self.root), contents)
     }
@@ -49,7 +49,7 @@ fn dir_path(cgroup: &CgroupsInfo) -> String {
     cgroup.get_cgroup_dir().unwrap().get_path().to_string()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:47 CgroupsInfoTest.testGetRootCgroup_v1
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:43 CgroupsInfoTest.testGetRootCgroup_v1
 #[test]
 fn test_get_root_cgroup_v1() {
     let s = set_up();
@@ -72,7 +72,7 @@ fn test_get_root_cgroup_v1() {
     assert_eq!(dir_path(&cgroup), "/dev/cgroup/memory");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:66 CgroupsInfoTest.testGetRootCgroup_v2
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:62 CgroupsInfoTest.testGetRootCgroup_v2
 #[test]
 fn test_get_root_cgroup_v2() {
     let s = set_up();
@@ -92,7 +92,7 @@ fn test_get_root_cgroup_v2() {
     assert_eq!(dir_path(&cgroup), "/sys/fs/cgroup");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:82 CgroupsInfoTest.testGetRootCgroup_mixed_v1_has_memory
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:78 CgroupsInfoTest.testGetRootCgroup_mixed_v1_has_memory
 #[test]
 fn test_get_root_cgroup_mixed_v1_has_memory() {
     let s = set_up();
@@ -114,7 +114,7 @@ fn test_get_root_cgroup_mixed_v1_has_memory() {
     assert_eq!(dir_path(&cgroup), "/dev/cgroup/memory");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:100 CgroupsInfoTest.testGetRootCgroup_mixed_v2_has_memory
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:96 CgroupsInfoTest.testGetRootCgroup_mixed_v2_has_memory
 #[test]
 fn test_get_root_cgroup_mixed_v2_has_memory() {
     let s = set_up();
@@ -136,7 +136,7 @@ fn test_get_root_cgroup_mixed_v2_has_memory() {
     assert_eq!(dir_path(&cgroup), "/sys/fs/cgroup");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:118 CgroupsInfoTest.testCreateBlazeSpawnsCgroup_v1
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:114 CgroupsInfoTest.testCreateBlazeSpawnsCgroup_v1
 #[test]
 fn test_create_blaze_spawns_cgroup_v1() {
     let s = set_up();
@@ -167,7 +167,7 @@ fn test_create_blaze_spawns_cgroup_v1() {
     assert_eq!(cgroup.get_version(), Some(Version::V1));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:145 CgroupsInfoTest.testCreateBlazeSpawnsCgroup_v2
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:142 CgroupsInfoTest.testCreateBlazeSpawnsCgroup_v2
 #[test]
 fn test_create_blaze_spawns_cgroup_v2() {
     let s = set_up();
@@ -210,7 +210,7 @@ fn test_create_blaze_spawns_cgroup_v2() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:179 CgroupsInfoTest.testCreateIndividualSpawnCgroup_withLimit_v1
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:174 CgroupsInfoTest.testCreateIndividualSpawnCgroup_withLimit_v1
 #[test]
 fn test_create_individual_spawn_cgroup_with_limit_v1() {
     let s = set_up();
@@ -236,7 +236,7 @@ fn test_create_individual_spawn_cgroup_with_limit_v1() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:197 CgroupsInfoTest.testCreateIndividualSpawnCgroup_noLimit_v1
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:191 CgroupsInfoTest.testCreateIndividualSpawnCgroup_noLimit_v1
 #[test]
 fn test_create_individual_spawn_cgroup_no_limit_v1() {
     let s = set_up();
@@ -265,7 +265,7 @@ fn test_create_individual_spawn_cgroup_no_limit_v1() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:217 CgroupsInfoTest.testCreateIndividualSpawnCgroup_withLimit_v2
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:210 CgroupsInfoTest.testCreateIndividualSpawnCgroup_withLimit_v2
 #[test]
 fn test_create_individual_spawn_cgroup_with_limit_v2() {
     let s = set_up();
@@ -304,7 +304,7 @@ fn test_create_individual_spawn_cgroup_with_limit_v2() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:240 CgroupsInfoTest.testCreateIndividualSpawnCgroup_noLimit_v2
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:232 CgroupsInfoTest.testCreateIndividualSpawnCgroup_noLimit_v2
 #[test]
 fn test_create_individual_spawn_cgroup_no_limit_v2() {
     let s = set_up();
@@ -333,7 +333,7 @@ fn test_create_individual_spawn_cgroup_no_limit_v2() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:262 CgroupsInfoTest.testGetMemoryUsageInKb_v1
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:253 CgroupsInfoTest.testGetMemoryUsageInKb_v1
 #[test]
 fn test_get_memory_usage_in_kb_v1() {
     let s = set_up();
@@ -352,7 +352,7 @@ fn test_get_memory_usage_in_kb_v1() {
     assert_eq!(cgroups_info.get_memory_usage_in_kb(), 1000);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:277 CgroupsInfoTest.testGetMemoryUsageInKb_v2
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:268 CgroupsInfoTest.testGetMemoryUsageInKb_v2
 #[test]
 fn test_get_memory_usage_in_kb_v2() {
     let s = set_up();
@@ -369,7 +369,7 @@ fn test_get_memory_usage_in_kb_v2() {
     assert_eq!(cgroups_info.get_memory_usage_in_kb(), 1000);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:293 CgroupsInfoTest.testAddProcess_v1
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:284 CgroupsInfoTest.testAddProcess_v1
 #[test]
 fn test_add_process_v1() {
     let s = set_up();
@@ -385,7 +385,7 @@ fn test_add_process_v1() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:306 CgroupsInfoTest.testAddProcess_v2
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:297 CgroupsInfoTest.testAddProcess_v2
 #[test]
 fn test_add_process_v2() {
     let s = set_up();
@@ -401,7 +401,7 @@ fn test_add_process_v2() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:319 CgroupsInfoTest.testGetRootCgroup_returnsInvalidCgroup_whenMountNotFound
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:310 CgroupsInfoTest.testGetRootCgroup_returnsInvalidCgroup_whenMountNotFound
 #[test]
 fn test_get_root_cgroup_returns_invalid_cgroup_when_mount_not_found() {
     let s = set_up();
@@ -413,7 +413,7 @@ fn test_get_root_cgroup_returns_invalid_cgroup_when_mount_not_found() {
     assert_eq!(cgroup.get_type(), Type::Root);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:329 CgroupsInfoTest.testCreateCgroupFromInvalidCgroup_returnsInvalidCgroup
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/CgroupsInfoTest.java:320 CgroupsInfoTest.testCreateCgroupFromInvalidCgroup_returnsInvalidCgroup
 #[test]
 fn test_create_cgroup_from_invalid_cgroup_returns_invalid_cgroup() {
     let error_message = "Some error message";
@@ -440,4 +440,22 @@ fn test_create_cgroup_from_invalid_cgroup_returns_invalid_cgroup() {
     // Should still have the same version as the parent cgroup that attempted to create it.
     assert_eq!(created_spawn_cgroup.get_version(), Some(Version::V2));
     assert_eq!(created_spawn_cgroup.get_type(), Type::Spawn);
+}
+
+// PORT: no Java counterpart: `File("").isDirectory()` asks about the working directory in JDK 25
+// (UnixFileSystem.java:40). The test's working directory is the crate's, a directory.
+#[test]
+fn is_directory_of_the_empty_path_is_that_of_the_working_directory() {
+    assert!(is_directory(&JavaFile::new(".")));
+    assert!(is_directory(&JavaFile::new("")));
+}
+
+// PORT: no Java counterpart (see above): `File("").canWrite()` checks the working directory.
+#[test]
+fn can_write_of_the_empty_path_is_that_of_the_working_directory() {
+    assert!(
+        can_write(&JavaFile::new(".")),
+        "the crate directory is writable"
+    );
+    assert!(can_write(&JavaFile::new("")));
 }

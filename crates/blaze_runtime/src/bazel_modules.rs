@@ -1487,7 +1487,7 @@ fn java_uri_equals(
         return true;
     }
     if this.get_host().is_some() {
-        // Server-based
+        // An authority with a host: user info, host and port.
         if !uri_equal(this.get_raw_user_info(), that.get_raw_user_info()) {
             return false;
         }
@@ -1498,7 +1498,7 @@ fn java_uri_equals(
             return false;
         }
     } else if this.get_raw_authority().is_some() {
-        // Registry-based
+        // An authority without a host, compared whole.
         if !uri_equal(this.get_raw_authority(), that.get_raw_authority()) {
             return false;
         }

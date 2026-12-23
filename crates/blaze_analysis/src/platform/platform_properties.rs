@@ -105,7 +105,7 @@ mod tests {
             .collect()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java properties_empty
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java:27 PlatformPropertiesTest.properties_empty
     #[test]
     fn properties_empty() {
         let mut builder = PlatformProperties::builder();
@@ -114,7 +114,7 @@ mod tests {
         assert!(platform_properties.properties().is_empty());
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java properties_one
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java:38 PlatformPropertiesTest.properties_one
     #[test]
     fn properties_one() {
         let mut builder = PlatformProperties::builder();
@@ -126,7 +126,7 @@ mod tests {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java properties_parentPlatform_keep
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java:49 PlatformPropertiesTest.properties_parentPlatform_keep
     #[test]
     fn properties_parent_platform_keep() {
         let parent = PlatformProperties::builder()
@@ -141,7 +141,7 @@ mod tests {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java properties_parentPlatform_inheritance
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformPropertiesTest.java:62 PlatformPropertiesTest.properties_parentPlatform_inheritance
     #[test]
     fn properties_parent_platform_inheritance() {
         let parent = PlatformProperties::builder()

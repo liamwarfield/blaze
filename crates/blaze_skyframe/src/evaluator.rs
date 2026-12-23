@@ -7065,7 +7065,7 @@ impl<'e> Run<'e> {
         // Every key of the batch goes to a task, the first one too: Java forks each dep's task
         // onto the requesting worker's own queue, which that worker pops last-in-first-out
         // (NamedForkJoinPool.java:35-39 `asyncMode= false`; JDK 25.0.1 src.zip:
-        // ForkJoinPool.java:2920-2925, "locally stack-based mode"), so at one thread the batch
+        // ForkJoinPool.java:2920-2925), so at one thread the batch
         // runs from its last key to its first (review F2 of 2026-12-13).
         let rest: Vec<usize> = pending.clone();
         // The parent depends on every key of the batch from now on: record that before any task

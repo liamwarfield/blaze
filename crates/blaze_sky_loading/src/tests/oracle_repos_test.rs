@@ -43,6 +43,15 @@ const JSON: &str = r#"{
 }"#;
 
 fn setup_with_oracle_repos() -> TestSetup {
+    setup_with_oracle_repos_and_provider(
+        blaze_packages::native_rules::rule_class_provider::RuleClassProvider::create_bazel(),
+    )
+}
+
+/// [`setup_with_oracle_repos`] with the given rule class provider.
+fn setup_with_oracle_repos_and_provider(
+    rule_class_provider: blaze_packages::native_rules::rule_class_provider::RuleClassProvider,
+) -> TestSetup {
     let mut setup = TestSetup::new(FakeRepos::default());
     let rules_cc = setup.scratch.dir("repo_cache/rules_cc");
     setup.scratch.file(
@@ -57,9 +66,7 @@ fn setup_with_oracle_repos() -> TestSetup {
         Arc::new(repos),
         Arc::new(NativeRegistry::new()),
         crate::test_util::minimal_starlark_environment(),
-        Arc::new(
-            blaze_packages::native_rules::rule_class_provider::RuleClassProvider::create_bazel(),
-        ),
+        Arc::new(rule_class_provider),
     );
     setup
 }
@@ -97,6 +104,39 @@ fn builtins_mapping_is_computed_from_bazel_tools() {
     // additional (bazel_tools) entries come first. This is also what the oracle printed.
     assert_eq!(keys, vec!["bazel_tools", "platforms", "_builtins", ""]);
     assert_eq!(value.associated_module_name(), None);
+}
+
+/// A rule class provider without a tools repository (no module called `setToolsRepository`):
+/// `@_builtins` gets the default builtins mapping, nothing of `@bazel_tools`.
+// Java: com/google/devtools/build/lib/skyframe/RepositoryMappingFunction.java:85 RepositoryMappingFunction.computeInternal
+#[test]
+fn builtins_mapping_without_tools_repository_is_the_default() {
+    let provider =
+        blaze_packages::native_rules::rule_class_provider::RuleClassProviderBuilder::new().build();
+    let setup = setup_with_oracle_repos_and_provider(provider);
+    assert_eq!(
+        setup.config.tools_repository, None,
+        "FAILED: tools repository"
+    );
+    let evaluator = setup.evaluator();
+    let value = value_of(&evaluator, RepositoryMappingKey::key(BUILTINS.clone()));
+    assert_eq!(
+        *value,
+        crate::repos::RepositoryMappingValue::default_value_for_builtins_repo(),
+        "FAILED: builtins mapping"
+    );
+}
+
+/// Bazel's provider sets `@bazel_tools` (BazelRuleClassProvider.setup), and the loading
+/// functions take it from the provider.
+#[test]
+fn tools_repository_comes_from_the_rule_class_provider() {
+    let setup = setup_with_oracle_repos();
+    assert_eq!(
+        setup.config.tools_repository,
+        Some(blaze_cmdline::repository_name::BAZEL_TOOLS.clone()),
+        "FAILED: tools repository"
+    );
 }
 
 #[test]

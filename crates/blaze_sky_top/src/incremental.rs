@@ -235,6 +235,11 @@ struct KeptGraph {
     signature: LoadingSignature,
     /// The command that gave the graph back (its token, see `IncrementalCommand`).
     command_token: u64,
+    /// Whether the graph keeps its edges: the `trackIncrementalState` of the command that built
+    /// it (`createEvaluator`'s `keepEdges`), kept so that the graph keeps its kind when its
+    /// functions are replaced.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:229 SequencedSkyframeExecutor.createEvaluator
+    keep_edges: bool,
 }
 
 /// The server's state (Java: the fields of `SequencedSkyframeExecutor` and `SkyframeExecutor`
@@ -636,7 +641,7 @@ impl SkyframeIncrementalState {
         let Some(kept) = inner.kept.take() else {
             return;
         };
-        let keep_edges = true;
+        let keep_edges = kept.keep_edges;
         match Arc::try_unwrap(kept.evaluator) {
             Ok(evaluator) => {
                 let stripped = EvaluatorBuilder::new()
@@ -647,6 +652,7 @@ impl SkyframeIncrementalState {
                     _lease: kept._lease,
                     signature: kept.signature,
                     command_token: kept.command_token,
+                    keep_edges,
                 });
             }
             // Something still holds the last executor's evaluator: it cannot be reused (fail
@@ -675,11 +681,12 @@ impl SkyframeIncrementalState {
             _lease,
             signature,
             command_token,
+            keep_edges,
         } = kept;
         let evaluator = match Arc::try_unwrap(evaluator) {
             Ok(evaluator) => Arc::new(
                 EvaluatorBuilder::new()
-                    .keep_edges(true)
+                    .keep_edges(keep_edges)
                     .build_reusing(evaluator),
             ),
             Err(shared) => {
@@ -692,6 +699,7 @@ impl SkyframeIncrementalState {
             _lease,
             signature,
             command_token,
+            keep_edges,
         });
     }
 
@@ -1131,6 +1139,10 @@ impl SkyframeIncrementalState {
         };
         // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:226 SequencedSkyframeExecutor.createEvaluator
         // (trackIncrementalState ? DEFAULT_EVENT_FILTER_WITH_ACTIONS : EventFilter.NO_STORAGE).
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:229 SequencedSkyframeExecutor.createEvaluator
+        // (keepEdges = trackIncrementalState): a command that does not track incremental state
+        // evaluates on a graph without edges.
+        let builder = builder.keep_edges(inner.track_incremental_state);
         let builder = if Self::passes_graph(state, &inner) {
             builder.event_filter(Arc::new(DefaultEventFilterWithActions))
         } else {
@@ -2266,6 +2278,7 @@ impl SkyframeIncrementalState {
             _lease: blaze_util::build_arena::lease(),
             signature: handle.signature,
             command_token: handle.command.command_token,
+            keep_edges: inner.track_incremental_state,
         });
     }
 

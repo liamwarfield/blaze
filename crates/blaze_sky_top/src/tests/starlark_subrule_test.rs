@@ -154,7 +154,7 @@ fn configured_target_error(t: &mut BuildViewTestCase, label: &str) -> String {
 }
 
 /// `getProvider(targetLabel, providerLabel, providerName)`.
-// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkSubruleTest.java:1934 StarlarkSubruleTest.getProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkSubruleTest.java:1937 StarlarkSubruleTest.getProvider
 fn get_provider(
     t: &mut BuildViewTestCase,
     target_label: &str,

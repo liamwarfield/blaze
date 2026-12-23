@@ -396,9 +396,8 @@ fn test_absolute_artifact() {
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactFactoryTest.java:249 ArtifactFactoryTest.testSetGeneratingActionIdempotenceNewActionGraph
-#[test]
-#[ignore = "MapBasedActionGraph (blaze_sky_top artifact_conflict_finder.rs:29) and ActionConflictException (blaze_analysis) live above blaze_actions, so a blaze_actions test cannot build them; the test can run from blaze_sky_top's tests"]
-fn test_set_generating_action_idempotence_new_action_graph() {}
+// Ported in crates/blaze_sky_top/src/tests/artifact_factory_action_graph_test.rs: it needs
+// MapBasedActionGraph and ActionConflictException, which live above blaze_actions.
 
 // Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactFactoryTest.java:269 ArtifactFactoryTest.testResolveSourceArtifactCaseInsensitively_exactMatch
 #[test]
@@ -557,7 +556,7 @@ fn test_exact_lookup_still_works_with_case_insensitive_cache() {
     assert_same(&f.resolve(&lower).unwrap(), &lower_artifact);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactFactoryTest.java:418 ArtifactFactoryTest.testResolveSourceArtifactCaseInsensitively_staleArtifactWithDifferentCasingRevalidated
+// Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactFactoryTest.java:419 ArtifactFactoryTest.testResolveSourceArtifactCaseInsensitively_staleArtifactWithDifferentCasingRevalidated
 #[test]
 fn test_resolve_source_artifact_case_insensitively_stale_artifact_with_different_casing_revalidated()
  {
@@ -577,7 +576,7 @@ fn test_resolve_source_artifact_case_insensitively_stale_artifact_with_different
     assert_same(&result[0], &original);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactFactoryTest.java:438 ArtifactFactoryTest.testResolveSourceArtifactCaseInsensitively_multipleStaleArtifactsWithDifferentCasingsRevalidated
+// Java: src/test/java/com/google/devtools/build/lib/actions/ArtifactFactoryTest.java:439 ArtifactFactoryTest.testResolveSourceArtifactCaseInsensitively_multipleStaleArtifactsWithDifferentCasingsRevalidated
 #[test]
 fn test_resolve_source_artifact_case_insensitively_multiple_stale_artifacts_with_different_casings_revalidated()
  {

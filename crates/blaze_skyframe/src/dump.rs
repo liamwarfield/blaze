@@ -192,7 +192,7 @@ fn java_instant_to_string(t: &std::time::SystemTime) -> String {
     const SECONDS_0000_TO_1970: i64 = ((146_097 * 5) - (30 * 365 + 7)) * 86_400;
     let mut buf = String::new();
     if in_secs >= -SECONDS_0000_TO_1970 {
-        // current era
+        // At or after the start of year 0.
         let zero_secs = in_secs - SECONDS_PER_10000_YEARS + SECONDS_0000_TO_1970;
         let hi = zero_secs.div_euclid(SECONDS_PER_10000_YEARS) + 1;
         let lo = zero_secs.rem_euclid(SECONDS_PER_10000_YEARS);
@@ -206,7 +206,7 @@ fn java_instant_to_string(t: &std::time::SystemTime) -> String {
             buf.push_str(":00");
         }
     } else {
-        // before current era
+        // Earlier than year 0.
         let zero_secs = in_secs + SECONDS_0000_TO_1970;
         let hi = zero_secs / SECONDS_PER_10000_YEARS;
         let lo = zero_secs % SECONDS_PER_10000_YEARS;

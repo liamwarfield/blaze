@@ -708,13 +708,13 @@ mod tests {
         make_expander(&capture).expand(input)
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:87 LocationExpanderTest.noExpansion
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:88 LocationExpanderTest.noExpansion
     #[test]
     fn no_expansion() {
         assert_eq!(expand("abc"), "abc");
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:92 LocationExpanderTest.oneOrMore
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:93 LocationExpanderTest.oneOrMore
     #[test]
     fn one_or_more() {
         assert_eq!(expand("$(location a)"), "src/a");
@@ -722,19 +722,19 @@ mod tests {
         assert_eq!(expand("---$(location a)---"), "---src/a---");
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:99 LocationExpanderTest.twoInOne
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:100 LocationExpanderTest.twoInOne
     #[test]
     fn two_in_one() {
         assert_eq!(expand("$(location a) $(locations b)"), "src/a src/b");
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:104 LocationExpanderTest.notAFunction
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:105 LocationExpanderTest.notAFunction
     #[test]
     fn not_a_function() {
         assert_eq!(expand("$(locationz a)"), "$(locationz a)");
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:109 LocationExpanderTest.missingClosingParen
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:110 LocationExpanderTest.missingClosingParen
     #[test]
     fn missing_closing_paren() {
         let capture = Capture::default();
@@ -750,7 +750,7 @@ mod tests {
     // In case of errors, the exact return value is unspecified. However, we don't want to
     // accidentally change the behavior even in this unspecified case - that's why I added a test
     // here.
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:121 LocationExpanderTest.noExpansionOnError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:122 LocationExpanderTest.noExpansionOnError
     #[test]
     fn no_expansion_on_error() {
         let capture = Capture::default();
@@ -771,7 +771,7 @@ mod tests {
         )
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:129 LocationExpanderTest.expansionWithRepositoryMapping
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:130 LocationExpanderTest.expansionWithRepositoryMapping
     #[test]
     fn expansion_with_repository_mapping() {
         let f1 = LocationFunctionBuilder::new("//a", false)
@@ -923,7 +923,7 @@ mod tests {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:147 LocationFunctionTest.locationFunctionWithMappingReplace
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:148 LocationFunctionTest.locationFunctionWithMappingReplace
     #[test]
     fn location_function_with_mapping_replace() {
         let func = LocationFunctionBuilder::new("//foo", false)
@@ -935,7 +935,7 @@ mod tests {
         );
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:156 LocationFunctionTest.locationFunctionWithMappingIgnoreRepo
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:157 LocationFunctionTest.locationFunctionWithMappingIgnoreRepo
     #[test]
     fn location_function_with_mapping_ignore_repo() {
         let func = LocationFunctionBuilder::new("//foo", false)

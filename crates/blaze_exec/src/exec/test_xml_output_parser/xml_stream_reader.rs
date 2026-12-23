@@ -490,8 +490,8 @@ impl XmlStreamReader {
         }
     }
 
-    /// After `&#`: decimal digits, or `x` and hexadecimal digits, then `;`; the value must be a
-    /// valid XML character.
+    /// After `&#`: decimal digits, or `x` and hexadecimal digits, then `;`. A code point outside
+    /// XML 1.0's allowed ranges is an error.
     // Java: com/sun/org/apache/xerces/internal/impl/XMLScanner.java scanCharReferenceValue
     fn scan_char_reference_value(&mut self) -> Result<char, XmlStreamException> {
         let hex = self.peek()? == Some('x');

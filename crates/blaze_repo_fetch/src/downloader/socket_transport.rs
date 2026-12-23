@@ -1676,7 +1676,7 @@ mod tests {
     #[test]
     fn truncated_chunked_body_is_premature_eof() {
         for raw in [
-            // inside a chunk
+            // cut off in the middle of a chunk's data
             &b"a\r\nhello"[..],
             // after a chunk's data, before its CRLF
             b"5\r\nhello",

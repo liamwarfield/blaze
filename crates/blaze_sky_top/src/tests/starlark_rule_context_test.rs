@@ -10,8 +10,8 @@
 use crate::testing::BuildViewTestCase;
 
 /// `@Before defineStarlarkProviders` and `@Before setupMyInfoAndGenerateBuildFile`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:105 StarlarkRuleContextTest.defineStarlarkProviders
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:162 StarlarkRuleContextTest.setupMyInfoAndGenerateBuildFile
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:106 StarlarkRuleContextTest.defineStarlarkProviders
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:165 StarlarkRuleContextTest.setupMyInfoAndGenerateBuildFile
 fn set_up() -> BuildViewTestCase {
     let t = BuildViewTestCase::new();
     t.scratch.file(
@@ -2440,7 +2440,7 @@ fn set_up_make_var_toolchain(t: &mut BuildViewTestCase) {
 /// - `fake_cc_library`: `srcs` = `attr.label_list(allow_files = True)` (`legacyAllowAnyFileType`),
 ///   `deps` = `attr.label_list(allow_rules = ['fake_cc_library'])` (`NO_FILE`,
 ///   `allowedRuleClasses`); `generator_name`/`generator_function` are attributes every rule has.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:120 StarlarkRuleContextTest.TESTING_RULE_FOR_MANDATORY_PROVIDERS
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:121 StarlarkRuleContextTest.TESTING_RULE_FOR_MANDATORY_PROVIDERS
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:139 StarlarkRuleContextTest.FAKE_CC_LIBRARY
 fn use_mock_rules(t: &BuildViewTestCase, repo_root: &str, rules: &[&str]) {
     t.scratch.overwrite_file("mock_rules/BUILD", &[]);
@@ -2541,7 +2541,7 @@ fn set_up_attribute_error_test(t: &mut BuildViewTestCase) {
     t.remove_fail_fast_handler();
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:246 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_NativeRuleWithMacro
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:247 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_NativeRuleWithMacro
 // PORT (mock rule): `fake_cc_library` is a Starlark rule called from the macro; the checked
 // "misplaced here" error and the macro note are the same code for native and Starlark rules
 // (`RuleContext.Builder`'s prerequisite validation, `allowedRuleClasses`).
@@ -2557,7 +2557,7 @@ fn has_correct_location_for_rule_attribute_error_native_rule_with_macro() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:259 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_StarlarkRuleWithMacro
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:260 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_StarlarkRuleWithMacro
 #[test]
 fn has_correct_location_for_rule_attribute_error_starlark_rule_with_macro() {
     let mut t = set_up();
@@ -2571,7 +2571,7 @@ fn has_correct_location_for_rule_attribute_error_starlark_rule_with_macro() {
     ));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:271 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_NativeRule
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:272 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_NativeRule
 // PORT (mock rule): `fake_cc_library` is a Starlark rule; see the macro case above.
 #[test]
 fn has_correct_location_for_rule_attribute_error_native_rule() {
@@ -2582,7 +2582,7 @@ fn has_correct_location_for_rule_attribute_error_native_rule() {
     t.assert_does_not_contain_event("Since this rule was created by the macro");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:281 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_StarlarkRule
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:282 StarlarkRuleContextTest.hasCorrectLocationForRuleAttributeError_StarlarkRule
 #[test]
 fn has_correct_location_for_rule_attribute_error_starlark_rule() {
     let mut t = set_up();
@@ -2594,7 +2594,7 @@ fn has_correct_location_for_rule_attribute_error_starlark_rule() {
     ));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:291 StarlarkRuleContextTest.testMandatoryProvidersListWithStarlark
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:292 StarlarkRuleContextTest.testMandatoryProvidersListWithStarlark
 #[test]
 fn test_mandatory_providers_list_with_starlark() {
     let mut t = set_up();
@@ -2645,7 +2645,7 @@ fn test_mandatory_providers_list_with_starlark() {
     ));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:338 StarlarkRuleContextTest.testMandatoryProvidersListWithNative
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:339 StarlarkRuleContextTest.testMandatoryProvidersListWithNative
 // PORT (mock rule): `testing_rule_for_mandatory_providers` is a Starlark rule, so this case checks
 // the mandatory-providers list of a Starlark rule's attribute (as the case above does) rather
 // than of a native rule's; the message and its location are built by the same code for both.
@@ -2691,7 +2691,7 @@ fn test_mandatory_providers_list_with_native() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:459 StarlarkRuleContextTest.testPackageBoundaryError_externalRepository_entirelyInside
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:460 StarlarkRuleContextTest.testPackageBoundaryError_externalRepository_entirelyInside
 // PORT (mock rule): `fake_cc_library` comes from the external repository's own prelude
 // (`/r/tools/build_rules/prelude_bazel`), which loads the main repository's mock rule; the
 // checked label error comes from loading `/r/BUILD`, before any rule class matters.
@@ -2753,7 +2753,7 @@ fn assert_artifact_list<'v>(
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:543 StarlarkRuleContextTest.shouldGetPrerequisiteArtifacts
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:544 StarlarkRuleContextTest.shouldGetPrerequisiteArtifacts
 #[test]
 fn should_get_prerequisite_artifacts() {
     let mut t = set_up();
@@ -2806,7 +2806,7 @@ fn java_source_jars_provider(target: &blaze_analysis::configured_target::Configu
     field("source_jars") == Some("list") && field("transitive_source_jars") == Some("depset")
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:561 StarlarkRuleContextTest.shouldGetPrerequisites
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:562 StarlarkRuleContextTest.shouldGetPrerequisites
 #[test]
 fn should_get_prerequisites() {
     let mut t = set_up();
@@ -2880,7 +2880,7 @@ fn is_tool_name(s: &str, any_dir: bool) -> bool {
     base == "tool" || base == "tool.exe"
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:683 StarlarkRuleContextTest.testGetExecutablePrerequisite
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:684 StarlarkRuleContextTest.testGetExecutablePrerequisite
 #[test]
 fn test_get_executable_prerequisite() {
     let mut t = set_up();
@@ -2920,7 +2920,7 @@ fn as_starlark_action(
     spawn
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:692 StarlarkRuleContextTest.testCreateSpawnActionArgumentsWithExecutableFilesToRunProvider
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:693 StarlarkRuleContextTest.testCreateSpawnActionArgumentsWithExecutableFilesToRunProvider
 #[test]
 fn test_create_spawn_action_arguments_with_executable_files_to_run_provider() {
     let mut t = set_up();
@@ -2940,7 +2940,7 @@ fn test_create_spawn_action_arguments_with_executable_files_to_run_provider() {
     assert!(is_tool_name(&filename, true), "{filename}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:711 StarlarkRuleContextTest.testGetExecutablePrerequisite_forNativeRuleWithLabelList
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:712 StarlarkRuleContextTest.testGetExecutablePrerequisite_forNativeRuleWithLabelList
 #[test]
 fn test_get_executable_prerequisite_for_native_rule_with_label_list() {
     // Starlark rules only support executable=True on LABEL attributes, but native rules support it
@@ -2976,7 +2976,7 @@ fn test_get_executable_prerequisite_for_native_rule_with_label_list() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:741 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithUnusedInputsList
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:742 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithUnusedInputsList
 #[test]
 fn test_create_starlark_action_arguments_with_unused_inputs_list() {
     use blaze_actions::actions::action::Action;
@@ -3057,7 +3057,7 @@ const GET_RESOURCES_BY_OS: &[&str] = &[
     "  return {\"cpu\": 1., \"memory\": 350. + inputs_size * 10, \"local_test\": 0.}",
 ];
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:761 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_success
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:762 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_success
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_success() {
     use blaze_shell::util::os::OS;
@@ -3074,7 +3074,7 @@ fn test_create_starlark_action_arguments_with_resource_set_success() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:787 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_noneResourceSet
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:788 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_noneResourceSet
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_none_resource_set() {
     use blaze_shell::util::os::OS;
@@ -3087,7 +3087,7 @@ fn test_create_starlark_action_arguments_with_resource_set_none_resource_set() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:811 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_lambdaForbidden
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:812 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_lambdaForbidden
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_lambda_forbidden() {
     let mut t = set_up();
@@ -3120,7 +3120,7 @@ fn assert_resource_set_error(actions: &[blaze_actions::ActionRef], expected: &st
     assert!(thrown.contains(expected), "{thrown}");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:831 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_illegalResource
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:832 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_illegalResource
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_illegal_resource() {
     let mut t = set_up();
@@ -3135,7 +3135,7 @@ fn test_create_starlark_action_arguments_with_resource_set_illegal_resource() {
     assert_resource_set_error(&actions, "Illegal resource keys: (gpu)");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:856 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_defaultValue
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:857 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_defaultValue
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_default_value() {
     let mut t = set_up();
@@ -3154,7 +3154,7 @@ fn test_create_starlark_action_arguments_with_resource_set_default_value() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:878 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_intDict
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:879 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_intDict
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_int_dict() {
     let mut t = set_up();
@@ -3173,7 +3173,7 @@ fn test_create_starlark_action_arguments_with_resource_set_int_dict() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:900 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_notDict
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:901 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_notDict
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_not_dict() {
     let mut t = set_up();
@@ -3185,7 +3185,7 @@ fn test_create_starlark_action_arguments_with_resource_set_not_dict() {
     assert_resource_set_error(&actions, "got string for 'resource_set', want dict");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:925 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_wrongDict
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:926 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_wrongDict
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_wrong_dict() {
     let mut t = set_up();
@@ -3200,7 +3200,7 @@ fn test_create_starlark_action_arguments_with_resource_set_wrong_dict() {
     assert_resource_set_error(&actions, "Illegal resource value type for key local_test");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:950 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_incorrectSignature
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:951 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_incorrectSignature
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_incorrect_signature() {
     let mut t = set_up();
@@ -3218,7 +3218,7 @@ fn test_create_starlark_action_arguments_with_resource_set_incorrect_signature()
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:978 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dict
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:979 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dict
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_dict() {
     use blaze_shell::util::os::OS;
@@ -3240,7 +3240,7 @@ fn test_create_starlark_action_arguments_with_resource_set_dict() {
     // the representation cannot be checked. Open item of this port.
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1002 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictInterned
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1003 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictInterned
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, jvm): Blaze's SpawnAction keeps a plain ResourceSet, not Java's interned compact ResourceSetOrBuilder (identity of the representation)"]
 fn test_create_starlark_action_arguments_with_resource_set_dict_interned() {
@@ -3268,7 +3268,7 @@ fn test_create_starlark_action_arguments_with_resource_set_dict_interned() {
     ));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1029 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictAllKeys
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1030 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictAllKeys
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_dict_all_keys() {
     let mut t = set_up();
@@ -3284,7 +3284,7 @@ fn test_create_starlark_action_arguments_with_resource_set_dict_all_keys() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1049 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictIllegalKeys
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1050 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictIllegalKeys
 #[test]
 fn test_create_starlark_action_arguments_with_resource_set_dict_illegal_keys() {
     let mut t = set_up();
@@ -3306,7 +3306,7 @@ fn test_create_starlark_action_arguments_with_resource_set_dict_illegal_keys() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1067 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithoutUnusedInputsList
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1068 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithoutUnusedInputsList
 #[test]
 fn test_create_starlark_action_arguments_without_unused_inputs_list() {
     use blaze_actions::actions::action::Action;
@@ -3326,7 +3326,7 @@ fn test_create_starlark_action_arguments_without_unused_inputs_list() {
     assert!(!action.discovers_inputs());
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1119 StarlarkRuleContextTest.testStarlarkRuleContextGetDefaultShellEnv
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1120 StarlarkRuleContextTest.testStarlarkRuleContextGetDefaultShellEnv
 #[test]
 fn test_starlark_rule_context_get_default_shell_env() {
     let mut t = set_up();
@@ -3339,7 +3339,7 @@ fn test_starlark_rule_context_get_default_shell_env() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1186 StarlarkRuleContextTest.testExpandMakeVariables_cc
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1187 StarlarkRuleContextTest.testExpandMakeVariables_cc
 #[test]
 fn test_expand_make_variables_cc() {
     let mut t = set_up();
@@ -3352,7 +3352,7 @@ fn test_expand_make_variables_cc() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1210 StarlarkRuleContextTest.testConfiguration
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1211 StarlarkRuleContextTest.testConfiguration
 #[test]
 fn test_configuration() {
     let mut t = set_up();
@@ -3366,7 +3366,7 @@ fn test_configuration() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1257 StarlarkRuleContextTest.testDeriveTreeArtifactNextToSibling
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1258 StarlarkRuleContextTest.testDeriveTreeArtifactNextToSibling
 #[test]
 fn test_derive_tree_artifact_next_to_sibling() {
     let mut t = set_up();
@@ -3383,7 +3383,7 @@ fn test_derive_tree_artifact_next_to_sibling() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1270 StarlarkRuleContextTest.testParamFileSuffix
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1271 StarlarkRuleContextTest.testParamFileSuffix
 #[test]
 fn test_param_file_suffix() {
     let mut t = set_up();
@@ -3441,7 +3441,7 @@ fn label_dict_first_entry(t: &mut BuildViewTestCase) -> (blaze_cmdline::Label, S
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1281 StarlarkRuleContextTest.testLabelKeyedStringDictConvertsToTargetToStringMap
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1282 StarlarkRuleContextTest.testLabelKeyedStringDictConvertsToTargetToStringMap
 #[test]
 fn test_label_keyed_string_dict_converts_to_target_to_string_map() {
     let mut t = set_up();
@@ -3463,7 +3463,7 @@ fn test_label_keyed_string_dict_converts_to_target_to_string_map() {
     assert_eq!(value_string, "value");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1311 StarlarkRuleContextTest.testLabelKeyedStringDictTranslatesAliases
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1312 StarlarkRuleContextTest.testLabelKeyedStringDictTranslatesAliases
 #[test]
 fn test_label_keyed_string_dict_translates_aliases() {
     let mut t = set_up();
@@ -3486,7 +3486,7 @@ fn test_label_keyed_string_dict_translates_aliases() {
     assert_eq!(value_string, "value");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1342 StarlarkRuleContextTest.testLabelKeyedStringDictAcceptsDefaultValues
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1343 StarlarkRuleContextTest.testLabelKeyedStringDictAcceptsDefaultValues
 #[test]
 fn test_label_keyed_string_dict_accepts_default_values() {
     let mut t = set_up();
@@ -3528,7 +3528,7 @@ fn label_list_dict_first_entry(t: &mut BuildViewTestCase) -> (String, blaze_cmdl
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1897 StarlarkRuleContextTest.testLabelListDictConvertsToStringToTargetListMap
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1898 StarlarkRuleContextTest.testLabelListDictConvertsToStringToTargetListMap
 #[test]
 fn test_label_list_dict_converts_to_string_to_target_list_map() {
     let mut t = set_up();
@@ -3550,7 +3550,7 @@ fn test_label_list_dict_converts_to_string_to_target_list_map() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1927 StarlarkRuleContextTest.testLabelListDictTranslatesAliases
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1928 StarlarkRuleContextTest.testLabelListDictTranslatesAliases
 #[test]
 fn test_label_list_dict_translates_aliases() {
     let mut t = set_up();
@@ -3573,7 +3573,7 @@ fn test_label_list_dict_translates_aliases() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1958 StarlarkRuleContextTest.testLabelListDictAcceptsDefaultValues
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1959 StarlarkRuleContextTest.testLabelListDictAcceptsDefaultValues
 #[test]
 fn test_label_list_dict_accepts_default_values() {
     let mut t = set_up();
@@ -3597,7 +3597,7 @@ fn test_label_list_dict_accepts_default_values() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2266 StarlarkRuleContextTest.testLabelAttributeDefault
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2267 StarlarkRuleContextTest.testLabelAttributeDefault
 #[test]
 fn test_label_attribute_default() {
     let mut t = set_up();
@@ -3655,7 +3655,7 @@ fn outside_workspace(t: &BuildViewTestCase, name: &str) -> String {
         .to_owned()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2307 StarlarkRuleContextTest.testRelativeLabelInExternalRepository
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2308 StarlarkRuleContextTest.testRelativeLabelInExternalRepository
 #[test]
 fn test_relative_label_in_external_repository() {
     let mut t = set_up();
@@ -3710,7 +3710,7 @@ fn string_list<'v>(
         .collect()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2342 StarlarkRuleContextTest.testAccessingRunfiles
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2343 StarlarkRuleContextTest.testAccessingRunfiles
 #[test]
 fn test_accessing_runfiles() {
     let mut t = set_up();
@@ -3775,7 +3775,7 @@ fn data_runfiles_symlinks(
     string_list(v, ev.heap())
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2383 StarlarkRuleContextTest.testAccessingRunfilesSymlinks
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2384 StarlarkRuleContextTest.testAccessingRunfilesSymlinks
 #[test]
 fn test_accessing_runfiles_symlinks() {
     let mut t = set_up();
@@ -3827,7 +3827,7 @@ fn test_accessing_runfiles_symlinks() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2434 StarlarkRuleContextTest.testAccessingRunfilesRootSymlinks
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2435 StarlarkRuleContextTest.testAccessingRunfilesRootSymlinks
 #[test]
 fn test_accessing_runfiles_root_symlinks() {
     let mut t = set_up();
@@ -3879,7 +3879,7 @@ fn test_accessing_runfiles_root_symlinks() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2485 StarlarkRuleContextTest.testForwardingDefaultInfoRetainsDataRunfiles
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2486 StarlarkRuleContextTest.testForwardingDefaultInfoRetainsDataRunfiles
 #[test]
 fn test_forwarding_default_info_retains_data_runfiles() {
     let mut t = set_up();
@@ -3932,7 +3932,7 @@ fn test_forwarding_default_info_retains_data_runfiles() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2531 StarlarkRuleContextTest.testAccessingRunfilesSymlinksAsDepsets
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2532 StarlarkRuleContextTest.testAccessingRunfilesSymlinksAsDepsets
 #[test]
 fn test_accessing_runfiles_symlinks_as_depsets() {
     // Prepare rule using ctx.runfiles() with `symlinks`/`root_symlinks` kwargs.
@@ -4000,7 +4000,7 @@ fn test_accessing_runfiles_symlinks_as_depsets() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2608 StarlarkRuleContextTest.runfiles_merge
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2609 StarlarkRuleContextTest.runfiles_merge
 #[test]
 fn runfiles_merge() {
     let mut t = set_up();
@@ -4050,7 +4050,7 @@ fn runfiles_merge() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2656 StarlarkRuleContextTest.runfiles_mergeAll
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2657 StarlarkRuleContextTest.runfiles_mergeAll
 #[test]
 fn runfiles_merge_all() {
     let mut t = set_up();
@@ -4107,7 +4107,7 @@ fn runfiles_merge_all() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2756 StarlarkRuleContextTest.testExternalShortPath
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2757 StarlarkRuleContextTest.testExternalShortPath
 #[test]
 fn test_external_short_path() {
     let mut t = set_up();
@@ -4148,7 +4148,7 @@ fn test_external_short_path() {
 
 /// `getSimpleUnderTestDefinition(withStarlarkTestable, actionLines)`: one string of lines, as
 /// Java's `linesAsString` builds it (each line followed by a newline).
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2797 StarlarkRuleContextTest.getSimpleUnderTestDefinition
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2796 StarlarkRuleContextTest.getSimpleUnderTestDefinition
 fn simple_under_test_definition(with_starlark_testable: bool, action_lines: &[&str]) -> String {
     let lines = [
         // TODO(b/153667498): Just passing fail to map_each parameter of Args.add_all does not work.
@@ -4248,7 +4248,7 @@ fn action_of(v: starlark::values::Value) -> blaze_actions::ActionRef {
         .clone()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2841 StarlarkRuleContextTest.testDependencyActionsProvider
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2842 StarlarkRuleContextTest.testDependencyActionsProvider
 #[test]
 fn test_dependency_actions_provider() {
     let mut t = set_up();
@@ -4279,7 +4279,7 @@ fn test_dependency_actions_provider() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2864 StarlarkRuleContextTest.testNoAccessToDependencyActionsWithoutStarlarkTest
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2865 StarlarkRuleContextTest.testNoAccessToDependencyActionsWithoutStarlarkTest
 #[test]
 fn test_no_access_to_dependency_actions_without_starlark_test() {
     let mut t = set_up();
@@ -4306,7 +4306,7 @@ fn test_no_access_to_dependency_actions_without_starlark_test() {
 
 /// `ev.update("AInfo", StarlarkProvider.builder(Location.BUILTIN).buildExported(A_KEY))`: a
 /// provider with the key of `AInfo` of `//test:providers.bzl`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:100 StarlarkRuleContextTest.A_KEY
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:98 StarlarkRuleContextTest.A_KEY
 fn bind_a_info(ev: &mut blaze_analysis::starlark::testing::RuleContextEval) {
     use blaze_packages::starlark_defs::provider::StarlarkProviderBuilder;
     let provider = StarlarkProviderBuilder::<starlark::values::Value>::new(
@@ -4336,7 +4336,7 @@ fn assert_eval_equal(
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2884 StarlarkRuleContextTest.testAbstractActionInterface
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2885 StarlarkRuleContextTest.testAbstractActionInterface
 #[test]
 fn test_abstract_action_interface() {
     let mut t = set_up();
@@ -4388,7 +4388,7 @@ fn test_abstract_action_interface() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2929 StarlarkRuleContextTest.testCreatedActions
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2930 StarlarkRuleContextTest.testCreatedActions
 #[test]
 fn test_created_actions() {
     let mut t = set_up();
@@ -4434,7 +4434,7 @@ fn test_created_actions() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2972 StarlarkRuleContextTest.testNoAccessToCreatedActionsWithoutStarlarkTest
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2973 StarlarkRuleContextTest.testNoAccessToCreatedActionsWithoutStarlarkTest
 #[test]
 fn test_no_access_to_created_actions_without_starlark_test() {
     let mut t = set_up();
@@ -4458,7 +4458,7 @@ fn test_no_access_to_created_actions_without_starlark_test() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2993 StarlarkRuleContextTest.testSpawnActionInterface
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:2994 StarlarkRuleContextTest.testSpawnActionInterface
 #[test]
 fn test_spawn_action_interface() {
     let mut t = set_up();
@@ -4485,7 +4485,7 @@ fn test_spawn_action_interface() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3017 StarlarkRuleContextTest.testRunShellUsesHelperScriptForLongCommand
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3018 StarlarkRuleContextTest.testRunShellUsesHelperScriptForLongCommand
 #[test]
 fn test_run_shell_uses_helper_script_for_long_command() {
     let mut t = set_up();
@@ -4593,7 +4593,7 @@ fn assert_content(ev: &mut blaze_analysis::starlark::testing::RuleContextEval, e
     assert_eq!(content_unchecked.unpack_str(), Some(expected));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3133 StarlarkRuleContextTest.testFileWriteActionInterface
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3134 StarlarkRuleContextTest.testFileWriteActionInterface
 #[test]
 fn test_file_write_action_interface() {
     let mut t = set_up();
@@ -4610,7 +4610,7 @@ fn test_file_write_action_interface() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3153 StarlarkRuleContextTest.testFileWriteActionInterfaceWithCustomMnemonic
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3154 StarlarkRuleContextTest.testFileWriteActionInterfaceWithCustomMnemonic
 #[test]
 fn test_file_write_action_interface_with_custom_mnemonic() {
     let mut t = set_up();
@@ -4627,7 +4627,7 @@ fn test_file_write_action_interface_with_custom_mnemonic() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3174 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgs
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3175 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgs
 #[test]
 fn test_file_write_action_interface_with_args() {
     let mut t = set_up();
@@ -4649,7 +4649,7 @@ fn test_file_write_action_interface_with_args() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3198 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsAndCustomMnemonic
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3199 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsAndCustomMnemonic
 #[test]
 fn test_file_write_action_interface_with_args_and_custom_mnemonic() {
     let mut t = set_up();
@@ -4671,7 +4671,7 @@ fn test_file_write_action_interface_with_args_and_custom_mnemonic() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3222 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsAndSupportsPathMapping
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3223 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsAndSupportsPathMapping
 #[test]
 fn test_file_write_action_interface_with_args_and_supports_path_mapping() {
     let mut t = set_up();
@@ -4701,7 +4701,7 @@ fn test_file_write_action_interface_with_args_and_supports_path_mapping() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3249 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsContainingTreeArtifact
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3250 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsContainingTreeArtifact
 #[test]
 fn test_file_write_action_interface_with_args_containing_tree_artifact() {
     let mut t = set_up();
@@ -4728,7 +4728,7 @@ fn test_file_write_action_interface_with_args_containing_tree_artifact() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3277 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsExpansionError
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3278 StarlarkRuleContextTest.testFileWriteActionInterfaceWithArgsExpansionError
 #[test]
 fn test_file_write_action_interface_with_args_expansion_error() {
     let mut t = set_up();
@@ -4766,7 +4766,7 @@ fn test_file_write_action_interface_with_args_expansion_error() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3367 StarlarkRuleContextTest.testArgsMapEachFunctionAllowClosure
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3368 StarlarkRuleContextTest.testArgsMapEachFunctionAllowClosure
 #[test]
 fn test_args_map_each_function_allow_closure() {
     // lambda
@@ -4802,7 +4802,7 @@ impl blaze_actions::actions::path_mapper::PathMapper for StripConfig {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3392 StarlarkRuleContextTest.testArgsMapEachWithPathMapper
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3393 StarlarkRuleContextTest.testArgsMapEachWithPathMapper
 // PORT: Java builds the unfrozen `Args` (`((Args) result).build(...)`) and runs `map_each` when
 // `arguments(null, stripConfig)` reads it. Blaze runs the `map_each` of an unfrozen `Args` when it
 // builds it (no path mapper is known then; declared deviation of `ctx.created_actions()`, response
@@ -4852,7 +4852,7 @@ fn test_args_map_each_with_path_mapper() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3428 StarlarkRuleContextTest.testTemplateExpansionActionInterface
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3429 StarlarkRuleContextTest.testTemplateExpansionActionInterface
 #[test]
 fn test_template_expansion_action_interface() {
     let mut t = set_up();
@@ -4925,7 +4925,7 @@ fn coverage_instrumented(options: &[&str], label: &str, expr: &str) -> Option<bo
     t.with_rule_context_eval(label, |ev| ev.eval(&[expr]).unwrap().unpack_bool())
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3490 StarlarkRuleContextTest.testCoverageInstrumentedCoverageDisabled
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3491 StarlarkRuleContextTest.testCoverageInstrumentedCoverageDisabled
 #[test]
 fn test_coverage_instrumented_coverage_disabled() {
     let result = coverage_instrumented(
@@ -4936,7 +4936,7 @@ fn test_coverage_instrumented_coverage_disabled() {
     assert_eq!(result, Some(false));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3500 StarlarkRuleContextTest.testCoverageInstrumentedFalseForSourceFileLabel
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3501 StarlarkRuleContextTest.testCoverageInstrumentedFalseForSourceFileLabel
 #[test]
 fn test_coverage_instrumented_false_for_source_file_label() {
     let result = coverage_instrumented(
@@ -4947,7 +4947,7 @@ fn test_coverage_instrumented_false_for_source_file_label() {
     assert_eq!(result, Some(false));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3509 StarlarkRuleContextTest.testCoverageInstrumentedDoesNotMatchFilter
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3510 StarlarkRuleContextTest.testCoverageInstrumentedDoesNotMatchFilter
 #[test]
 fn test_coverage_instrumented_does_not_match_filter() {
     let result = coverage_instrumented(
@@ -4958,7 +4958,7 @@ fn test_coverage_instrumented_does_not_match_filter() {
     assert_eq!(result, Some(false));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3518 StarlarkRuleContextTest.testCoverageInstrumentedMatchesFilter
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3519 StarlarkRuleContextTest.testCoverageInstrumentedMatchesFilter
 #[test]
 fn test_coverage_instrumented_matches_filter() {
     let result = coverage_instrumented(
@@ -4969,7 +4969,7 @@ fn test_coverage_instrumented_matches_filter() {
     assert_eq!(result, Some(true));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3527 StarlarkRuleContextTest.testCoverageInstrumentedDoesNotMatchFilterNonDefaultLabel
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3528 StarlarkRuleContextTest.testCoverageInstrumentedDoesNotMatchFilterNonDefaultLabel
 #[test]
 fn test_coverage_instrumented_does_not_match_filter_non_default_label() {
     // //test:bar does not match :foo, though //test:foo would.
@@ -4981,7 +4981,7 @@ fn test_coverage_instrumented_does_not_match_filter_non_default_label() {
     assert_eq!(result, Some(false));
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3537 StarlarkRuleContextTest.testCoverageInstrumentedMatchesFilterNonDefaultLabel
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3538 StarlarkRuleContextTest.testCoverageInstrumentedMatchesFilterNonDefaultLabel
 #[test]
 fn test_coverage_instrumented_matches_filter_non_default_label() {
     // //test:bar does match :bar, though //test:foo would not.
@@ -5034,7 +5034,7 @@ fn attribute_name(attribute: &str) -> &str {
     attribute.split('(').next().unwrap()
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3583 StarlarkRuleContextTest.testFrozenRuleContextHasInaccessibleAttributes
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3584 StarlarkRuleContextTest.testFrozenRuleContextHasInaccessibleAttributes
 #[test]
 fn test_frozen_rule_context_has_inaccessible_attributes() {
     let mut t = set_up();
@@ -5084,7 +5084,7 @@ fn test_frozen_rule_context_has_inaccessible_attributes() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3628 StarlarkRuleContextTest.testFrozenRuleContextForAspectsHasInaccessibleAttributes
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:3629 StarlarkRuleContextTest.testFrozenRuleContextForAspectsHasInaccessibleAttributes
 #[test]
 fn test_frozen_rule_context_for_aspects_has_inaccessible_attributes() {
     let mut t = set_up();
@@ -5215,7 +5215,7 @@ fn assert_exec_group_contexts(
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4117 StarlarkRuleContextTest.testExecGroup_toolchain
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4118 StarlarkRuleContextTest.testExecGroup_toolchain
 #[test]
 fn test_exec_group_toolchain() {
     use blaze_packages::rule_class::declared_exec_group::DEFAULT_EXEC_GROUP_NAME;
@@ -5230,7 +5230,7 @@ fn test_exec_group_toolchain() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4142 StarlarkRuleContextTest.testExecGroup_duplicateToolchainType
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4143 StarlarkRuleContextTest.testExecGroup_duplicateToolchainType
 #[test]
 fn test_exec_group_duplicate_toolchain_type() {
     use blaze_packages::rule_class::declared_exec_group::DEFAULT_EXEC_GROUP_NAME;
@@ -5300,7 +5300,7 @@ fn write_foo_repository(t: &mut BuildViewTestCase) {
     t.invalidate_packages();
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4274 StarlarkRuleContextTest.testBuildFilePath
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4275 StarlarkRuleContextTest.testBuildFilePath
 #[test]
 fn test_build_file_path() {
     let mut t = set_up();
@@ -5316,7 +5316,7 @@ fn test_build_file_path() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4296 StarlarkRuleContextTest.testStopExportingBuildFilePath
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4297 StarlarkRuleContextTest.testStopExportingBuildFilePath
 #[test]
 fn test_stop_exporting_build_file_path() {
     let mut t = set_up();
@@ -5335,7 +5335,7 @@ fn test_stop_exporting_build_file_path() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4321 StarlarkRuleContextTest.testDisallowCtxResolveTools
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4322 StarlarkRuleContextTest.testDisallowCtxResolveTools
 #[test]
 fn test_disallow_ctx_resolve_tools() {
     let mut t = set_up();
@@ -5411,7 +5411,7 @@ fn undertest_rule_lines(with_srcs: bool) -> Vec<&'static str> {
     lines
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4398 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitution
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4399 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitution
 #[test]
 fn test_template_expansion_computed_substitution() {
     let mut t = set_up();
@@ -5457,7 +5457,7 @@ fn test_template_expansion_computed_substitution() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4464 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionWithUniquify
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4465 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionWithUniquify
 #[test]
 fn test_template_expansion_computed_substitution_with_uniquify() {
     let mut t = set_up();
@@ -5494,7 +5494,7 @@ fn test_template_expansion_computed_substitution_with_uniquify() {
     });
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4522 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionWithUniquifyAndListMapEach
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4523 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionWithUniquifyAndListMapEach
 #[test]
 fn test_template_expansion_computed_substitution_with_uniquify_and_list_map_each() {
     let mut t = set_up();
@@ -5578,7 +5578,7 @@ fn computed_substitution_content_error(
     assert_eq!(message, expected);
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4618 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionNoParamMapEach
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4619 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionNoParamMapEach
 #[test]
 fn test_template_expansion_computed_substitution_no_param_map_each() {
     computed_substitution_content_error(
@@ -5590,7 +5590,7 @@ fn test_template_expansion_computed_substitution_no_param_map_each() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4667 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionTwoParamMapEach
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4668 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionTwoParamMapEach
 #[test]
 fn test_template_expansion_computed_substitution_two_param_map_each() {
     computed_substitution_content_error(
@@ -5602,7 +5602,7 @@ fn test_template_expansion_computed_substitution_two_param_map_each() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4716 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionMapEachBadReturnType
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4717 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionMapEachBadReturnType
 #[test]
 fn test_template_expansion_computed_substitution_map_each_bad_return_type() {
     computed_substitution_content_error(
@@ -5616,7 +5616,7 @@ fn test_template_expansion_computed_substitution_map_each_bad_return_type() {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4768 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionMapEachBadListReturnType
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4769 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionMapEachBadListReturnType
 #[test]
 fn test_template_expansion_computed_substitution_map_each_bad_list_return_type() {
     computed_substitution_content_error(
@@ -5630,7 +5630,7 @@ fn test_template_expansion_computed_substitution_map_each_bad_list_return_type()
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4820 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionMapEachMustBeTopLevel
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4821 StarlarkRuleContextTest.testTemplateExpansionComputedSubstitutionMapEachMustBeTopLevel
 #[test]
 fn test_template_expansion_computed_substitution_map_each_must_be_top_level() {
     let mut t = set_up();
@@ -5658,7 +5658,7 @@ fn test_template_expansion_computed_substitution_map_each_must_be_top_level() {
 }
 
 /// `transformFile_correctActionGenerated` with `apiMethod`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4862 StarlarkRuleContextTest.transformFile_correctActionGenerated
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4863 StarlarkRuleContextTest.transformFile_correctActionGenerated
 fn transform_file_correct_action_generated(api_method: &str) {
     let volatile_and_execute_unconditionally = api_method == "ctx.actions.transform_version_file";
     let mut t = set_up();
@@ -5736,20 +5736,20 @@ fn transform_file_correct_action_generated(api_method: &str) {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4862 StarlarkRuleContextTest.transformFile_correctActionGenerated
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4863 StarlarkRuleContextTest.transformFile_correctActionGenerated
 #[test]
 fn transform_file_correct_action_generated_transform_info_file() {
     transform_file_correct_action_generated("ctx.actions.transform_info_file");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4862 StarlarkRuleContextTest.transformFile_correctActionGenerated
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4863 StarlarkRuleContextTest.transformFile_correctActionGenerated
 #[test]
 fn transform_file_correct_action_generated_transform_version_file() {
     transform_file_correct_action_generated("ctx.actions.transform_version_file");
 }
 
 /// `transformFile_cannotBeAccessedOutsideOfAllowlist` with `apiMethod`.
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4914 StarlarkRuleContextTest.transformFile_cannotBeAccessedOutsideOfAllowlist
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4915 StarlarkRuleContextTest.transformFile_cannotBeAccessedOutsideOfAllowlist
 fn transform_file_cannot_be_accessed_outside_of_allowlist(api_method: &str) {
     let mut t = set_up();
     let call = format!(
@@ -5787,13 +5787,13 @@ fn transform_file_cannot_be_accessed_outside_of_allowlist(api_method: &str) {
     );
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4914 StarlarkRuleContextTest.transformFile_cannotBeAccessedOutsideOfAllowlist
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4915 StarlarkRuleContextTest.transformFile_cannotBeAccessedOutsideOfAllowlist
 #[test]
 fn transform_file_cannot_be_accessed_outside_of_allowlist_transform_version_file() {
     transform_file_cannot_be_accessed_outside_of_allowlist("ctx.actions.transform_version_file");
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4914 StarlarkRuleContextTest.transformFile_cannotBeAccessedOutsideOfAllowlist
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:4915 StarlarkRuleContextTest.transformFile_cannotBeAccessedOutsideOfAllowlist
 #[test]
 fn transform_file_cannot_be_accessed_outside_of_allowlist_transform_info_file() {
     transform_file_cannot_be_accessed_outside_of_allowlist("ctx.actions.transform_info_file");

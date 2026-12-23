@@ -128,15 +128,27 @@ fn os_path(file: &JavaFile) -> PathBuf {
     PathBuf::from(blaze_util::string_encoding::internal_to_platform(file.get_path()).into_owned())
 }
 
+/// The path `File`'s attribute and access queries hand the system: the empty path stands for
+/// the working directory there. The stream helpers above open the path as it is.
+// Java (JDK 25.0.1): java.base/java/io/UnixFileSystem.java:40 UnixFileSystem.getFileForSysCalls
+fn os_path_for_sys_calls(file: &JavaFile) -> PathBuf {
+    if file.get_path().is_empty() {
+        return PathBuf::from(".");
+    }
+    os_path(file)
+}
+
 /// `File.isDirectory()`.
+// Java (JDK 25.0.1): java.base/java/io/UnixFileSystem.java:179 UnixFileSystem.hasBooleanAttributes
 fn is_directory(file: &JavaFile) -> bool {
-    std::fs::metadata(os_path(file)).is_ok_and(|m| m.is_dir())
+    std::fs::metadata(os_path_for_sys_calls(file)).is_ok_and(|m| m.is_dir())
 }
 
 /// `File.canWrite()`: `access(path, W_OK)`.
+// Java (JDK 25.0.1): java.base/java/io/UnixFileSystem.java:192 UnixFileSystem.checkAccess
 fn can_write(file: &JavaFile) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(os_path(file).as_os_str().as_bytes()) else {
+    let Ok(c) = std::ffi::CString::new(os_path_for_sys_calls(file).as_os_str().as_bytes()) else {
         return false;
     };
     // SAFETY: a valid NUL-terminated path.

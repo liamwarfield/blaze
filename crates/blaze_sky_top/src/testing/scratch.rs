@@ -82,7 +82,7 @@ fn remove_test_directory(root: &Path) -> std::io::Result<()> {
 }
 
 /// `Scratch.linesAsString`: each line followed by a newline.
-// Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:224 Scratch.linesAsString
+// Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:230 Scratch.linesAsString
 pub fn lines_as_string(lines: &[&str]) -> String {
     let mut s = String::new();
     for line in lines {
@@ -93,7 +93,7 @@ pub fn lines_as_string(lines: &[&str]) -> String {
 }
 
 /// Java `Scratch`: creates files relative to a working directory.
-// Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:39 Scratch
+// Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:34 Scratch
 pub struct Scratch {
     fs: FileSystemRef,
     working_dir: Path,
@@ -117,7 +117,7 @@ impl Scratch {
     }
 
     /// `Scratch.resolve`: an absolute name as is, a relative one against the working directory.
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:96 Scratch.resolve
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:94 Scratch.resolve
     pub fn resolve(&self, path_name: &str) -> Path {
         if path_name.starts_with('/') {
             return self.fs.get_path(path_name);
@@ -168,7 +168,7 @@ impl Scratch {
     }
 
     /// `Scratch.appendFile`.
-    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:162 Scratch.appendFile
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:163 Scratch.appendFile
     pub fn append_file(&self, path_name: &str, lines: &[&str]) -> Path {
         let path = self.resolve(path_name);
         let mut content = String::new();

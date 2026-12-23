@@ -236,7 +236,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                     let identity = self.fresh_identity();
                     let x = self.new_node(hash, key, value, None, identity);
                     self.nodes[p].next = Some(x);
-                    // -1 for 1st
+                    // the bin's first node is not counted
                     if bin_count >= TREEIFY_THRESHOLD - 1 {
                         self.treeify_bin(hash);
                     }
@@ -433,10 +433,10 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         if let (Some(pl), Some(pr)) = (pl, pr) {
             let mut s = pr;
             while let Some(sl) = self.nodes[s].left {
-                // find successor
+                // leftmost node of the right subtree
                 s = sl;
             }
-            // swap colors
+            // exchange the two nodes' red flags
             let c = self.nodes[s].red;
             self.nodes[s].red = self.nodes[p].red;
             self.nodes[p].red = c;
@@ -743,7 +743,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         let (new_cap, mut new_thr) = if old_cap > 0 {
             let new_cap = old_cap << 1;
             let new_thr = if old_cap >= DEFAULT_INITIAL_CAPACITY {
-                // double threshold
+                // threshold grows by a factor of two
                 old_thr << 1
             } else {
                 0
@@ -775,7 +775,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
             } else if old_tree[j] {
                 self.split(e, j, old_cap);
             } else {
-                // preserve order
+                // split the bin in two, each keeping its old node order
                 let (mut lo_head, mut lo_tail) = (None, None::<usize>);
                 let (mut hi_head, mut hi_tail) = (None, None::<usize>);
                 let mut cur = Some(e);
@@ -1083,7 +1083,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 self.table[index] = Some(lo);
                 self.tree[index] = true;
                 if hi_head.is_some() {
-                    // (else is already treeified)
+                    // (with no hi list the lo bin is still the old tree)
                     self.treeify(lo);
                 }
             }

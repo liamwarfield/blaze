@@ -287,7 +287,7 @@ impl<'p> Matcher<'p> {
                 app.push(next_char);
                 cursor += 1;
             } else if next_char == '$' as u16 {
-                // Skip past $
+                // step over the `$`
                 cursor += 1;
                 // A trailing '$' has no group after it: error.
                 if cursor == replacement.len() {
@@ -340,7 +340,7 @@ impl<'p> Matcher<'p> {
                     while cursor < replacement.len() {
                         let next_digit = i32::from(replacement[cursor]) - i32::from(b'0');
                         if !(0..=9).contains(&next_digit) {
-                            // not a number
+                            // no further digit
                             break;
                         }
                         let new_ref_num = ref_num * 10 + next_digit;
@@ -351,7 +351,7 @@ impl<'p> Matcher<'p> {
                         cursor += 1;
                     }
                 }
-                // Append group
+                // copy the group's text
                 let (s, e) = (self.start_of(ref_num)?, self.end_of(ref_num)?);
                 if s != -1 && e != -1 {
                     append_range(app, &self.text, s, e)?;

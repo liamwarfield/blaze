@@ -28,7 +28,8 @@ use std::time::Instant;
 
 use blaze_analysis::rule::rule_error_consumer::AnalysisRootCauseEvent;
 use blaze_bep::bep_module::{
-    BepCommandContext, BepStreamer, BuildEventPost, BuildEventStreamerBuilder,
+    BepCommandContext, BepStreamer, BuildEventFileType, BuildEventOutputStreamFactory,
+    BuildEventPost, BuildEventStreamerBuilder,
 };
 use blaze_bep::buildeventstream::artifact_uploader::{
     BuildEventArtifactUploader, LocalFilesArtifactUploader, PathConverterFuture,
@@ -1683,15 +1684,21 @@ impl BepCommandSupport {
             .get_options()
             .unwrap_or_else(|| panic!("NullPointerException: UiOptions"));
 
-        // BuildEventOutputStreamFactoryImpl.create: DestinationRelativeTo.WORKSPACE_OR_HOME.
-        // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:164 InstrumentationOutputFactory.createInstrumentationOutput
-        // Every command that streams build events (ALLOWED_COMMANDS) must run in a workspace
-        // (Command.mustRunInWorkspace defaults to true, Command.java:171, and none of them sets
-        // it false), and the dispatcher rejects such a command outside one before beforeCommand.
-        let workspace_or_home = env
-            .get_workspace()
-            .expect("a BEP command runs in a workspace (Command.java:171 mustRunInWorkspace)")
-            .clone();
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1011 BuildEventServiceModule.createBuildEventOutputStreamFactory
+        // The impl keeps what create reads of cmdEnv: the runtime's factory, the options and
+        // paths, and the reporter.
+        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1024 BuildEventServiceModule.BuildEventOutputStreamFactoryImpl.<init>
+        let output_stream_factory: Arc<dyn BuildEventOutputStreamFactory> =
+            Arc::new(BuildEventOutputStreamFactoryImpl {
+                instrumentation_output_factory: env
+                    .get_runtime()
+                    .get_instrumentation_output_factory()
+                    .clone(),
+                output_env: crate::instrumentation_output_factory::InstrumentationOutputEnv::of(
+                    env,
+                ),
+                reporter: env.get_reporter().clone(),
+            });
         // The connectivity status (ConnectivityStatusProvider) is always OK in Bazel, so the
         // strategy is --experimental_build_event_upload_strategy.
         // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:366 BuildEventServiceModule.beforeCommand
@@ -1707,7 +1714,7 @@ impl BepCommandSupport {
             &bep_options,
             &bes_stream_options,
             &BepCommandContext {
-                workspace_or_home,
+                output_stream_factory,
                 oom_message: common_options.oom_message.clone(),
             },
             uploader_factory,
@@ -2898,6 +2905,46 @@ impl BuildEventArtifactUploader for DeferredUploader {
                 }
             }
         }
+    }
+}
+
+/// Opens the build event files through the runtime's instrumentation output factory.
+// Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1021 BuildEventServiceModule.BuildEventOutputStreamFactoryImpl
+struct BuildEventOutputStreamFactoryImpl {
+    instrumentation_output_factory:
+        Arc<crate::instrumentation_output_factory::InstrumentationOutputFactory>,
+    /// `cmdEnv`: the parts of it that the factory reads, and its reporter.
+    output_env: crate::instrumentation_output_factory::InstrumentationOutputEnv,
+    reporter: Arc<Reporter>,
+}
+
+impl BuildEventOutputStreamFactory for BuildEventOutputStreamFactoryImpl {
+    // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:1029 BuildEventServiceModule.BuildEventOutputStreamFactoryImpl.create
+    fn create(
+        &self,
+        event_file_type: BuildEventFileType,
+        file_path: &str,
+    ) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        let build_event_file_name = match event_file_type {
+            BuildEventFileType::TEXT => "build_event_text_file",
+            BuildEventFileType::BINARY => "build_event_binary_file",
+            BuildEventFileType::JSON => "build_event_json_file",
+        };
+        let output = self
+            .instrumentation_output_factory
+            .create_instrumentation_output_with_create_parent(
+                build_event_file_name,
+                &blaze_vfs::PathFragment::create(file_path),
+                crate::instrumentation_output_factory::DestinationRelativeTo::WORKSPACE_OR_HOME,
+                &self.output_env,
+                &mut |m| self.reporter.handle(&Event::warn(m)),
+                /* append= */ None,
+                /* internal= */ None,
+                /* create_parent= */ true,
+            );
+        Ok(Box::new(std::io::BufWriter::new(
+            output.create_output_stream()?,
+        )))
     }
 }
 

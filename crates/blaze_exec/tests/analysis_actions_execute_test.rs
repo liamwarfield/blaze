@@ -305,7 +305,7 @@ mod abstract_file_write_action_test {
         ctx
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:49 AbstractFileWriteActionTest.executeAction_successfulWrite_callsAfterWrite
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:51 AbstractFileWriteActionTest.executeAction_successfulWrite_callsAfterWrite
     #[test]
     fn execute_action_successful_write_calls_after_write() {
         let dirs = TestDirs::new();
@@ -333,7 +333,7 @@ mod abstract_file_write_action_test {
         assert_eq!(action.after_write_calls.load(Ordering::SeqCst), 1);
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:74 AbstractFileWriteActionTest.executeAction_failedWrite_doesNotCallAfterWrite
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/AbstractFileWriteActionTest.java:75 AbstractFileWriteActionTest.executeAction_failedWrite_doesNotCallAfterWrite
     #[test]
     fn execute_action_failed_write_does_not_call_after_write() {
         let dirs = TestDirs::new();
