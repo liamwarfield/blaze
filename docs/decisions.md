@@ -5402,3 +5402,27 @@ Each entry: date, decision, why, who decided.
   and a comment step 17:56:13. Its two dead-at-pin claims (`BlazeExecutor.getFileSystem`, `getBugReporter`) were
   repeated by root over all of `src/`: the only readers are ActionExecutionContext.java:366 and :429, which have
   no caller.
+- 2026-12-22, 17:59. **One trim test passes after the harness step; the registry port's shape ruled; landings of 17:31 to 17:59.**
+  (1) server-5's harness step landed 17:58:42: `analysis_common` `update` passes
+  `--version_window_for_dirty_node_gc=-1` before the test's configuration (AnalysisTestCase.java:420 never reaches
+  BuildTool.java:445-447), and `flag_on_different_test_options_cache_kept_between_runs` is un-ignored and passes.
+  The four targets that use that harness: `trim_test_configuration_test` 16 passed, 0 failed, 2 ignored (15/0/3
+  before), `dormant_dependency_test` 28/0/0, `materializer_rules_test` 27/0/0, `materializer_rules_real_deps_test`
+  15/0/0; no other test changed its result. The second trim test stays ignored; its cause is not verified.
+  (2) server-5's comment step mk landed 17:41:16. Its step afd failed its check once (an unused `Result` in a
+  test), was rolled back and is restaged; not landed at this entry.
+  (3) exec-6's `ModuleActionContextRegistry` port, ruled: `usedContext` as a default no-op on a new
+  `ActionContext` trait (:29) plus an optional hook passed at registration, because contexts are stored
+  type-erased; in `src/main` no module context overrides it (the overrides are spawn strategies and the JUnit
+  class). Two steps: 5a, exec-6's alone, the registry with its 10 JUnit tests and no caller change; 5b, the
+  rewiring, one cross-crate step run by exec-6 after server-5's and Analysis 2's yes on their parts (the module
+  signature as Java's, `BazelStrategyModule`'s five `restrictTo` and `IncludeScanningModule`'s three, which are
+  not ported today). Root grants the two signature changes in `blaze_rules`. `DummyCppIncludeScanningContext`
+  goes beside the standalone module as in Java's package, or into `blaze_rules` only if the crate cannot see the
+  trait. `SpawnCache` moves into the registry (BazelStrategyModule.java:58). The comparison of the logged
+  contexts with the oracle's server log is a probe on root's word after 5b.
+  (4) The sweep owner's four steps landed without a refusal: stale skip lines 17:35:25 (comments), the
+  uncaught-exception line's thread name 17:43:56 (2/0/0), the identity hash keeping the low address bits
+  17:49:42 (`java_class` 5/0/0; no test compares against a hash number), one ignore text 17:57:23
+  (`build_language_options` 7/0/2). Its `java_process.rs` copy landed with the patch owner's cm1; its
+  `loading_tests.rs` line went to server-5 through root.
