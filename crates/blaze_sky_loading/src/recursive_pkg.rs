@@ -95,6 +95,10 @@ impl RecursivePkgKey {
         rooted_path: RootedPath,
         excluded_paths: IgnoredSubdirectories,
     ) -> Self {
+        // Java: com/google/devtools/build/lib/skyframe/RecursivePkgKey.java:42 RecursivePkgKey.<init>
+        blaze_util::check_argument!(
+            excluded_paths.all_paths_are_under(rooted_path.get_root_relative_path())
+        );
         RecursivePkgKey {
             repository_name,
             rooted_path,

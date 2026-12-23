@@ -91,7 +91,7 @@ impl AnalysisResult {
     /// `AnalysisPhaseCompleteEvent`) when the last of these keys concludes its analysis: never
     /// when there is none.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:695 SkyframeBuildView.analyzeAndExecuteTargets
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisOperationWatcher.java:70 AnalysisOperationWatcher.handleTopLevelEntityAnalysisConcluded
+    // Java: com/google/devtools/build/lib/analysis/AnalysisOperationWatcher.java:70 AnalysisOperationWatcher.handleTopLevelEntityAnalysisConcluded
     pub fn has_top_level_keys(&self) -> bool {
         self.top_level_key_count > 0
     }
@@ -289,22 +289,14 @@ impl blaze_events::Postable for TopLevelConfigurationEvent {}
 pub fn get_top_level_configuration_trimmed_of_test_options(
     build_options: &BuildOptions,
     event_handler: &dyn ExtendedEventHandler,
-    skyframe_executor: &SkyframeExecutor,
 ) -> Result<BuildOptions, BuildViewError> {
-    // PORT: Java's patch reads no semantics; Blaze's `ConfigurationTransition.patch` takes the
-    // thread's for its Starlark transitions.
-    let semantics = Arc::new(skyframe_executor.get_effective_starlark_semantics().clone());
-    blaze_analysis::config::transitions::patch_test_trimming_instance(
-        build_options,
-        event_handler,
-        &semantics,
-    )
-    // InterruptedException out of getPatchedOptions.
-    .map_err(
-        |blaze_build_config::starlark_transition::TransitionInterrupted| {
-            BuildViewError::Interrupted
-        },
-    )
+    blaze_analysis::config::transitions::patch_test_trimming_instance(build_options, event_handler)
+        // InterruptedException out of getPatchedOptions.
+        .map_err(
+            |blaze_build_config::starlark_transition::TransitionInterrupted| {
+                BuildViewError::Interrupted
+            },
+        )
 }
 
 /// `new TargetConfiguredEvent(target, configuration)` as `BuildDriverFunction
@@ -512,7 +504,6 @@ pub fn update_with_execution(
         get_top_level_configuration_trimmed_of_test_options(
             top_level_config.get_options(),
             event_handler.as_ref(),
-            skyframe_executor,
         )?;
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:323 BuildView.update
     event_handler.post(Arc::new(TopLevelConfigRequestedEvent::new(

@@ -14,6 +14,7 @@ mod baseline_configuration_test;
 mod build_option_details_test;
 mod build_view_test;
 mod cc_library_configured_target_test;
+mod compile_build_variables_test;
 mod compile_one_dependency_transformer_test;
 mod config_feature_flag_test;
 mod config_setting_test;

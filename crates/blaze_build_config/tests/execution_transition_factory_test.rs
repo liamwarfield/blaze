@@ -29,14 +29,9 @@ use blaze_events::StoredEventHandler;
 use blaze_optdefs::fragment::core_options::CoreOptions;
 use blaze_optdefs::fragment::platform_options::PlatformOptions;
 use blaze_options::{OptionMetadataTag, Value};
-use blaze_starlark::StarlarkSemantics;
 
 fn execution_platform() -> Label {
     Label::parse_canonical_unchecked("//platform:exec")
-}
-
-fn semantics() -> Arc<StarlarkSemantics> {
-    Arc::new(StarlarkSemantics::default())
 }
 
 /// `targetConfig.getOptions().getFragmentClasses()`.
@@ -87,7 +82,6 @@ fn patch_exec_transition(exec_platform: Option<&Label>, options: &BuildOptions) 
         exec_platform,
         &transition,
         &view,
-        &semantics(),
         &StoredEventHandler::new(),
     )
     .expect("not interrupted")

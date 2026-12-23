@@ -820,6 +820,18 @@ fn main() -> ExitCode {
         action_temps_directory: exec_root.get_relative_str("bazel-out/_tmp/actions"),
         writable_outputs: false,
         archived_artifacts_mnemonics_filter: None,
+        // The option's default (CoreOptions.java:1102): the replay parses no CoreOptions.
+        throttle_action_cache_check: true,
+        // The option's default spec (BuildRequestOptions.java:306): the replay parses no
+        // BuildRequestOptions.
+        output_directory_helper: Arc::new(
+            blaze_exec::actions::action_output_directory_helper::CommandOutputDirectoryHelper::new(
+                Some(
+                    blaze_options::caffeine_spec::CaffeineSpec::parse("maximumSize=100000")
+                        .expect("the option's default spec"),
+                ),
+            ),
+        ),
         output_filter: None,
         remote: Default::default(),
         // No runtime modules in the replay tool.

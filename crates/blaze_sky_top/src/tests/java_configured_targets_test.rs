@@ -70,7 +70,7 @@ fn use_configuration(t: &mut BuildViewTestCase, target: &TargetPlatform, args: &
 
 /// `getGeneratingSpawnActionArgs(artifact)`: the arguments of `(SpawnAction)
 /// getGeneratingAction(artifact)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1058 BuildViewTestCase.getGeneratingSpawnActionArgs
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1058 BuildViewTestCase.getGeneratingSpawnActionArgs
 fn get_generating_spawn_action_args(t: &mut BuildViewTestCase, artifact: &Artifact) -> Vec<String> {
     let action = t
         .get_generating_action(artifact)

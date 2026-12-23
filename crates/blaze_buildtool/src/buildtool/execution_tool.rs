@@ -110,6 +110,15 @@ pub struct ExecutionToolConfig {
     /// default (`-.*`).
     pub archived_artifacts_mnemonics_filter:
         Option<blaze_optdefs::common::regex_filter::RegexFilter>,
+    /// `--experimental_throttle_action_cache_check` (`CoreOptions.throttleActionCacheCheck`,
+    /// default true), which `SkyframeActionExecutor.prepareForExecution` reads.
+    // Java: com/google/devtools/build/lib/analysis/config/CoreOptions.java:1108 CoreOptions.throttleActionCacheCheck
+    pub throttle_action_cache_check: bool,
+    /// The command's `ActionOutputDirectoryHelper`, made on the first use
+    /// (`env.getOutputDirectoryHelper()`), which `createBuilder` hands to the executor.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1055 CommandEnvironment.getOutputDirectoryHelper
+    pub output_directory_helper:
+        Arc<blaze_exec::actions::action_output_directory_helper::CommandOutputDirectoryHelper>,
     /// The reporter's `OutputFilter` from `--output_filter` / `--auto_output_filter`
     /// (`Reporter.setOutputFilter`); `None` is `OutputFilter.OUTPUT_EVERYTHING`.
     pub output_filter: Option<Arc<dyn OutputFilter>>,
@@ -701,11 +710,16 @@ impl PreparedExecution {
     /// executor lifecycle listeners' `executionPhaseStarting` here; the path without merged
     /// analysis and execution runs it later (`executeBuild`,
     /// [`PreparedExecution::execution_phase_starting`]).
+    ///
+    /// `drain_changed_files` is `skyframeExecutor.drainChangedFiles()`, which only the merged
+    /// path runs here, after `createBuilder`; `executeBuild` runs it after the listeners'
+    /// `executionPhaseStarting` (ExecutionTool.java:452, the caller's).
     pub fn prepare_for_execution_phase(
         &self,
         config: &ExecutionToolConfig,
         reporter: &dyn ExtendedEventHandler,
         executor_created: &dyn Fn(),
+        drain_changed_files: &dyn Fn(),
         detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
         merged: bool,
     ) -> Result<(), AbruptExitException> {
@@ -725,13 +739,13 @@ impl PreparedExecution {
         // init(): getExecutor() makes the BlazeExecutor, whose constructor logs the strategy
         // registry and the contexts.
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:239 ExecutionTool.init
-        // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:78 BlazeExecutor.<init>
+        // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:60 BlazeExecutor.<init>
         if let Some(contexts) = tool.contexts.lock().as_ref() {
             if let Some(registry) = &contexts.spawn_strategy_registry {
                 registry.log_spawn_strategies();
             }
             contexts.log_action_contexts();
-            // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:82 BlazeExecutor.<init>
+            // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:60 BlazeExecutor.<init>
             contexts.notify_used();
         }
         // getExecutor(): `executorLifecycleListener.executorCreated()` of each listener the
@@ -811,8 +825,17 @@ impl PreparedExecution {
             blaze_exec::actions::action_adapters::ArtifactTreeArtifactFactory,
         ));
         let action_cache_checker = Arc::new(action_cache_checker);
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:917 ExecutionTool.createBuilder
+        let output_directory_helper = config.output_directory_helper.get();
         drop(create_builder);
-        // skyframeExecutor.drainChangedFiles(); skyframeExecutor.detectModifiedOutputFiles(...).
+        // skyframeExecutor.drainChangedFiles() (ExecutionTool.java:314): the path without merged
+        // analysis and execution drains after its listeners instead (executeBuild, :452), and
+        // its createBuilder (:406) is followed by no drain.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
+        if merged {
+            drain_changed_files();
+        }
+        // skyframeExecutor.detectModifiedOutputFiles(...).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
         detect_modified_output_files(&modified_output_files);
         let contexts = tool
@@ -844,6 +867,7 @@ impl PreparedExecution {
             // SkyframeActionExecutor.prepareForExecution: buildRequestOptions.finalizeActions.
             // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:354 SkyframeActionExecutor.prepareForExecution
             finalize_actions: config.remote.finalize_actions,
+            output_directory_helper,
         };
         drop(configure_action_executor);
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:334 ExecutionTool.prepareForExecution
@@ -1032,7 +1056,7 @@ pub fn prepare_for_execution_with_action_cache(
     prepared.sandbox_module = sandbox_module;
     constructed?;
     prepared
-        .prepare_for_execution_phase(config, &*reporter, &|| {}, &|_| {}, true)
+        .prepare_for_execution_phase(config, &*reporter, &|| {}, &|| {}, &|_| {}, true)
         .map_err(|e| e.failure_detail.message)?;
     Ok(prepared)
 }
@@ -1132,7 +1156,9 @@ pub fn create_execution(
     // SkyframeActionExecutor.prepareForExecution: buildRequestOptions.jobs, the permits of its
     // ActionConcurrencyMeter.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:373 SkyframeActionExecutor.prepareForExecution
-    .with_jobs(config.jobs as i32);
+    .with_jobs(config.jobs as i32)
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    .with_throttle_action_cache_check(config.throttle_action_cache_check);
     if let Some(bug_reporter) = &config.bug_reporter {
         executor = executor.with_bug_reporter(bug_reporter.clone());
     }

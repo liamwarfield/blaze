@@ -110,7 +110,8 @@ pub trait Sleep: Send + Sync {
 }
 
 /// The `Sleep` of the three-argument constructor: `Thread.sleep(durationMilliseconds)`.
-// Java: com/google/devtools/build/lib/skyframe/ActionExecutionInactivityWatchdog.java:106 ActionExecutionInactivityWatchdog.<init>
+// Java: com/google/devtools/build/lib/skyframe/ActionExecutionInactivityWatchdog.java:98 ActionExecutionInactivityWatchdog.<init>
+// (the anonymous Sleep it passes, :104-109)
 struct ThreadSleep;
 
 impl Sleep for ThreadSleep {

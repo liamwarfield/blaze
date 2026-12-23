@@ -12,7 +12,7 @@ pub trait InputStream: Send {
     /// `read(byte[], int, int)`: blocks until at least one byte is available; `Ok(0)` at the end
     /// of the stream (Java's `-1`) or for an empty `buf`.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
-    /// `available()`: the number of bytes that can be read without blocking.
+    /// `available()`: how many bytes a `read` would return at once, with no wait for more.
     fn available(&mut self) -> io::Result<usize>;
 }
 

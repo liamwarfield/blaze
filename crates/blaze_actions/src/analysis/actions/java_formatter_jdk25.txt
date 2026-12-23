@@ -1,3 +1,5 @@
+# String.format(spec, "ab", "Cd", "e"): [result] or SimpleClassName: message (\n and \u0000 escaped).
+# Printed by java.runtime.version=25.0.2+10-LTS (Azul Systems, Inc.), program java_formatter_jdk25.java.
 %s	[ab]
 %S	[AB]
 x%sy%sz%s	[xabyCdze]
@@ -117,3 +119,13 @@ x%sy%sz%s	[xabyCdze]
 %a	IllegalFormatConversionException: a != java.lang.String
 %A	IllegalFormatConversionException: a != java.lang.String
 %h|%H|%5.2h|	[c21|881|   65|]
+%5t!	UnknownFormatConversionException: Conversion = '\u0000'
+%-t5	UnknownFormatConversionException: Conversion = '\u0000'
+%1$T#	UnknownFormatConversionException: Conversion = '\u0000'
+%.2t!	UnknownFormatConversionException: Conversion = '\u0000'
+%0t!	UnknownFormatConversionException: Conversion = '\u0000'
+%5t	UnknownFormatConversionException: Conversion = 't'
+%1$t	UnknownFormatConversionException: Conversion = 't'
+%t!	UnknownFormatConversionException: Conversion = 't'
+%.t5	UnknownFormatConversionException: Conversion = '.'
+%5T!x	UnknownFormatConversionException: Conversion = '\u0000'

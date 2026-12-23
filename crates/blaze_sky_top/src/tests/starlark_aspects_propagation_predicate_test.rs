@@ -44,7 +44,7 @@ fn java_format(template: &str, args: &[&str]) -> String {
 /// ([`build_view::update_with_aspects_parameters`]). It returns the result instead of storing
 /// it as `analysisResult`. The fail-fast check is the harness's: an error event fails the test
 /// (every caller keeps the fail-fast handler).
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:478 AnalysisTestCase.update
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:478 AnalysisTestCase.update
 fn update_with_aspects_parameters(
     t: &mut AnalysisTestCase,
     aspects: &[&str],

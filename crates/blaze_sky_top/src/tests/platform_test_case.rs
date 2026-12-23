@@ -10,17 +10,17 @@ use indexmap::IndexMap;
 use crate::testing::BuildViewTestCase;
 use crate::testing::build_view_test_case::parse_label;
 
-// Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:35 PlatformTestCase.constraintBuilder
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:35 PlatformTestCase.constraintBuilder
 pub fn constraint_builder(name: &str) -> ConstraintBuilder {
     ConstraintBuilder::new(name)
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:39 PlatformTestCase.platformBuilder
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:39 PlatformTestCase.platformBuilder
 pub fn platform_builder(name: &str) -> PlatformBuilder {
     PlatformBuilder::new(name)
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:44 PlatformTestCase.fetchConstraintSettingInfo
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:44 PlatformTestCase.fetchConstraintSettingInfo
 pub fn fetch_constraint_setting_info(
     t: &mut BuildViewTestCase,
     label: &str,
@@ -29,7 +29,7 @@ pub fn fetch_constraint_setting_info(
     platform_provider_utils::constraint_setting(target.as_ref())
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:50 PlatformTestCase.fetchPlatformInfo
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:50 PlatformTestCase.fetchPlatformInfo
 pub fn fetch_platform_info(
     t: &mut BuildViewTestCase,
     platform_label: &str,
@@ -49,7 +49,7 @@ fn append_to_build_file(t: &BuildViewTestCase, label: &Label, lines: &[String]) 
     t.scratch.append_file(&filename, &lines);
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:55 PlatformTestCase.ConstraintBuilder
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:55 PlatformTestCase.ConstraintBuilder
 pub struct ConstraintBuilder {
     label: Label,
     constraint_values: Vec<String>,
@@ -65,7 +65,7 @@ impl ConstraintBuilder {
         }
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:65 PlatformTestCase.ConstraintBuilder.defaultConstraintValue
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:65 PlatformTestCase.ConstraintBuilder.defaultConstraintValue
     pub fn default_constraint_value(mut self, default_constraint_value: &str) -> Self {
         self.default_constraint_value = Some(default_constraint_value.to_string());
         self.constraint_values
@@ -73,13 +73,13 @@ impl ConstraintBuilder {
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:72 PlatformTestCase.ConstraintBuilder.addConstraintValue
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:72 PlatformTestCase.ConstraintBuilder.addConstraintValue
     pub fn add_constraint_value(mut self, constraint_value: &str) -> Self {
         self.constraint_values.push(constraint_value.to_string());
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:77 PlatformTestCase.ConstraintBuilder.lines
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:77 PlatformTestCase.ConstraintBuilder.lines
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
 
@@ -111,13 +111,13 @@ impl ConstraintBuilder {
         lines
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:99 PlatformTestCase.ConstraintBuilder.write
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:99 PlatformTestCase.ConstraintBuilder.write
     pub fn write(&self, t: &BuildViewTestCase) {
         append_to_build_file(t, &self.label, &self.lines());
     }
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:106 PlatformTestCase.PlatformBuilder
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:106 PlatformTestCase.PlatformBuilder
 pub struct PlatformBuilder {
     label: Label,
     constraint_values: Vec<String>,
@@ -139,37 +139,37 @@ impl PlatformBuilder {
         }
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:119 PlatformTestCase.PlatformBuilder.setParent
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:119 PlatformTestCase.PlatformBuilder.setParent
     pub fn set_parent(mut self, parent_label: &str) -> Self {
         self.parent_label = Some(parse_label(parent_label));
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:125 PlatformTestCase.PlatformBuilder.addConstraint
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:125 PlatformTestCase.PlatformBuilder.addConstraint
     pub fn add_constraint(mut self, value: &str) -> Self {
         self.constraint_values.push(value.to_string());
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:131 PlatformTestCase.PlatformBuilder.setRemoteExecutionProperties
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:131 PlatformTestCase.PlatformBuilder.setRemoteExecutionProperties
     pub fn set_remote_execution_properties(mut self, value: &str) -> Self {
         self.remote_execution_properties = value.to_string();
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:137 PlatformTestCase.PlatformBuilder.setExecProperties
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:137 PlatformTestCase.PlatformBuilder.setExecProperties
     pub fn set_exec_properties(mut self, value: IndexMap<String, String>) -> Self {
         self.exec_properties = Some(value);
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:143 PlatformTestCase.PlatformBuilder.addFlags
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:143 PlatformTestCase.PlatformBuilder.addFlags
     pub fn add_flags(mut self, flags: &[&str]) -> Self {
         self.flags.extend(flags.iter().map(|f| f.to_string()));
         self
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:148 PlatformTestCase.PlatformBuilder.lines
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:148 PlatformTestCase.PlatformBuilder.lines
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
 
@@ -208,7 +208,7 @@ impl PlatformBuilder {
         lines
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:182 PlatformTestCase.PlatformBuilder.write
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/PlatformTestCase.java:182 PlatformTestCase.PlatformBuilder.write
     pub fn write(&self, t: &BuildViewTestCase) {
         append_to_build_file(t, &self.label, &self.lines());
     }

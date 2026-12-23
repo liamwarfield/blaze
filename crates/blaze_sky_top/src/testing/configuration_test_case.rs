@@ -30,7 +30,7 @@ use crate::testing::build_view_test_case::{BuildViewTestCase, TestCaseKind, exec
 
 /// Java `ConfigurationTestCase`. Dereferences to the [`BuildViewTestCase`] it runs on
 /// (`scratch`, `reporter`, `assert_contains_event`, ...).
-// Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:64 ConfigurationTestCase
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:64 ConfigurationTestCase
 pub struct ConfigurationTestCase {
     base: BuildViewTestCase,
     /// Java `fragmentFactory`.
@@ -52,7 +52,7 @@ impl std::ops::DerefMut for ConfigurationTestCase {
 
 impl ConfigurationTestCase {
     /// `@Before` of `FoundationTestCase` and `ConfigurationTestCase.initializeSkyframeExecutor`.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:88 ConfigurationTestCase.initializeSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:88 ConfigurationTestCase.initializeSkyframeExecutor
     pub fn new() -> ConfigurationTestCase {
         ConfigurationTestCase {
             base: BuildViewTestCase::create(TestCaseKind::Configuration),
@@ -61,7 +61,7 @@ impl ConfigurationTestCase {
     }
 
     /// `checkError(expectedMessage, options...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:166 ConfigurationTestCase.checkError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:166 ConfigurationTestCase.checkError
     pub fn check_error(&mut self, expected_message: &str, options: &[&str]) {
         self.base.remove_fail_fast_handler();
         assert!(
@@ -74,13 +74,13 @@ impl ConfigurationTestCase {
 
     /// `createConfiguration(args...)` / `create(args...)`: a target configuration with the given
     /// non-default options (`"--cpu=k8"`, ...).
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:233 ConfigurationTestCase.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:233 ConfigurationTestCase.create
     pub fn create(&mut self, args: &[&str]) -> Arc<BuildConfigurationValue> {
         self.create_with_starlark(&[], args)
     }
 
     /// `create(starlarkOptions, args...)`: also sets Starlark options (label-like name to value).
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:244 ConfigurationTestCase.create
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:244 ConfigurationTestCase.create
     pub fn create_with_starlark(
         &mut self,
         starlark_options: &[(&str, &str)],
@@ -91,7 +91,7 @@ impl ConfigurationTestCase {
     }
 
     /// `createConfiguration(starlarkOptions, args...)`: on the test case's one executor.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:183 ConfigurationTestCase.createConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:183 ConfigurationTestCase.createConfiguration
     pub fn try_create_configuration(
         &mut self,
         starlark_options: BTreeMap<String, Value>,
@@ -126,7 +126,7 @@ impl ConfigurationTestCase {
 
     /// `parseBuildOptions(starlarkOptions, args...)`: the build options of the given command
     /// line (with the product flags first).
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:207 ConfigurationTestCase.parseBuildOptions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:207 ConfigurationTestCase.parseBuildOptions
     pub fn parse_build_options_with_starlark(
         &mut self,
         starlark_options: &[(&str, &str)],
@@ -142,13 +142,13 @@ impl ConfigurationTestCase {
     }
 
     /// `parseBuildOptions(args...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:213 ConfigurationTestCase.parseBuildOptions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:213 ConfigurationTestCase.parseBuildOptions
     pub fn parse_build_options(&mut self, args: &[&str]) -> BuildOptions {
         self.parse_build_options_with_starlark(&[], args)
     }
 
     /// `createRaw(buildOptions, mnemonic, siblingRepositoryLayout)`.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:218 ConfigurationTestCase.createRaw
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:218 ConfigurationTestCase.createRaw
     pub fn create_raw(
         &mut self,
         build_options: BuildOptions,
@@ -175,7 +175,7 @@ impl ConfigurationTestCase {
 
     /// `createExec(starlarkOptions, args...)`: an exec configuration derived from a target
     /// configuration with the given non-default options, on the test case's one executor.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:265 ConfigurationTestCase.createExec
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:265 ConfigurationTestCase.createExec
     pub fn create_exec_with_starlark(
         &mut self,
         starlark_options: &[(&str, &str)],
@@ -194,7 +194,7 @@ impl ConfigurationTestCase {
     }
 
     /// `createExec(args...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:281 ConfigurationTestCase.createExec
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:281 ConfigurationTestCase.createExec
     pub fn create_exec(&mut self, args: &[&str]) -> Arc<BuildConfigurationValue> {
         self.create_exec_with_starlark(&[], args)
     }

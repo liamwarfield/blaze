@@ -76,6 +76,8 @@ pub enum Reason {
     Rewinding,
     /// The nodes the invalidator deletes or dirties, and the deps of a deleted node.
     Invalidation,
+    /// The deps a restartable function's request reads (`lookupRequestedDep`).
+    DepRequested,
 }
 
 /// A pair of [`DirtyType`] and a bit saying whether the dirtying was successful, emitted to the

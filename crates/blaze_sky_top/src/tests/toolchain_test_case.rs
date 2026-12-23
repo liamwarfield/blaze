@@ -31,7 +31,7 @@ pub fn label(s: &str) -> Label {
 }
 
 /// Java `ToolchainTestCase`: a `BuildViewTestCase` with the fields its `@Before` methods set.
-// Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:42 ToolchainTestCase
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:42 ToolchainTestCase
 pub struct ToolchainTestCase {
     pub base: BuildViewTestCase,
 
@@ -67,7 +67,7 @@ impl DerefMut for ToolchainTestCase {
 }
 
 /// `ToolchainTestCase.formatConstraints`.
-// Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:100 ToolchainTestCase.formatConstraints
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:100 ToolchainTestCase.formatConstraints
 fn format_constraints(constraints: &[&str]) -> String {
     constraints
         .iter()
@@ -102,7 +102,7 @@ impl ToolchainTestCase {
         t
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:178 ToolchainTestCase.addToolchain
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:178 ToolchainTestCase.addToolchain
     pub fn add_toolchain_with_type(
         &mut self,
         package_name: &str,
@@ -136,7 +136,7 @@ impl ToolchainTestCase {
             .append_file(&format!("{package_name}/BUILD"), &lines);
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:198 ToolchainTestCase.addToolchain
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:198 ToolchainTestCase.addToolchain
     pub fn add_toolchain(
         &mut self,
         package_name: &str,
@@ -156,7 +156,7 @@ impl ToolchainTestCase {
         );
     }
 
-    // Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:216 ToolchainTestCase.addOptionalToolchain
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:216 ToolchainTestCase.addOptionalToolchain
     pub fn add_optional_toolchain(
         &mut self,
         package_name: &str,
@@ -177,7 +177,7 @@ impl ToolchainTestCase {
     }
 
     /// The toolchain half of `createToolchains` (the fields are set in [`Self::new`]).
-    // Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:233 ToolchainTestCase.createToolchains
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:233 ToolchainTestCase.createToolchains
     fn create_toolchains(&mut self) {
         self.rewrite_module_dot_bazel(&[
             "register_toolchains(\"//toolchain:toolchain_1\", \"//toolchain:toolchain_2\")\n",
@@ -253,7 +253,7 @@ toolchain_type(name = "workspace_suffix_toolchain")
     ///
     /// Analysis is enabled for the evaluation, as Java's tests do
     /// (`getSkyframeBuildView().enableAnalysis(true)`, then `false` in `finally`).
-    // Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:310 ToolchainTestCase.requestToolchainsFromSkyframe
+    // Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:310 ToolchainTestCase.requestToolchainsFromSkyframe
     pub fn evaluate_key<K: Key + Clone>(&mut self, key: &K) -> EvaluationResult {
         let services = self
             .base
@@ -281,7 +281,7 @@ toolchain_type(name = "workspace_suffix_toolchain")
     /// `FakeRegistry` keeps the module files in memory, see `build_view_test_case.rs`). The module
     /// file is written where an index registry keeps it, and `source.json` is the `local_path`
     /// repo spec `FakeRegistry.getRepoSpec` returns: `moduleRoot/<name>+<version>`.
-    // Java: com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java FakeRegistry.addModule
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/FakeRegistry.java FakeRegistry.addModule
     pub fn add_registry_module(&mut self, name: &str, version: &str, module_file_lines: &[&str]) {
         let root = self.module_root();
         let root = root.get_path_string();
@@ -312,7 +312,7 @@ struct Constraints {
     defaulted_constraint: ConstraintValueInfo,
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:104 ToolchainTestCase.createConstraints
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:104 ToolchainTestCase.createConstraints
 fn create_constraints(t: &mut BuildViewTestCase) -> Constraints {
     t.scratch.file(
         "constraints/BUILD",
@@ -440,7 +440,7 @@ pub fn optional_requirement(toolchain_type: Label) -> ToolchainTypeRequirement {
     }
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:73 ToolchainTestCase.collectToolchainLabels
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:73 ToolchainTestCase.collectToolchainLabels
 pub fn collect_toolchain_labels(
     toolchains: &[DeclaredToolchainInfo],
     package_root: Option<&PackageIdentifier>,
@@ -452,7 +452,7 @@ pub fn collect_toolchain_labels(
         .collect()
 }
 
-// Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:81 ToolchainTestCase.filterLabel
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:81 ToolchainTestCase.filterLabel
 pub fn filter_label(package_root: Option<&PackageIdentifier>, label: &Label) -> bool {
     let Some(package_root) = package_root else {
         return true;
@@ -537,7 +537,7 @@ pub fn assert_error_is_toolchain_exception<K: Key + Clone>(
 }
 
 /// `ToolchainContextSubject.hasExecutionPlatform`.
-// Java: com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasExecutionPlatform
+// Java: src/test/java/com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasExecutionPlatform
 pub fn assert_has_execution_platform(context: &dyn ToolchainContext, platform: &str) {
     assert_eq!(
         context.execution_platform().label(),
@@ -547,7 +547,7 @@ pub fn assert_has_execution_platform(context: &dyn ToolchainContext, platform: &
 }
 
 /// `ToolchainContextSubject.hasTargetPlatform`.
-// Java: com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasTargetPlatform
+// Java: src/test/java/com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasTargetPlatform
 pub fn assert_has_target_platform(context: &dyn ToolchainContext, platform: &str) {
     assert_eq!(
         context.target_platform().label(),
@@ -558,7 +558,7 @@ pub fn assert_has_target_platform(context: &dyn ToolchainContext, platform: &str
 
 /// `ToolchainContextSubject.hasToolchainType`: a requirement for the label is among
 /// `toolchainTypes()`.
-// Java: com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasToolchainType
+// Java: src/test/java/com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasToolchainType
 pub fn assert_has_toolchain_type(context: &dyn ToolchainContext, toolchain_type: &Label) {
     assert!(
         context
@@ -571,7 +571,7 @@ pub fn assert_has_toolchain_type(context: &dyn ToolchainContext, toolchain_type:
 }
 
 /// `ToolchainContextSubject.doesntHaveToolchainType`.
-// Java: com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.doesntHaveToolchainType
+// Java: src/test/java/com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.doesntHaveToolchainType
 pub fn assert_doesnt_have_toolchain_type(context: &dyn ToolchainContext, toolchain_type: &str) {
     let toolchain_type = label(toolchain_type);
     assert!(
@@ -587,7 +587,7 @@ pub fn assert_doesnt_have_toolchain_type(context: &dyn ToolchainContext, toolcha
 ///
 /// Java's `resolvedToolchainLabels().contains(resolvedToolchain)` asserts (Truth's `contains`
 /// is an assertion).
-// Java: com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasResolvedToolchain
+// Java: src/test/java/com/google/devtools/build/lib/analysis/testing/ToolchainContextSubject.java ToolchainContextSubject.hasResolvedToolchain
 pub fn assert_has_resolved_toolchain(context: &dyn ToolchainContext, resolved_toolchain: &str) {
     let resolved_toolchain = Label::parse_canonical(resolved_toolchain).expect("label");
     let labels = context.resolved_toolchain_labels();

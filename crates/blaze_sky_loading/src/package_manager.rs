@@ -718,7 +718,7 @@ fn is_simple(target_pattern: &TargetPattern) -> bool {
 /// `key_is_null_or_package`: Java's `key == null || key instanceof PackageIdentifier` (the key is
 /// null for a catastrophe). `debugging` is the object the bug report names (the key, or the
 /// evaluation result of a catastrophe).
-// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:165 SkyframeTargetPatternEvaluator.wrapException
+// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:166 SkyframeTargetPatternEvaluator.wrapException
 pub(crate) fn wrap_exception(
     exception: &blaze_skyframe::SkyError,
     key_is_null_or_package: bool,
@@ -738,6 +738,9 @@ pub(crate) fn wrap_exception(
             detailed_exception.get_detailed_exit_code(),
         );
     }
+    // `debugging` is a SkyKey (PackageKey, TargetPatternKey) or the EvaluationResult; their
+    // `Debug` forms are the ported `toString`: PackageIdentifier.java:267 (PackageKey),
+    // TargetPatternValue.java:249 (TargetPatternKey), EvaluationResult.java:142.
     blaze_util::bug_report::send_non_fatal_bug_report(&format!(
         "java.lang.IllegalStateException: Unexpected exception: {debugging:?}"
     ));

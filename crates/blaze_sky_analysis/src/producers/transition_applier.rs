@@ -96,14 +96,12 @@ pub fn platform_value_provider(env: &Environment<'_>) -> SharedPlatformValueProv
 /// `BuildConfigurationKey` (Java `TransitionApplier`, then `BuildConfigurationKeyMapProducer`).
 ///
 /// PORT: Java takes the `StarlarkTransitionCache` from the `PrerequisiteParameters`; Blaze's is
-/// the process-wide `StarlarkTransitionCache::get()`, and the Starlark semantics come from
-/// `services`.
+/// the process-wide `StarlarkTransitionCache::get()`.
 // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:39 TransitionApplier
 pub struct TransitionApplier<'a> {
     label: Label,
     from_configuration: BuildConfigurationKey,
     transition: ConfigurationTransition,
-    services: &'a AnalysisServices,
     sink: Rc<dyn TransitionApplierResultSink + 'a>,
     event_handler: &'a StoredEventHandler,
     platforms: SharedPlatformValueProvider,
@@ -118,7 +116,8 @@ impl<'a> TransitionApplier<'a> {
         label: Label,
         from_configuration: BuildConfigurationKey,
         transition: ConfigurationTransition,
-        services: &'a AnalysisServices,
+        // Java's `transitionCache` (see the PORT note above): unused.
+        _transition_cache: &'a AnalysisServices,
         sink: Rc<dyn TransitionApplierResultSink + 'a>,
         event_handler: &'a StoredEventHandler,
         platforms: SharedPlatformValueProvider,
@@ -128,7 +127,6 @@ impl<'a> TransitionApplier<'a> {
             label,
             from_configuration,
             transition,
-            services,
             sink,
             event_handler,
             platforms,
@@ -164,11 +162,10 @@ impl<'a> TransitionApplier<'a> {
         if !does_starlark_transition(&self.transition) {
             // The exec transition's finalizer evaluates the Starlark exec transition: its
             // InterruptedException leaves the step as in Java.
-            let Ok(options) = self.transition.apply_arc(
-                self.from_configuration.get_options(),
-                self.event_handler,
-                &self.services.starlark_semantics,
-            ) else {
+            let Ok(options) = self
+                .transition
+                .apply_arc(self.from_configuration.get_options(), self.event_handler)
+            else {
                 return Err(Interrupted);
             };
             return Ok(Some(self.build_configuration_key_map_producer(options)));
@@ -220,7 +217,6 @@ impl<'a> TransitionApplier<'a> {
             &self.transition,
             &build_settings_details_value,
             self.event_handler,
-            &self.services.starlark_semantics,
         ) {
             Ok(options) => options,
             Err(ComputeTransitionError::Exception(e)) => {

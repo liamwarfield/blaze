@@ -79,7 +79,7 @@ fn visitor(
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitorTest.java:32 MultiExecutorQueueVisitorTest.testGetExecutorServiceByThreadPoolType_regular
 #[test]
-fn get_executor_service_by_thread_pool_type_regular() {
+fn test_get_executor_service_by_thread_pool_type_regular() {
     let regular = mock();
     let cpu_heavy = mock();
 
@@ -93,7 +93,7 @@ fn get_executor_service_by_thread_pool_type_regular() {
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitorTest.java:45 MultiExecutorQueueVisitorTest.testGetExecutorServiceByThreadPoolType_cpuHeavy
 #[test]
-fn get_executor_service_by_thread_pool_type_cpu_heavy() {
+fn test_get_executor_service_by_thread_pool_type_cpu_heavy() {
     let regular = mock();
     let cpu_heavy = mock();
 
@@ -107,7 +107,7 @@ fn get_executor_service_by_thread_pool_type_cpu_heavy() {
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitorTest.java:58 MultiExecutorQueueVisitorTest.testShutDownExecutorService_noThrowables
 #[test]
-fn shut_down_executor_service_no_throwables() {
+fn test_shut_down_executor_service_no_throwables() {
     let regular = mock();
     let cpu_heavy = mock();
 
@@ -123,7 +123,7 @@ struct ToBeThrown;
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitorTest.java:72 MultiExecutorQueueVisitorTest.testShutDownExecutorService_withThrowable
 #[test]
-fn shut_down_executor_service_with_throwable() {
+fn test_shut_down_executor_service_with_throwable() {
     let regular = mock();
     let cpu_heavy = mock();
 
@@ -145,7 +145,7 @@ fn shut_down_executor_service_with_throwable() {
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitorTest.java:89 MultiExecutorQueueVisitorTest.testGetExecutorServiceByThreadPoolType_executionPhase
 #[test]
-fn get_executor_service_by_thread_pool_type_execution_phase() {
+fn test_get_executor_service_by_thread_pool_type_execution_phase() {
     let regular = mock();
     let cpu_heavy = mock();
     let execution_phase = mock();
@@ -166,7 +166,7 @@ fn get_executor_service_by_thread_pool_type_execution_phase() {
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitorTest.java:107 MultiExecutorQueueVisitorTest.testGetExecutorServiceByThreadPoolType_executionPhaseWithoutExecutor_throwsNPE
 #[test]
-fn get_executor_service_by_thread_pool_type_execution_phase_without_executor_throws_npe() {
+fn test_get_executor_service_by_thread_pool_type_execution_phase_without_executor_throws_npe() {
     let regular = mock();
     let cpu_heavy = mock();
 

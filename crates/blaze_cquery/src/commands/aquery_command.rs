@@ -199,12 +199,12 @@ fn create_failure_result(message: &str, detailed_code: action_query::Code) -> De
     })
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:33 QueryCommandUtilsTest
+// Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:34 QueryCommandUtilsTest
 #[cfg(test)]
 mod query_command_utils_test {
     use super::*;
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:37 QueryCommandUtilsTest.setFunctions
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandUtilsTest.java:38 QueryCommandUtilsTest.setFunctions
     fn set_functions() -> HashMap<String, Arc<dyn QueryFunction<KeyedConfiguredTargetValue>>> {
         let mut function_map: HashMap<String, Arc<dyn QueryFunction<KeyedConfiguredTargetValue>>> =
             HashMap::new();

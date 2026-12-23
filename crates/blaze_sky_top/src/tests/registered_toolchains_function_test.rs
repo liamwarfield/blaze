@@ -30,7 +30,7 @@ fn request_toolchains_from_skyframe(
 }
 
 /// `assertToolchainLabels(value, packageRoot)`: the labels the Truth subject is about.
-// Java: com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:65 ToolchainTestCase.assertToolchainLabels
+// Java: src/test/java/com/google/devtools/build/lib/rules/platform/ToolchainTestCase.java:65 ToolchainTestCase.assertToolchainLabels
 fn toolchain_labels(
     registered_toolchains_value: &RegisteredToolchainsValue,
     package_root: Option<&PackageIdentifier>,

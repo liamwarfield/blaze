@@ -341,7 +341,7 @@ fn parse_time_to_millis(string: &str) -> Result<i64, ParseError> {
 /// `Float.parseFloat`: surrounding characters `<= ' '` are trimmed, an optional `f`/`F`/`d`/`D`
 /// suffix is allowed, the only words are `NaN` and `Infinity`, and a hexadecimal literal
 /// (`0x1.8p1`) is read by [`java_parse_hex_float`].
-// Java: jdk/internal/math/FloatingDecimal.java FloatingDecimal.readJavaFormatString (JDK)
+// Java (JDK 25.0.1): java.base/jdk/internal/math/FloatingDecimal.java:1838 FloatingDecimal.readJavaFormatString
 fn java_parse_float(s: &str) -> Option<f32> {
     let s = s.trim_matches(|c: char| c <= ' ');
     let body = s.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(s);
@@ -373,10 +373,11 @@ fn java_parse_float(s: &str) -> Option<f32> {
 }
 
 /// The part of a hexadecimal floating-point literal after `0x`, rounded to the nearest `float`
-/// (ties to even), as `FloatingDecimal.parseHexString` does: Java's pattern
-/// `((\p{XDigit}+)\.?)|((\p{XDigit}*)\.(\p{XDigit}+))` then `[pP][+-]?\p{Digit}+` (the binary
-/// exponent is required; the type suffix is already removed).
-// Java: jdk/internal/math/FloatingDecimal.java FloatingDecimal.parseHexString (JDK)
+/// (ties to even). JDK 25.0.1 reads it in `readJavaFormatString`: ASCII hex digits with at most
+/// one point and at least one digit (:1905-1928), then a binary exponent, which a hex literal
+/// must have (:1931-1961), converted in the method's hex branch (:2044). The type suffix is
+/// already removed here.
+// Java (JDK 25.0.1): java.base/jdk/internal/math/FloatingDecimal.java:1838 FloatingDecimal.readJavaFormatString
 fn java_parse_hex_float(s: &str) -> Option<f32> {
     let (significand, exponent) = s.split_once(['p', 'P'])?;
     let (int_part, frac_part) = match significand.split_once('.') {

@@ -35,7 +35,7 @@ fn with_java_compile_action<R>(
 
 /// `JavaCompileActionTestHelper.getJavacArguments(action)`: the arguments after the JavaBuilder
 /// command.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:98 JavaCompileActionTestHelper.getJavacArguments
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:98 JavaCompileActionTestHelper.getJavacArguments
 fn get_javac_arguments(action: &JavaCompileAction) -> Vec<String> {
     let args = action
         .get_command_lines()
@@ -47,7 +47,7 @@ fn get_javac_arguments(action: &JavaCompileAction) -> Vec<String> {
 
 /// Find the index of the last argument of the JavaBuilder command, and before the first option
 /// that is passed to JavaBuilder.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:105 JavaCompileActionTestHelper.mainClassIndex
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:105 JavaCompileActionTestHelper.mainClassIndex
 fn main_class_index(args: &[String]) -> usize {
     for (idx, arg) in args.iter().enumerate() {
         if arg == "-jar" {
@@ -286,7 +286,7 @@ java_library(
 #[test]
 fn test_extra_args_propagated() {
     // TestConstants.JAVA_TOOLCHAIN_TYPE
-    // Java: com/google/devtools/build/lib/testutil/TestConstants.java:182 TestConstants.JAVA_TOOLCHAIN_TYPE
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/TestConstants.java:182 TestConstants.JAVA_TOOLCHAIN_TYPE
     const JAVA_TOOLCHAIN_TYPE: &str = "@@bazel_tools//tools/jdk:toolchain_type";
     let mut t = BuildViewTestCase::new();
     t.scratch.file("bazel_internal/test_rules/BUILD", &[]);

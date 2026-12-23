@@ -4,23 +4,37 @@
 //! PORT: java-hash-order. `QueryUtil.ThreadSafeMutableKeyExtractorBackedSetImpl` (the set every
 //! `BlazeQueryEnvironment` set operation, `deps` frontier and `getFwdDeps`/`getReverseDeps` result
 //! is built on) iterates a `ConcurrentHashMap<Label, Target>`, and that order reaches query
-//! callbacks and output. This module replays the JDK algorithm (JDK 8 through 21 share it):
+//! callbacks and output. This module replays the JDK algorithm. The cites below are lines of
+//! java/util/concurrent/ConcurrentHashMap.java in JDK 25.0.1 (the oracle runs 25.0.2). On a
+//! single thread the steps listed here are the same in every JDK from 8 to 25: compared with
+//! 25.0.1, 17.0.17 and 21.0.9 have the same text for them; 11.0.29 lacks only the
+//! `ReservationNode` check in `transfer` (:2567-2568, which throws on a recursive update and so
+//! never changes an order); 8u472 lacks that check in `putVal` too (:1074-1075), and differs
+//! besides only in the early return of `putVal` for a present key with `onlyIfAbsent` (the same
+//! result without the lock), in the CAS method names, and in the branch of `tryPresize` that
+//! helps another thread's resize (`sizeCtl < 0`, never reached by one thread).
 //!
-//! - `spread(h) = (h ^ (h >>> 16)) & 0x7fffffff`; bin index `(n - 1) & hash`.
-//! - Lazy table creation with `n = sizeCtl > 0 ? sizeCtl : 16`, then `sizeCtl = n - (n >>> 2)`.
-//! - `putVal` appends to a list bin; `addCount` resizes (doubling) while `count >= sizeCtl`.
-//! - A list bin that reaches 8 traversed nodes calls `treeifyBin`: below 64 slots it calls
-//!   `tryPresize(n << 1)` (which may double several times), otherwise it becomes a tree bin. A
-//!   tree bin iterates its `first` list; `putTreeVal` prepends to that list.
-//! - `transfer` splits each list bin using the `lastRun` optimisation (the nodes before
-//!   `lastRun` are prepended, so their relative order reverses), and each tree bin in order
-//!   (untreeifying halves of 6 or fewer nodes).
-//! - Iteration walks the table from index 0 and each bin from its head.
+//! - `spread(h) = (h ^ (h >>> 16)) & 0x7fffffff` (:707); bin index `(n - 1) & hash`.
+//! - Lazy table creation (`initTable`, :2307) with `n = sizeCtl > 0 ? sizeCtl : 16` (:2315,
+//!   `DEFAULT_CAPACITY` :516), then `sizeCtl = n - (n >>> 2)` (:2319).
+//! - `putVal` (:1022) appends to a list bin; `addCount` (:2340) resizes (doubling) while
+//!   `count >= sizeCtl` (:2359).
+//! - A list bin that reaches 8 traversed nodes (`TREEIFY_THRESHOLD` :547, checked at :1079)
+//!   calls `treeifyBin` (:2681): below 64 slots (`MIN_TREEIFY_CAPACITY` :562) it calls
+//!   `tryPresize(n << 1)` (:2684-2685; `tryPresize` :2404 may double several times), otherwise
+//!   it becomes a tree bin. A tree bin iterates its `first` list; `putTreeVal` (:2937) prepends
+//!   to that list (:2970).
+//! - `transfer` (:2440) splits each list bin using the `lastRun` optimisation (:2503-2525: the
+//!   nodes before `lastRun` are prepended, so their relative order reverses), and each tree bin
+//!   in order (a half of 6 or fewer nodes is untreeified, `UNTREEIFY_THRESHOLD` :554, :2558).
+//! - Iteration (`Traverser.advance`, :3372) walks the table from index 0 and each bin from its
+//!   head.
 //!
 //! Known gap: when a removal leaves a tree bin non-empty, Java untreeifies it if the red-black
-//! tree's shape is "too small" (`TreeBin.removeTreeNode`); the shape depends on the red-black
-//! balancing and on `System.identityHashCode` tie-breaks, so this model keeps it a tree bin. Only
-//! reachable with 9+ colliding keys in one bin of a 64+ slot table followed by removals.
+//! tree's shape is "too small" (`TreeBin.removeTreeNode`, :3004 and :3018); the shape depends on
+//! the red-black balancing and on `System.identityHashCode` tie-breaks, so this model keeps it a
+//! tree bin. Only reachable with 9+ colliding keys in one bin of a 64+ slot table followed by
+//! removals.
 
 /// Java `Object.hashCode()` for the key types query sets use.
 pub trait JavaHashCode {

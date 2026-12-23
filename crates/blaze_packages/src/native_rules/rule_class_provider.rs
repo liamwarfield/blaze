@@ -133,10 +133,9 @@ impl RuleClassProviderBuilder {
     // descendants in both orders.
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:525 ConfiguredRuleClassProvider.Builder.build
     pub fn build(&self) -> RuleClassProvider {
-        let tools_repository = self
-            .tools_repository
-            .clone()
-            .expect("setToolsRepository must be called");
+        // Java builds with a null toolsRepository when no module set one (the runtimes of
+        // BlazeCommandDispatcherTest); only a reader of it fails.
+        let tools_repository = self.tools_repository.clone();
         let mut committer = Committer {
             definitions: &self.rule_definitions,
             env: ToolsEnv(tools_repository.clone()),
@@ -162,13 +161,20 @@ impl RuleClassProviderBuilder {
     }
 }
 
-struct ToolsEnv(RepositoryName);
+struct ToolsEnv(Option<RepositoryName>);
 
 impl RuleDefinitionEnvironment for ToolsEnv {
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:588 ConfiguredRuleClassProvider.Builder.getToolsRepository
     fn get_tools_repository(&self) -> RepositoryName {
-        self.0.clone()
+        self.0.clone().unwrap_or_else(|| null_tools_repository())
     }
+}
+
+/// An unset tools repository read.
+// PORT: Java's getter returns null and its reader fails where it uses the value; Blaze fails at
+// the read. No module at the pin leaves it unset in a runtime that reads it.
+fn null_tools_repository() -> ! {
+    panic!("NullPointerException: toolsRepository is null (setToolsRepository was not called)")
 }
 
 struct Committer<'a> {
@@ -252,7 +258,7 @@ impl Committer<'_> {
 pub struct RuleClassProvider {
     prelude_label: Option<Label>,
     runfiles_prefix: Option<String>,
-    tools_repository: RepositoryName,
+    tools_repository: Option<RepositoryName>,
     builtins_bzl_package_path_in_source: Option<String>,
     rule_class_map: IndexMap<String, Arc<RuleClass>>,
     rule_definition_map: IndexMap<String, SharedRuleDefinition>,
@@ -280,7 +286,9 @@ impl RuleClassProvider {
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:745 ConfiguredRuleClassProvider.getToolsRepository
     pub fn get_tools_repository(&self) -> &RepositoryName {
-        &self.tools_repository
+        self.tools_repository
+            .as_ref()
+            .unwrap_or_else(|| null_tools_repository())
     }
 
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:757 ConfiguredRuleClassProvider.getBuiltinsBzlPackagePathInSource
@@ -313,7 +321,7 @@ impl RuleClassProvider {
 
 impl RuleDefinitionEnvironment for RuleClassProvider {
     fn get_tools_repository(&self) -> RepositoryName {
-        self.tools_repository.clone()
+        RuleClassProvider::get_tools_repository(self).clone()
     }
 }
 

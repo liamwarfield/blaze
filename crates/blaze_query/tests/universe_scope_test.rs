@@ -7,7 +7,7 @@ use blaze_query::common::universe_scope::UniverseScope;
 use blaze_query_engine::{QueryExpression, QueryFunction, QueryParser, RdepsFunction};
 use blaze_vfs::PathFragment;
 
-// Java: src/test/java/com/google/devtools/build/lib/query2/common/UniverseScopeTest.java:57 UniverseScopeTest.parse
+// Java: src/test/java/com/google/devtools/build/lib/query2/common/UniverseScopeTest.java:54 UniverseScopeTest.parse
 fn parse(expr_string: &str) -> QueryExpression {
     let mut functions: HashMap<String, Arc<dyn QueryFunction<()>>> = HashMap::new();
     functions.insert("rdeps".to_owned(), Arc::new(RdepsFunction::new()));

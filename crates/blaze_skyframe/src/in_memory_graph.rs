@@ -681,6 +681,50 @@ impl Node {
             self.done.wait(&mut state);
         }
     }
+
+    /// Waits until this node has an outcome in this evaluation, or `stop` says the wait ends
+    /// (asked at least every `poll`), or, with `owner_none_ends`, the node has no owner and no
+    /// outcome (as [`Node::wait_for_outcome_noting`] ends). A restartable node between runs has
+    /// no owner by design, so its waiters do not end on that (restart plan r9 section 6, state
+    /// 1, the wait condition).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7).
+    pub(crate) fn wait_for_outcome_or_stop(
+        &self,
+        owner_none_ends: bool,
+        stop: &dyn Fn() -> bool,
+        poll: std::time::Duration,
+    ) -> OutcomeWait {
+        let mut state = self.state.lock();
+        loop {
+            let superseded = state
+                .inflight
+                .as_deref()
+                .is_some_and(|i| i.superseded_unpublished > 0);
+            if !superseded {
+                if let Some(outcome) = state.outcome_entry() {
+                    return OutcomeWait::Outcome(outcome);
+                }
+                if owner_none_ends && state.owner().is_none() && !state.claimed_not_started() {
+                    return OutcomeWait::NoOwner;
+                }
+            }
+            if stop() {
+                return OutcomeWait::Stopped;
+            }
+            self.done.wait_for(&mut state, poll);
+        }
+    }
+}
+
+/// How [`Node::wait_for_outcome_or_stop`] ended.
+pub(crate) enum OutcomeWait {
+    /// The node's outcome in this evaluation.
+    Outcome(Arc<DoneEntry>),
+    /// No owner and no outcome (only when the waiter asked for it).
+    NoOwner,
+    /// The waiter's stop condition held.
+    Stopped,
 }
 
 // PORT: skipped, the graph interfaces: the engine has one graph type, InMemoryGraphImpl, whose methods are the in-memory implementations (get_if_present, create_if_absent, get_batch_map, remove); the reasons and size limits of the interfaces only matter for graphs that are not in memory (`Reason` survives as graph_listener::Reason, the context of GET_BATCH events): QueryableGraph.get, QueryableGraph.getBatch, QueryableGraph.getLookupHint, QueryableGraph.getBatchAsync, QueryableGraph.getBatchMap, QueryableGraph.getBatchMapWithSizeLimit, QueryableGraph.getBatchMapAsync, QueryableGraph.prefetchDeps, QueryableGraph.getAllKeysForTesting, QueryableGraph.Reason.isWalkable

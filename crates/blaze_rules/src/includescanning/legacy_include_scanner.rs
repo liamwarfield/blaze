@@ -128,8 +128,11 @@ impl LocateOnPathResult {
 ///
 /// PORT: the traversal runs in the calling thread (Java's `--experimental_include_scanning_
 /// parallelism=0`, a direct executor), with an explicit work list in place of the recursion
-/// (`process` → `findAndProcess` → `processAsyncIfNotExtracted`), and without the shuffling
-/// (which Java does only to spread the work over the pool's threads). The set of visited
+/// (`process` → `findAndProcess` → `processAsyncIfNotExtracted`), and without the shuffling.
+/// At the pin each file's inclusions are shuffled with the static `Random(88)` for any
+/// parallelism, 0 included (`shouldShuffle` is `!useAsyncExecution`,
+/// IncludeScanningModule.java:372-376; LegacyIncludeScanner.java:819-827); Blaze does not
+/// shuffle. The set of visited
 /// `(artifact, contextKind, contextPathPos)` triples, and so the result, is the same in any
 /// order; only the documented "INCORRECT" reuse of a cached lookup (b/150307245) can depend on
 /// which action populated the shared [`InclusionCache`] first, which is unordered in Java too.

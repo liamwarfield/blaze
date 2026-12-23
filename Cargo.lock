@@ -1207,6 +1207,7 @@ dependencies = [
  "blaze_buildtool",
  "blaze_bzlmod",
  "blaze_bzlmod_model",
+ "blaze_cc_features",
  "blaze_cmdline",
  "blaze_collect",
  "blaze_config",

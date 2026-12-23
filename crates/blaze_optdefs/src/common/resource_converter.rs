@@ -224,7 +224,8 @@ fn is_expression(s: &str) -> bool {
     let Some(tail) = s.strip_prefix(['-', '*']) else {
         return false;
     };
-    // `.` matches any character except a line terminator.
+    // Java's `.` without DOTALL: one char other than the five line breaks tested below
+    // (java/util/regex/Pattern.java:485).
     fn dot_digits(t: &str) -> bool {
         if t.is_empty() {
             return true;

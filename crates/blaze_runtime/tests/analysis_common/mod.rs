@@ -67,7 +67,7 @@ impl Fixture {
     /// The fixture on a runtime with the test's extra modules: Java's
     /// `setRulesAvailableInTests(rules...)` gives the rule class provider more rules; here a
     /// module adds them in its `initialize_rule_classes` (BlazeRuntime.java:1725).
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.setRulesAvailableInTests
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:656 AnalysisTestCase.setRulesAvailableInTests
     pub fn new_with_modules(modules: Vec<Arc<dyn BlazeModule>>) -> Fixture {
         let t = BuildIntegrationTestCase::new_with_modules(modules);
         let analysis_phase_complete = Arc::new(AnalysisPhaseCompleteRecorder {

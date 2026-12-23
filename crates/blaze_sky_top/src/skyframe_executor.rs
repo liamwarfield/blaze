@@ -315,6 +315,9 @@ impl SkyframeExecutor {
         &self,
     ) -> blaze_skyframe::evaluation_stats::SkyframeGraphStatsEvent {
         // try {
+        // The third of Java's drains, at command end; the build drains first before execution,
+        // at ExecutionTool.java:314 and :452 (reviewer finding S2-3).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1198 SkyframeExecutor.notifyCommandComplete
         self.drain_changed_files();
         // memoizingEvaluator.noteEvaluationsAtSameVersionMayBeFinished(eventHandler): posts the
         // evaluation statistics and resets them.
@@ -2171,20 +2174,23 @@ impl SkyframeExecutor {
         // transition may have changed with the same options. An equal value dirties nothing
         // (`Evaluator::inject`).
         let baseline = Arc::new(target_options.clone());
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1539 SkyframeExecutor.setBaselineConfiguration
+        // (BASELINE_CONFIGURATION first: the evaluation of adjustForExec runs with it injected,
+        // and an exec transition that fails to load leaves it set).
+        blaze_build_config::skyframe::BASELINE_CONFIGURATION
+            .set_on(&self.evaluator, baseline.clone());
+        state.client.baseline_configuration.set(baseline.clone());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
         let baseline_exec = adjust_for_exec_with_evaluator(
             &self.evaluator,
             &baseline,
-            &state.client.starlark_semantics,
             event_handler,
             &self.cycles_reporter,
         )?;
         let baseline_exec = Arc::new(baseline_exec);
-        blaze_build_config::skyframe::BASELINE_CONFIGURATION
-            .set_on(&self.evaluator, baseline.clone());
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1540 SkyframeExecutor.setBaselineConfiguration
         blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
             .set_on(&self.evaluator, baseline_exec.clone());
-        state.client.baseline_configuration.set(baseline);
         state.client.baseline_exec_configuration.set(baseline_exec);
         Ok(())
     }
@@ -3018,7 +3024,6 @@ fn get_starlark_exec_transition_with_evaluator(
 fn adjust_for_exec_with_evaluator(
     evaluator: &Arc<blaze_skyframe::Evaluator>,
     build_options: &BuildOptions,
-    semantics: &Arc<StarlarkSemantics>,
     event_handler: Arc<dyn ExtendedEventHandler>,
     cycles_reporter: &CyclesReporter,
 ) -> Result<BuildOptions, AdjustForExecError> {
@@ -3048,7 +3053,6 @@ fn adjust_for_exec_with_evaluator(
             build_options,
             &t,
             host_platform.as_ref(),
-            semantics,
             event_handler.as_ref(),
         )
         .map_err(|_| AdjustForExecError::Interrupted),

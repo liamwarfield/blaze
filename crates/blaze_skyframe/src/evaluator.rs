@@ -13,6 +13,7 @@ use crate::event_filter::EventFilter;
 use crate::graph_inconsistency_receiver::{GraphInconsistencyReceiver, Inconsistency};
 use crate::graph_listener::Context;
 use crate::in_memory_graph::InMemoryGraphImpl;
+use crate::in_memory_graph::OutcomeWait;
 pub(crate) use crate::in_memory_graph::{DoneEntry, DoneKind, Node};
 use crate::invalidation::{DeletingInvalidationState, EagerInvalidator, InvalidationState};
 use crate::node_entry::{DependencyState, DirtyType, LifecycleState, NodeEntry};
@@ -37,7 +38,7 @@ use blaze_shell::ThreadInterrupt;
 use blaze_util::concurrent::abstract_queue_visitor::{AbstractQueueVisitor, ExceptionHandlingMode};
 use blaze_util::concurrent::executor::Runnable;
 use blaze_util::concurrent::fork_join_pool::{
-    ForkJoinPool, SpareThreadBudget, WorkerSlot, managed_block,
+    ForkJoinPool, ResumeTicket, SpareThreadBudget, WorkerSlot, managed_block, managed_block_parked,
 };
 use blaze_util::concurrent::multi_thread_pools_quiescing_executor::ThreadPoolType;
 use blaze_util::concurrent::named_fork_join_pool::new_named_pool_with_stack_size;
@@ -47,7 +48,7 @@ use blaze_util::{check_argument, check_state};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Condvar, Mutex};
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fmt::Write as _;
@@ -68,6 +69,17 @@ thread_local! {
     /// The pool of a multi-pool executor whose worker runs this thread's task, with the address
     /// of the task's run ([`PoolScope`]); `None` on any other thread.
     static POOL: Cell<Option<(usize, ThreadPoolType)>> = const { Cell::new(None) };
+    /// On a fresh thread past the inline depth ([`Run::compute_on_fresh_thread`]): the key of
+    /// the frame, on the thread below, that requested this thread's bottom frame.
+    ///
+    /// PORT: temporary (restart plan r9 :949-962, N-29; goes in stage 0b-1d with the rule).
+    static INLINE_PARENT_BELOW: RefCell<Option<SkyKey>> = const { RefCell::new(None) };
+    /// An inline commit of this thread that enqueued a restartable parent behind its inline
+    /// parent's place: `(inline parent, committed key, enqueued parent)`.
+    ///
+    /// PORT: temporary (restart plan r9 :949-962, N-29; goes in stage 0b-1d with the rule).
+    static INLINE_RETURN_OUT_OF_ORDER: RefCell<Option<(SkyKey, SkyKey, SkyKey)>> =
+        const { RefCell::new(None) };
 }
 
 /// The pool a task of a run runs in, set on its thread for the task's duration
@@ -287,6 +299,9 @@ enum Parked {
     /// finished, or once a slot's task was dropped and the requester takes the slot over
     /// ([`BatchGuard::join`]).
     Batch(Arc<Batch>),
+    /// A blocking frame parked on deps of which one at least is restartable (restart plan r9
+    /// section 6, state 1; [`Run::park_for_outcomes`]): met once every one has an outcome.
+    Outcomes(Vec<Arc<Node>>),
 }
 
 /// The exact quiescence of an evaluation with a stall gate (Java: the evaluation's
@@ -675,6 +690,8 @@ struct IncrementalState {
 // Java: com/google/devtools/build/skyframe/InMemoryMemoizingEvaluator.java:38 InMemoryMemoizingEvaluator
 pub struct Evaluator {
     functions: HashMap<SkyFunctionName, Arc<dyn SkyFunction>>,
+    /// The functions evaluated in the restartable mode ([`EvaluatorBuilder::restartable`]).
+    restartable: HashSet<SkyFunctionName>,
     pub(crate) graph: InMemoryGraphImpl,
     /// Whether to store edges in the graph. Can be false to save memory, in which case
     /// incremental builds are not possible, and all evaluations will be at `Version.constant`.
@@ -740,6 +757,8 @@ pub struct EvaluatorBuilder {
     progress_receiver: Option<Arc<dyn EvaluationProgressReceiver>>,
     event_filter: Arc<dyn EventFilter>,
     graph_inconsistency_receiver: Arc<dyn GraphInconsistencyReceiver>,
+    /// See [`EvaluatorBuilder::restartable`].
+    restartable: HashSet<SkyFunctionName>,
 }
 
 impl Default for EvaluatorBuilder {
@@ -758,7 +777,22 @@ impl EvaluatorBuilder {
             progress_receiver: None,
             event_filter: Arc::new(<dyn EventFilter>::NO_STORAGE),
             graph_inconsistency_receiver: Arc::new(crate::graph_inconsistency_receiver::Throwing),
+            restartable: HashSet::new(),
         }
+    }
+    /// Evaluates the keys of the function `name` as Java does: a request of a dep that is not
+    /// done reads it as missing and evaluates nothing, and when the function returns `None` the
+    /// engine registers the run's new deps, enqueues the ones that need scheduling, and runs the
+    /// function again from the top once every dep has signalled the node (the crate docs,
+    /// "Restartable mode").
+    ///
+    /// PORT: no Java counterpart (restart plan, revision 9, section 3: the mode flag by
+    /// SkyFunction). Every Java function is restartable; the engine runs a function blocking
+    /// until its stage makes it restartable, and the flag goes in stage 7 when every function
+    /// is. In stage 0b only test functions set it.
+    pub fn restartable(mut self, name: SkyFunctionName) -> Self {
+        self.restartable.insert(name);
+        self
     }
     /// The receiver of graph inconsistencies (Java's `GraphInconsistencyReceiver`, default
     /// `THROWING`). Java's `SequencedSkyframeExecutor` picks one per command
@@ -842,6 +876,7 @@ impl EvaluatorBuilder {
         let ev = Evaluator {
             evaluation_stats,
             functions: self.functions,
+            restartable: self.restartable,
             graph: InMemoryGraphImpl::new(self.keep_edges),
             keep_edges: self.keep_edges,
             // Java's InMemoryMemoizingEvaluator.ProgressReceiver also collects the statistics for
@@ -941,6 +976,7 @@ impl EvaluatorBuilder {
         let ev = Evaluator {
             evaluation_stats,
             functions: self.functions,
+            restartable: self.restartable,
             graph,
             keep_edges,
             progress_receiver: progress_receiver.with_receiver(receiver),
@@ -1797,6 +1833,13 @@ impl Evaluator {
         self.committed_entry(key).is_some()
     }
 
+    /// Whether `key`'s function runs in the restartable mode ([`EvaluatorBuilder::restartable`]).
+    ///
+    /// PORT: no Java counterpart (the mode flag, deleted in stage 7).
+    pub(crate) fn is_restartable(&self, key: &SkyKey) -> bool {
+        !self.restartable.is_empty() && self.restartable.contains(&key.function_name())
+    }
+
     /// Reserves `n` threads regardless of the cap (threads the engine cannot do without).
     fn force_reserve_threads(&self, n: usize) {
         self.threads.force_reserve(n);
@@ -2282,6 +2325,18 @@ pub(crate) struct Run<'e> {
     /// nothing but its own sets (SkyFunctionEnvironment.java:854). Lock order: a node's lock,
     /// then this.
     unsignalled_rdeps: Mutex<HashMap<SkyKey, HashSet<SkyKey>>>,
+    /// The tickets of the blocking frames parked on restartable deps, by the frame's node
+    /// (restart plan r9 section 6, state 1, step 4): the commit that makes the node ready pushes
+    /// the park's resume ([`Run::signal_parents_and_enqueue_if_ready`]). Lock order: a node's
+    /// lock, then this.
+    parked_tickets: Mutex<HashMap<SkyKey, ResumeTicket>>,
+    /// The parks of state 1 ([`Run::park_for_outcomes`]), each with the nodes it waits for, for
+    /// the quiescence check of [`Run::wait_for_tasks`]. Lock order: this, then a node's lock.
+    state1_parks: Mutex<HashMap<u64, Vec<(SkyKey, Arc<Node>)>>>,
+    next_state1_park: AtomicU64,
+    /// Raised under the `outstanding` lock whenever a task is counted or ends, so that the
+    /// quiescence check sees whether the tasks changed while it looked at the parks.
+    task_epoch: AtomicU64,
     /// Java: `AbstractParallelEvaluator.stateCache`, the evaluation's compute states
     /// ([`Environment::get_state`]). In an `Arc` for the evaluation's
     /// [`UnnecessaryTemporaryStateDropper`], which its receiver may keep.
@@ -2307,6 +2362,14 @@ pub(crate) struct Requested {
     /// it or waited for it (Java: `compute` got null, returned null, and the node waits to be
     /// restarted when the dep is done).
     pub(crate) was_done: bool,
+}
+
+/// What [`Run::eval_dep_step`] did with a key.
+enum DepStep {
+    /// The request's answer, as [`Run::eval_dep`] gives it.
+    Requested(Requested),
+    /// A key of a batch over restartable keys, registered and enqueued, to be waited for.
+    Wait(SkyKey, Arc<Node>),
 }
 
 /// Java's `checkState` for a Guava lenient format with more arguments than `%s` placeholders:
@@ -2336,6 +2399,10 @@ impl<'e> Run<'e> {
             crash: Mutex::new(None),
             failure: Mutex::new(None),
             unsignalled_rdeps: Mutex::new(HashMap::new()),
+            parked_tickets: Mutex::new(HashMap::new()),
+            state1_parks: Mutex::new(HashMap::new()),
+            next_state1_park: AtomicU64::new(0),
+            task_epoch: AtomicU64::new(0),
             state_cache: Arc::new(StateCache::default()),
             keep_going_predicate: KeepGoing::of(ctx),
         }
@@ -2630,6 +2697,18 @@ impl<'e> Run<'e> {
             }
         }
         let visitor = self.visitor.get_or_init(|| NodeEntryVisitor::new(executor));
+        if roots.iter().any(|k| self.ev.is_restartable(k)) {
+            self.enqueue_roots_one_task_each(visitor, roots, done_before_evaluation);
+            self.wait_for_tasks();
+            if visitor.wait_for_completion().is_err() {
+                self.saw_interrupt.store(true, Ordering::SeqCst);
+            }
+            #[cfg(test)]
+            ACTIVITY_FOR_TESTING
+                .lock()
+                .remove(&(self as *const Run<'_> as usize));
+            return;
+        }
         let mut queues: Vec<(Route, VecDeque<(SkyKey, bool)>)> = vec![];
         for (key, done) in roots.iter().zip(done_before_evaluation) {
             let route = visitor.route(key);
@@ -2684,6 +2763,63 @@ impl<'e> Run<'e> {
             .remove(&(self as *const Run<'_> as usize));
     }
 
+    /// The roots of an evaluation with a restartable root, one task each, in root order (restart
+    /// plan, revision 9, state 1, "Roots", N-19): the evaluating thread, which is not a worker of
+    /// any pool, hands each restartable root that needs scheduling to its pool as a node task
+    /// ([`Run::enqueue_restartable_root`]), and each blocking root to a root task that takes
+    /// that root only, so that the pools take the roots first in, first out in Java's one
+    /// order.
+    ///
+    /// PORT: blocking engine (deleted in stage 7, when every root is a node task). The root task
+    /// of a blocking root is today's, with a queue of one root.
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:141 ParallelEvaluator.doMutatingEvaluation
+    fn enqueue_roots_one_task_each(
+        &self,
+        visitor: &NodeEntryVisitor,
+        roots: &[SkyKey],
+        done_before_evaluation: &[Option<Arc<DoneEntry>>],
+    ) {
+        enum RootTask {
+            Restartable(SkyKey, bool),
+            Blocking(usize),
+        }
+        let mut queues: Vec<(Route, VecDeque<(SkyKey, bool)>)> = vec![];
+        let mut tasks: Vec<RootTask> = Vec::with_capacity(roots.len());
+        for (key, done) in roots.iter().zip(done_before_evaluation) {
+            let route = visitor.route(key);
+            if let Route::Pool {
+                should_stall_awaiting_signal: true,
+                ..
+            } = route
+            {
+                // As in `evaluate_roots`.
+                unreachable!(
+                    "a stallable key as a root of an evaluation on a \
+                     MultiThreadPoolsQuiescingExecutor (NodeEntryVisitor.java:256-259; stage 7): \
+                     {key:?}"
+                );
+            }
+            if self.ev.is_restartable(key) {
+                tasks.push(RootTask::Restartable(key.clone(), done.is_some()));
+            } else {
+                queues.push((route, VecDeque::from([(key.clone(), done.is_some())])));
+                tasks.push(RootTask::Blocking(queues.len() - 1));
+            }
+        }
+        *self.root_queues.lock() = queues;
+        for task in tasks {
+            match task {
+                RootTask::Restartable(key, done_before) => {
+                    self.enqueue_restartable_root(&key, done_before)
+                }
+                RootTask::Blocking(route_index) => {
+                    self.count_task();
+                    self.submit_root_task(route_index);
+                }
+            }
+        }
+    }
+
     /// Waits until every counted task of the evaluation has ended. Java: the evaluating thread
     /// waits in `awaitQuiescence`; its interrupt makes it interrupt the workers
     /// (AbstractQueueVisitor.awaitQuiescence / awaitTermination).
@@ -2700,7 +2836,64 @@ impl<'e> Run<'e> {
                 self.ev.interrupt_in_flight_tasks();
                 outstanding = self.outstanding.lock();
             }
+            if *outstanding > 0 && !self.state1_parks.lock().is_empty() {
+                let (tasks, epoch) = (*outstanding, self.task_epoch.load(Ordering::SeqCst));
+                drop(outstanding);
+                if self.quiescent_with_state1_parks(tasks, epoch) {
+                    self.report_state4_cycle();
+                }
+                outstanding = self.outstanding.lock();
+            }
         }
+    }
+
+    /// Whether the evaluation is quiescent with blocking frames parked on restartable deps:
+    /// every one of its `tasks` counted tasks is such a park, none of them can end (each waits
+    /// for a dep without an outcome), nothing aborts, and no task was counted or ended since
+    /// `epoch` was read. Then no thread computes and nothing is queued, so the deps the parks
+    /// wait for get no outcome: they are in a cycle through the parked frames (restart plan r9
+    /// section 6, state 4). Decided by data, not by time.
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7): Java's frames return
+    /// null, and the cycle is found at quiescence (ParallelEvaluator.java:553-566).
+    fn quiescent_with_state1_parks(&self, tasks: usize, epoch: u64) -> bool {
+        if self.aborting.load(Ordering::SeqCst) || self.ev.interrupted.load(Ordering::SeqCst) {
+            return false;
+        }
+        let stuck = {
+            let parks = self.state1_parks.lock();
+            parks.len() == tasks
+                && parks
+                    .values()
+                    .all(|waits| waits.iter().any(|(_, node)| !node.lock().has_outcome()))
+        };
+        stuck && self.task_epoch.load(Ordering::SeqCst) == epoch
+    }
+
+    /// Fails the evaluation loudly at a cycle through blocking frames parked on restartable deps
+    /// ([`Run::quiescent_with_state1_parks`]): the evaluation is stopped with the crash, so that
+    /// the parks end (aborted) and `evaluate` rethrows it.
+    fn report_state4_cycle(&self) {
+        let waited: Vec<SkyKey> = self
+            .state1_parks
+            .lock()
+            .values()
+            .flatten()
+            .map(|(key, _)| key.clone())
+            .collect();
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            // PORT: temporary unported site; it goes in the restart plan's state 4 step (the
+            // quiescence release, r9 section 6, state 4, step 2). Only the restartable mode
+            // reaches it (`Evaluator::is_restartable`), and in stage 0b only tests name a
+            // restartable function (`EvaluatorBuilder::restartable`).
+            blaze_util::unported!(
+                "ParallelEvaluator.doMutatingEvaluation",
+                "a cycle through blocking frames parked on restartable nodes (restart plan state \
+                 4, the quiescence release); the parks wait for {waited:?}"
+            );
+        }))
+        .expect_err("unported! panics");
+        self.note_crash(payload);
     }
 
     /// Counts a task about to be handed to the executor (before the thread that hands it on can
@@ -2709,7 +2902,9 @@ impl<'e> Run<'e> {
         if self.ctx.stall_gate.is_some() {
             self.activity.lock().queued += 1;
         }
-        *self.outstanding.lock() += 1;
+        let mut outstanding = self.outstanding.lock();
+        *outstanding += 1;
+        self.task_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Hands the executor a counted task (see [`Run::count_task`]) that runs `body` on this run.
@@ -2793,6 +2988,7 @@ impl<'e> Run<'e> {
     fn task_ended(&self) {
         let mut outstanding = self.outstanding.lock();
         *outstanding -= 1;
+        self.task_epoch.fetch_add(1, Ordering::SeqCst);
         if *outstanding == 0 {
             self.tasks_done.notify_all();
         }
@@ -2977,6 +3173,7 @@ impl<'e> Run<'e> {
             Parked::Batch(batch) => {
                 batch.remaining.load(Ordering::SeqCst) == 0 || batch.has_dropped()
             }
+            Parked::Outcomes(nodes) => nodes.iter().all(|node| node.lock().has_outcome()),
         })
     }
 
@@ -3012,6 +3209,11 @@ impl<'e> Run<'e> {
                         "batch join ({} unfinished, {} dropped)",
                         batch.remaining.load(Ordering::SeqCst),
                         batch.dropped.lock().len()
+                    ),
+                    Parked::Outcomes(nodes) => format!(
+                        "outcomes ({} of {} without one)",
+                        nodes.iter().filter(|n| !n.lock().has_outcome()).count(),
+                        nodes.len()
                     ),
                 };
                 (*token, format!("#{token} {thread:?}: {what}"))
@@ -3146,6 +3348,26 @@ impl<'e> Run<'e> {
     /// `DONE`).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
     pub(crate) fn eval_dep(&self, key: &SkyKey, requester: Option<&Requester<'_>>) -> Requested {
+        match self.eval_dep_step(key, requester, false) {
+            DepStep::Requested(requested) => requested,
+            DepStep::Wait(..) => {
+                unreachable!("only a batch's registration leaves a dep to wait for")
+            }
+        }
+    }
+
+    /// [`Run::eval_dep`], or with `batch` the registration of one key of a batch over
+    /// restartable keys ([`Run::eval_restartable_batch`]): a key that is not done and has no
+    /// outcome is enqueued (a blocking one claimed and left unstarted, as a restartable node's
+    /// registration does) and returned to be waited for, with the batch's other keys, by one
+    /// park.
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
+    fn eval_dep_step(
+        &self,
+        key: &SkyKey,
+        requester: Option<&Requester<'_>>,
+        batch: bool,
+    ) -> DepStep {
         let (canon_key, node) = match requester {
             // A dep of the requester's last build must be in the graph (deletion takes the
             // reverse transitive closure). Reached from the dirty check (Java's
@@ -3215,6 +3437,30 @@ impl<'e> Run<'e> {
                 )
             }
         };
+        if dependency_state != DependencyState::Done && self.ev.is_restartable(key) {
+            // PORT: blocking engine (deleted in stage 7; restart plan r9 section 6, state 1): a
+            // blocking request of a restartable node that is not done enqueues it, as Java's
+            // registration does (`enqueueChild`, NEEDS_SCHEDULING), and parks until it has an
+            // outcome, where Java's function returns null.
+            let submit =
+                dependency_state == DependencyState::NeedsScheduling && self.enqueue_progress(key);
+            drop(state);
+            notify_after();
+            if submit {
+                self.submit_node_task(key);
+            }
+            if batch {
+                return DepStep::Wait(key.clone(), node);
+            }
+            let entry = self
+                .park_for_outcomes(&[(key.clone(), node)], requester)
+                .pop()
+                .expect("one entry per key");
+            return DepStep::Requested(Requested {
+                entry,
+                was_done: false,
+            });
+        }
         match dependency_state {
             DependencyState::Done => {
                 let snapshot = state.snapshot().expect("done entry has a snapshot");
@@ -3239,10 +3485,21 @@ impl<'e> Run<'e> {
                         Context::Key(key.clone())
                     );
                 }
-                Requested {
+                DepStep::Requested(Requested {
                     entry: snapshot,
                     was_done: true,
+                })
+            }
+            DependencyState::NeedsScheduling if batch => {
+                // Pushed with the batch's restartable keys, in batch order (restart plan r9
+                // section 6, state 1: a blocking batch over restartable keys).
+                let submit = self.schedule_child_under_lock(key, &mut state);
+                drop(state);
+                notify_after();
+                if submit {
+                    self.submit_node_task(key);
                 }
+                DepStep::Wait(key.clone(), node)
             }
             DependencyState::NeedsScheduling => {
                 state.claim();
@@ -3250,10 +3507,30 @@ impl<'e> Run<'e> {
                 notify_after();
                 self.enqueue_evaluation(key);
                 let entry = self.compute_claimed_dep(key, &node);
-                Requested {
+                DepStep::Requested(Requested {
                     entry,
                     was_done: false,
+                })
+            }
+            DependencyState::AlreadyEvaluating if batch => {
+                if let Some(outcome) = state.outcome_entry() {
+                    drop(state);
+                    notify_after();
+                    return DepStep::Requested(Requested {
+                        entry: outcome,
+                        was_done: false,
+                    });
                 }
+                // Its owner evaluates it, or the task of another registration's unstarted claim.
+                check_state!(
+                    state.owner().is_some(),
+                    "node in flight from an earlier evaluation: {:?} {:?}",
+                    key,
+                    state.entry
+                );
+                drop(state);
+                notify_after();
+                DepStep::Wait(key.clone(), node)
             }
             DependencyState::AlreadyEvaluating => {
                 if self.take_unstarted_claim(&mut state) {
@@ -3261,19 +3538,19 @@ impl<'e> Run<'e> {
                     notify_after();
                     // The registration that claimed it enqueued it (`register_done_deps`).
                     let entry = self.compute_claimed_dep(key, &node);
-                    return Requested {
+                    return DepStep::Requested(Requested {
                         entry,
                         was_done: false,
-                    };
+                    });
                 }
                 if let Some(outcome) = state.outcome_entry() {
                     drop(state);
                     notify_after();
                     // It ended in this evaluation without finishing.
-                    return Requested {
+                    return DepStep::Requested(Requested {
                         entry: outcome,
                         was_done: false,
-                    };
+                    });
                 }
                 check_state!(
                     state.owner().is_some(),
@@ -3289,26 +3566,637 @@ impl<'e> Run<'e> {
                     // anew now. A requester reads it as `DoneKind::Rewound` says: a function as
                     // a missing value (`Environment`'s requests), a dirty check as the signal of
                     // the commit (`maybe_handle_dirty_node`).
-                    return self.eval_dep(key, None);
+                    return DepStep::Requested(self.eval_dep(key, None));
                 }
-                Requested {
+                DepStep::Requested(Requested {
                     entry,
                     was_done: false,
+                })
+            }
+        }
+    }
+
+    /// Parks a blocking frame until each of `waits` has an outcome in this evaluation, or the
+    /// evaluation aborts or is interrupted: the wait of restart plan r9 section 6, state 1. The
+    /// deps were registered with the requester (it is their reverse dep) and enqueued. The park
+    /// gives the slot back, forced and with the continue flag ([`managed_block_parked`]), so
+    /// that the worker in its place continues this worker's deque; the commit that makes the
+    /// requester's node ready pushes the park's resume
+    /// ([`Run::signal_parents_and_enqueue_if_ready`]), and the frame goes on on the slot its
+    /// taker lends. A wait that ends otherwise returns by the wait for a free slot. The entry of
+    /// a dep whose wait ended without an outcome is undone (aborted or interrupted), or rewound
+    /// for a blocking dep that lost its owner without one (as [`Run::wait_for`] answers).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7): Java's function returns
+    /// null, and the node runs again when its last dep signals it
+    /// (ParallelEvaluatorContext.java:120-127).
+    fn park_for_outcomes(
+        &self,
+        waits: &[(SkyKey, Arc<Node>)],
+        requester: Option<&Requester<'_>>,
+    ) -> Vec<Arc<DoneEntry>> {
+        let token = self.park(Parked::Outcomes(
+            waits.iter().map(|(_, node)| node.clone()).collect(),
+        ));
+        let park_id = self.next_state1_park.fetch_add(1, Ordering::SeqCst);
+        self.state1_parks.lock().insert(park_id, waits.to_vec());
+        // The requester's lock is held until the park's ticket is recorded: a commit that
+        // signals the requester takes that lock first, so it finds the ticket (step 4). Lock
+        // order: a node's lock, then the pool's state (the pool locks no node).
+        let requester_state = requester.map(|r| (r.key, r.node.lock()));
+        let entries = managed_block_parked(true, move |ticket| {
+            if let Some((requester_key, state)) = requester_state {
+                // A node whose deps have all signalled is not resumed by a commit: the frame
+                // returns by the wait for a slot once their outcomes are published.
+                if !ticket.is_inert() && state.entry.has_unsignaled_deps() {
+                    self.parked_tickets
+                        .lock()
+                        .insert(requester_key.clone(), ticket.clone());
+                }
+                drop(state);
+            }
+            waits
+                .iter()
+                .map(|(key, node)| self.wait_for_state1_outcome(key, node))
+                .collect::<Vec<_>>()
+        });
+        if let Some(r) = requester {
+            self.parked_tickets.lock().remove(r.key);
+        }
+        self.state1_parks.lock().remove(&park_id);
+        self.unpark(token);
+        entries
+    }
+
+    /// The wait of one dep of a state-1 park ([`Run::park_for_outcomes`]): its outcome, or an
+    /// undone entry once the evaluation aborts or is interrupted. A restartable node between
+    /// runs has no owner by design, so for it "no owner" does not end the wait (restart plan r9
+    /// section 6, state 1, the wait condition); for a blocking dep it does, as in
+    /// [`Node::wait_for_outcome_noting`].
+    fn wait_for_state1_outcome(&self, key: &SkyKey, node: &Arc<Node>) -> Arc<DoneEntry> {
+        let stop =
+            || self.aborting.load(Ordering::SeqCst) || self.ev.interrupted.load(Ordering::SeqCst);
+        let owner_none_ends = !self.ev.is_restartable(key);
+        match node.wait_for_outcome_or_stop(owner_none_ends, &stop, IN_FLIGHT_INTERRUPT_POLL) {
+            OutcomeWait::Outcome(entry) => entry,
+            OutcomeWait::NoOwner => Arc::new(DoneEntry::undone(DoneKind::Rewound)),
+            OutcomeWait::Stopped => {
+                if self.ev.interrupted.load(Ordering::SeqCst) {
+                    self.saw_interrupt.store(true, Ordering::SeqCst);
+                    Arc::new(DoneEntry::undone(DoneKind::Interrupted))
+                } else {
+                    Arc::new(DoneEntry::undone(DoneKind::Aborted))
                 }
             }
         }
     }
 
+    /// A blocking batch with at least one restartable key that is not done (restart plan r9
+    /// section 6, state 1, "A blocking batch over restartable keys"): the done keys are
+    /// registered first, in order; then every other key is registered and enqueued in batch
+    /// order (a restartable key as its node task, a blocking key claimed unstarted with its
+    /// task; each on the pool Java chooses for it), and the requester parks once for all of
+    /// them ([`Run::park_for_outcomes`]).
+    ///
+    /// PORT: no Java counterpart (blocking engine, deleted in stage 7): Java's function returns
+    /// null and its registration enqueues the children in that order
+    /// (AbstractParallelEvaluator.java:762-771).
+    fn eval_restartable_batch(
+        &self,
+        keys: &[SkyKey],
+        pending: Vec<usize>,
+        requester: Option<&Requester<'_>>,
+    ) -> Vec<Requested> {
+        let mut results: Vec<Option<Requested>> = keys.iter().map(|_| None).collect();
+        let mut p_idx = 0;
+        for (i, r) in results.iter_mut().enumerate() {
+            if pending.get(p_idx) == Some(&i) {
+                p_idx += 1;
+            } else {
+                *r = Some(self.eval_dep(&keys[i], requester));
+            }
+        }
+        // The wait graph learns that this frame waits for the batch before any key is enqueued,
+        // so that a task of a blocking key that asks for a key on this thread's stack sees the
+        // cycle (as `eval_batch` records it). A record that closes a cycle at once: each key is
+        // requested on its own instead, where each wait detects its own cycle.
+        let me = std::thread::current().id();
+        let closes_cycle = {
+            let set: HashSet<SkyKey> = pending.iter().map(|&i| keys[i].clone()).collect();
+            let mut w = self.ev.waits.lock();
+            let frames = w.stacks.get(&me).map_or(0, Vec::len);
+            w.waiting
+                .entry(me)
+                .or_default()
+                .push((frames, WaitKeys::Many(set)));
+            let found = self.find_cycle(&w, me);
+            if found && let Some(v) = w.waiting.get_mut(&me) {
+                v.pop();
+            }
+            found
+        };
+        if closes_cycle {
+            for &i in &pending {
+                results[i] = Some(self.eval_dep(&keys[i], requester));
+            }
+            return results.into_iter().map(|r| r.expect("filled")).collect();
+        }
+        let mut waits: Vec<(usize, SkyKey, Arc<Node>)> = vec![];
+        for &i in &pending {
+            match self.eval_dep_step(&keys[i], requester, true) {
+                DepStep::Requested(requested) => results[i] = Some(requested),
+                DepStep::Wait(key, node) => waits.push((i, key, node)),
+            }
+        }
+        let to_wait: Vec<(SkyKey, Arc<Node>)> = waits
+            .iter()
+            .map(|(_, key, node)| (key.clone(), node.clone()))
+            .collect();
+        let entries = if to_wait.is_empty() {
+            vec![]
+        } else {
+            self.park_for_outcomes(&to_wait, requester)
+        };
+        if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+            v.pop();
+        }
+        for ((i, _, _), entry) in waits.into_iter().zip(entries) {
+            results[i] = Some(Requested {
+                entry,
+                was_done: false,
+            });
+        }
+        results.into_iter().map(|r| r.expect("filled")).collect()
+    }
+
     /// Java: `NodeEntryVisitor.enqueueEvaluation`'s progress bookkeeping.
     // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:233 NodeEntryVisitor.innerEnqueueEvaluation
     fn enqueue_evaluation(&self, key: &SkyKey) {
+        self.enqueue_progress(key);
+    }
+
+    /// [`Run::enqueue_evaluation`]: false when the evaluation prevents new evaluations (Java
+    /// returns there without handing the runnable to its executor).
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:233 NodeEntryVisitor.innerEnqueueEvaluation
+    fn enqueue_progress(&self, key: &SkyKey) -> bool {
         if self.aborting.load(Ordering::SeqCst) {
             // If an error happens in nokeep_going mode, we still want to mark these nodes as
             // inflight, otherwise cleanup will not happen properly.
             self.progress().enqueue_after_error(key);
-            return;
+            return false;
         }
         self.progress().enqueueing(key);
+        true
+    }
+
+    /// Java's `NodeEntryVisitor.enqueueEvaluation(key, ...)` in the restartable mode: the
+    /// progress receiver is told, and the key's task ([`Run::run_node_task`]) goes to the pool
+    /// Java chooses for the key, unless the evaluation prevents new evaluations.
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:233 NodeEntryVisitor.innerEnqueueEvaluation
+    fn enqueue_node_task(&self, key: &SkyKey) {
+        if self.enqueue_progress(key) {
+            self.submit_node_task(key);
+        }
+    }
+
+    /// Hands `key`'s task to its pool, counted ([`Run::count_task`]) before it is handed on.
+    /// Called once the progress receiver was told ([`Run::enqueue_progress`]).
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:243 NodeEntryVisitor.innerEnqueueEvaluation
+    fn submit_node_task(&self, key: &SkyKey) {
+        let route = self
+            .visitor
+            .get()
+            .expect("tasks are handed on once the roots are")
+            .route(key);
+        if let Route::Pool {
+            should_stall_awaiting_signal: true,
+            ..
+        } = route
+        {
+            // A stalled task is not counted as queued (`Activity`): the counted node tasks of
+            // the restartable mode do not serve the stall queue yet.
+            // PORT: temporary unported site; it goes in restart plan stage 5.
+            // Only the restartable mode reaches it (`Evaluator::is_restartable`), and
+            // in stage 0b only tests name a restartable function
+            // (`EvaluatorBuilder::restartable`).
+            // It stands for Java's hold of a stallable key's runnable until the go-ahead:
+            // NodeEntryVisitor.java:256-259 passes `key instanceof StallableSkykey`, and
+            // MultiExecutorQueueVisitor.java:101-108 queues the runnable while
+            // `executionPhaseTasksGoAhead` is false. It cannot be reached before stage 5:
+            // the only stallable keys are the target and aspect completion keys
+            // (TargetCompletionValue.java:54, AspectCompletionValue.java:42;
+            // `SkyKey::is_stallable` in Rust), and their functions are product functions,
+            // which stay blocking until stage 5 makes the completion keys restartable
+            // (docs/skyframe-restart-r11.md:199). No test key is stallable and also of a
+            // restartable function.
+            blaze_util::unported!(
+                "MultiExecutorQueueVisitor.execute",
+                "a stallable key's task in the restartable mode (restart plan stage 5): {key:?}"
+            );
+        }
+        self.count_task();
+        let key = key.clone();
+        self.submit_counted(route, move |run| {
+            run.run_node_task(&key);
+            run.ev.unregister_thread();
+        });
+    }
+
+    /// The task of a key enqueued in the restartable mode: a restartable node's run
+    /// ([`Run::evaluate_restartable`]), or the computation of a blocking key that a
+    /// restartable node's registration claimed and left unstarted.
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:415 Evaluate.run
+    fn run_node_task(&self, key: &SkyKey) {
+        // Java: a task that starts once the visitor blocks new actions returns unrun
+        // (AbstractQueueVisitor.java:429-433); the node stays in flight.
+        if self.aborting.load(Ordering::SeqCst) || self.visitor_blocks_new_actions() {
+            return;
+        }
+        // Java: graph.get(null, Reason.EVALUATION, skyKey); a missing node is only expected for
+        // a key that supports partial reevaluation (AbstractParallelEvaluator.java:418-422).
+        let node = check_not_null!(self.ev.graph.get_if_present(key), "{:?}", key);
+        if !self.ev.is_restartable(key) {
+            // PORT: blocking engine (deleted in stage 7). The registration that enqueued this
+            // blocking key claimed it unstarted (`schedule_child_under_lock`): whoever needs it
+            // first evaluates it (`take_unstarted_claim`), this task if nobody did.
+            let mut state = node.lock();
+            if self.take_unstarted_claim(&mut state) {
+                drop(state);
+                self.compute_claimed(key, &node);
+            }
+            return;
+        }
+        // Java: WrappedRunnable.run: addJob, then blockNewActions, so that a thread racing to
+        // interrupt the in-flight work either finds this job or this job sees the abort.
+        let _job = self.ev.add_job();
+        if self.ev.interrupted.load(Ordering::SeqCst) {
+            self.saw_interrupt.store(true, Ordering::SeqCst);
+            return;
+        }
+        if self.aborting.load(Ordering::SeqCst) || self.visitor_blocks_new_actions() {
+            return;
+        }
+        if let Err(payload) =
+            catch_unwind(AssertUnwindSafe(|| self.evaluate_restartable(key, &node)))
+        {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:548 Evaluate.run
+            // Programmer error (most likely NPE or a failed precondition in a SkyFunction).
+            // Output some context together with the exception.
+            let reverse_deps: Vec<SkyKey> = {
+                let state = node.lock();
+                if state.entry.is_done() {
+                    vec![]
+                } else {
+                    state
+                        .entry
+                        .get_in_progress_reverse_deps()
+                        .into_iter()
+                        .collect()
+                }
+            };
+            let msg = prepare_crash_message(key, &reverse_deps);
+            self.note_crash(wrap_crash(msg, payload));
+        }
+        self.completions.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// One run of a restartable node: Java's `Evaluate.run`. The function's requests only read
+    /// the graph (the restartable branch of `Environment`'s lookups); after it returns, its new
+    /// deps are registered in Java's order ([`Run::resolve`],
+    /// [`Run::register_deps_after_restartable_run`]) and the node runs again when the last of
+    /// them signals it ([`Run::signal_parents_and_enqueue_if_ready`]).
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:415 Evaluate.run
+    fn evaluate_restartable(&self, key: &SkyKey, node: &Arc<Node>) {
+        // Java: graph.get(null, Reason.EVALUATION, skyKey), which the notifying graph of tests
+        // reports as EVALUATE (NotifyingHelper.java:89-90).
+        notify_graph_listener!(self.ev.graph, key, Evaluate, Before, Context::Entry);
+        // PORT: Java's `!nodeEntry.isReadyToEvaluate()` check is for partial reevaluation (not
+        // ported): a restartable node is enqueued ready. The test hook still sees the call.
+        notify_graph_listener!(self.ev.graph, key, IsReady, Before, Context::Entry);
+        // `isDirty` is true for every node that is not done, so the guard is on the one dirty
+        // state whose handling differs: the check of old deps. Java's dirty node enqueues them
+        // and returns (`handleKnownChildrenForDirtyNode`, AbstractParallelEvaluator.java:330,
+        // :385); `maybe_handle_dirty_node` evaluates them on this thread. A changed node (needs
+        // rebuilding) does not enter that loop. The state is read without the listener event
+        // (`maybe_handle_dirty_node` sends it, as Java's loop does).
+        if node.lock().entry.get_lifecycle_state() == LifecycleState::CheckDependencies {
+            // PORT: temporary unported site; it goes in restart plan stage 0b-2.
+            // Only the restartable mode reaches it (`Evaluator::is_restartable`), and
+            // in stage 0b only tests name a restartable function
+            // (`EvaluatorBuilder::restartable`).
+            blaze_util::unported!(
+                "AbstractParallelEvaluator.Evaluate.maybeHandleDirtyNode",
+                "a dirty node in the restartable mode (restart plan stage 0b-2): {key:?}"
+            );
+        }
+        let dirty_outcome = {
+            let _state = StateGuard::new(self.progress(), key, NodeState::CheckDirty);
+            let outcome = self.maybe_handle_dirty_node(key, node);
+            if let DirtyOutcome::AlreadyProcessed(_) = &outcome
+                && self.get_lifecycle_state(key, node) == LifecycleState::Done
+            {
+                self.progress().change_pruned(key);
+            }
+            outcome
+        };
+        if let DirtyOutcome::AlreadyProcessed(_) = dirty_outcome {
+            return;
+        }
+        // Java's `oldDeps`, with the deps registered before a reset (see `evaluate_node_once`).
+        let old_deps: IndexSet<SkyKey> = {
+            let mut state = node.lock();
+            let mut old_deps = state.entry.get_all_remaining_dirty_direct_deps();
+            old_deps.extend(state.entry.get_reset_direct_deps());
+            old_deps
+        };
+        let function = self.function_for(key, node);
+        let env = {
+            let _state = StateGuard::new(self.progress(), key, NodeState::InitializingEnvironment);
+            let previously_requested_deps = node.lock().entry.get_temporary_direct_deps().clone();
+            match Environment::create(
+                self,
+                key,
+                node,
+                &*function,
+                previously_requested_deps,
+                old_deps,
+            ) {
+                Ok(env) => env,
+                Err(_undone_previously_requested_deps) => {
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:448 Evaluate.run
+                    self.handle_undone_previously_requested_dep(key, node);
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:799 Evaluate.handleUndonePreviouslyRequestedDep
+                    self.enqueue_node_task(key);
+                    return;
+                }
+            }
+        };
+        let mut env = env;
+        self.ev.computed.fetch_add(1, Ordering::Relaxed);
+        if let Some(recorded) = &mut *self.ev.recorded_computed_keys.lock() {
+            recorded.push(key.clone());
+        }
+        let r = {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:466 Evaluate.run
+            let _s = Profiler::instance().profile(ProfilerTask::SKYFUNCTION, key.function_name().0);
+            let _state = StateGuard::new(self.progress(), key, NodeState::Compute);
+            function.compute(key, &mut env)
+        };
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:569 Evaluate.run
+        if let Ok(Some(value)) = &r
+            && let Some(reset) = value.downcast_ref::<Reset>()
+        {
+            drop(env);
+            if node.lock().entry.has_unsignaled_deps() {
+                // This is a partial reevaluation. It is not safe to reset the node because a dep
+                // may be racing to signal it.
+                return;
+            }
+            self.dirty_rewind_graph_and_reset_entry(key, node, reset);
+            self.state_cache.invalidate(key);
+            // PORT: Java's `cancelExternalDeps(env)` has nothing to cancel here:
+            // `Environment::depend_on_future` waits for its future within the run.
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:578 Evaluate.run
+            self.enqueue_node_task(key);
+            return;
+        }
+        let outcome = self.resolve(key, node, env, r);
+        // PORT: blocking engine (deleted in stage 7): a commit is published, after its signals
+        // (`signal_parents_and_enqueue_if_ready` in `resolve`), for the blocking requesters that
+        // read a node's outcome. A run that ends otherwise publishes nothing: the node is
+        // between runs, or stays in flight.
+        if outcome.is_done() {
+            node.publish_outcome(outcome);
+        }
+    }
+
+    /// Registers a restartable node's new deps after its function returned `None` (in
+    /// keep_going also: threw with values missing) without a child error: Java's
+    /// `Evaluate.run` from `env.addTemporaryDirectDepsTo(nodeEntry)` on. A dep that needs
+    /// scheduling is enqueued, and the node is enqueued again when the last of its deps signals
+    /// it, possibly by a dep found done here (`enqueueChild`). Nothing of the node is touched
+    /// after the last registration: another thread may already run it again.
+    ///
+    /// Returns the commit's snapshot when the run requested no new dep (the node is built from
+    /// its children's errors), else an undone entry that is not published.
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:693 Evaluate.run
+    fn register_deps_after_restartable_run(
+        &self,
+        key: &SkyKey,
+        node: &Arc<Node>,
+        mut st: EnvState,
+        listener: crate::environment::EnvListener<'_>,
+    ) -> Arc<DoneEntry> {
+        // Add all the newly requested dependencies to the temporary direct deps. Note that
+        // newDirectDeps does not contain any elements in common with the already existing
+        // temporary direct deps.
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:696 Evaluate.run
+        let new_deps = std::mem::take(&mut st.new_deps);
+        let group_sizes = std::mem::take(&mut st.new_dep_group_sizes);
+        {
+            let mut state = node.lock();
+            let mut it = new_deps.iter();
+            for &size in &group_sizes {
+                let group: Vec<SkyKey> = it.by_ref().take(size).map(|d| d.key.clone()).collect();
+                state.entry.add_temporary_direct_dep_group(group);
+            }
+        }
+        // If the key does not support partial reevaluation and there were no newly requested
+        // dependencies, then at least one of them was in error or there is a bug in the
+        // SkyFunction implementation. The environment has collected its errors, so we just order
+        // it to be built.
+        // PORT: Java's `externalDeps == null` holds: `Environment::depend_on_future` waits for
+        // its future within the run in normal evaluation.
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:703 Evaluate.run
+        if new_deps.is_empty() {
+            check_state!(
+                !st.child_error_infos.is_empty(),
+                "Evaluation of SkyKey failed and no dependencies were requested: {:?} {:?}",
+                key,
+                node.lock().entry
+            );
+            // If the child error was catastrophic, committing this parent to the graph is not
+            // necessary, but since we don't do error bubbling in catastrophes, it doesn't violate
+            // any invariants either.
+            let events = listener.report_events_for_commit(node, &st.requested);
+            let (reverse_deps, snapshot) = self.commit_and_get_parents(
+                key,
+                node,
+                None,
+                None,
+                &st.child_error_infos,
+                events,
+                &st.old_deps,
+            );
+            self.signal_parents_and_enqueue_if_ready(key, &reverse_deps, snapshot.version);
+            return snapshot;
+        }
+        // PORT: Java splits the new deps by the deps of the last evaluation (`oldDeps`, checked by
+        // `handleKnownChildrenForDirtyNode`). A restartable node is not dirty in stage 0b-1 (its
+        // dirty check is not ported, `evaluate_restartable`), so its old deps are only the deps it
+        // registered before a reset (`resetDeps`, `depAlreadyExists`).
+        let reset_deps: HashSet<SkyKey> = node
+            .lock()
+            .entry
+            .get_reset_direct_deps()
+            .into_iter()
+            .collect();
+        check_state!(
+            st.old_deps.iter().all(|k| reset_deps.contains(k)),
+            "a restartable node with old deps of an earlier evaluation: {:?} {:?}",
+            key,
+            st.old_deps
+        );
+        // Java: graph.createIfAbsentBatchAsync(skyKey, Reason.RDEP_ADDITION, newDeps).
+        let new_nodes: Vec<(SkyKey, Arc<Node>)> = new_deps
+            .into_iter()
+            .map(|d| match d.node {
+                Some(n) => (d.key, n),
+                None => self.ev.graph.create_if_absent_canonical(&d.key),
+            })
+            .collect();
+        // Due to multi-threading, the enqueueChild loop may cause the current node to be
+        // re-enqueued (and evaluated) if all new children of this node are already done.
+        // Therefore, the rest of this method cannot assume that the node is dirty.
+        // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:762 Evaluate.run
+        for (dep_key, dep_node) in &new_nodes {
+            self.enqueue_child(key, node, dep_key, dep_node, reset_deps.contains(dep_key));
+        }
+        // Do not put any code here! Any code here can race with a re-evaluation of this same node
+        // in another thread.
+        Arc::new(DoneEntry::awaiting_deps(DoneKind::Pending))
+    }
+
+    /// Notes the reverse dep from the restartable node `key` to `child`, then signals the node
+    /// if the child is done (and enqueues the node if that made it ready) or enqueues the child
+    /// if it needs scheduling. Returns whether the node was signalled and is ready.
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
+    fn enqueue_child(
+        &self,
+        key: &SkyKey,
+        node: &Arc<Node>,
+        child: &SkyKey,
+        child_node: &Arc<Node>,
+        dep_already_exists: bool,
+    ) -> bool {
+        check_state!(!node.is_done(), "{:?} {:?}", key, node.lock().entry);
+        let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
+            if dep_already_exists {
+                crate::graph_listener::EventType::CheckIfDone
+            } else {
+                crate::graph_listener::EventType::AddReverseDep
+            }
+        });
+        if let Some(listened_call) = listened_call {
+            self.ev.graph.listeners_for_testing.notify(
+                child,
+                listened_call,
+                crate::graph_listener::Order::Before,
+                Context::Key(key.clone()),
+            );
+        }
+        let mut child_state = child_node.lock();
+        let dependency_state = if dep_already_exists {
+            child_state
+                .entry
+                .check_if_done_for_dirty_reverse_dep(key.clone())
+        } else {
+            child_state
+                .entry
+                .add_reverse_dep_and_check_if_done(Some(key.clone()))
+        };
+        let (child_version, submit) = match dependency_state {
+            DependencyState::Done => (Some(child_state.entry.get_version()), false),
+            DependencyState::AlreadyEvaluating => (None, false),
+            DependencyState::NeedsScheduling => (
+                None,
+                self.schedule_child_under_lock(child, &mut child_state),
+            ),
+        };
+        drop(child_state);
+        if let Some(listened_call) = listened_call {
+            self.ev.graph.listeners_for_testing.notify(
+                child,
+                listened_call,
+                crate::graph_listener::Order::After,
+                Context::Key(key.clone()),
+            );
+        }
+        if submit {
+            self.submit_node_task(child);
+        }
+        let Some(version) = child_version else {
+            return false;
+        };
+        notify_graph_listener!(
+            self.ev.graph,
+            key,
+            Signal,
+            Before,
+            Context::Key(child.clone())
+        );
+        let ready = node.lock().entry.signal_dep(version, Some(child));
+        notify_graph_listener!(
+            self.ev.graph,
+            key,
+            Signal,
+            After,
+            Context::Key(child.clone())
+        );
+        if ready {
+            // Java: evaluatorContext.getVisitor().enqueueEvaluation(skyKey, child).
+            self.enqueue_node_task(key);
+        }
+        ready
+    }
+
+    /// For a dep that answered `NEEDS_SCHEDULING` to a restartable node's registration, under
+    /// the dep's lock that answered: tells the progress receiver that the dep is enqueued, and
+    /// returns whether its task must be handed on ([`Run::submit_node_task`]) once the lock is
+    /// released. A blocking dep is also claimed and marked unstarted, as `register_done_deps`
+    /// does: whoever needs it first evaluates it (`take_unstarted_claim`), its task if nobody
+    /// did.
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:213 Evaluate.enqueueChild
+    fn schedule_child_under_lock(
+        &self,
+        child: &SkyKey,
+        child_state: &mut crate::in_memory_graph::NodeState,
+    ) -> bool {
+        if self.ev.is_restartable(child) {
+            return self.enqueue_progress(child);
+        }
+        // PORT: blocking engine (deleted in stage 7): the claim makes the blocking dep's
+        // computation one thread's. It is enqueued (in flight) before the claim can be taken, or
+        // another thread could finish the dep first and leave a done node in flight, which the
+        // next evaluation deletes.
+        child_state.claim();
+        let submit = self.enqueue_progress(child);
+        child_state.set_claimed_not_started(true);
+        submit
+    }
+
+    /// A restartable root: Java's handling of a root by the evaluating thread. It becomes a
+    /// reverse dep of nothing (`addReverseDepAndCheckIfDone(null)`), and is enqueued if it needs
+    /// scheduling. A root that is done is reported to the progress receiver if it was done
+    /// before the evaluation.
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:141 ParallelEvaluator.doMutatingEvaluation
+    fn enqueue_restartable_root(&self, key: &SkyKey, done_before_evaluation: bool) {
+        let (key, node) = self.ev.graph.create_if_absent_canonical(key);
+        notify_graph_listener!(self.ev.graph, &key, AddReverseDep, Before, Context::Null);
+        let dependency_state = node.lock().entry.add_reverse_dep_and_check_if_done(None);
+        notify_graph_listener!(self.ev.graph, &key, AddReverseDep, After, Context::Null);
+        match dependency_state {
+            DependencyState::NeedsScheduling => self.enqueue_node_task(&key),
+            DependencyState::Done => {
+                // Scheduling above starts concurrent evaluation, so a key that is a dependency of
+                // an earlier key may have become done while this loop was running. Avoid
+                // reporting it twice.
+                if done_before_evaluation && let Some(entry) = node.snapshot() {
+                    self.inform_progress_receiver_that_value_is_done(&key, &entry);
+                }
+            }
+            DependencyState::AlreadyEvaluating => {}
+        }
     }
 
     /// Computes a key this thread claimed on a new thread, so that inline recursion depth stays
@@ -3336,12 +4224,23 @@ impl<'e> Run<'e> {
         let pool = POOL.with(Cell::get);
         // PORT: no Java counterpart (measurement; restart plan erratum 10, E1).
         let below = DEPTH_BELOW.with(Cell::get) + DEPTH.with(Cell::get);
+        // PORT: temporary (N-29's mark, goes in stage 0b-1d): the frame that requested `key`.
+        let inline_parent = self
+            .ev
+            .waits
+            .lock()
+            .stacks
+            .get(&me)
+            .and_then(|s| s.last().cloned());
+        let inline_parent =
+            inline_parent.or_else(|| INLINE_PARENT_BELOW.with(|p| p.borrow().clone()));
         let r = std::thread::scope(|scope| {
             let join = child_running.clone();
             let slot = slot.as_ref();
             let spawned = self.spawn(scope, move || {
                 POOL.with(|p| p.set(pool));
                 DEPTH_BELOW.with(|b| b.set(below));
+                INLINE_PARENT_BELOW.with(|p| *p.borrow_mut() = inline_parent);
                 let _exit = ThreadExit {
                     run: self,
                     join: Some(join),
@@ -3569,6 +4468,22 @@ impl<'e> Run<'e> {
             hook(self.ev, key);
         }
         self.completions.fetch_add(1, Ordering::SeqCst);
+        // PORT: temporary, goes in stage 0b-1d (restart plan r9 :949-962, N-29, with erratum 10's
+        // E3). Only the restartable mode reaches it: only a restartable parent is enqueued by a
+        // commit before 0b-1d. Java pushes the inline parent and then the restartable parent
+        // registered after it, and runs the latter first (ParallelEvaluatorContext.java:120-127);
+        // returning here into the inline parent would run it first. Raised after the outcome
+        // is published, so every waiter of `key` wakes.
+        if let Some((parent, child, pushed)) =
+            INLINE_RETURN_OUT_OF_ORDER.with(|g| g.borrow_mut().take())
+        {
+            blaze_util::unported!(
+                "ParallelEvaluatorContext.signalParentsAndEnqueueIfReady",
+                "an inline parent's continuation as a resume (restart plan N-29): the commit of \
+                 {child:?}, computed inline under {parent:?}, enqueued the restartable {pushed:?} \
+                 behind its inline parent's place"
+            );
+        }
         outcome
     }
 
@@ -4460,10 +5375,21 @@ impl<'e> Run<'e> {
         requester: &Requester<'_>,
         deps: &[PendingDep],
     ) -> bool {
+        self.register_done_deps_noting_undone(requester, deps).0
+    }
+
+    /// [`Run::register_done_deps`], and whether a dep was found not done (Java's
+    /// `dirtyDepFound`, AbstractParallelEvaluator.java:1015-1056).
+    fn register_done_deps_noting_undone(
+        &self,
+        requester: &Requester<'_>,
+        deps: &[PendingDep],
+    ) -> (bool, bool) {
         if deps.is_empty() {
-            return false;
+            return (false, false);
         }
         let pending = deps;
+        let restartable_requester = self.ev.is_restartable(requester.key);
         let mut versions: Vec<Option<Version>> = Vec::with_capacity(pending.len());
         // Deps found undone, with what registering the node with them answered.
         let mut undone: Vec<(&PendingDep, DependencyState)> = Vec::new();
@@ -4494,7 +5420,17 @@ impl<'e> Run<'e> {
                     .add_reverse_dep_and_check_if_done(Some(requester.key.clone()))
             };
             if tri_state != DependencyState::Done {
-                if tri_state == DependencyState::NeedsScheduling {
+                let mut submit = false;
+                if tri_state == DependencyState::NeedsScheduling
+                    && (restartable_requester || self.ev.is_restartable(&dep.key))
+                {
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1129 AbstractParallelEvaluator.maybeHandleUndoneDepForDoneEntry
+                    // A restartable node waits for nothing: the dep is enqueued, and the node
+                    // runs again when its undone deps signal it. A restartable dep of a blocking
+                    // node is enqueued unclaimed too, and waited for by a park (restart plan r9
+                    // section 6, state 1; below).
+                    submit = self.schedule_child_under_lock(&dep.key, &mut dep_state);
+                } else if tri_state == DependencyState::NeedsScheduling {
                     // PORT: blocking engine. The registration made this thread the one to
                     // schedule the dep (Java enqueues it at once and waits for nothing): claim it
                     // under the lock that answered, as `eval_dep` does, and mark the claim
@@ -4522,6 +5458,9 @@ impl<'e> Run<'e> {
                         Some(std::slice::from_ref(&dep.key)),
                         Inconsistency::BuildingParentFoundUndoneChild,
                     );
+                if submit {
+                    self.submit_node_task(&dep.key);
+                }
                 versions.push(None);
                 undone.push((dep, tri_state));
                 if let Some(listened_call) = listened_call {
@@ -4576,6 +5515,11 @@ impl<'e> Run<'e> {
                 );
             }
         }
+        if !undone.is_empty() && restartable_requester {
+            // Java: DEP_NOT_DONE; the caller commits only if a signal made the node ready
+            // (AbstractParallelEvaluator.java:1059-1067).
+            return (self_signalled, true);
+        }
         if !undone.is_empty() {
             // Java: DEP_NOT_DONE. The node is not committed; a dep that needs scheduling is
             // enqueued, and the node runs again when its undone deps signal it.
@@ -4584,11 +5528,25 @@ impl<'e> Run<'e> {
             // again (`NodeState::restart_requested`).
             requester.node.lock().set_restart_requested(true);
             let mut undone_kind: Option<DoneKind> = None;
+            let mut restartable_undone: Vec<(SkyKey, Arc<Node>)> = vec![];
             for (dep, dependency_state) in undone {
+                if self.ev.is_restartable(&dep.key) {
+                    restartable_undone.push((dep.key.clone(), dep.node.clone()));
+                    continue;
+                }
                 if let Some(kind) =
                     self.eval_undone_dep(&dep.key, &dep.node, dependency_state, requester.key)
                 {
                     undone_kind = Some(worse_undone_kind(undone_kind, kind));
+                }
+            }
+            if !restartable_undone.is_empty() {
+                // PORT: blocking engine (deleted in stage 7; restart plan r9 section 6, state 1):
+                // the restartable deps, enqueued above, are waited for by one park.
+                for entry in self.park_for_outcomes(&restartable_undone, Some(requester)) {
+                    if entry.is_undone_view() {
+                        undone_kind = Some(worse_undone_kind(undone_kind, entry.kind));
+                    }
                 }
             }
             if let Some(kind) = undone_kind {
@@ -4596,9 +5554,9 @@ impl<'e> Run<'e> {
                 let merged = worse_undone_kind(state.undone_dep(), kind);
                 state.set_undone_dep(Some(merged));
             }
-            return false;
+            return (false, true);
         }
-        self_signalled
+        (self_signalled, false)
     }
 
     /// Takes the claim of a node that `register_done_deps` claimed and that nobody has started to
@@ -4913,9 +5871,29 @@ impl<'e> Run<'e> {
             node,
             old_deps: &st.old_deps,
         };
-        let self_signalled =
-            self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
-        let dirty_dep_found = node.lock().restart_requested();
+        let (self_signalled, dirty_dep_found) = if self.ev.is_restartable(sky_key) {
+            // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:983 AbstractParallelEvaluator.maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry
+            {
+                let mut state = node.lock();
+                let mut it = st.pending.iter();
+                for &size in &st.pending_group_sizes {
+                    let group: Vec<SkyKey> =
+                        it.by_ref().take(size).map(|p| p.key.clone()).collect();
+                    state.entry.add_temporary_direct_dep_group(group);
+                }
+            }
+            let r = self.register_done_deps_noting_undone(&requester, &st.pending);
+            st.pending.clear();
+            st.pending_group_sizes.clear();
+            r
+        } else {
+            let self_signalled = self.register_pending_deps(
+                &requester,
+                &mut st.pending,
+                &mut st.pending_group_sizes,
+            );
+            (self_signalled, node.lock().restart_requested())
+        };
         check_state!(
             self_signalled || dirty_dep_found,
             "{:?} {:?}",
@@ -4945,6 +5923,8 @@ impl<'e> Run<'e> {
         // Java reads `keepGoing(skyKey)` at each use below.
         let keep_going = self.keep_going(key);
         let (mut st, values_missing, listener) = env.into_parts();
+        // The restartable mode: the run's requests registered nothing (`EnvState::new_deps`).
+        let restartable = self.ev.is_restartable(key);
         let ret = match r {
             Ok(Some(v)) => Ret::Value(v),
             Ok(None) => Ret::Null,
@@ -4977,6 +5957,13 @@ impl<'e> Run<'e> {
         if let Ret::Threw(builder_exception) = &ret
             && (!keep_going || !values_missing)
         {
+            if restartable {
+                // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:974 AbstractParallelEvaluator.maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry
+                // Without keep_going the deps that were not done leave the run's new deps
+                // (`removeUndoneNewlyRequestedDeps`); the others are registered below as the
+                // done deps of a blocking run are.
+                st.new_deps_to_pending(!keep_going);
+            }
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:512 Evaluate.run
             let should_fail_fast = !keep_going || builder_exception.is_catastrophic();
             if should_fail_fast && self.aborting.load(Ordering::SeqCst) {
@@ -5006,7 +5993,7 @@ impl<'e> Run<'e> {
             // otherwise `evaluate_node_once` releases them after this (review F-2 of 2026-12-04).
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:496 Evaluate.run
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:974 AbstractParallelEvaluator.maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry
-            let taken_back = if !keep_going && values_missing {
+            let taken_back = if !keep_going && values_missing && !restartable {
                 self.remove_undone_newly_requested_deps(key, node, &mut st, false)
             } else {
                 HashSet::new()
@@ -5104,6 +6091,9 @@ impl<'e> Run<'e> {
                 st.deps,
                 node.lock().entry
             );
+            if restartable {
+                st.new_deps_to_pending(false);
+            }
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:605 Evaluate.run
             self.state_cache.invalidate(key);
             let _state = StateGuard::new(self.progress(), key, NodeState::Commit);
@@ -5138,6 +6128,15 @@ impl<'e> Run<'e> {
         }
         // From here on the function returned null (in keep_going also: threw with deps missing).
 
+        if restartable {
+            if st.dep_error.is_none() {
+                return self.register_deps_after_restartable_run(key, node, st, listener);
+            }
+            // The child in error is among the run's new deps if this run requested it (Java's
+            // `newDeps.contains(childErrorKey)`, AbstractParallelEvaluator.java:640); only its
+            // edge is added below.
+            st.new_deps_to_pending(true);
+        }
         if let Some((child_error_key, child_error_info)) = st.dep_error.clone() {
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:628 Evaluate.run
             check_state!(
@@ -5523,8 +6522,9 @@ impl<'e> Run<'e> {
 
     /// Java: `ParallelEvaluatorContext.signalParentsAndEnqueueIfReady`.
     ///
-    /// PORT: the parents are blocked in their requests for this node and wake up when its
-    /// outcome is published (after this), which is Java's re-enqueueing.
+    /// PORT: a restartable parent that the signal made ready is enqueued, as in Java. A blocking
+    /// parent is blocked in its request for this node and wakes up when its outcome is published
+    /// (after this), which is Java's re-enqueueing (blocking engine, deleted in stage 7).
     // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:120 ParallelEvaluatorContext.signalParentsAndEnqueueIfReady
     fn signal_parents_and_enqueue_if_ready(
         &self,
@@ -5532,6 +6532,14 @@ impl<'e> Run<'e> {
         parents: &IndexSet<SkyKey>,
         version: Version,
     ) {
+        // PORT: temporary, goes in stage 0b-1d (N-29; see `compute_claimed`): the inline parent
+        // of `sky_key` when this thread computes it inline, read only in the restartable mode.
+        let inline_parent = if self.ev.restartable.is_empty() {
+            None
+        } else {
+            self.inline_parent_of(sky_key)
+        };
+        let mut inline_parent_pushed = false;
         for parent in parents {
             let entry = check_not_null!(self.ev.graph.get_if_present(parent), "{:?}", parent);
             notify_graph_listener!(
@@ -5541,7 +6549,10 @@ impl<'e> Run<'e> {
                 Before,
                 Context::Key(sky_key.clone())
             );
-            entry.lock().entry.signal_dep(version, Some(sky_key));
+            let evaluation_required = entry.lock().entry.signal_dep(version, Some(sky_key));
+            if evaluation_required && inline_parent.as_ref() == Some(parent) {
+                inline_parent_pushed = true;
+            }
             notify_graph_listener!(
                 self.ev.graph,
                 parent,
@@ -5549,6 +6560,52 @@ impl<'e> Run<'e> {
                 After,
                 Context::Key(sky_key.clone())
             );
+            // PORT: Java's `|| parent.supportsPartialReevaluation()` is for partial reevaluation
+            // (not ported in the evaluator).
+            if evaluation_required && self.ev.is_restartable(parent) {
+                self.enqueue_node_task(parent);
+                if inline_parent_pushed && !self.aborting.load(Ordering::SeqCst) {
+                    INLINE_RETURN_OUT_OF_ORDER.with(|g| {
+                        g.borrow_mut().get_or_insert_with(|| {
+                            (
+                                inline_parent.clone().expect("set with the flag"),
+                                sky_key.clone(),
+                                parent.clone(),
+                            )
+                        });
+                    });
+                }
+            } else if evaluation_required {
+                // PORT: blocking engine (deleted in stage 7; restart plan r9 section 6, state 1,
+                // step 4): a blocking frame parked on its node's deps goes on where Java enqueues
+                // the parent again, by the park's resume, pushed here at the parent's place
+                // among the reverse deps. None once evaluations are prevented, as Java's
+                // `enqueueEvaluation` drops the enqueue (NodeEntryVisitor.java:232-238): the frame
+                // returns by the wait for a free slot.
+                let ticket = self.parked_tickets.lock().remove(parent);
+                if let Some(ticket) = ticket
+                    && !self.aborting.load(Ordering::SeqCst)
+                {
+                    ticket.push_resume();
+                }
+            }
+        }
+    }
+
+    /// The frame that requested `key` when this thread computes `key` inline: the frame below it
+    /// on this thread's stack, or, for the bottom frame of a fresh thread, the requesting frame
+    /// on the thread below. `None` for a key this thread computes as a task.
+    ///
+    /// PORT: temporary, goes in stage 0b-1d (N-29; see `compute_claimed`).
+    fn inline_parent_of(&self, key: &SkyKey) -> Option<SkyKey> {
+        let me = std::thread::current().id();
+        let w = self.ev.waits.lock();
+        let stack = w.stacks.get(&me)?;
+        let pos = stack.iter().rposition(|k| k == key)?;
+        if pos > 0 {
+            Some(stack[pos - 1].clone())
+        } else {
+            INLINE_PARENT_BELOW.with(|p| p.borrow().clone())
         }
     }
 
@@ -5791,6 +6848,15 @@ impl<'e> Run<'e> {
                     .entry
                     .add_reverse_dep_and_check_if_done(Some(requester.key.clone()))
             };
+            // A blocking function's deferring lookup of a restartable dep is the blocking
+            // request of state 1 (restart plan r9 section 6, state 8): `Environment` hands such
+            // deps to `eval_keys`, never here.
+            check_state!(
+                dependency_state == DependencyState::Done || !self.ev.is_restartable(&dep.key),
+                "a deferred restartable dep that is not done: {:?} (requester {:?})",
+                dep.key,
+                requester.key
+            );
             // The claim the node registers under (review OPEN-1 of 2026-12-12).
             let generation = match dependency_state {
                 DependencyState::Done => {
@@ -5946,6 +7012,10 @@ impl<'e> Run<'e> {
         let pending: Vec<usize> = (0..keys.len())
             .filter(|&i| !self.ev.is_done(&keys[i]))
             .collect();
+        if self.visitor.get().is_some() && pending.iter().any(|&i| self.ev.is_restartable(&keys[i]))
+        {
+            return self.eval_restartable_batch(keys, pending, requester);
+        }
         self.eval_batch(keys, pending, &eval_one)
     }
 
@@ -6291,14 +7361,17 @@ impl<'e> Run<'e> {
             // PORT: Java registers a node as a reverse dep when its function has returned null
             // (`enqueueChild`); a request registers it here, before its function has ended. Only
             // the requesters whose function did return null count: one that then threw (not the
-            // first error: ignored) or was interrupted registered nothing in Java.
+            // first error: ignored) or was interrupted registered nothing in Java. A restartable
+            // parent registers only after its function returned null, as in Java, and counts.
             #[allow(unused_mut)]
             let mut reverse_deps: Vec<SkyKey> = all_reverse_deps
                 .iter()
                 .filter(|parent| {
-                    self.ev
-                        .done_entry(parent)
-                        .is_some_and(|e| !e.is_done() && e.awaits_deps)
+                    (self.ev.is_restartable(parent) && !self.ev.is_done(parent))
+                        || self
+                            .ev
+                            .done_entry(parent)
+                            .is_some_and(|e| !e.is_done() && e.awaits_deps)
                 })
                 .cloned()
                 .collect();

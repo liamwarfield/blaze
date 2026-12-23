@@ -136,4 +136,83 @@ mod tests {
             "comma-separated list of values: small, medium, large, or enormous"
         );
     }
+
+    // Port of the JUnit class TestSizeTest (filter_converter above is not a Java test).
+
+    /// `TestSize.valueOf(name)`: the constant whose Java name is exactly `name`.
+    fn value_of(name: &str) -> Option<TestSize> {
+        use blaze_options::converters::JavaEnum;
+        TestSize::values()
+            .iter()
+            .copied()
+            .find(|v| v.name() == name)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/TestSizeTest.java:29 TestSizeTest.testBasicConversion
+    #[test]
+    fn test_basic_conversion() {
+        assert_eq!(value_of("SMALL"), Some(TestSize::SMALL));
+        assert_eq!(value_of("MEDIUM"), Some(TestSize::MEDIUM));
+        assert_eq!(value_of("LARGE"), Some(TestSize::LARGE));
+        assert_eq!(value_of("ENORMOUS"), Some(TestSize::ENORMOUS));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/TestSizeTest.java:37 TestSizeTest.testGetDefaultTimeout
+    #[test]
+    fn test_get_default_timeout() {
+        assert_eq!(TestSize::SMALL.get_default_timeout(), TestTimeout::SHORT);
+        assert_eq!(
+            TestSize::MEDIUM.get_default_timeout(),
+            TestTimeout::MODERATE
+        );
+        assert_eq!(TestSize::LARGE.get_default_timeout(), TestTimeout::LONG);
+        assert_eq!(
+            TestSize::ENORMOUS.get_default_timeout(),
+            TestTimeout::ETERNAL
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/TestSizeTest.java:45 TestSizeTest.testGetDefaultShards
+    #[test]
+    fn test_get_default_shards() {
+        assert_eq!(TestSize::SMALL.get_default_shards(), 2);
+        assert_eq!(TestSize::MEDIUM.get_default_shards(), 10);
+        assert_eq!(TestSize::LARGE.get_default_shards(), 20);
+        assert_eq!(TestSize::ENORMOUS.get_default_shards(), 30);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/TestSizeTest.java:53 TestSizeTest.testGetTestSizeFromString
+    #[test]
+    fn test_get_test_size_from_string() {
+        assert_eq!(TestSize::get_test_size("Small"), None);
+        assert_eq!(TestSize::get_test_size("Koala"), None);
+        assert_eq!(TestSize::get_test_size("small"), Some(TestSize::SMALL));
+        assert_eq!(TestSize::get_test_size("medium"), Some(TestSize::MEDIUM));
+        assert_eq!(TestSize::get_test_size("large"), Some(TestSize::LARGE));
+        assert_eq!(
+            TestSize::get_test_size("enormous"),
+            Some(TestSize::ENORMOUS)
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/packages/TestSizeTest.java:63 TestSizeTest.testGetTestSizeFromDefaultTimeout
+    #[test]
+    fn test_get_test_size_from_default_timeout() {
+        assert_eq!(
+            TestSize::get_test_size_for_timeout(TestTimeout::SHORT),
+            Some(TestSize::SMALL)
+        );
+        assert_eq!(
+            TestSize::get_test_size_for_timeout(TestTimeout::MODERATE),
+            Some(TestSize::MEDIUM)
+        );
+        assert_eq!(
+            TestSize::get_test_size_for_timeout(TestTimeout::LONG),
+            Some(TestSize::LARGE)
+        );
+        assert_eq!(
+            TestSize::get_test_size_for_timeout(TestTimeout::ETERNAL),
+            Some(TestSize::ENORMOUS)
+        );
+    }
 }

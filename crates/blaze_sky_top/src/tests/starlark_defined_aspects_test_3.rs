@@ -84,7 +84,7 @@ impl DerefMut for StarlarkDefinedAspectsTest {
 }
 
 impl StarlarkDefinedAspectsTest {
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:167 AnalysisTestCase.createMocks
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:167 AnalysisTestCase.createMocks
     fn new() -> StarlarkDefinedAspectsTest {
         StarlarkDefinedAspectsTest {
             t: BuildViewTestCase::analysis_test_case(),
@@ -104,13 +104,13 @@ impl StarlarkDefinedAspectsTest {
     }
 
     /// `update(labels...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:470 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:470 AnalysisTestCase.update
     fn update(&mut self, labels: &[&str]) -> Result<AnalysisResult, UpdateError> {
         self.update_aspects_with_params(&[], &[], labels)
     }
 
     /// `update(aspects, labels...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:474 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:474 AnalysisTestCase.update
     fn update_aspects(
         &mut self,
         aspects: &[&str],
@@ -120,7 +120,7 @@ impl StarlarkDefinedAspectsTest {
     }
 
     /// `update(aspects, aspectsParameters, labels...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:487 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:487 AnalysisTestCase.update
     fn update_aspects_with_params(
         &mut self,
         aspects: &[&str],
@@ -137,7 +137,7 @@ impl StarlarkDefinedAspectsTest {
     }
 
     /// `update(eventBus, config, explicitTargetPatterns, aspects, aspectsParameters, labels...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
     fn update_with(
         &mut self,
         keep_going: bool,
@@ -216,7 +216,7 @@ impl StarlarkDefinedAspectsTest {
 
     /// `getStarlarkProvider(target, providerSymbol)`: the provider is defined in the .bzl file
     /// of the target's rule.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
     fn get_starlark_provider_of_target(
         &mut self,
         target: &ConfiguredTarget,
@@ -329,7 +329,7 @@ fn starlark_provider_key(bzl: &str, provider_symbol: &str) -> ProviderKey {
 }
 
 /// `getStarlarkProvider(ProviderCollection, label, providerSymbol)` on a configured aspect.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:717 AnalysisTestCase.getStarlarkProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:717 AnalysisTestCase.getStarlarkProvider
 fn get_starlark_provider(
     target: &ConfiguredAspect,
     label: &str,

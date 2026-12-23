@@ -36,7 +36,7 @@ use crate::util::digest_util::{DigestOutputStream, DigestUtil};
 use crate::util::utils;
 use crate::zstd::ZstdDecompressingOutputStream;
 
-/// Guava's `CountingOutputStream`: an `OutputStream` that counts the number of bytes written.
+/// Guava's `CountingOutputStream`: passes writes on to `out` and keeps their byte total.
 // Java: com/google/common/io/CountingOutputStream.java CountingOutputStream
 struct CountingOutputStream<W: Write> {
     out: W,
@@ -48,7 +48,7 @@ impl<W: Write> CountingOutputStream<W> {
         CountingOutputStream { out, count: 0 }
     }
 
-    /// Returns the number of bytes written.
+    /// The byte total so far.
     fn get_count(&self) -> i64 {
         self.count
     }

@@ -42,7 +42,7 @@ fn scratch_rule(t: &mut BuildViewTestCase, package: &str, name: &str, lines: &[&
 }
 
 /// `AbstractAttributeMapperTest.getLabelsForAttribute`.
-// Java: com/google/devtools/build/lib/analysis/select/AbstractAttributeMapperTest.java:109 (test) AbstractAttributeMapperTest.getLabelsForAttribute
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AbstractAttributeMapperTest.java:109 (test) AbstractAttributeMapperTest.getLabelsForAttribute
 fn get_labels_for_attribute(attribute_map: &dyn AttributeMap, attribute_name: &str) -> Vec<String> {
     let mut labels = Vec::new();
     attribute_map.visit_labels(attribute_name, &mut |label| labels.push(label.to_string()));
@@ -50,7 +50,7 @@ fn get_labels_for_attribute(attribute_map: &dyn AttributeMap, attribute_name: &s
 }
 
 /// `AbstractAttributeMapperTest.initializeRuleAndMapper`: the rule every test of the class reads.
-// Java: com/google/devtools/build/lib/analysis/select/AbstractAttributeMapperTest.java:38 (test) AbstractAttributeMapperTest.initializeRuleAndMapper
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AbstractAttributeMapperTest.java:38 (test) AbstractAttributeMapperTest.initializeRuleAndMapper
 fn initialize_rule(t: &mut BuildViewTestCase) -> Arc<Rule> {
     scratch_rule(
         t,
@@ -194,7 +194,7 @@ macro_rules! abstract_attribute_mapper_tests {
     };
 }
 
-// Java: com/google/devtools/build/lib/analysis/select/RawAttributeMapperTest.java:36 (test) RawAttributeMapperTest.createMapper
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/RawAttributeMapperTest.java:36 (test) RawAttributeMapperTest.createMapper
 fn create_raw_attribute_mapper<'a>(
     rule: &'a Arc<Rule>,
     _t: &mut BuildViewTestCase,
@@ -204,7 +204,7 @@ fn create_raw_attribute_mapper<'a>(
 }
 abstract_attribute_mapper_tests!(raw_attribute_mapper_test, create_raw_attribute_mapper);
 
-// Java: com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:97 (test) AggregatingAttributeMapperTest.createMapper
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/AggregatingAttributeMapperTest.java:97 (test) AggregatingAttributeMapperTest.createMapper
 fn create_aggregating_attribute_mapper<'a>(
     rule: &'a Arc<Rule>,
     _t: &mut BuildViewTestCase,
@@ -217,7 +217,7 @@ abstract_attribute_mapper_tests!(
     create_aggregating_attribute_mapper
 );
 
-// Java: com/google/devtools/build/lib/analysis/select/NonconfigurableAttributeMapperTest.java:34 (test) NonconfigurableAttributeMapperTest.createMapper
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/NonconfigurableAttributeMapperTest.java:34 (test) NonconfigurableAttributeMapperTest.createMapper
 fn create_nonconfigurable_attribute_mapper<'a>(
     rule: &'a Arc<Rule>,
     _t: &mut BuildViewTestCase,
@@ -230,7 +230,7 @@ abstract_attribute_mapper_tests!(
     overrides_type_checking_and_visitation
 );
 
-// Java: com/google/devtools/build/lib/analysis/select/ConfiguredAttributeMapperCommonTest.java:34 (test) ConfiguredAttributeMapperCommonTest.createMapper
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/ConfiguredAttributeMapperCommonTest.java:34 (test) ConfiguredAttributeMapperCommonTest.createMapper
 fn create_configured_attribute_mapper<'a>(
     rule: &'a Arc<Rule>,
     t: &mut BuildViewTestCase,
@@ -387,7 +387,7 @@ fn test_get_nonexistent_attribute() {
 /// Java `NativeExistingRulesTest.createRuleClassProvider`: `TestRuleClassProvider
 /// .addStandardRules(builder)` and `builder.addBzlToplevel("test", testStarlarkBuiltin)`.
 /// Returns the test case and the values `test.save` keeps.
-// Java: com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:63 (test) NativeExistingRulesTest.createRuleClassProvider
+// Java: src/test/java/com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:63 (test) NativeExistingRulesTest.createRuleClassProvider
 fn native_existing_rules_test_case() -> (
     BuildViewTestCase,
     crate::testing::test_starlark_builtin::Saved,

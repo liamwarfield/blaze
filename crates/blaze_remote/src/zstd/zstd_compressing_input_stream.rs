@@ -197,8 +197,8 @@ impl<R: Read> ZstdCompressingInputStream<R> {
         })
     }
 
-    /// `read(byte[] b, int off, int len)`: the number of bytes read, or `-1` at the end of the
-    /// stream (`0` for an empty `b`).
+    /// `read(byte[] b, int off, int len)`: how many bytes were filled into `b`; `-1` once the
+    /// input is used up, `0` when `b` is empty.
     // Java: com/google/devtools/build/lib/remote/zstd/ZstdCompressingInputStream.java:84 ZstdCompressingInputStream.read
     pub fn read_bytes(&mut self, b: &mut [u8]) -> io::Result<i32> {
         let len = b.len();

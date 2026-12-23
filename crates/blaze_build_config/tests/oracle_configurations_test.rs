@@ -20,7 +20,6 @@ use blaze_cmdline::Label;
 use blaze_events::{Event, EventHandler};
 use blaze_optdefs::fragment::platform_options::PlatformOptions;
 use blaze_options::Foreign;
-use blaze_starlark::StarlarkSemantics;
 
 const FLAG_ALIASES: [&str; 4] = [
     "--flag_alias=build_python_zip=@@rules_python+//python/config_settings:build_python_zip",
@@ -89,20 +88,13 @@ fn starlark_exec_transition_of(
 }
 
 fn exec_of(top_level: &BuildOptions, trimmed: &BuildOptions) -> BuildOptions {
-    let semantics = Arc::new(StarlarkSemantics::default());
     let transition = starlark_exec_transition_of(top_level)
         .unwrap_or_else(|e| panic!("{e:?}"))
         .expect("Starlark exec transition");
     let host = Label::parse_canonical_unchecked("@@platforms//host:host");
     let view = restrict(exec_transition_required_fragments(), trimmed);
-    let exec = exec_transition_patch(
-        Some(&host),
-        &transition,
-        &view,
-        &semantics,
-        &NoopEventHandler,
-    )
-    .expect("not interrupted");
+    let exec = exec_transition_patch(Some(&host), &transition, &view, &NoopEventHandler)
+        .expect("not interrupted");
     test_trimming_trim(&exec)
 }
 
@@ -178,7 +170,6 @@ fn bytecode_optimizers_transition_checksums() {
     const DICT_TEXT: &str = "0740d90ba24c52e77565bd75474557a744865098b29fc53e84f4034b8a11b8ce";
     const FUNCTION_TEXT: &str = "a9ddcf441e952278c2e6394d6e01335e69ed7bccd652a70a2f10a8a86cb5cbe3";
     const BUILTIN_TEXT: &str = "ee6fd287dbe002aa9f26733a95ea2337e59a18fd122241b8a37c987a70a39119";
-    let semantics = Arc::new(StarlarkSemantics::default());
     let top = top_level(&[]);
     assert_eq!(top.checksum(), BROTLI_TOP_LEVEL);
     // The rule is analysed in the test-trimmed configuration (the oracle's `config`: a7a71fd
@@ -227,7 +218,6 @@ fn bytecode_optimizers_transition_checksums() {
             &transition,
             /* allow_immutable_flag_changes= */ false,
             /* is_exec_transition_provider= */ false,
-            &semantics,
             &NoopEventHandler,
         )
         .unwrap_or_else(|_| panic!("{case}: interrupted"));
@@ -245,7 +235,6 @@ fn bytecode_optimizers_transition_checksums() {
 /// (2026-12-13, `cquery 'deps(//tp:c_<case>)'`: the dependency `//tp:leaf (a3d3b26)` in both).
 #[test]
 fn copt_none_element_converts_from_its_text() {
-    let semantics = Arc::new(StarlarkSemantics::default());
     let from = test_trimming_trim(&top_level(&[]));
     assert_eq!(from.checksum(), BROTLI_TRIMMED);
     let mut checksums = Vec::new();
@@ -275,7 +264,6 @@ fn copt_none_element_converts_from_its_text() {
             &transition,
             /* allow_immutable_flag_changes= */ false,
             /* is_exec_transition_provider= */ false,
-            &semantics,
             &NoopEventHandler,
         )
         .unwrap_or_else(|_| panic!("{case}: interrupted"));

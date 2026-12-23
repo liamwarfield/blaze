@@ -2013,7 +2013,7 @@ fn create_output_directories_after_missing_parent_delete() {
         // preparation then replaces it with a directory, as in AbstractActionInputPrefetcher.
         assert!(!action_fs.delete(&f.get_output_path(output_path)).unwrap());
         let helper =
-            blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper::new();
+            blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper::create_for_testing();
         helper
             .create_output_directories(&[f.dirs.bin_artifact("ns/b")])
             .unwrap();

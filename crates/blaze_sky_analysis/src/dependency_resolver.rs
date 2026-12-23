@@ -968,7 +968,10 @@ fn compute_dependencies_internal(
 pub fn get_unloaded_toolchain_contexts_inputs(
     target_and_configuration: &TargetAndConfiguration,
     parent_execution_platform_label: Option<&Label>,
-    services: &AnalysisServices,
+    // PORT: Java's `ruleClassProvider`, read only for its toolchain tagged trimming transition;
+    // Blaze's is the fixed `toolchain_tagged_trimming_transition()` (blaze_analysis
+    // config/transitions.rs).
+    _services: &AnalysisServices,
     env: &mut Environment<'_>,
 ) -> Result<UnloadedToolchainContextsInputs, String> {
     let Some(configuration) = target_and_configuration.get_configuration() else {
@@ -976,8 +979,7 @@ pub fn get_unloaded_toolchain_contexts_inputs(
     };
     let toolchain_configuration_key = {
         let events = StoredEventHandler::new();
-        let key =
-            compute_toolchain_configuration_key(configuration.get_options(), services, &events);
+        let key = compute_toolchain_configuration_key(configuration.get_options(), &events);
         events.replay_on(env.listener());
         key
     };

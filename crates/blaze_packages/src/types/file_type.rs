@@ -34,7 +34,7 @@ impl FileType {
     // Java: com/google/devtools/build/lib/util/FileType.java:62 FileType.SingletonFileType.apply
     // Java: com/google/devtools/build/lib/util/FileType.java:80 FileType.ListFileType.apply
     // Java: com/google/devtools/build/lib/util/FileType.java:131 FileType.hasAnyExtension
-    // Java: com/google/devtools/build/lib/util/FileType.java:153 FileType.matches
+    // Java: com/google/devtools/build/lib/util/FileType.java:154 FileType.matches
     pub fn apply(&self, path: &str) -> bool {
         self.extensions
             .iter()

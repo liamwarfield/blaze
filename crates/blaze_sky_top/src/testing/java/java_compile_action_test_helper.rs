@@ -58,47 +58,47 @@ impl From<OptionsParserError> for JavaCompileActionTestHelperError {
 
 type Result<T> = std::result::Result<T, JavaCompileActionTestHelperError>;
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:31 JavaCompileActionTestHelper.JAVA_LANGUAGE_VERSION_FOR_TESTING
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:31 JavaCompileActionTestHelper.JAVA_LANGUAGE_VERSION_FOR_TESTING
 pub const JAVA_LANGUAGE_VERSION_FOR_TESTING: &str = "21";
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:33 JavaCompileActionTestHelper.getDirectJars
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:33 JavaCompileActionTestHelper.getDirectJars
 pub fn get_direct_jars(javac: &JavaCompileAction) -> Result<IndexSet<String>> {
     Ok(get_options(javac)?.direct_jars().clone())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:37 JavaCompileActionTestHelper.getProcessorNames
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:37 JavaCompileActionTestHelper.getProcessorNames
 pub fn get_processor_names(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_processor_names().to_vec())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:41 JavaCompileActionTestHelper.getProcessorPath
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:41 JavaCompileActionTestHelper.getProcessorPath
 pub fn get_processor_path(javac: &JavaCompileAction) -> Result<Vec<String>> {
     get_processorpath(javac)
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:45 JavaCompileActionTestHelper.getProcessorpath
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:45 JavaCompileActionTestHelper.getProcessorpath
 pub fn get_processorpath(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_processor_path().to_vec())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:49 JavaCompileActionTestHelper.getJavacOpts
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:49 JavaCompileActionTestHelper.getJavacOpts
 pub fn get_javac_opts(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_javac_opts())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:53 JavaCompileActionTestHelper.getSourceFiles
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:53 JavaCompileActionTestHelper.getSourceFiles
 pub fn get_source_files(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_source_files().to_vec())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:57 JavaCompileActionTestHelper.getSourceJars
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:57 JavaCompileActionTestHelper.getSourceJars
 pub fn get_source_jars(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_source_jars().to_vec())
 }
 
 /// The action's `--strict_java_deps` value as a `StrictDepsMode` (`valueOf`, which throws an
 /// `IllegalArgumentException` for any other name), `OFF` when the flag is absent.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:61 JavaCompileActionTestHelper.getStrictJavaDepsMode
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:61 JavaCompileActionTestHelper.getStrictJavaDepsMode
 pub fn get_strict_java_deps_mode(javac: &JavaCompileAction) -> Result<StrictDepsMode> {
     let options = get_options(javac)?;
     match options.get_strict_java_deps() {
@@ -117,40 +117,40 @@ pub fn get_strict_java_deps_mode(javac: &JavaCompileAction) -> Result<StrictDeps
     }
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:66 JavaCompileActionTestHelper.getClasspath
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:66 JavaCompileActionTestHelper.getClasspath
 pub fn get_classpath(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_class_path().to_vec())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:70 JavaCompileActionTestHelper.getCompileTimeDependencyArtifacts
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:70 JavaCompileActionTestHelper.getCompileTimeDependencyArtifacts
 pub fn get_compile_time_dependency_artifacts(
     javac: &JavaCompileAction,
 ) -> Result<IndexSet<String>> {
     Ok(get_options(javac)?.get_deps_artifacts().clone())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:75 JavaCompileActionTestHelper.getFixDepsTool
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:75 JavaCompileActionTestHelper.getFixDepsTool
 pub fn get_fix_deps_tool(javac: &JavaCompileAction) -> Result<Option<String>> {
     Ok(get_options(javac)?.get_fix_deps_tool().map(str::to_owned))
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:79 JavaCompileActionTestHelper.getBootClassPath
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:79 JavaCompileActionTestHelper.getBootClassPath
 pub fn get_boot_class_path(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_boot_class_path().to_vec())
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:83 JavaCompileActionTestHelper.getSystem
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:83 JavaCompileActionTestHelper.getSystem
 pub fn get_system(javac: &JavaCompileAction) -> Result<Option<String>> {
     Ok(get_options(javac)?.get_system().map(str::to_owned))
 }
 
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:87 JavaCompileActionTestHelper.getSourcePathEntries
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:87 JavaCompileActionTestHelper.getSourcePathEntries
 pub fn get_source_path_entries(javac: &JavaCompileAction) -> Result<Vec<String>> {
     Ok(get_options(javac)?.get_source_path().to_vec())
 }
 
 /// Returns the JavaBuilder command line, up to the main class or deploy jar.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:92 JavaCompileActionTestHelper.getJavacCommand
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:92 JavaCompileActionTestHelper.getJavacCommand
 pub fn get_javac_command(action: &JavaCompileAction) -> Result<Vec<String>> {
     let args = all_arguments(action)?;
     let index = main_class_index(&args)?;
@@ -158,7 +158,7 @@ pub fn get_javac_command(action: &JavaCompileAction) -> Result<Vec<String>> {
 }
 
 /// Returns the JavaBuilder options.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:98 JavaCompileActionTestHelper.getJavacArguments
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:98 JavaCompileActionTestHelper.getJavacArguments
 pub fn get_javac_arguments(action: &JavaCompileAction) -> Result<Vec<String>> {
     let args = all_arguments(action)?;
     let index = main_class_index(&args)?;
@@ -206,7 +206,7 @@ fn sub_list(args: &[String], from: usize, to: usize) -> Result<&[String]> {
 
 /// Find the index of the last argument of the JavaBuilder command, and before the first option
 /// that is passed to JavaBuilder.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:105 JavaCompileActionTestHelper.mainClassIndex
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:105 JavaCompileActionTestHelper.mainClassIndex
 fn main_class_index(args: &[String]) -> Result<usize> {
     for (idx, arg) in args.iter().enumerate() {
         if arg == "-jar" {
@@ -224,7 +224,7 @@ fn main_class_index(args: &[String]) -> Result<usize> {
 }
 
 /// The JavaBuilder options of a Javac action, parsed by JavaBuilder's own parser.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:118 JavaCompileActionTestHelper.getOptions
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaCompileActionTestHelper.java:118 JavaCompileActionTestHelper.getOptions
 fn get_options(javac: &JavaCompileAction) -> Result<OptionsParser> {
     let mnemonic = javac.get_mnemonic();
     if mnemonic != "Javac" {

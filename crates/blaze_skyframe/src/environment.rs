@@ -76,6 +76,58 @@ pub(crate) struct EnvState {
     /// with the node (reverse dep added, child scheduled), not evaluated yet. Emptied by
     /// [`Environment::complete_deferred`].
     pub(crate) deferred: Vec<DeferredDep>,
+    /// The restartable mode: the deps this run requested and had not requested before, in
+    /// request order, done or not (Java: `newlyRequestedDeps`, with `newlyRequestedDepsValues`
+    /// telling the `NULL_MARKER`s apart), and the sizes of their groups (Java:
+    /// `newlyRequestedDepGroupSizes`). Nothing of them is registered with the node during the
+    /// run (the evaluator's `register_deps_after_restartable_run`).
+    pub(crate) new_deps: Vec<NewlyRequestedDep>,
+    pub(crate) new_dep_group_sizes: Vec<usize>,
+}
+
+/// A dep a run of a restartable function requested (see [`EnvState::new_deps`]).
+pub(crate) struct NewlyRequestedDep {
+    pub(crate) key: SkyKey,
+    /// The dep's node when the request read it; `None` if the graph had none (Java's
+    /// `graph.get` returned null). The registration creates it.
+    pub(crate) node: Option<Arc<Node>>,
+    /// The request read it as not done (Java's `NULL_MARKER`).
+    pub(crate) null_marker: bool,
+}
+
+impl EnvState {
+    /// The restartable mode, for the ends of a run that register only done deps (a value, an
+    /// error): moves the run's new deps into `pending`, which the evaluator registers as a
+    /// blocking run's done deps (`maybe_handle_registering_newly_discovered_deps_for_done_entry`).
+    /// With `remove_undone`, the deps read as not done are dropped first, and a group they
+    /// empty with them: Java's `removeUndoneNewlyRequestedDeps`. Otherwise there must be none.
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:854 SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps
+    pub(crate) fn new_deps_to_pending(&mut self, remove_undone: bool) {
+        let new_deps = std::mem::take(&mut self.new_deps);
+        let group_sizes = std::mem::take(&mut self.new_dep_group_sizes);
+        let mut it = new_deps.into_iter();
+        for size in group_sizes {
+            let mut kept = 0;
+            for dep in it.by_ref().take(size) {
+                if dep.null_marker {
+                    check_state!(
+                        remove_undone,
+                        "a dep read as not done among the deps of a finished run: {:?}",
+                        dep.key
+                    );
+                    continue;
+                }
+                self.pending.push(PendingDep {
+                    key: dep.key,
+                    node: dep.node.expect("a dep read as done has a node"),
+                });
+                kept += 1;
+            }
+            if kept > 0 {
+                self.pending_group_sizes.push(kept);
+            }
+        }
+    }
 }
 
 /// A dep that was not done when the function requested it with
@@ -140,6 +192,9 @@ pub struct Environment<'a> {
     /// See [`Environment::set_fetch_informees`].
     pre_fetch: Option<Informee<'a>>,
     post_fetch: Option<Informee<'a>>,
+    /// The node's function runs in the restartable mode
+    /// ([`crate::EvaluatorBuilder::restartable`]): a request only reads the graph.
+    restartable: bool,
 }
 
 impl<'a> Environment<'a> {
@@ -168,6 +223,8 @@ impl<'a> Environment<'a> {
                 in_cycle_dep: false,
                 interrupted_dep: false,
                 deferred: vec![],
+                new_deps: vec![],
+                new_dep_group_sizes: vec![],
             },
             values_missing: Arc::new(AtomicBool::new(false)),
             listener: EnvListener {
@@ -183,6 +240,7 @@ impl<'a> Environment<'a> {
             external_deps: None,
             pre_fetch: None,
             post_fetch: None,
+            restartable: false,
         }
     }
 
@@ -207,6 +265,7 @@ impl<'a> Environment<'a> {
             old_deps,
             None,
         );
+        env.restartable = run.ev.is_restartable(key);
         env.batch_prefetch()?;
         // The deps this run requests follow the previously requested ones.
         env.st.deps = env.previously_requested_deps.clone();
@@ -947,6 +1006,9 @@ impl<'a> Environment<'a> {
         if keys.is_empty() {
             return Ok(vec![]);
         }
+        if self.restartable {
+            return Ok(self.lookup_restartable(keys));
+        }
         let mut entries: Vec<Option<Arc<DoneEntry>>> = Vec::with_capacity(keys.len());
         let mut nodes: Vec<Arc<Node>> = Vec::with_capacity(keys.len());
         let mut canonical_keys: Vec<SkyKey> = Vec::with_capacity(keys.len());
@@ -1023,6 +1085,15 @@ impl<'a> Environment<'a> {
         }
         self.run.register_done_deps(&requester, &done_in_group);
         if defer {
+            // A blocking function's deferring lookup of a restartable dep is the blocking
+            // request of state 1 (restart plan r9 section 6, state 8): such deps are not
+            // deferred but enqueued and waited for by one park, after the blocking deps of the
+            // call are deferred as below. The park runs the informees, as the blocking branch
+            // does.
+            // PORT: blocking engine (deleted in stage 7).
+            let (restartable_undone, undone): (Vec<usize>, Vec<usize>) = undone
+                .iter()
+                .partition(|&&i| self.run.ev.is_restartable(&canonical_keys[i]));
             // Java: the function got null for these and its run ends when it returns; the
             // evaluator then registers the node with them and enqueues them (`enqueueChild`).
             let undone_deps: Vec<PendingDep> = undone
@@ -1043,6 +1114,27 @@ impl<'a> Environment<'a> {
             }
             for &i in &undone {
                 entries[i] = Some(PENDING.clone());
+            }
+            if !restartable_undone.is_empty() {
+                let keys: Vec<SkyKey> = restartable_undone
+                    .iter()
+                    .map(|&i| canonical_keys[i].clone())
+                    .collect();
+                if let Some(pre_fetch) = &mut self.pre_fetch {
+                    pre_fetch()?;
+                }
+                let results = self.run.eval_keys(&keys, Some(&requester));
+                for (&i, r) in restartable_undone.iter().zip(results) {
+                    let entry = self.run.entry_seen_in_normal_evaluation(r);
+                    if entry.kind == DoneKind::Rewound {
+                        // As in the blocking branch below.
+                        self.node.lock().set_restart_requested(true);
+                    }
+                    entries[i] = Some(entry);
+                }
+                if let Some(post_fetch) = &mut self.post_fetch {
+                    post_fetch()?;
+                }
             }
             return Ok(entries.into_iter().map(|e| e.expect("filled")).collect());
         }
@@ -1071,6 +1163,68 @@ impl<'a> Environment<'a> {
             post_fetch()?;
         }
         Ok(entries.into_iter().map(|e| e.expect("filled")).collect())
+    }
+
+    /// The restartable mode's request of deps this environment has not requested before, as one
+    /// group: each is read from the graph, its value or a not-done marker (Java's
+    /// `NULL_MARKER`, which reads as missing), and recorded among the run's new deps. Nothing is
+    /// created, registered, claimed or evaluated; with `lookup_deferring` too, which is the
+    /// plain request in this mode (restart plan, revision 9, section 3.1).
+    ///
+    /// PORT: the not-done marker is [`DoneKind::Pending`], the deferred deps' marker; values
+    /// missing is set here, as Java's `processDepValue` does for `NULL_MARKER`.
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:494 SkyFunctionEnvironment.lookupRequestedDep
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:521 SkyFunctionEnvironment.getValueOrNullMarker
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:602 SkyFunctionEnvironment.processDepEntry
+    fn lookup_restartable(&mut self, keys: &[SkyKey]) -> Vec<Arc<DoneEntry>> {
+        let mut entries: Vec<Arc<DoneEntry>> = Vec::with_capacity(keys.len());
+        let mut group: Vec<SkyKey> = Vec::with_capacity(keys.len());
+        for k in keys {
+            // Java: graph.get(skyKey, Reason.DEP_REQUESTED, depKey), or getBatch with that
+            // reason; the notifying graph of tests reports GET_BATCH for each key
+            // (NotifyingHelper.java:84-88, :106-108).
+            if self.run.ev.graph.listeners_for_testing.is_installed() {
+                self.run.ev.graph.listeners_for_testing.notify(
+                    k,
+                    crate::graph_listener::EventType::GetBatch,
+                    crate::graph_listener::Order::Before,
+                    crate::graph_listener::Context::Reason(
+                        crate::graph_listener::Reason::DepRequested,
+                    ),
+                );
+            }
+            let (key, node, snapshot) = match self.run.ev.graph.get_if_present_canonical(k) {
+                Some((canon_key, node)) => {
+                    let snapshot = node.snapshot();
+                    (canon_key, Some(node), snapshot)
+                }
+                None => {
+                    // As in `lookup_or_defer`: a dep of the last build is declared and present.
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1022 Evaluate.run
+                    check_state!(
+                        !self.st.old_deps.contains(k),
+                        "Missing already declared dep {:?} (parent={:?})",
+                        k,
+                        self.key
+                    );
+                    (k.clone(), None, None)
+                }
+            };
+            let null_marker = snapshot.is_none();
+            if null_marker {
+                self.values_missing.store(true, Ordering::SeqCst);
+            }
+            entries.push(snapshot.unwrap_or_else(|| PENDING.clone()));
+            group.push(key.clone());
+            self.st.new_deps.push(NewlyRequestedDep {
+                key,
+                node,
+                null_marker,
+            });
+        }
+        self.st.new_dep_group_sizes.push(group.len());
+        self.st.deps.append_group(group);
+        entries
     }
 
     /// Java: `lookupRequestedDep` + `processDepEntry`/`processDepValue` for a single key.

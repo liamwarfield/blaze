@@ -38,7 +38,7 @@ fn new_test() -> AnalysisTestCase {
 }
 
 /// `StarlarkDefinedAspectsTest.keepGoing()` (the base class; `WithKeepGoing` returns true).
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:88 StarlarkDefinedAspectsTest.keepGoing
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:88 StarlarkDefinedAspectsTest.keepGoing
 fn keep_going() -> bool {
     false
 }
@@ -126,7 +126,7 @@ fn labels_of(targets: &[ConfiguredTarget]) -> Vec<String> {
 }
 
 /// `StarlarkDefinedAspectsTest.getAspectDescriptions`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:260 StarlarkDefinedAspectsTest.getAspectDescriptions
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:260 StarlarkDefinedAspectsTest.getAspectDescriptions
 #[allow(dead_code)]
 fn get_aspect_descriptions(analysis_result: &AnalysisSnapshot) -> Vec<String> {
     analysis_result
@@ -143,13 +143,13 @@ fn get_aspect_descriptions(analysis_result: &AnalysisSnapshot) -> Vec<String> {
 }
 
 /// `StarlarkDefinedAspectsTest.getLabelsToBuild`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:318 StarlarkDefinedAspectsTest.getLabelsToBuild
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:318 StarlarkDefinedAspectsTest.getLabelsToBuild
 fn get_labels_to_build(analysis_result: &AnalysisSnapshot) -> Vec<String> {
     labels_of(&analysis_result.targets_to_build)
 }
 
 /// `StarlarkDefinedAspectsTest.getConfiguredAspect(aspectsMap, aspectName)`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10249 StarlarkDefinedAspectsTest.getConfiguredAspect
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10249 StarlarkDefinedAspectsTest.getConfiguredAspect
 fn get_configured_aspect(
     aspects_map: &[(AspectKey, ConfiguredAspect)],
     aspect_name: &str,
@@ -166,7 +166,7 @@ fn get_configured_aspect(
 }
 
 /// `StarlarkDefinedAspectsTest.getConfiguredAspect(aspectsMap, aspectName, targetName)`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10263 StarlarkDefinedAspectsTest.getConfiguredAspect
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10263 StarlarkDefinedAspectsTest.getConfiguredAspect
 fn get_configured_aspect_on(
     aspects_map: &[(AspectKey, ConfiguredAspect)],
     aspect_name: &str,
@@ -194,7 +194,7 @@ fn starlark_key(bzl_label: &str, symbol: &str) -> ProviderKey {
 
 /// `AnalysisTestCase.getStarlarkProvider(target, providerSymbol)`: the provider defined in the
 /// .bzl file of the target's rule class.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
 fn get_starlark_provider(
     t: &mut AnalysisTestCase,
     target: &ConfiguredTarget,
@@ -373,7 +373,7 @@ fn update_expecting_failure(
 }
 
 /// `StarlarkDefinedAspectsTest.setupAspectOnAspectTargetGraph`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:3632 StarlarkDefinedAspectsTest.setupAspectOnAspectTargetGraph
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:3632 StarlarkDefinedAspectsTest.setupAspectOnAspectTargetGraph
 fn setup_aspect_on_aspect_target_graph(
     t: &mut AnalysisTestCase,
     apply_root_to_generating_rules: bool,
@@ -473,7 +473,7 @@ dep_rule(name = 'charlie')
 /// `StarlarkDefinedAspectsTest.exposeNativeAspectToStarlark`: a rule class provider with
 /// `TestAspects.STARLARK_NATIVE_ASPECT_WITH_PROVIDER`,
 /// `PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER`, `BASE_RULE` and `HONEST_RULE`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10278 StarlarkDefinedAspectsTest.exposeNativeAspectToStarlark
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10278 StarlarkDefinedAspectsTest.exposeNativeAspectToStarlark
 fn expose_native_aspect_to_starlark(t: &mut AnalysisTestCase) {
     use crate::testing::test_aspects::{
         BASE_RULE, HONEST_RULE, PARAMETRIZED_STARLARK_NATIVE_ASPECT_WITH_PROVIDER,

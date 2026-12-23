@@ -64,8 +64,8 @@ impl<'a> ChunkerBlob<'a> {
     }
 }
 
-/// `ByteStreams.skipFully(in, n)`: discards `n` bytes of data from the input stream, failing
-/// with an `EOFException` if the stream ends first.
+/// Guava's `ByteStreams.skipFully(in, n)`: skips exactly `n` bytes of `in`; an input shorter
+/// than that is an `EOFException`.
 // Java: com/google/common/io/ByteStreams.java ByteStreams.skipFully
 fn skip_fully(in_: &mut dyn Read, n: i64) -> io::Result<()> {
     // ByteStreams.skipUpTo

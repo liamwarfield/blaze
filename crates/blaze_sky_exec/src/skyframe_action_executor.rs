@@ -186,7 +186,7 @@ impl ActionContexts {
     /// PORT: `actionContextRegistry.notifyUsed()` (BlazeExecutor.java:81), which runs first, is
     /// not here: it calls `ActionContext.usedContext` on every registered context, which these
     /// contexts do not carry; the `ModuleActionContextRegistry` port takes it up.
-    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:82 BlazeExecutor.<init>
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:60 BlazeExecutor.<init>
     pub fn notify_used(&self) {
         if let Some(registry) = &self.spawn_strategy_registry {
             registry.notify_used(Some(self));
@@ -274,6 +274,10 @@ pub struct ActionCacheSetup {
     /// completed action is finalized by the output service.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:354 SkyframeActionExecutor.prepareForExecution
     pub finalize_actions: bool,
+    /// The command's `ActionOutputDirectoryHelper` (`env.getOutputDirectoryHelper()`, which
+    /// `ExecutionTool.createBuilder` hands over), shared with the remote module's prefetcher.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    pub output_directory_helper: Arc<ActionOutputDirectoryHelper>,
 }
 
 impl ActionCacheSetup {
@@ -286,6 +290,9 @@ impl ActionCacheSetup {
             containing_package_root_lookup: None,
             output_checker: None,
             finalize_actions: false,
+            // TimestampBuilderTestCase hands prepareForExecution the testing helper.
+            // Java: src/test/java/com/google/devtools/build/lib/skyframe/TimestampBuilderTestCase.java:355 TimestampBuilderTestCase.createBuilder
+            output_directory_helper: Arc::new(ActionOutputDirectoryHelper::create_for_testing()),
         }
     }
 }
@@ -303,6 +310,9 @@ struct PreparedForExecution {
     output_checker: Option<Arc<dyn OutputChecker>>,
     /// See [`ActionCacheSetup::finalize_actions`].
     finalize_actions: bool,
+    /// See [`ActionCacheSetup::output_directory_helper`].
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    output_directory_helper: Arc<ActionOutputDirectoryHelper>,
     /// Meter used to limit the number of concurrent actions.
     ///
     /// With internal changes in JDK19, ForkJoinPool can spawn more threads than requested
@@ -324,6 +334,7 @@ impl PreparedForExecution {
         self.containing_package_root_lookup = setup.containing_package_root_lookup;
         self.output_checker = setup.output_checker;
         self.finalize_actions = setup.finalize_actions;
+        self.output_directory_helper = setup.output_directory_helper;
     }
 }
 
@@ -735,8 +746,6 @@ pub struct SkyframeActionExecutor {
     /// (`--archived_tree_artifact_mnemonics_filter`); `None` is the option's default (`-.*`).
     archived_artifacts_mnemonics_filter: Option<RegexFilter>,
     action_key_context: ActionKeyContext,
-    /// Java: `outputDirectoryHelper` (`SkyframeExecutor`'s `ActionOutputDirectoryHelper`).
-    output_directory_helper: ActionOutputDirectoryHelper,
     /// The reporter's `OutputFilter` (`--output_filter` / `--auto_output_filter`); `None` is
     /// `OutputFilter.OUTPUT_EVERYTHING`.
     output_filter: Option<Arc<dyn OutputFilter>>,
@@ -868,7 +877,6 @@ impl SkyframeActionExecutor {
             output_permissions: config.output_permissions,
             archived_artifacts_mnemonics_filter: None,
             action_key_context: ActionKeyContext::new(),
-            output_directory_helper: ActionOutputDirectoryHelper::new(),
             output_filter: None,
             show_subcommands: ShowSubcommands::FALSE,
             lost_inputs_policy: None,
@@ -972,6 +980,7 @@ impl SkyframeActionExecutor {
             containing_package_root_lookup: None,
             output_checker: None,
             finalize_actions: false,
+            output_directory_helper: setup.output_directory_helper.clone(),
             action_concurrency_meter: self.new_action_concurrency_meter(),
             cache_hit_semaphore: self.new_cache_hit_semaphore(),
         };
@@ -1013,11 +1022,7 @@ impl SkyframeActionExecutor {
     /// Sets `--experimental_throttle_action_cache_check` (`CoreOptions.throttleActionCacheCheck`),
     /// which `prepareForExecution` reads for the cache hit semaphore; before
     /// [`SkyframeActionExecutor::prepare_for_execution`].
-    ///
-    /// PORT: no caller sets the flag yet (the `ExecutionToolConfig` wiring waits for its
-    /// step), so every build throttles: right for the default, wrong only for an explicit
-    /// `--noexperimental_throttle_action_cache_check`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:368 SkyframeActionExecutor.prepareForExecution
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
     pub fn with_throttle_action_cache_check(
         mut self,
         throttle_action_cache_check: bool,
@@ -1032,7 +1037,7 @@ impl SkyframeActionExecutor {
     ///
     /// PORT: `useAsyncExecution` is false here, see
     /// [`SkyframeActionExecutor::new_action_concurrency_meter`].
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:368 SkyframeActionExecutor.prepareForExecution
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
     fn new_cache_hit_semaphore(&self) -> Option<Semaphore> {
         let use_async_execution = false;
         if !use_async_execution && self.throttle_action_cache_check {
@@ -1042,6 +1047,14 @@ impl SkyframeActionExecutor {
         } else {
             None
         }
+    }
+
+    /// The `ActionOutputDirectoryHelper` of this build.
+    ///
+    /// PORT: no Java counterpart (Java's field is private); a view for tests that see the
+    /// executor and the remote module share the command's helper.
+    pub fn output_directory_helper(&self) -> &Arc<ActionOutputDirectoryHelper> {
+        &self.prepared().output_directory_helper
     }
 
     /// The cache hit semaphore of this build; `None` without
@@ -1585,7 +1598,8 @@ impl SkyframeActionExecutor {
             }
         }
         if !self.action_file_system_type_in_memory_file_system() {
-            self.output_directory_helper
+            self.prepared()
+                .output_directory_helper
                 .invalidate_tree_artifact_directory_creation(&failed_action.get_outputs());
         }
         for dep in deps_to_rewind {
@@ -1637,7 +1651,8 @@ impl SkyframeActionExecutor {
             .lock()
             .insert(ownerless_artifact_wrapper);
         if !self.action_file_system_type_in_memory_file_system() {
-            self.output_directory_helper
+            self.prepared()
+                .output_directory_helper
                 .invalidate_tree_artifact_directory_creation(&dep.get_outputs());
         }
         // Evict the rewinding action from the action cache to ensure that it is executed.
@@ -2726,6 +2741,7 @@ impl SkyframeActionExecutor {
         artifact_path_resolver: &blaze_vfs::FileSystemRef,
     ) -> Result<(), ActionExecutionException> {
         if let Err(e) = self
+            .prepared()
             .output_directory_helper
             .create_action_fs_output_directories(
                 &action.get_outputs(),
@@ -2752,6 +2768,7 @@ impl SkyframeActionExecutor {
         action: &dyn Action,
     ) -> Result<(), ActionExecutionException> {
         if let Err(e) = self
+            .prepared()
             .output_directory_helper
             .create_output_directories(&action.get_outputs())
         {

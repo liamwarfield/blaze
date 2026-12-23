@@ -219,3 +219,65 @@ fn short_label_output_with_one_failed_write_ends_in_the_io_error() {
         query_code(query::Code::OutputFormatterIoException)
     );
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandTest.java:51 QueryCommandTest
+mod query_command_java_test {
+    use blaze_optdefs::command::query_options::QueryOptions;
+    use blaze_protos::failure_details::query;
+    use blaze_query::commands::query_command::do_query;
+    use blaze_query::query::output::label_output_formatter::LabelOutputFormatter;
+    use blaze_query_testing::{EnvironmentKind, QueryHelper};
+    use blaze_util::ExitCode;
+
+    use super::query_code;
+
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/commands/QueryCommandTest.java:66 QueryCommandTest.testQuerySyntaxErrorResultsInCommandLineExitStatusWithDetails
+    //
+    // The Java passes Mockito mocks for the output formatter and the query environment (whose
+    // getFunctions() is empty); the parse fails before either is used. Here the helper's real
+    // query environment and a label formatter stand in for them.
+    #[test]
+    fn test_query_syntax_error_results_in_command_line_exit_status_with_details() {
+        let mut helper = QueryHelper::new(EnvironmentKind::Standard);
+        let query_env = helper.get_query_environment();
+        let output: blaze_query::query::output::output_formatter::OutputStream =
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+        let env = helper.query_command_environment(output);
+        let formatter = LabelOutputFormatter::new(false);
+
+        let result = do_query(
+            "terrible syntax",
+            &env,
+            &QueryOptions::default(),
+            /* stream_results= */ false,
+            &formatter,
+            query_env.as_ref(),
+        );
+
+        let detailed_exit_code = match result {
+            Err(detailed_exit_code) => detailed_exit_code,
+            Ok(_) => panic!("Expected to contain BlazeCommandResult, got a QueryEvalResult"),
+        };
+        assert_eq!(
+            detailed_exit_code.get_exit_code_value(),
+            ExitCode::COMMAND_LINE_ERROR
+        );
+        assert_eq!(
+            detailed_exit_code
+                .get_failure_detail()
+                .expect("a failure detail")
+                .category,
+            query_code(query::Code::SyntaxError)
+        );
+
+        let events = helper.get_events();
+        assert_eq!(events.len(), 1, "events: {events:?}");
+        assert!(
+            events[0]
+                .get_message()
+                .starts_with("Error while parsing 'terrible syntax'"),
+            "message: {}",
+            events[0].get_message()
+        );
+    }
+}

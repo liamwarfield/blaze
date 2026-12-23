@@ -268,3 +268,117 @@ fn max_non_durations(builder: &mut SpawnMetrics, metric: &SpawnMetrics) {
     builder.memory_bytes_limit = builder.memory_bytes_limit.max(0);
     builder.time_limit_in_ms = builder.time_limit_in_ms.max(0);
 }
+
+#[cfg(test)]
+mod tests {
+    // Port of the JUnit class AggregatedSpawnMetricsTest. `SpawnMetrics.Builder.forRemoteExec()`
+    // and its setters are struct-update syntax on `SpawnMetrics::for_exec(ExecKind::Remote)`.
+    use super::*;
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/AggregatedSpawnMetricsTest.java:28 AggregatedSpawnMetricsTest.sumDurationMetricsMaxOther
+    #[test]
+    fn sum_duration_metrics_max_other() {
+        let metrics1 = SpawnMetrics {
+            total_time_in_ms: 1000,
+            execution_wall_time_in_ms: 2 * 1000,
+            input_bytes: 10,
+            input_files: 20,
+            memory_estimate_bytes: 30,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+        let metrics2 = SpawnMetrics {
+            total_time_in_ms: 10 * 1000,
+            execution_wall_time_in_ms: 20 * 1000,
+            input_bytes: 100,
+            input_files: 200,
+            memory_estimate_bytes: 300,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+
+        let mut aggregated = AggregatedSpawnMetrics::empty();
+        aggregated = aggregated.sum_durations_max_other(&metrics1);
+        aggregated = aggregated.sum_durations_max_other(&metrics2);
+
+        assert_eq!(aggregated.get_remote_metrics().total_time_in_ms, 11 * 1000);
+        assert_eq!(
+            aggregated.get_remote_metrics().execution_wall_time_in_ms,
+            22 * 1000
+        );
+        assert_eq!(aggregated.get_remote_metrics().input_bytes, 100);
+        assert_eq!(aggregated.get_remote_metrics().input_files, 200);
+        assert_eq!(aggregated.get_remote_metrics().memory_estimate_bytes, 300);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/AggregatedSpawnMetricsTest.java:58 AggregatedSpawnMetricsTest.aggregatingMetrics_preservesExecKind
+    #[test]
+    fn aggregating_metrics_preserves_exec_kind() {
+        let metrics1 = SpawnMetrics {
+            total_time_in_ms: 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Local)
+        };
+        let metrics2 = SpawnMetrics {
+            total_time_in_ms: 2 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+        let metrics3 = SpawnMetrics {
+            total_time_in_ms: 3 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Worker)
+        };
+
+        let mut aggregated = AggregatedSpawnMetrics::empty();
+        aggregated = aggregated.sum_durations_max_other(&metrics1);
+        aggregated = aggregated.sum_durations_max_other(&metrics2);
+        aggregated = aggregated.sum_durations_max_other(&metrics3);
+
+        assert_eq!(
+            aggregated.get_metrics(ExecKind::Local).total_time_in_ms,
+            1000
+        );
+        assert_eq!(
+            aggregated.get_metrics(ExecKind::Remote).total_time_in_ms,
+            2 * 1000
+        );
+        assert_eq!(
+            aggregated.get_metrics(ExecKind::Worker).total_time_in_ms,
+            3 * 1000
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/AggregatedSpawnMetricsTest.java:77 AggregatedSpawnMetricsTest.toString_printsOnlyRemote
+    #[test]
+    fn to_string_prints_only_remote() {
+        let metrics1 = SpawnMetrics {
+            total_time_in_ms: 1000,
+            execution_wall_time_in_ms: 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Local)
+        };
+        let metrics2 = SpawnMetrics {
+            total_time_in_ms: 2 * 1000,
+            network_time_in_ms: 1000,
+            execution_wall_time_in_ms: 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Remote)
+        };
+        let metrics3 = SpawnMetrics {
+            total_time_in_ms: 3 * 1000,
+            queue_time_in_ms: 1000,
+            execution_wall_time_in_ms: 2 * 1000,
+            ..SpawnMetrics::for_exec(ExecKind::Worker)
+        };
+
+        let aggregated = AggregatedSpawnMetricsBuilder::new()
+            .add_durations(&metrics1)
+            .add_non_durations(&metrics1)
+            .add_durations(&metrics2)
+            .add_non_durations(&metrics2)
+            .add_durations(&metrics3)
+            .add_non_durations(&metrics3)
+            .build();
+
+        // `toString(Duration.ofSeconds(6), true)`
+        assert_eq!(
+            aggregated.to_string_with_total(6 * 1000, true),
+            "Remote (33.33% of the time): \
+             [queue: 0.00%, network: 16.67%, setup: 0.00%, process: 16.67%]"
+        );
+    }
+}

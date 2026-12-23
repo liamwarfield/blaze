@@ -67,6 +67,9 @@ pub struct BlazeRuntime {
     info_items: IndexMap<String, Arc<dyn InfoItem>>,
     startup_options_provider: Arc<OptionsParsingResult>,
     product_name: String,
+    /// `instrumentationOutputFactory`, from the server builder's.
+    instrumentation_output_factory:
+        Arc<crate::instrumentation_output_factory::InstrumentationOutputFactory>,
     /// `ruleClassProvider`: built once at start-up from every module's `initializeRuleClasses`.
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1722 BlazeRuntime.Builder.build
     rule_class_provider: Arc<blaze_sky_top::rule_class_providers::RuleClassProviders>,
@@ -109,6 +112,13 @@ impl CrashEnv {
 }
 
 impl BlazeRuntime {
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1645 BlazeRuntime.getInstrumentationOutputFactory
+    pub fn get_instrumentation_output_factory(
+        &self,
+    ) -> &Arc<crate::instrumentation_output_factory::InstrumentationOutputFactory> {
+        &self.instrumentation_output_factory
+    }
+
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1649 BlazeRuntime.getCgroupsInfo
     pub fn get_cgroups_info(&self) -> Option<&blaze_exec::sandbox::cgroups::CgroupsInfo> {
         self.cgroups_info.as_ref()
@@ -1318,6 +1328,18 @@ impl BlazeRuntime {
                 .map_err(NewRuntimeError::Abrupt)?;
         }
         let mut server_builder = ServerBuilder::new();
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1712 BlazeRuntime.Builder.build
+        server_builder
+            .get_instrumentation_output_factory_builder()
+            .set_local_instrumentation_output_builder_supplier(Arc::new(
+                crate::profiler_init::LocalInstrumentationOutputBuilder::new,
+            ));
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1715 BlazeRuntime.Builder.build
+        server_builder
+            .get_instrumentation_output_factory_builder()
+            .set_build_event_artifact_instrumentation_output_builder_supplier(Arc::new(
+                crate::profiler_init::BuildEventArtifactInstrumentationOutputBuilder::new,
+            ));
         for module in &blaze_modules {
             module
                 .server_init(&options, &mut server_builder)
@@ -1388,6 +1410,10 @@ impl BlazeRuntime {
             stored_exit_code: parking_lot::Mutex::new(None),
             abrupt_shutdown_handler,
             cgroups_info: None,
+            // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1789 BlazeRuntime.Builder.build
+            instrumentation_output_factory: Arc::new(
+                server_builder.create_instrumentation_output_factory(),
+            ),
         };
         for command in server_builder.get_commands() {
             runtime.add_command(command.clone());

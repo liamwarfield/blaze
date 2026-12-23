@@ -131,6 +131,11 @@ pub struct CommandEnvironment {
     /// Java `timestampGranularityMonitor`.
     timestamp_granularity_monitor:
         Arc<blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor>,
+    /// Java `outputDirectoryHelper`, made on the first
+    /// [`CommandEnvironment::get_output_directory_helper`].
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1055 CommandEnvironment.getOutputDirectoryHelper
+    output_directory_helper:
+        Arc<blaze_exec::actions::action_output_directory_helper::CommandOutputDirectoryHelper>,
 }
 
 /// The state behind `pendingException`: `None` if neither [`BlazeModuleEnvironment::exit`] nor
@@ -369,6 +374,13 @@ impl CommandEnvironment {
         let quiescing_executors =
             Arc::new(crate::quiescing_executors_impl::QuiescingExecutorsImpl::create_default());
         quiescing_executors.reset_parameters(&options);
+        let output_directory_helper = Arc::new(
+            blaze_exec::actions::action_output_directory_helper::CommandOutputDirectoryHelper::new(
+                options
+                    .get_options::<blaze_optdefs::command::build_request_options::BuildRequestOptions>()
+                    .map(|o| o.directory_creation_cache_spec.clone()),
+            ),
+        );
         CommandEnvironment {
             quiescing_executors,
             event_bus,
@@ -411,7 +423,29 @@ impl CommandEnvironment {
             wait_time_millis,
             idle_tasks: parking_lot::Mutex::new(Vec::new()),
             timestamp_granularity_monitor,
+            output_directory_helper,
         }
+    }
+
+    /// The command's `ActionOutputDirectoryHelper`, made from `--directory_creation_cache` on
+    /// the first call; every caller gets the same one.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1055 CommandEnvironment.getOutputDirectoryHelper
+    pub fn get_output_directory_helper(
+        &self,
+    ) -> Arc<blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper> {
+        self.output_directory_helper.get()
+    }
+
+    /// What [`CommandEnvironment::get_output_directory_helper`] makes the helper with, for the
+    /// execution tool's configuration (`ExecutionToolConfig.output_directory_helper`).
+    ///
+    /// PORT: no Java counterpart; the execution tool, a crate below this one, reaches the
+    /// command's helper through it.
+    pub fn output_directory_helper_holder(
+        &self,
+    ) -> &Arc<blaze_exec::actions::action_output_directory_helper::CommandOutputDirectoryHelper>
+    {
+        &self.output_directory_helper
     }
 
     /// The command's `TimestampGranularityMonitor`.

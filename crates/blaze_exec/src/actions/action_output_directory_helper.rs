@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
+use std::sync::{Arc, OnceLock};
 
 use blaze_actions::Artifact;
 use blaze_options::caffeine_spec::{CaffeineSpec, UNSET_INT};
@@ -55,17 +56,19 @@ impl KnownDirectories {
         self.map.get(key)
     }
 
+    /// Past `maximumSize` the oldest entries go first (the map keeps insertion order; a key put
+    /// again keeps its place).
     fn insert(&mut self, key: PathFragment, state: DirectoryState) {
         self.map.insert(key, state);
         if let Some(maximum_size) = self.maximum_size {
             while self.map.len() > maximum_size {
-                self.map.swap_remove_index(0);
+                self.map.shift_remove_index(0);
             }
         }
     }
 
     fn remove(&mut self, key: &PathFragment) {
-        self.map.swap_remove(key);
+        self.map.shift_remove(key);
     }
 }
 
@@ -98,29 +101,47 @@ impl fmt::Display for CreateOutputDirectoryException {
 
 impl std::error::Error for CreateOutputDirectoryException {}
 
-impl Default for ActionOutputDirectoryHelper {
-    fn default() -> Self {
-        ActionOutputDirectoryHelper::new()
+/// The one helper of a command: `CommandEnvironment.getOutputDirectoryHelper` makes it on the
+/// first call, from the command's `--directory_creation_cache`, and gives the same helper to
+/// every later caller (the action executor, `ExecutionTool.createBuilder`, and the remote
+/// module's action input prefetcher, `RemoteModule.createActionInputFetcher`).
+///
+/// PORT: Java keeps the helper in `CommandEnvironment`; the environment here holds this, so
+/// that the execution tool (a crate below the runtime) reaches the same helper.
+// Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1055 CommandEnvironment.getOutputDirectoryHelper
+pub struct CommandOutputDirectoryHelper {
+    /// `BuildRequestOptions.directoryCreationCacheSpec`; `None` when the command has no
+    /// `BuildRequestOptions`.
+    directory_creation_cache_spec: Option<CaffeineSpec>,
+    output_directory_helper: OnceLock<Arc<ActionOutputDirectoryHelper>>,
+}
+
+impl CommandOutputDirectoryHelper {
+    pub fn new(
+        directory_creation_cache_spec: Option<CaffeineSpec>,
+    ) -> CommandOutputDirectoryHelper {
+        CommandOutputDirectoryHelper {
+            directory_creation_cache_spec,
+            output_directory_helper: OnceLock::new(),
+        }
+    }
+
+    /// The command's helper, made on the first call (which panics, as Java crashes, for the
+    /// specs [`ActionOutputDirectoryHelper::from_spec`] refuses).
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1055 CommandEnvironment.getOutputDirectoryHelper
+    pub fn get(&self) -> Arc<ActionOutputDirectoryHelper> {
+        self.output_directory_helper
+            .get_or_init(|| {
+                let spec = self.directory_creation_cache_spec.as_ref().expect(
+                    "NullPointerException: getOutputDirectoryHelper without BuildRequestOptions",
+                );
+                Arc::new(ActionOutputDirectoryHelper::from_spec(spec))
+            })
+            .clone()
     }
 }
 
 impl ActionOutputDirectoryHelper {
-    /// An unbounded helper.
-    ///
-    /// PORT: no Java counterpart (Java's constructor takes the spec,
-    /// [`ActionOutputDirectoryHelper::from_spec`]). Kept for the construction sites that do not
-    /// yet use the command's helper (`CommandEnvironment.getOutputDirectoryHelper`, made from
-    /// `--directory_creation_cache`); they move to it in their own step.
-    pub fn new() -> ActionOutputDirectoryHelper {
-        ActionOutputDirectoryHelper {
-            known_directories: Mutex::new(KnownDirectories {
-                map: IndexMap::new(),
-                maximum_size: None,
-            }),
-            output_directory_deletion_lock: Mutex::new(()),
-        }
-    }
-
     /// `new ActionOutputDirectoryHelper(cacheBuilderSpec)`: `knownDirectories` is
     /// `Caffeine.from(spec).initialCapacity(availableProcessors()).build().asMap()`.
     ///
@@ -129,7 +150,7 @@ impl ActionOutputDirectoryHelper {
     /// messages), when the spec sets `initialCapacity` (Caffeine refuses a second
     /// `initialCapacity`), `maximumWeight` (no weigher is given) or `refreshAfterWrite` (the
     /// cache is not a loading one), checked in that order.
-    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:52 ActionOutputDirectoryHelper.<init>
+    // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:53 ActionOutputDirectoryHelper.<init>
     pub fn from_spec(cache_builder_spec: &CaffeineSpec) -> ActionOutputDirectoryHelper {
         // Caffeine.from(spec) copied initialCapacity; the second initialCapacity call refuses it.
         // Java: com/google/devtools/build/lib/actions/ActionOutputDirectoryHelper.java:56 ActionOutputDirectoryHelper.<init>
@@ -171,6 +192,14 @@ impl ActionOutputDirectoryHelper {
         ActionOutputDirectoryHelper::from_spec(
             &CaffeineSpec::parse("maximumSize=10000").expect("a valid spec"),
         )
+    }
+
+    /// Whether `knownDirectories` holds `directory` now.
+    ///
+    /// PORT: no Java counterpart (the map is private); a view for tests that see which helper
+    /// an action's output directories went through.
+    pub fn is_known_directory(&self, directory: &PathFragment) -> bool {
+        self.known_directories.lock().contains_key(directory)
     }
 
     /// Creates output directories, including missing ancestor directories, for the given set of
@@ -449,7 +478,47 @@ mod tests {
 
     use blaze_vfs::{DigestHashFunction, FileSystemExt, Path, PathFragment, UnixFileSystem};
 
-    use super::ActionOutputDirectoryHelper;
+    use super::{ActionOutputDirectoryHelper, DirectoryState, KnownDirectories};
+
+    fn known_directories(maximum_size: usize) -> KnownDirectories {
+        KnownDirectories {
+            map: indexmap::IndexMap::new(),
+            maximum_size: Some(maximum_size),
+        }
+    }
+
+    fn keys(known: &KnownDirectories) -> Vec<String> {
+        known
+            .map
+            .keys()
+            .map(|k| k.get_path_string().to_owned())
+            .collect()
+    }
+
+    // PORT: no Java counterpart (Caffeine's eviction order is not ported); Blaze's bound drops
+    // the oldest entries first.
+    #[test]
+    fn known_directories_evict_the_oldest_entries_past_the_bound() {
+        let mut known = known_directories(2);
+        for dir in ["/a", "/b", "/c", "/d"] {
+            known.insert(PathFragment::create(dir), DirectoryState::Found);
+        }
+        assert_eq!(keys(&known), ["/c", "/d"]);
+    }
+
+    // PORT: no Java counterpart (see above): a removal keeps the order of the others.
+    #[test]
+    fn known_directories_keep_their_order_after_a_removal() {
+        let mut known = known_directories(3);
+        for dir in ["/a", "/b", "/c"] {
+            known.insert(PathFragment::create(dir), DirectoryState::Created);
+        }
+        known.remove(&PathFragment::create("/a"));
+        for dir in ["/d", "/e"] {
+            known.insert(PathFragment::create(dir), DirectoryState::Created);
+        }
+        assert_eq!(keys(&known), ["/c", "/d", "/e"]);
+    }
 
     fn root() -> (tempfile::TempDir, Path) {
         let dir = tempfile::tempdir().unwrap();
@@ -462,7 +531,7 @@ mod tests {
     #[test]
     fn creates_missing_directories() {
         let (_d, root) = root();
-        let helper = ActionOutputDirectoryHelper::new();
+        let helper = ActionOutputDirectoryHelper::create_for_testing();
         let dir = root.get_relative(&PathFragment::create("a/b/c"));
         helper
             .create_output_directory(&dir, root.as_fragment())
@@ -476,7 +545,7 @@ mod tests {
         let (_d, root) = root();
         std::fs::create_dir_all(format!("{}/p", root.get_path_string())).unwrap();
         std::fs::write(format!("{}/p/foo", root.get_path_string()), "x").unwrap();
-        let helper = ActionOutputDirectoryHelper::new();
+        let helper = ActionOutputDirectoryHelper::create_for_testing();
         let dir = root.get_relative(&PathFragment::create("p/foo"));
         helper
             .create_output_directory(&dir, root.as_fragment())
@@ -494,7 +563,7 @@ mod tests {
             format!("{}/p", root.get_path_string()),
         )
         .unwrap();
-        let helper = ActionOutputDirectoryHelper::new();
+        let helper = ActionOutputDirectoryHelper::create_for_testing();
         let dir = root.get_relative(&PathFragment::create("p/q"));
         helper
             .create_output_directory(&dir, root.as_fragment())
@@ -512,7 +581,7 @@ mod tests {
         let p = format!("{}/p", root.get_path_string());
         std::fs::create_dir_all(&p).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let helper = ActionOutputDirectoryHelper::new();
+        let helper = ActionOutputDirectoryHelper::create_for_testing();
         let dir = root.get_relative(&PathFragment::create("p/q"));
         helper
             .create_output_directory(&dir, root.as_fragment())

@@ -145,7 +145,7 @@ pub fn s(value: &str) -> SavedValue {
 /// The saved values, by name (Java `TestStarlarkBuiltin.saved`).
 pub type Saved = Arc<Mutex<HashMap<String, SavedValue>>>;
 
-// Java: com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:46 (test) NativeExistingRulesTest.TestStarlarkBuiltin
+// Java: src/test/java/com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:46 (test) NativeExistingRulesTest.TestStarlarkBuiltin
 #[derive(Debug, Default, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct TestStarlarkBuiltin {
     #[allocative(skip)]
@@ -171,7 +171,7 @@ impl<'v> StarlarkValue<'v> for TestStarlarkBuiltin {
 #[starlark_module]
 fn test_starlark_builtin_methods(builder: &mut MethodsBuilder) {
     /// Saves a value under a name.
-    // Java: com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:57 (test) NativeExistingRulesTest.TestStarlarkBuiltin.save
+    // Java: src/test/java/com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:57 (test) NativeExistingRulesTest.TestStarlarkBuiltin.save
     fn save<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] name: &str,

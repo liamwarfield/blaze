@@ -36,7 +36,7 @@ pub const PLATFORM_LABEL: &str = "@platforms//host";
 /// `TestConstants.PIII_PLATFORM_LABEL`.
 pub const PIII_PLATFORM_LABEL: &str = "@platforms//host:piii";
 /// `TestConstants.PRODUCT_SPECIFIC_FLAGS`.
-// Java: com/google/devtools/build/lib/testutil/TestConstants.java:152 TestConstants.PRODUCT_SPECIFIC_FLAGS
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestConstants.java:152 TestConstants.PRODUCT_SPECIFIC_FLAGS
 pub const PRODUCT_SPECIFIC_FLAGS: &[&str] = &[
     "--platforms=@platforms//host",
     "--host_platform=@platforms//host",
@@ -45,31 +45,31 @@ pub const PRODUCT_SPECIFIC_FLAGS: &[&str] = &[
     "--incompatible_disable_select_on=cpu,crosstool_top,host_cpu",
 ];
 /// `TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS`.
-// Java: com/google/devtools/build/lib/testutil/TestConstants.java:160 TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestConstants.java:160 TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS
 pub const PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS: &[&str] = &[
     // Don't apply autoloads in unit tests, because not all repos are available
     "--incompatible_autoload_externally=",
 ];
 
 /// Java `BazelAnalysisMock` (the only `AnalysisMock` of Bazel's tests).
-// Java: com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:51 BazelAnalysisMock
+// Java: src/test/java/com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:51 BazelAnalysisMock
 pub struct BazelAnalysisMock;
 
 impl BazelAnalysisMock {
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisMock.java:84 AnalysisMock.getProductName
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java:84 AnalysisMock.getProductName
     pub fn get_product_name(&self) -> &'static str {
         PRODUCT_NAME
     }
 
     /// This is called from test setup to create the mock directory layout needed to create the
     /// configuration.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisMock.java:103 AnalysisMock.setupMockClient
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java:103 AnalysisMock.setupMockClient
     pub fn setup_mock_client(&self, config: &MockToolsConfig) {
         self.setup_mock_client_internal(config);
         self.setup_mock_testing_rules(config);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisMock.java:110 AnalysisMock.setupMockTestingRules
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java:110 AnalysisMock.setupMockTestingRules
     pub fn setup_mock_testing_rules(&self, config: &MockToolsConfig) {
         config.create("test_defs/BUILD", &[]);
         config.create(
@@ -127,7 +127,7 @@ foo_test = rule(
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:56 BazelAnalysisMock.setupMockClientInternal
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:56 BazelAnalysisMock.setupMockClientInternal
     pub fn setup_mock_client_internal(&self, config: &MockToolsConfig) {
         config.create(
             "local_config_xcode_workspace/BUILD",
@@ -833,7 +833,7 @@ package_group(
     }
 
     /// Creates a mock tools repository.
-    // Java: com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:774 BazelAnalysisMock.setupMockToolsRepository
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:774 BazelAnalysisMock.setupMockToolsRepository
     pub fn setup_mock_tools_repository(&self, config: &MockToolsConfig) {
         config.create(
             "embedded_tools/MODULE.bazel",
@@ -956,7 +956,7 @@ def xcode_configure(*args, **kwargs):
 
     /// The built-in modules: every module of the mock, as a local path override (Java
     /// `LocalPathRepoSpecs.create(<working directory>/<path>)`).
-    // Java: com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:865 BazelAnalysisMock.getBuiltinModules
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:865 BazelAnalysisMock.getBuiltinModules
     pub fn get_builtin_modules(
         &self,
         working_directory: &Path,
@@ -1003,12 +1003,12 @@ pub fn local_path_repo_spec(path: &str) -> RepoSpec {
 }
 
 /// Java `MockGenruleSupport`: creates mock BUILD files required for the genrule rule.
-// Java: com/google/devtools/build/lib/packages/util/MockGenruleSupport.java:20 MockGenruleSupport
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/MockGenruleSupport.java:20 MockGenruleSupport
 pub struct MockGenruleSupport;
 
 impl MockGenruleSupport {
     /// Sets up mocking support for genrules.
-    // Java: com/google/devtools/build/lib/packages/util/MockGenruleSupport.java:22 MockGenruleSupport.setup
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockGenruleSupport.java:22 MockGenruleSupport.setup
     pub fn setup(config: &MockToolsConfig) {
         config.create(
             "embedded_tools/tools/genrule/BUILD",
@@ -1022,7 +1022,7 @@ impl MockGenruleSupport {
 pub struct MockProtoSupport;
 
 impl MockProtoSupport {
-    // Java: com/google/devtools/build/lib/packages/util/MockProtoSupport.java:450 MockProtoSupport.setupWorkspace
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockProtoSupport.java:450 MockProtoSupport.setupWorkspace
     pub fn setup_workspace(config: &MockToolsConfig) {
         // TODO - ilist@: Remove after Google proto_library doesn't depend on rules_proto
         config.create(
@@ -1087,12 +1087,12 @@ toolchain_type(
 }
 
 /// Java `MockPlatformSupport`: mocks for platforms and toolchains.
-// Java: com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:21 MockPlatformSupport
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:21 MockPlatformSupport
 pub struct MockPlatformSupport;
 
 impl MockPlatformSupport {
     /// Adds mocks for basic exec and target platform.
-    // Java: com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:24 MockPlatformSupport.setup
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:24 MockPlatformSupport.setup
     pub fn setup(config: &MockToolsConfig) {
         Self::setup_with(
             config,
@@ -1103,7 +1103,7 @@ impl MockPlatformSupport {
     }
 
     /// Adds mocks for basic exec and target platform.
-    // Java: com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:33 MockPlatformSupport.setup
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:33 MockPlatformSupport.setup
     pub fn setup_with(
         config: &MockToolsConfig,
         platforms_path: &str,
@@ -1245,7 +1245,7 @@ impl MockPlatformSupport {
     }
 
     /// Adds a mock K8 platform.
-    // Java: com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:229 MockPlatformSupport.addMockK8Platform
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockPlatformSupport.java:229 MockPlatformSupport.addMockK8Platform
     pub fn add_mock_k8_platform(config: &MockToolsConfig, crosstool_package: &str) {
         config.create(
             "mock_platform/BUILD",
@@ -1272,7 +1272,7 @@ impl MockPlatformSupport {
 pub struct MockObjcSupport;
 
 impl MockObjcSupport {
-    // Java: com/google/devtools/build/lib/packages/util/MockObjcSupport.java:129 MockObjcSupport.setupXcodeRules
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockObjcSupport.java:129 MockObjcSupport.setupXcodeRules
     pub fn setup_xcode_rules(config: &MockToolsConfig) {
         config.create("build_bazel_apple_support/xcode/BUILD", &[]);
         config.create("build_bazel_apple_support/xcode/xcode_version.bzl", &[r#"XcodeVersionRuleInfo = provider(fields = ["aliases", "label", "xcode_version_properties"])

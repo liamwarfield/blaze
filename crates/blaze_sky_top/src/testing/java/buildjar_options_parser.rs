@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use indexmap::{IndexMap, IndexSet};
 
 /// Exception to be thrown on command line parsing errors.
-// Java: com/google/devtools/build/buildjar/InvalidCommandLineException.java:18 InvalidCommandLineException
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/InvalidCommandLineException.java:18 InvalidCommandLineException
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidCommandLineException {
     message: String,
@@ -25,7 +25,7 @@ pub struct InvalidCommandLineException {
 }
 
 impl InvalidCommandLineException {
-    // Java: com/google/devtools/build/buildjar/InvalidCommandLineException.java:20 InvalidCommandLineException.<init>
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/InvalidCommandLineException.java:20 InvalidCommandLineException.<init>
     pub fn new(message: impl Into<String>) -> Self {
         InvalidCommandLineException {
             message: message.into(),
@@ -33,7 +33,7 @@ impl InvalidCommandLineException {
         }
     }
 
-    // Java: com/google/devtools/build/buildjar/InvalidCommandLineException.java:24 InvalidCommandLineException.<init>
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/InvalidCommandLineException.java:24 InvalidCommandLineException.<init>
     pub fn with_cause(message: impl Into<String>, cause: impl Into<String>) -> Self {
         InvalidCommandLineException {
             message: message.into(),
@@ -103,7 +103,7 @@ impl From<InvalidCommandLineException> for OptionsParserError {
 pub enum JavacOptions {}
 
 /// This modes controls how a probablistic Java classpath reduction is used.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:55 OptionsParser.ReduceClasspathMode
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:55 OptionsParser.ReduceClasspathMode
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReduceClasspathMode {
     BazelReduced,
@@ -149,7 +149,7 @@ impl ReduceClasspathMode {
 
 /// Parses options that the `JavaLibraryBuildRequest` needs to construct a build request from
 /// command-line flags and options files and provides them via getters.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:43 OptionsParser
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:43 OptionsParser
 #[derive(Debug)]
 pub struct OptionsParser {
     javac_opts: Vec<String>,
@@ -201,14 +201,14 @@ pub struct OptionsParser {
 impl OptionsParser {
     /// Constructs an `OptionsParser` from a list of command args. Sets the same JavacRunner for
     /// both compilation and annotation processing.
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:106 OptionsParser.<init>
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:106 OptionsParser.<init>
     pub fn new(args: &[String]) -> Result<OptionsParser, OptionsParserError> {
         Self::with_normalizer(args, None)
     }
 
     /// Constructs an `OptionsParser` from a list of command args. Sets the same JavacRunner for
     /// both compilation and annotation processing.
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:117 OptionsParser.<init>
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:117 OptionsParser.<init>
     pub fn with_normalizer(
         args: &[String],
         normalizer: Option<JavacOptions>,
@@ -247,7 +247,7 @@ impl OptionsParser {
     }
 
     /// Processes the command line arguments.
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:128 OptionsParser.processCommandlineArgs
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:128 OptionsParser.processCommandlineArgs
     fn process_commandline_args(
         &mut self,
         mut arg_queue: VecDeque<String>,
@@ -359,7 +359,7 @@ impl OptionsParser {
 
     /// Moves each `-sourcepath <path>` pair out of the javacopts into the source path (the path
     /// split at `File.pathSeparatorChar`).
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:217 OptionsParser.sourcePathFromJavacOpts
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:217 OptionsParser.sourcePathFromJavacOpts
     fn source_path_from_javac_opts(&mut self) {
         let mut i = 0;
         while i < self.javac_opts.len() {
@@ -376,7 +376,7 @@ impl OptionsParser {
 
     /// `addExternalPostProcessor`: the processor's name, then its arguments up to the next
     /// `--` flag.
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:336 OptionsParser.addExternalPostProcessor
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:336 OptionsParser.addExternalPostProcessor
     fn add_external_post_processor(
         &mut self,
         args: &mut VecDeque<String>,
@@ -388,7 +388,7 @@ impl OptionsParser {
         Ok(())
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:344 OptionsParser.getJavacOpts
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:344 OptionsParser.getJavacOpts
     pub fn get_javac_opts(&self) -> Vec<String> {
         match &self.normalizer {
             Some(normalizer) => match *normalizer {},
@@ -396,122 +396,122 @@ impl OptionsParser {
         }
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:348 OptionsParser.directJars
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:348 OptionsParser.directJars
     pub fn direct_jars(&self) -> &IndexSet<String> {
         &self.direct_jars
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:352 OptionsParser.getStrictJavaDeps
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:352 OptionsParser.getStrictJavaDeps
     pub fn get_strict_java_deps(&self) -> Option<&str> {
         self.strict_java_deps.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:356 OptionsParser.getFixDepsTool
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:356 OptionsParser.getFixDepsTool
     pub fn get_fix_deps_tool(&self) -> Option<&str> {
         self.fix_deps_tool.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:360 OptionsParser.getOutputDepsProtoFile
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:360 OptionsParser.getOutputDepsProtoFile
     pub fn get_output_deps_proto_file(&self) -> Option<&str> {
         self.output_deps_proto_file.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:364 OptionsParser.getDepsArtifacts
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:364 OptionsParser.getDepsArtifacts
     pub fn get_deps_artifacts(&self) -> &IndexSet<String> {
         &self.deps_artifacts
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:368 OptionsParser.reduceClasspathMode
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:368 OptionsParser.reduceClasspathMode
     pub fn reduce_classpath_mode(&self) -> ReduceClasspathMode {
         self.reduce_classpath_mode
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:372 OptionsParser.fullClasspathLength
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:372 OptionsParser.fullClasspathLength
     pub fn full_classpath_length(&self) -> i32 {
         self.full_classpath_length
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:376 OptionsParser.reducedClasspathLength
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:376 OptionsParser.reducedClasspathLength
     pub fn reduced_classpath_length(&self) -> i32 {
         self.reduced_classpath_length
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:380 OptionsParser.getGeneratedSourcesOutputJar
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:380 OptionsParser.getGeneratedSourcesOutputJar
     pub fn get_generated_sources_output_jar(&self) -> Option<&str> {
         self.generated_sources_output_jar.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:384 OptionsParser.getManifestProtoPath
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:384 OptionsParser.getManifestProtoPath
     pub fn get_manifest_proto_path(&self) -> Option<&str> {
         self.manifest_proto_path.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:388 OptionsParser.getSourceFiles
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:388 OptionsParser.getSourceFiles
     pub fn get_source_files(&self) -> &[String] {
         &self.source_files
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:392 OptionsParser.getSourceJars
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:392 OptionsParser.getSourceJars
     pub fn get_source_jars(&self) -> &[String] {
         &self.source_jars
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:396 OptionsParser.getClassPath
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:396 OptionsParser.getClassPath
     pub fn get_class_path(&self) -> &[String] {
         &self.class_path
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:400 OptionsParser.getBootClassPath
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:400 OptionsParser.getBootClassPath
     pub fn get_boot_class_path(&self) -> &[String] {
         &self.boot_class_path
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:404 OptionsParser.getSystem
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:404 OptionsParser.getSystem
     pub fn get_system(&self) -> Option<&str> {
         self.system.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:408 OptionsParser.getSourcePath
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:408 OptionsParser.getSourcePath
     pub fn get_source_path(&self) -> &[String] {
         &self.source_path
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:412 OptionsParser.getProcessorPath
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:412 OptionsParser.getProcessorPath
     pub fn get_processor_path(&self) -> &[String] {
         &self.processor_path
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:416 OptionsParser.getProcessorNames
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:416 OptionsParser.getProcessorNames
     pub fn get_processor_names(&self) -> &[String] {
         &self.processor_names
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:420 OptionsParser.getOutputJar
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:420 OptionsParser.getOutputJar
     pub fn get_output_jar(&self) -> Option<&str> {
         self.output_jar.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:425 OptionsParser.getNativeHeaderOutput
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:425 OptionsParser.getNativeHeaderOutput
     pub fn get_native_header_output(&self) -> Option<&str> {
         self.native_header_output.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:429 OptionsParser.getPostProcessors
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:429 OptionsParser.getPostProcessors
     pub fn get_post_processors(&self) -> &IndexMap<String, Vec<String>> {
         &self.post_processors
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:433 OptionsParser.compressJar
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:433 OptionsParser.compressJar
     pub fn compress_jar(&self) -> bool {
         self.compress_jar
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:437 OptionsParser.getTargetLabel
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:437 OptionsParser.getTargetLabel
     pub fn get_target_label(&self) -> Option<&str> {
         self.target_label.as_deref()
     }
 
-    // Java: com/google/devtools/build/buildjar/OptionsParser.java:441 OptionsParser.getInjectingRuleKind
+    // Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:441 OptionsParser.getInjectingRuleKind
     pub fn get_injecting_rule_kind(&self) -> Option<&str> {
         self.injecting_rule_kind.as_deref()
     }
@@ -519,7 +519,7 @@ impl OptionsParser {
 
 /// Pre-processes an argument list, expanding options @filename to read in the content of the
 /// file and add it to the list of arguments.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:237 OptionsParser.expandArguments
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:237 OptionsParser.expandArguments
 fn expand_arguments(args: &[String]) -> std::io::Result<VecDeque<String>> {
     let mut expanded = VecDeque::with_capacity(args.len());
     for arg in args {
@@ -530,7 +530,7 @@ fn expand_arguments(args: &[String]) -> std::io::Result<VecDeque<String>> {
 
 /// Expands a single argument, expanding options @filename to read in the content of the file
 /// and add it to the list of processed arguments. The @ itself can be escaped with @@.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:253 OptionsParser.expandArgument
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:253 OptionsParser.expandArgument
 fn expand_argument(expanded: &mut VecDeque<String>, arg: &str) -> std::io::Result<()> {
     if let Some(rest) = arg.strip_prefix("@@") {
         // arg.substring(1): one '@' stays.
@@ -587,7 +587,7 @@ fn files_read_all_lines(path: &str) -> std::io::Result<Vec<String>> {
 
 /// Collects the arguments for a command line flag until it finds a flag that starts with the
 /// terminatorPrefix (which is put back).
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:275 OptionsParser.collectFlagArguments
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:275 OptionsParser.collectFlagArguments
 fn collect_flag_arguments(args: &mut VecDeque<String>, terminator_prefix: &str) -> Vec<String> {
     let mut output = Vec::new();
     while let Some(arg) = args.pop_front() {
@@ -602,7 +602,7 @@ fn collect_flag_arguments(args: &mut VecDeque<String>, terminator_prefix: &str) 
 
 /// Returns a list of javacopts. Reads options until a terminating `"--"` is reached, to support
 /// parsing javacopts that start with `--` (e.g. --release).
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:290 OptionsParser.readJavacopts
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:290 OptionsParser.readJavacopts
 fn read_javacopts(
     javacopts: &mut Vec<String>,
     argument_deque: &mut VecDeque<String>,
@@ -621,7 +621,7 @@ fn read_javacopts(
 /// `CLASSPATH_SPLITTER.split(path)`: Guava
 /// `Splitter.on(File.pathSeparatorChar).trimResults().omitEmptyStrings()`, with Linux's path
 /// separator `':'`.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:301 OptionsParser.CLASSPATH_SPLITTER
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:301 OptionsParser.CLASSPATH_SPLITTER
 fn classpath_splitter_split(path: &str) -> Vec<String> {
     path.split(':')
         .map(|s| s.trim_matches(is_guava_whitespace))
@@ -651,7 +651,7 @@ fn is_guava_whitespace(c: char) -> bool {
 
 /// Collects the arguments for the --processors command line flag until it finds a flag that
 /// starts with the terminatorPrefix.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:312 OptionsParser.collectProcessorArguments
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:312 OptionsParser.collectProcessorArguments
 fn collect_processor_arguments(
     output: &mut Vec<String>,
     args: &mut VecDeque<String>,
@@ -675,7 +675,7 @@ fn collect_processor_arguments(
 
 /// The flag's argument: `args.remove()`, whose `NoSuchElementException` (no message) becomes
 /// the cause of an `InvalidCommandLineException`.
-// Java: com/google/devtools/build/buildjar/OptionsParser.java:327 OptionsParser.getArgument
+// Java: src/java_tools/buildjar/java/com/google/devtools/build/buildjar/OptionsParser.java:327 OptionsParser.getArgument
 fn get_argument(
     args: &mut VecDeque<String>,
     arg: &str,

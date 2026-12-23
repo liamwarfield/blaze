@@ -13,7 +13,7 @@ use crate::testing::test_deps::test_deps;
 pub const RULES_PYTHON_PACKAGE_ROOT: &str = "@@rules_python+/";
 
 /// `PythonTestUtils.getPyLoad(symbolName)`.
-// Java: com/google/devtools/build/lib/rules/python/PythonTestUtils.java:53 PythonTestUtils.getPyLoad
+// Java: src/test/java/com/google/devtools/build/lib/rules/python/PythonTestUtils.java:53 PythonTestUtils.getPyLoad
 pub fn get_py_load(symbol_name: &str) -> String {
     if RULES_PYTHON_PACKAGE_ROOT.is_empty() {
         return String::new();
@@ -27,11 +27,11 @@ pub fn get_py_load(symbol_name: &str) -> String {
 }
 
 /// Java `AbstractMockJavaSupport.BAZEL`.
-// Java: com/google/devtools/build/lib/analysis/util/AbstractMockJavaSupport.java:24 AbstractMockJavaSupport.BAZEL
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AbstractMockJavaSupport.java:24 AbstractMockJavaSupport.BAZEL
 pub struct BazelMockJavaSupport;
 
 impl BazelMockJavaSupport {
-    // Java: com/google/devtools/build/lib/analysis/util/AbstractMockJavaSupport.java:27 AbstractMockJavaSupport.BAZEL.setupRulesJava
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AbstractMockJavaSupport.java:27 AbstractMockJavaSupport.BAZEL.setupRulesJava
     pub fn setup_rules_java(&self, config: &MockToolsConfig) {
         config.create(
             "rules_java_workspace/MODULE.bazel",
@@ -164,18 +164,18 @@ toolchain(
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/util/AbstractMockJavaSupport.java:167 AbstractMockJavaSupport.BAZEL.getLoadStatementForRule
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AbstractMockJavaSupport.java:167 AbstractMockJavaSupport.BAZEL.getLoadStatementForRule
     pub fn get_load_statement_for_rule(&self, rule_name: &str) -> String {
         format!("load('@rules_java//java:{rule_name}.bzl', '{rule_name}')")
     }
 }
 
 /// Java `BazelMockPythonSupport`.
-// Java: com/google/devtools/build/lib/packages/util/BazelMockPythonSupport.java:27 BazelMockPythonSupport
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockPythonSupport.java:27 BazelMockPythonSupport
 pub struct BazelMockPythonSupport;
 
 impl BazelMockPythonSupport {
-    // Java: com/google/devtools/build/lib/packages/util/BazelMockPythonSupport.java:33 BazelMockPythonSupport.addTool
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockPythonSupport.java:33 BazelMockPythonSupport.addTool
     fn add_tool(config: &MockToolsConfig, tool_relative_path: &str) {
         let deps = test_deps();
         // TestConstants.BAZEL_REPO_PATH + toolRelativePath, read from the test's resources.
@@ -183,7 +183,7 @@ impl BazelMockPythonSupport {
         config.create(&format!("embedded_tools/{tool_relative_path}"), &[&content]);
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/BazelMockPythonSupport.java:40 BazelMockPythonSupport.setup
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockPythonSupport.java:40 BazelMockPythonSupport.setup
     pub fn setup(&self, config: &MockToolsConfig) {
         Self::add_tool(config, "tools/python/python_version.bzl");
         Self::add_tool(config, "tools/python/srcs_version.bzl");

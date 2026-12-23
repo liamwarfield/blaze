@@ -154,7 +154,7 @@ fn configured_target_error(t: &mut BuildViewTestCase, label: &str) -> String {
 }
 
 /// `getProvider(targetLabel, providerLabel, providerName)`.
-// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkSubruleTest.java:1934 StarlarkSubruleTest.getProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/starlark/StarlarkSubruleTest.java:1934 StarlarkSubruleTest.getProvider
 fn get_provider(
     t: &mut BuildViewTestCase,
     target_label: &str,
@@ -221,7 +221,7 @@ fn artifact_value(info: &OwnedFrozenValue, name: &str) -> Artifact {
 }
 
 /// `getAspect(label)`: the only done `AspectValue` whose aspect name is `label`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1205 BuildViewTestCase.getAspect
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1205 BuildViewTestCase.getAspect
 fn get_aspect(t: &mut BuildViewTestCase, label: &str) -> Arc<AspectValue> {
     let ev = t.get_evaluator();
     let values: Vec<Arc<AspectValue>> = ev
@@ -258,7 +258,7 @@ fn rule_attr_name(bzl: &str, exported_name: &str, attr_name: &str) -> String {
 }
 
 /// `TestConstants.JAVA_TOOLCHAIN_TYPE`.
-// Java: com/google/devtools/build/lib/testutil/TestConstants.java:182 TestConstants.JAVA_TOOLCHAIN_TYPE
+// Java: src/test/java/com/google/devtools/build/lib/testutil/TestConstants.java:182 TestConstants.JAVA_TOOLCHAIN_TYPE
 const JAVA_TOOLCHAIN_TYPE: &str = "@@bazel_tools//tools/jdk:toolchain_type";
 
 // -------------------------------------------------------------------------------------------

@@ -36,7 +36,7 @@ const CROSSTOOL_BINARIES: &[&str] = &[
 const CROSSTOOL_ARCHS: &[&str] = &["piii", "k8", "armeabi-v7a", "ppc", "darwin_x86_64"];
 
 /// Java `Crosstool.CcToolchainConfig`: the fields needed to generate the crosstool BUILD file.
-// Java: com/google/devtools/build/lib/packages/util/Crosstool.java:45 Crosstool.CcToolchainConfig
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:45 Crosstool.CcToolchainConfig
 #[derive(Clone, Debug)]
 pub struct CcToolchainConfig {
     cpu: String,
@@ -60,7 +60,7 @@ pub struct CcToolchainConfig {
 }
 
 /// Java `Crosstool.CcToolchainConfig.Builder`.
-// Java: com/google/devtools/build/lib/packages/util/Crosstool.java:109 Crosstool.CcToolchainConfig.Builder
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:109 Crosstool.CcToolchainConfig.Builder
 #[derive(Clone, Debug)]
 pub struct CcToolchainConfigBuilder {
     config: CcToolchainConfig,
@@ -142,7 +142,7 @@ impl CcToolchainConfigBuilder {
         self.config.action_configs = strings(action_configs);
         self
     }
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:196 Crosstool.CcToolchainConfig.Builder.withArtifactNamePatterns
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:196 Crosstool.CcToolchainConfig.Builder.withArtifactNamePatterns
     pub fn with_artifact_name_patterns(mut self, artifact_name_patterns: &[&[&str]]) -> Self {
         for pattern in artifact_name_patterns {
             blaze_util::check_argument!(
@@ -195,7 +195,7 @@ impl CcToolchainConfigBuilder {
 }
 
 impl CcToolchainConfig {
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:104 Crosstool.CcToolchainConfig.builder
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:104 Crosstool.CcToolchainConfig.builder
     pub fn builder() -> CcToolchainConfigBuilder {
         CcToolchainConfigBuilder::default()
     }
@@ -212,7 +212,7 @@ impl CcToolchainConfig {
         &self.compiler
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:284 Crosstool.CcToolchainConfig.formatConstraints
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:284 Crosstool.CcToolchainConfig.formatConstraints
     fn format_constraints(type_: &str, constraints: &[String]) -> String {
         if constraints.is_empty() {
             return String::new();
@@ -225,12 +225,12 @@ impl CcToolchainConfig {
         format!("{type_}_compatible_with = [\n{output}\n],")
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:297 Crosstool.CcToolchainConfig.getToolchainExecConstraints
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:297 Crosstool.CcToolchainConfig.getToolchainExecConstraints
     pub fn get_toolchain_exec_constraints(&self) -> String {
         Self::format_constraints("exec", &self.toolchain_exec_constraints)
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:301 Crosstool.CcToolchainConfig.getToolchainTargetConstraints
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:301 Crosstool.CcToolchainConfig.getToolchainTargetConstraints
     pub fn get_toolchain_target_constraints(&self) -> String {
         let mut constraints = self.toolchain_target_constraints.clone();
         if constraints.is_empty() {
@@ -255,12 +255,12 @@ impl CcToolchainConfig {
         Self::format_constraints("target", &constraints)
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:325 Crosstool.CcToolchainConfig.hasStaticLinkCppRuntimesFeature
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:325 Crosstool.CcToolchainConfig.hasStaticLinkCppRuntimesFeature
     pub fn has_static_link_cpp_runtimes_feature(&self) -> bool {
         self.features.iter().any(|f| f == STATIC_LINK_CPP_RUNTIMES)
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:329 Crosstool.CcToolchainConfig.getCcToolchainConfigForCpu
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:329 Crosstool.CcToolchainConfig.getCcToolchainConfigForCpu
     pub fn get_cc_toolchain_config_for_cpu(cpu: &str) -> CcToolchainConfig {
         CcToolchainConfig {
             cpu: cpu.to_string(),
@@ -284,12 +284,12 @@ impl CcToolchainConfig {
         }
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:351 Crosstool.CcToolchainConfig.getDefaultCcToolchainConfig
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:351 Crosstool.CcToolchainConfig.getDefaultCcToolchainConfig
     pub fn get_default_cc_toolchain_config() -> CcToolchainConfig {
         Self::get_cc_toolchain_config_for_cpu("k8")
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:355 Crosstool.CcToolchainConfig.getCcToolchainConfigRule
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:355 Crosstool.CcToolchainConfig.getCcToolchainConfigRule
     pub fn get_cc_toolchain_config_rule(&self) -> String {
         let features_list: Vec<String> = self.features.iter().map(|f| format!("'{f}'")).collect();
         let action_configs_list: Vec<String> = self
@@ -355,7 +355,7 @@ impl CcToolchainConfig {
 }
 
 /// Java `Crosstool`: writes the mock crosstool package.
-// Java: com/google/devtools/build/lib/packages/util/Crosstool.java:37 Crosstool
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:37 Crosstool
 pub struct Crosstool<'a> {
     config: &'a MockToolsConfig,
     crosstool_top: String,
@@ -368,7 +368,7 @@ pub struct Crosstool<'a> {
 }
 
 impl<'a> Crosstool<'a> {
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:422 Crosstool.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:422 Crosstool.<init>
     pub fn new(
         config: &'a MockToolsConfig,
         crosstool_top: &str,
@@ -405,7 +405,7 @@ impl<'a> Crosstool<'a> {
         self
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/Crosstool.java:454 Crosstool.write
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/Crosstool.java:454 Crosstool.write
     pub fn write(self) {
         // PORT: java-hash-order. Java collects the runtime filegroups in a `HashSet<String>` and
         // joins it; the elements are kept in insertion order here and joined in the simulated
@@ -615,7 +615,7 @@ impl<'a> Crosstool<'a> {
 
 /// Java `BazelMockCcSupport` (the `MockCcSupport` of Bazel's tests), with the inherited
 /// `MockCcSupport` methods.
-// Java: com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:31 BazelMockCcSupport
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:31 BazelMockCcSupport
 pub struct BazelMockCcSupport;
 
 impl BazelMockCcSupport {
@@ -630,7 +630,7 @@ impl BazelMockCcSupport {
         "@@bazel_tools//tools/cpp"
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:185 MockCcSupport.setupCcToolchainConfigForCpu
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:185 MockCcSupport.setupCcToolchainConfigForCpu
     pub fn setup_cc_toolchain_config_for_cpu(&self, config: &MockToolsConfig, cpus: &[&str]) {
         let mut configs = vec![CcToolchainConfig::get_default_cc_toolchain_config()];
         for cpu in cpus {
@@ -639,12 +639,12 @@ impl BazelMockCcSupport {
         self.setup_cc_toolchain_config_list(config, configs);
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:200 MockCcSupport.setupCcToolchainConfig
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:200 MockCcSupport.setupCcToolchainConfig
     pub fn setup_cc_toolchain_config(&self, config: &MockToolsConfig) {
         self.setup_cc_toolchain_config_with(config, CcToolchainConfig::builder());
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:205 MockCcSupport.setupCcToolchainConfig
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:205 MockCcSupport.setupCcToolchainConfig
     pub fn setup_cc_toolchain_config_with(
         &self,
         config: &MockToolsConfig,
@@ -653,7 +653,7 @@ impl BazelMockCcSupport {
         self.setup_cc_toolchain_config_list(config, vec![cc_toolchain_config.build()]);
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:215 MockCcSupport.setupCcToolchainConfig
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:215 MockCcSupport.setupCcToolchainConfig
     pub fn setup_cc_toolchain_config_list(
         &self,
         config: &MockToolsConfig,
@@ -683,19 +683,19 @@ impl BazelMockCcSupport {
         }
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:45 BazelMockCcSupport.getRealFilesystemCrosstoolTopPath
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:45 BazelMockCcSupport.getRealFilesystemCrosstoolTopPath
     fn get_real_filesystem_crosstool_top_path(&self) -> &'static str {
         // OS.getCurrent() == OS.LINUX (Blaze runs on Linux x86-64 only).
         "src/test/java/com/google/devtools/build/lib/packages/util/real/linux"
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:58 BazelMockCcSupport.getRealFilesystemToolsToCopy
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:58 BazelMockCcSupport.getRealFilesystemToolsToCopy
     fn get_real_filesystem_tools_to_copy(&self, crosstool_top: &str) -> Vec<String> {
         vec![format!("{crosstool_top}/BUILD")]
     }
 
     /// Writes a basic toolchain definition to keep the CC tests working.
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:235 MockCcSupport.writeToolchainsForRealFilesystemTools
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:235 MockCcSupport.writeToolchainsForRealFilesystemTools
     fn write_toolchains_for_real_filesystem_tools(
         &self,
         config: &MockToolsConfig,
@@ -732,7 +732,7 @@ impl BazelMockCcSupport {
         true
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:376 MockCcSupport.readCcToolchainConfigFile
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:376 MockCcSupport.readCcToolchainConfigFile
     fn read_cc_toolchain_config_file(&self) -> String {
         let deps = test_deps();
         deps.read_resource(&deps.resource(
@@ -748,7 +748,7 @@ impl BazelMockCcSupport {
         file.is_file().then(|| deps.read_resource(&file))
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:260 MockCcSupport.setupRulesCc
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:260 MockCcSupport.setupRulesCc
     fn setup_rules_cc(&self, config: &MockToolsConfig) {
         for path in [
             "cc/BUILD",
@@ -835,7 +835,7 @@ impl BazelMockCcSupport {
         );
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:338 MockCcSupport.createParseHeadersAndLayeringCheckWhitelist
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:338 MockCcSupport.createParseHeadersAndLayeringCheckWhitelist
     fn create_parse_headers_and_layering_check_whitelist(config: &MockToolsConfig) {
         config.create(
             &format!(
@@ -850,7 +850,7 @@ impl BazelMockCcSupport {
         );
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:349 MockCcSupport.createStarlarkLooseHeadersWhitelist
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:349 MockCcSupport.createStarlarkLooseHeadersWhitelist
     pub fn create_starlark_loose_headers_whitelist(config: &MockToolsConfig, packages: &[&str]) {
         let joined_packages = packages
             .iter()
@@ -870,7 +870,7 @@ impl BazelMockCcSupport {
         );
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:395 MockCcSupport.writeMacroFile
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:395 MockCcSupport.writeMacroFile
     pub fn write_macro_file(&self, config: &MockToolsConfig) {
         let mut rule_names = vec![
             "cc_library",
@@ -918,7 +918,7 @@ impl BazelMockCcSupport {
         );
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:438 MockCcSupport.getMacroLoadStatement
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockCcSupport.java:438 MockCcSupport.getMacroLoadStatement
     pub fn get_macro_load_statement(&self, load_macro: bool, rule_names: &[&str]) -> String {
         if !load_macro {
             return String::new();
@@ -932,7 +932,7 @@ impl BazelMockCcSupport {
     }
 
     /// Setup the support for building C/C++.
-    // Java: com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:68 BazelMockCcSupport.setup
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:68 BazelMockCcSupport.setup
     pub fn setup(&self, config: &MockToolsConfig) {
         self.write_macro_file(config);
         self.setup_rules_cc(config);

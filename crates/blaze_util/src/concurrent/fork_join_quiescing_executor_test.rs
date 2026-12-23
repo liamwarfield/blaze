@@ -22,7 +22,7 @@ use super::quiescing_executor::QuiescingExecutor;
 /// PORT: Java spies on the pool (Mockito) to count its `execute` calls; the pool here counts
 /// them itself in tests (`execute_calls_for_testing`).
 #[test]
-fn execute_from_task_forks_in_same_pool() {
+fn test_execute_from_task_forks_in_same_pool() {
     let fork_join_pool = Arc::new(ForkJoinPool::new());
     let under_test = Arc::new(
         ForkJoinQuiescingExecutor::new_builder()
@@ -60,7 +60,7 @@ fn execute_from_task_forks_in_same_pool() {
 /// Confirm our fork-new-work-if-in-forkjoinpool logic works as expected.
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/ForkJoinQuiescingExecutorTest.java:66 ForkJoinQuiescingExecutorTest.testExecuteFromTaskInDifferentPoolRunsInRightPool
 #[test]
-fn execute_from_task_in_different_pool_runs_in_right_pool() {
+fn test_execute_from_task_in_different_pool_runs_in_right_pool() {
     let fork_join_pool = Arc::new(ForkJoinPool::new());
     let other_fork_join_pool = Arc::new(ForkJoinPool::new());
     let original_executor = ForkJoinQuiescingExecutor::new_builder()
@@ -106,7 +106,7 @@ fn execute_from_task_in_different_pool_runs_in_right_pool() {
 
 // Java: src/test/java/com/google/devtools/build/lib/concurrent/ForkJoinQuiescingExecutorTest.java:98 ForkJoinQuiescingExecutorTest.testAwaitTerminationShutsDownPool
 #[test]
-fn await_termination_shuts_down_pool() {
+fn test_await_termination_shuts_down_pool() {
     let fork_join_pool = Arc::new(ForkJoinPool::new());
     let under_test = ForkJoinQuiescingExecutor::new_builder()
         .with_ownership_of(Arc::clone(&fork_join_pool))

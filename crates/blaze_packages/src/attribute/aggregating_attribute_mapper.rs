@@ -51,12 +51,15 @@ fn is_empty_collection(value: &AttrValue) -> bool {
 // repeated occurrence) and `RuleClass.checkForDuplicateLabels` reports one error per element in
 // the set's iteration order; `java_hash_set_order` replays that order from `Label.hashCode()`.
 // Java: com/google/devtools/build/lib/collect/CollectionUtils.java:37 CollectionUtils.duplicatedElementsOf
-fn duplicated_elements_of(input: &[Label]) -> IndexSet<Label> {
+fn duplicated_elements_of<T>(input: &[T]) -> IndexSet<T>
+where
+    T: blaze_query_engine::java_concurrent_hash_map::JavaHashCode + Eq + std::hash::Hash + Clone,
+{
     let count = input.len();
     if count < 2 {
         return IndexSet::new();
     }
-    let mut duplicates: Option<Vec<Label>> = None;
+    let mut duplicates: Option<Vec<T>> = None;
     // PORT: Java's elementSet is a CompactHashSet that is only probed, never iterated.
     let mut element_set = std::collections::HashSet::with_capacity(count);
     for el in input {
@@ -867,6 +870,25 @@ mod duplicated_elements_of_tests {
     // own `CollectionUtils.duplicatedElementsOf` (run from the pinned server jar on the JDK the
     // pin embeds), for `Label.parseCanonical` of the same strings.
     // Java: com/google/devtools/build/lib/collect/CollectionUtils.java:37 CollectionUtils.duplicatedElementsOf
+
+    // Java's element type here is Integer; the Set is compared without order.
+    // Java: src/test/java/com/google/devtools/build/lib/collect/CollectionUtilsTest.java:30 CollectionUtilsTest.testDuplicatedElementsOf
+    #[test]
+    fn test_duplicated_elements_of() {
+        // Java: src/test/java/com/google/devtools/build/lib/collect/CollectionUtilsTest.java:39 CollectionUtilsTest.assertDups
+        fn assert_dups(collection: &[i32], dups: &[i32]) {
+            assert_eq!(
+                duplicated_elements_of(collection),
+                dups.iter().copied().collect::<IndexSet<i32>>()
+            );
+        }
+        assert_dups(&[], &[]);
+        assert_dups(&[0], &[]);
+        assert_dups(&[0, 0, 0], &[0]);
+        assert_dups(&[1, 2, 3, 1, 2, 3], &[1, 2, 3]);
+        assert_dups(&[1, 2, 3, 1, 2, 3, 4], &[1, 2, 3]);
+        assert_dups(&[1, 2, 3, 4], &[]);
+    }
 
     #[test]
     fn fewer_than_two_elements_have_no_duplicates() {

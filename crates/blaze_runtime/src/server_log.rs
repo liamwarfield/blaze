@@ -255,7 +255,8 @@ pub struct SimpleLogHandler {
     /// If the total size of log files exceeds this limit, the oldest are deleted. A value of 0 or
     /// less disables the deletion.
     total_limit_bytes: i32,
-    /// Source for timestamps in filenames: `None` is the system clock in the default time zone;
+    /// Source for timestamps in filenames: `None` takes the host's current time and formats it
+    /// in the local zone;
     /// `Some(seconds)` is a fixed instant formatted in UTC (`setClockForTesting`).
     clock: Option<i64>,
     /// `ErrorManager.reported`: the default error manager reports only the first error.

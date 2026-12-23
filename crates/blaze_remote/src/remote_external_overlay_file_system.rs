@@ -1457,7 +1457,7 @@ mod tests {
                 RemoteOutputsMode::MINIMAL,
                 Vec::new(),
             )),
-            Some(Arc::new(ActionOutputDirectoryHelper::new())),
+            Some(Arc::new(ActionOutputDirectoryHelper::create_for_testing())),
             OutputPermissions::Readonly,
         ));
         // mock(MemoizingEvaluator.class): nothing is invalidated.

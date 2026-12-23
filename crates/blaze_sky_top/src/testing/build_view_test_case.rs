@@ -119,7 +119,7 @@ use crate::testing::scratch::{Scratch, TestDirectory};
 /// What `AnalysisTestCase.update` throws: the exceptions of `BuildView.update`
 /// (`ViewCreationFailedException`, `InvalidConfigurationException`, `InterruptedException`) and
 /// the loading phase's `TargetParsingException`, which is not a `ViewCreationFailedException`.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum UpdateError {
     /// `ViewCreationFailedException`.
@@ -164,7 +164,7 @@ impl From<BuildViewError> for UpdateError {
 /// `AnalysisTestUtil.artifactsToStrings(targetConfiguration, artifacts)`: `"src <exec path>"`
 /// for a source artifact, `"<root name> <root-relative path>"` for a derived one, where the bin
 /// and genfiles roots of the main repository are named `bin` and any other root `/`.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:358 AnalysisTestUtil.artifactsToStrings
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:358 AnalysisTestUtil.artifactsToStrings
 pub fn artifacts_to_strings<'a>(
     target_configuration: &blaze_build_config::build_configuration_value::BuildConfigurationValue,
     artifacts: impl IntoIterator<Item = &'a Artifact>,
@@ -204,7 +204,7 @@ pub fn artifacts_to_strings<'a>(
 /// `AnalysisTestUtil.computeRootPaths(artifactRoot, function)`: applies `function` to the root
 /// path and to its forms without the C++ and Android output-directory prefixes; returns the last
 /// result.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:333 AnalysisTestUtil.computeRootPaths
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:333 AnalysisTestUtil.computeRootPaths
 fn compute_root_paths<U>(root_path: &str, mut function: impl FnMut(&str) -> U) -> U {
     // OUTPUT_PATH_CPP_PREFIX_PATTERN: (?<=bazel-out/)gcc[^/]*-grte-\w+-
     // OUTPUT_PATH_ANDROID_PREFIX_PATTERN: (?<=bazel-out/)android-
@@ -262,7 +262,7 @@ fn replace_first_after_out(s: &str, match_len: impl Fn(&str) -> Option<usize>) -
 }
 
 /// `BuildViewTestCase.findArtifactNamed(name, artifacts, context)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1027 BuildViewTestCase.findArtifactNamed
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1027 BuildViewTestCase.findArtifactNamed
 fn find_artifact_named(
     name: &str,
     artifacts: &blaze_collect::NestedSet<Artifact>,
@@ -282,7 +282,7 @@ fn find_artifact_named(
 }
 
 /// `BuildViewTestCase.artifactNamed(name)`: `name.equals(artifact.prettyPrint())`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:2013 BuildViewTestCase.artifactNamed
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:2013 BuildViewTestCase.artifactNamed
 fn artifact_named(name: &str, artifact: &Artifact) -> bool {
     name == artifact.pretty_print()
 }
@@ -306,7 +306,7 @@ pub enum InjectedPrecomputedValue {
 ///
 /// PORT: records the first error; the harness panics with it after the evaluation that reported
 /// it (module documentation).
-// Java: com/google/devtools/build/lib/testutil/FoundationTestCase.java:62 FoundationTestCase.failFastHandler
+// Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:62 FoundationTestCase.failFastHandler
 #[derive(Default)]
 pub struct FailFastHandler {
     first_error: Mutex<Option<String>>,
@@ -365,7 +365,7 @@ impl RecordingEventBus {
 }
 
 /// `AnalysisTestCase.Flag`.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:110 AnalysisTestCase.Flag
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:110 AnalysisTestCase.Flag
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flag {
     KeepGoing,
@@ -380,7 +380,7 @@ pub enum Flag {
 }
 
 /// `AnalysisTestCase.FlagBuilder`.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:129 AnalysisTestCase.FlagBuilder
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:129 AnalysisTestCase.FlagBuilder
 #[derive(Clone, Debug, Default)]
 pub struct FlagBuilder {
     flags: IndexSet<Flag>,
@@ -528,7 +528,7 @@ impl DiffAwareness for HarnessDiffAwareness {
 }
 
 /// The test case's `TimestampGranularityMonitor` clock: `BlazeClock.instance()`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:321 BuildViewTestCase.initializeSkyframeExecutor
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:321 BuildViewTestCase.initializeSkyframeExecutor
 struct HarnessClock;
 
 impl blaze_util::profiler::Clock for HarnessClock {
@@ -651,7 +651,7 @@ struct ExecutorState {
 }
 
 /// Java `BuildViewTestCase` / `AnalysisTestCase` (see the module documentation).
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:212 BuildViewTestCase
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:212 BuildViewTestCase
 pub struct BuildViewTestCase {
     kind: TestCaseKind,
     directory: TestDirectory,
@@ -716,7 +716,7 @@ pub struct BuildViewTestCase {
     universe_exec_config: Option<Arc<BuildConfigurationValue>>,
     /// `AnalysisTestCase.delegatingSyscallCache` (used by the `Analysis` kind only), kept across
     /// the executors of the test case as Java's field is.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:163 AnalysisTestCase.delegatingSyscallCache
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:163 AnalysisTestCase.delegatingSyscallCache
     delegating_syscall_cache: Arc<blaze_vfs::syscall_cache::DelegatingSyscallCache>,
     /// The test case's graph, kept across its commands (module documentation; Java's one
     /// `skyframeExecutor`).
@@ -733,10 +733,10 @@ pub struct BuildViewTestCase {
     /// The action lookup nodes and their versions as the last
     /// [`Self::get_skyframe_evaluated_target_keys`] saw them; empty for a new
     /// `BuildViewForTesting` ([`Self::new_build_view_for_testing`]).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
     current_action_lookup_keys: std::collections::HashMap<SkyKey, blaze_skyframe::Version>,
     /// The configured target keys that only delegated to another key at the last call.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:131 BuildViewForTesting.previousProxyNodeKeys
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:131 BuildViewForTesting.previousProxyNodeKeys
     previous_proxy_node_keys: std::collections::HashSet<SkyKey>,
 }
 
@@ -768,13 +768,13 @@ fn install_test_crash_handler() {
 
 impl BuildViewTestCase {
     /// `@Before` of `FoundationTestCase` and `BuildViewTestCase.initializeSkyframeExecutor`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:280 BuildViewTestCase.initializeSkyframeExecutor
     pub fn new() -> BuildViewTestCase {
         Self::create(TestCaseKind::BuildView)
     }
 
     /// `@Before` of `FoundationTestCase` and `AnalysisTestCase.createMocks`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:167 AnalysisTestCase.createMocks
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:167 AnalysisTestCase.createMocks
     pub fn analysis_test_case() -> BuildViewTestCase {
         Self::create(TestCaseKind::Analysis)
     }
@@ -863,7 +863,7 @@ impl BuildViewTestCase {
             universe_exec_config: None,
             // `delegatingSyscallCache.setDelegate(SyscallCache.NO_CACHE)` (the delegate a new
             // DelegatingSyscallCache starts with).
-            // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:170 AnalysisTestCase.createMocks
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:170 AnalysisTestCase.createMocks
             delegating_syscall_cache: Arc::new(
                 blaze_vfs::syscall_cache::DelegatingSyscallCache::new(),
             ),
@@ -932,18 +932,18 @@ impl BuildViewTestCase {
         s
     }
 
-    // Java: com/google/devtools/build/lib/testutil/FoundationTestCase.java:111 FoundationTestCase.assertNoEvents
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:111 FoundationTestCase.assertNoEvents
     pub fn assert_no_events(&self) {
         let events_string = self.events_to_string();
         assert!(events_string.is_empty(), "{events_string}");
     }
 
-    // Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:286 MoreAsserts.assertContainsEvent
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:286 MoreAsserts.assertContainsEvent
     pub fn assert_contains_event(&self, expected_event: &str) -> Event {
         self.assert_contains_event_of_kinds(expected_event, EventKind::ALL_EVENTS)
     }
 
-    // Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:286 MoreAsserts.assertContainsEvent
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:286 MoreAsserts.assertContainsEvent
     pub fn assert_contains_event_of_kinds(
         &self,
         expected_event: &str,
@@ -969,7 +969,7 @@ impl BuildViewTestCase {
     }
 
     /// `assertContainsEvent(Pattern)`: the first event whose `toString()` matches `predicate`.
-    // Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:319 MoreAsserts.assertContainsEvent
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:319 MoreAsserts.assertContainsEvent
     pub fn assert_contains_event_matching(
         &self,
         description: &str,
@@ -989,7 +989,7 @@ impl BuildViewTestCase {
         panic!("{failure_message}");
     }
 
-    // Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:353 MoreAsserts.assertDoesNotContainEvent
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:353 MoreAsserts.assertDoesNotContainEvent
     pub fn assert_does_not_contain_event(&self, unexpected_event: &str) {
         for event in self.event_collector.iter() {
             let message = event.get_message();
@@ -1000,7 +1000,7 @@ impl BuildViewTestCase {
         }
     }
 
-    // Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:380 MoreAsserts.assertContainsEventWithFrequency
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:380 MoreAsserts.assertContainsEventWithFrequency
     pub fn assert_contains_event_with_frequency(
         &self,
         expected_message: &str,
@@ -1020,7 +1020,7 @@ impl BuildViewTestCase {
     }
 
     /// `assertContainsEventsInOrder`.
-    // Java: com/google/devtools/build/lib/testutil/MoreAsserts.java:400 MoreAsserts.assertContainsEventsInOrder
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:400 MoreAsserts.assertContainsEventsInOrder
     pub fn assert_contains_events_in_order(&self, expected_messages: &[&str]) {
         let events: Vec<String> = self
             .event_collector
@@ -1050,16 +1050,16 @@ impl BuildViewTestCase {
 
     /// `TestConstants.PRODUCT_SPECIFIC_FLAGS` (`BuildViewTestCase.getDefaultsForConfiguration`)
     /// or `AnalysisTestCase.defaultFlags()`'s options.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:632 BuildViewTestCase.getDefaultsForConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:632 BuildViewTestCase.getDefaultsForConfiguration
     fn get_defaults_for_configuration(&self) -> Vec<String> {
         match self.kind {
-            // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:183 ConfigurationTestCase.parseBuildOptionsWithTestOptions
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:183 ConfigurationTestCase.parseBuildOptionsWithTestOptions
             TestCaseKind::BuildView | TestCaseKind::Configuration => PRODUCT_SPECIFIC_FLAGS
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
             TestCaseKind::Analysis => {
-                // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:291 AnalysisTestCase.useConfiguration
+                // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:291 AnalysisTestCase.useConfiguration
                 let mut args = Vec::new();
                 if self.default_flags.contains(Flag::PublicVisibility) {
                     args.push("--default_visibility=public".to_string());
@@ -1083,7 +1083,7 @@ impl BuildViewTestCase {
     }
 
     /// Overrides `getDefaultVisibility()` (Java: a test class overriding the method).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:554 BuildViewTestCase.getDefaultVisibility
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:554 BuildViewTestCase.getDefaultVisibility
     pub fn set_default_visibility(&mut self, visibility: &str) {
         self.default_visibility = visibility.to_string();
         // Java reads it in initializeSkyframeExecutor (parsePackageOptions, setUp): a package
@@ -1101,7 +1101,7 @@ impl BuildViewTestCase {
     /// default options for unspecified ones, and recreates the build view.
     ///
     /// PORT: the configurations are created with the next evaluator (module documentation).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:646 BuildViewTestCase.useConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:646 BuildViewTestCase.useConfiguration
     pub fn use_configuration(&mut self, args: &[&str]) {
         self.configuration_args = args.iter().map(|s| s.to_string()).collect();
         if !self.scratch.resolve("platform/BUILD").exists() {
@@ -1119,7 +1119,7 @@ impl BuildViewTestCase {
             // creates them first; its delete then also removes the new target configuration's
             // node unless it is the active one, and the node is evaluated again, an equal value,
             // on its next request).
-            // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:683 BuildViewTestCase.createBuildView
+            // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:683 BuildViewTestCase.createBuildView
             self.incremental.handle_analysis_invalidating_change();
             self.new_build_view_for_testing();
             // Java creates the configurations here.
@@ -1148,7 +1148,7 @@ impl BuildViewTestCase {
     /// Registers test SkyFunctions in the executor (Java: a test's `AnalysisMock.Delegate`
     /// overriding `getSkyFunctions`, used by the executor of `initializeSkyframeExecutor`). The
     /// next executor is built with them.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisMock.java AnalysisMock.getSkyFunctions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java AnalysisMock.getSkyFunctions
     pub fn set_extra_sky_functions(
         &mut self,
         f: impl Fn(EvaluatorBuilder) -> EvaluatorBuilder + Send + Sync + 'static,
@@ -1162,7 +1162,7 @@ impl BuildViewTestCase {
     /// `getRuleContext(target)`: a rule context equivalent to the one that was used to create the
     /// configured target (`BuildViewForTesting.getRuleContextForTesting`, see
     /// `rule_context_for_testing.rs`).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:814 BuildViewTestCase.getRuleContext
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:814 BuildViewTestCase.getRuleContext
     pub fn get_rule_context(
         &mut self,
         target: &ConfiguredTarget,
@@ -1209,7 +1209,7 @@ impl BuildViewTestCase {
     /// `getPrerequisites(target, attributeName)`: the configured targets of the attribute's
     /// prerequisites, from a rule context equivalent to the one that created `target` (each in
     /// the configuration its dependency edge gave it).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:844 BuildViewTestCase.getPrerequisites
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:844 BuildViewTestCase.getPrerequisites
     pub fn get_prerequisites(
         &mut self,
         target: &ConfiguredTarget,
@@ -1245,7 +1245,7 @@ impl BuildViewTestCase {
     /// the label form takes the target of the top-level configuration, this one the given
     /// target, e.g. a prerequisite from [`get_prerequisites`](Self::get_prerequisites) that a
     /// transition put in another configuration.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:822 BuildViewTestCase.getRuleContextForStarlark
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:822 BuildViewTestCase.getRuleContextForStarlark
     pub fn with_rule_context_eval_for_target<R>(
         &mut self,
         target: &ConfiguredTarget,
@@ -1312,7 +1312,7 @@ impl BuildViewTestCase {
         self.rule_context_eval_for_target(&target, register_actions, f)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:822 BuildViewTestCase.getRuleContextForStarlark
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:822 BuildViewTestCase.getRuleContextForStarlark
     fn rule_context_eval_for_target<R>(
         &mut self,
         target: &ConfiguredTarget,
@@ -1427,7 +1427,7 @@ impl BuildViewTestCase {
     }
 
     /// `setBuildLanguageOptions`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:534 BuildViewTestCase.setBuildLanguageOptions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:534 BuildViewTestCase.setBuildLanguageOptions
     pub fn set_build_language_options(&mut self, options: &[&str]) {
         self.build_language_options = options.iter().map(|s| s.to_string()).collect();
         // Java: setUpSkyframe, then invalidatePackages(/* alsoConfigs= */ false).
@@ -1435,7 +1435,7 @@ impl BuildViewTestCase {
     }
 
     /// `setPackageOptions`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:527 BuildViewTestCase.setPackageOptions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:527 BuildViewTestCase.setPackageOptions
     pub fn set_package_options(&mut self, options: &[&str]) {
         self.package_options = options.iter().map(|s| s.to_string()).collect();
         // Java: setUpSkyframe, then invalidatePackages(/* alsoConfigs= */ false).
@@ -1443,13 +1443,13 @@ impl BuildViewTestCase {
     }
 
     /// `useLoadingOptions`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1944 BuildViewTestCase.useLoadingOptions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1944 BuildViewTestCase.useLoadingOptions
     pub fn use_loading_options(&mut self, options: &[&str]) {
         self.loading_options = options.iter().map(|s| s.to_string()).collect();
     }
 
     /// Invalidates all existing packages and configurations.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:593 BuildViewTestCase.invalidatePackages
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:593 BuildViewTestCase.invalidatePackages
     pub fn invalidate_packages(&mut self) {
         self.invalidate_everything();
         // Java: also invalidate all configurations (useConfiguration(configurationArgs)).
@@ -1460,7 +1460,7 @@ impl BuildViewTestCase {
     }
 
     /// Rewrites the MODULE.bazel file and reinitializes everything.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1220 BuildViewTestCase.rewriteModuleDotBazel
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1220 BuildViewTestCase.rewriteModuleDotBazel
     pub fn rewrite_module_dot_bazel(&mut self, lines: &[&str]) {
         self.scratch.overwrite_file("MODULE.bazel", lines);
         self.invalidate_packages();
@@ -1487,9 +1487,9 @@ impl BuildViewTestCase {
     /// (`BuildViewTestCase`, `ConfigurationTestCase`) or the test case's `delegatingSyscallCache`
     /// (`AnalysisTestCase`, and the loading-only mode, which stands for `SkyframeQueryHelper`'s
     /// executor: its delegate is `NO_CACHE` until a test sets one).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:336 BuildViewTestCase.initializeSkyframeExecutor
-    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:123 ConfigurationTestCase.initializeSkyframeExecutor
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:208 AnalysisTestCase.createSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:336 BuildViewTestCase.initializeSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:123 ConfigurationTestCase.initializeSkyframeExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:208 AnalysisTestCase.createSkyframeExecutor
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:407 SkyframeQueryHelper.createSkyframeExecutor
     fn executor_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
         if self.loading_only {
@@ -1506,7 +1506,7 @@ impl BuildViewTestCase {
     /// Sets the delegate of the test case's `delegatingSyscallCache` (`AnalysisTestCase`'s, or
     /// in loading-only mode `SkyframeQueryHelper`'s), which every executor of the test case
     /// reads.
-    // Java: com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:365 PostAnalysisQueryHelper.AnalysisHelper.setSyscallCache
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:365 PostAnalysisQueryHelper.AnalysisHelper.setSyscallCache
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:378 SkyframeQueryHelper.setSyscallCache
     pub fn set_syscall_cache(
         &self,
@@ -1546,7 +1546,7 @@ impl BuildViewTestCase {
         // nodes hold the command's target (the key's, outside its identity) and the command's
         // analysis services, so none outlives its command: a later command builds it again from
         // the target and services it has then.
-        // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:354 BuildViewForTesting.getRuleContextForTesting
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:354 BuildViewForTesting.getRuleContextForTesting
         // PORT: Blaze only. `delete` also takes every dirty node (Java's `isDirty()` clause,
         // AbstractInMemoryMemoizingEvaluator.java:219); Java's harness deletes nothing here
         // (AnalysisTestCase.useConfiguration, AnalysisTestCase.java:282), so the nodes the next
@@ -1576,7 +1576,7 @@ impl BuildViewTestCase {
     fn reset_graph(&mut self) {
         self.drop_graph();
         // Java builds a new BuildViewForTesting with the new executor.
-        // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:238 AnalysisTestCase.useRuleClassProvider
         self.new_build_view_for_testing();
     }
 
@@ -1598,7 +1598,7 @@ impl BuildViewTestCase {
 
     /// `new BuildViewForTesting(...)`: the state of
     /// [`Self::get_skyframe_evaluated_target_keys`] starts empty.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:111 BuildViewForTesting.currentActionLookupKeys
     fn new_build_view_for_testing(&mut self) {
         self.current_action_lookup_keys.clear();
         self.previous_proxy_node_keys.clear();
@@ -1608,7 +1608,7 @@ impl BuildViewTestCase {
     /// (a configured target key that only delegates to the key of another configuration is left
     /// out); the scan's keys and versions are kept for the next one. Without a graph (no update
     /// since the last reset) the scan sees no key.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:158 BuildViewForTesting.populateActionLookupKeyMapAndGetDiff
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:158 BuildViewForTesting.populateActionLookupKeyMapAndGetDiff
     fn populate_action_lookup_key_map_and_get_diff(&mut self) -> Vec<SkyKey> {
         let Some(evaluator) = self.incremental.current_evaluator() else {
             self.current_action_lookup_keys.clear();
@@ -1660,8 +1660,8 @@ impl BuildViewTestCase {
     /// `AnalysisTestCase.getSkyframeEvaluatedTargetKeys()`: the keys of
     /// [`Self::populate_action_lookup_key_map_and_get_diff`] since the scan the last update made
     /// before analysing, checked against the number of configured objects that update evaluated.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:613 AnalysisTestCase.getSkyframeEvaluatedTargetKeys
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:146 BuildViewForTesting.getSkyframeEvaluatedActionLookupKeyCountForTesting
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:613 AnalysisTestCase.getSkyframeEvaluatedTargetKeys
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:146 BuildViewForTesting.getSkyframeEvaluatedActionLookupKeyCountForTesting
     pub fn get_skyframe_evaluated_target_keys(&mut self) -> Vec<SkyKey> {
         let action_lookup_keys = self.populate_action_lookup_key_map_and_get_diff();
         let total = self
@@ -1681,7 +1681,7 @@ impl BuildViewTestCase {
 
     /// `AnalysisTestCase.assertNumberOfAnalyzedConfigurationsOfTargets`: for each label, how many
     /// of the configured target keys [`Self::get_skyframe_evaluated_target_keys`] gives have it.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:617 AnalysisTestCase.assertNumberOfAnalyzedConfigurationsOfTargets
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:617 AnalysisTestCase.assertNumberOfAnalyzedConfigurationsOfTargets
     pub fn assert_number_of_analyzed_configurations_of_targets(
         &mut self,
         targets_with_counts: &[(&str, usize)],
@@ -1757,7 +1757,7 @@ impl BuildViewTestCase {
     /// Changes the rule class provider to be used for the loading and the analysis phase: the
     /// configuration is reset to the defaults and the next request builds a new executor with
     /// the provider.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
     pub fn use_rule_class_provider(&mut self, rule_class_provider: RuleClassProviders) {
         self.rule_class_providers = Some(Arc::new(rule_class_provider));
         // Java: useConfiguration(), then a new executor (createSkyframeExecutor). The graph goes
@@ -1768,7 +1768,7 @@ impl BuildViewTestCase {
 
     /// [`Self::use_rule_class_provider`] with a provider shared between tests (Java passes the
     /// same `TestRuleClassProvider.getRuleClassProvider()` instance to every test).
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
     pub fn use_shared_rule_class_provider(&mut self, rule_class_provider: Arc<RuleClassProviders>) {
         self.rule_class_providers = Some(rule_class_provider);
         // Java: useConfiguration(), then a new executor (createSkyframeExecutor). The graph goes
@@ -1863,7 +1863,7 @@ impl BuildViewTestCase {
                 "--check_direct_dependencies=warning".to_string(),
             ],
         );
-        // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:558 BuildViewTestCase.parsePackageOptions
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:558 BuildViewTestCase.parsePackageOptions
         if self.kind == TestCaseKind::BuildView {
             parse(
                 &mut parser,
@@ -1980,7 +1980,7 @@ impl BuildViewTestCase {
     /// PORT: Java's `skyframeExecutor` exists without configurations; the harness holds an
     /// executor only together with its configurations (module documentation), so without one
     /// an executor over the current options is made for this call and dropped after it.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
     pub fn create_build_options(
         &mut self,
         args: &[&str],
@@ -2196,7 +2196,7 @@ impl BuildViewTestCase {
     }
 
     /// `getTargetConfiguration()`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1924 BuildViewTestCase.getTargetConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1924 BuildViewTestCase.getTargetConfiguration
     pub fn get_target_configuration(&mut self) -> Arc<BuildConfigurationValue> {
         if self.kind == TestCaseKind::Analysis {
             // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:351 AnalysisTestCase.getTargetConfiguration
@@ -2212,7 +2212,7 @@ impl BuildViewTestCase {
     }
 
     /// `getExecConfiguration()`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1928 BuildViewTestCase.getExecConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1928 BuildViewTestCase.getExecConfiguration
     pub fn get_exec_configuration(&mut self) -> Arc<BuildConfigurationValue> {
         if self.kind == TestCaseKind::Analysis {
             // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:355 AnalysisTestCase.getExecConfiguration
@@ -2228,7 +2228,7 @@ impl BuildViewTestCase {
     }
 
     /// `getConfiguration(ConfiguredTarget)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1940 BuildViewTestCase.getConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1940 BuildViewTestCase.getConfiguration
     pub fn get_configuration(
         &mut self,
         ct: &ConfiguredTarget,
@@ -2242,7 +2242,7 @@ impl BuildViewTestCase {
 
     /// `createConfiguration(args...)`: a configuration for the given options (with the current
     /// defaults), in the current evaluator.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:453 BuildViewTestCase.createConfiguration
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:453 BuildViewTestCase.createConfiguration
     pub fn create_configuration(&mut self, args: &[&str]) -> Arc<BuildConfigurationValue> {
         let saved = std::mem::replace(
             &mut self.configuration_args,
@@ -2297,7 +2297,7 @@ impl BuildViewTestCase {
     // Loading.
 
     /// `getTarget(label)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:468 BuildViewTestCase.getTarget
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:468 BuildViewTestCase.getTarget
     pub fn get_target(&mut self, label: &str) -> Result<Target, NoSuchThingOrInterrupted> {
         let label = parse_label(label);
         let handler = self.event_handler();
@@ -2311,7 +2311,7 @@ impl BuildViewTestCase {
     }
 
     /// Checks that loading the given target fails with the expected error message.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:489 BuildViewTestCase.assertTargetError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:489 BuildViewTestCase.assertTargetError
     pub fn assert_target_error(&mut self, label: &str, expected_error: &str) {
         if self.get_target(label).is_ok() {
             panic!("Expected loading phase failure for target {label}");
@@ -2320,7 +2320,7 @@ impl BuildViewTestCase {
     }
 
     /// Create and return a scratch rule.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1292 BuildViewTestCase.scratchRule
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1292 BuildViewTestCase.scratchRule
     pub fn scratch_rule(&mut self, package_name: &str, rule_name: &str, lines: &[&str]) -> Target {
         // Allow to create the BUILD file also in the top package.
         let build_file_path_string = if package_name.is_empty() {
@@ -2344,14 +2344,14 @@ impl BuildViewTestCase {
     // Configured targets.
 
     /// `getConfiguredTarget(label)`, in the target configuration.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1081 BuildViewTestCase.getConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1081 BuildViewTestCase.getConfiguredTarget
     pub fn get_configured_target(&mut self, label: &str) -> Option<ConfiguredTarget> {
         let config = self.get_target_configuration();
         self.get_configured_target_in(label, Some(&config))
     }
 
     /// `getConfiguredTarget(label, config)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1113 BuildViewTestCase.getConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1113 BuildViewTestCase.getConfiguredTarget
     pub fn get_configured_target_in(
         &mut self,
         label: &str,
@@ -2362,7 +2362,7 @@ impl BuildViewTestCase {
     }
 
     /// `getConfiguredTargetAndData(label)`, in the target configuration.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1137 BuildViewTestCase.getConfiguredTargetAndData
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1137 BuildViewTestCase.getConfiguredTargetAndData
     pub fn get_configured_target_and_data(
         &mut self,
         label: &str,
@@ -2429,14 +2429,14 @@ impl BuildViewTestCase {
     }
 
     /// `getExecConfiguredTarget(label)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1169 BuildViewTestCase.getExecConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1169 BuildViewTestCase.getExecConfiguredTarget
     pub fn get_exec_configured_target(&mut self, label: &str) -> Option<ConfiguredTarget> {
         let config = self.get_exec_configuration();
         self.get_configured_target_in(label, Some(&config))
     }
 
     /// `getFileConfiguredTarget(label)`: the artifact of a file target.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1149 BuildViewTestCase.getFileConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1149 BuildViewTestCase.getFileConfiguredTarget
     pub fn get_file_configured_target(&mut self, label: &str) -> ConfiguredTarget {
         let ct = self
             .get_configured_target(label)
@@ -2452,7 +2452,7 @@ impl BuildViewTestCase {
     }
 
     /// `getArtifact(label)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1157 BuildViewTestCase.getArtifact
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1157 BuildViewTestCase.getArtifact
     pub fn get_artifact(&mut self, label: &str) -> Artifact {
         let target = self
             .get_configured_target(label)
@@ -2462,7 +2462,7 @@ impl BuildViewTestCase {
     }
 
     /// `scratchConfiguredTarget(packageName, ruleName, lines...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1233 BuildViewTestCase.scratchConfiguredTarget
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1233 BuildViewTestCase.scratchConfiguredTarget
     pub fn scratch_configured_target(
         &mut self,
         package_name: &str,
@@ -2474,7 +2474,7 @@ impl BuildViewTestCase {
     }
 
     /// `scratchConfiguredTargetAndData(packageName, ruleName, lines...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1263 BuildViewTestCase.scratchConfiguredTargetAndData
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1263 BuildViewTestCase.scratchConfiguredTargetAndData
     pub fn scratch_configured_target_and_data(
         &mut self,
         package_name: &str,
@@ -2490,14 +2490,14 @@ impl BuildViewTestCase {
     }
 
     /// `view.hasErrors(target)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:210 BuildViewForTesting.hasErrors
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:210 BuildViewForTesting.hasErrors
     pub fn has_errors(configured_target: Option<&ConfiguredTarget>) -> bool {
         configured_target.is_none()
     }
 
     /// Check that configuration of the target named 'ruleName' in the specified BUILD file fails
     /// with an error message containing 'expectedErrorMessage'.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1314 BuildViewTestCase.checkError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1314 BuildViewTestCase.checkError
     pub fn check_error(
         &mut self,
         package_name: &str,
@@ -2519,7 +2519,7 @@ impl BuildViewTestCase {
 
     /// Check that configuration of the target named 'label' fails with an error message
     /// containing 'expectedErrorMessage'.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1362 BuildViewTestCase.checkError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1362 BuildViewTestCase.checkError
     pub fn check_error_for_label(&mut self, label: &str, expected_error_message: &str) -> Event {
         self.event_collector.clear();
         self.remove_fail_fast_handler(); // expect errors
@@ -2534,7 +2534,7 @@ impl BuildViewTestCase {
     }
 
     /// Checks whether loading the given target results in the specified error message.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1380 BuildViewTestCase.checkLoadingPhaseError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1380 BuildViewTestCase.checkLoadingPhaseError
     pub fn check_loading_phase_error(&mut self, target: &str, expected_error_message: &str) {
         self.remove_fail_fast_handler();
         // The error happens during the loading of the Starlark file so checkError doesn't work
@@ -2549,7 +2549,7 @@ impl BuildViewTestCase {
     /// Check that configuration of the target named 'ruleName' in the specified BUILD file
     /// reports a warning message ending in 'expectedWarningMessage', and that no errors were
     /// reported.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1397 BuildViewTestCase.checkWarning
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1397 BuildViewTestCase.checkWarning
     pub fn check_warning(
         &mut self,
         package_name: &str,
@@ -2567,7 +2567,7 @@ impl BuildViewTestCase {
     }
 
     /// `getExecutable(label)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1892 BuildViewTestCase.getExecutable
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1892 BuildViewTestCase.getExecutable
     pub fn get_executable_of(&mut self, label: &str) -> Option<Artifact> {
         let target = self
             .get_configured_target(label)
@@ -2576,7 +2576,7 @@ impl BuildViewTestCase {
     }
 
     /// `getFilesToRun(label)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1904 BuildViewTestCase.getFilesToRun
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1904 BuildViewTestCase.getFilesToRun
     pub fn get_files_to_run_of(&mut self, label: &str) -> NestedSet<Artifact> {
         let target = self
             .get_configured_target(label)
@@ -2585,7 +2585,7 @@ impl BuildViewTestCase {
     }
 
     /// `getKnownConfigurations(label)`: the configurations in which the label was configured.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1183 BuildViewTestCase.getKnownConfigurations
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1183 BuildViewTestCase.getKnownConfigurations
     pub fn get_known_configurations(
         &mut self,
         label: &str,
@@ -2616,7 +2616,7 @@ impl BuildViewTestCase {
     // Actions.
 
     /// The actions registered by `label`'s configured target (in the target configuration).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1874 BuildViewTestCase.getActions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1874 BuildViewTestCase.getActions
     pub fn get_actions(&mut self, label: &str) -> Vec<blaze_actions::ActionRef> {
         let config = self.get_target_configuration();
         let key = ConfiguredTargetKey::builder()
@@ -2634,7 +2634,7 @@ impl BuildViewTestCase {
     }
 
     /// `getActions(label, mnemonic)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1866 BuildViewTestCase.getActions
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1866 BuildViewTestCase.getActions
     pub fn get_actions_with_mnemonic(
         &mut self,
         label: &str,
@@ -2648,7 +2648,7 @@ impl BuildViewTestCase {
 
     /// `getGeneratingAction(artifact)`: the action of the artifact's owner that has it as an
     /// output.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1001 BuildViewTestCase.getGeneratingAction
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1001 BuildViewTestCase.getGeneratingAction
     pub fn get_generating_action(
         &mut self,
         artifact: &Artifact,
@@ -2673,7 +2673,7 @@ impl BuildViewTestCase {
     }
 
     /// `getGeneratingActionForLabel(label)`: the action generating the single file of `label`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1704 BuildViewTestCase.getGeneratingActionForLabel
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1704 BuildViewTestCase.getGeneratingActionForLabel
     pub fn get_generating_action_for_label(
         &mut self,
         label: &str,
@@ -2684,7 +2684,7 @@ impl BuildViewTestCase {
 
     /// `getBinArtifact(packageRelativePath, owner)`: the derived artifact
     /// `<bin>/<owner's package>/<packageRelativePath>` owned by `owner`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1540 BuildViewTestCase.getBinArtifact
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1540 BuildViewTestCase.getBinArtifact
     pub fn get_bin_artifact(
         &mut self,
         package_relative_path: &str,
@@ -2701,7 +2701,7 @@ impl BuildViewTestCase {
 
     /// `getSourceArtifact(rootRelativePath, root)`: the artifact factory's source artifact (owner
     /// `ArtifactOwner.NULL_OWNER`).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1436 BuildViewTestCase.getSourceArtifact
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1436 BuildViewTestCase.getSourceArtifact
     pub fn get_source_artifact_in_root(
         &mut self,
         root_relative_path: &PathFragment,
@@ -2719,7 +2719,7 @@ impl BuildViewTestCase {
 
     /// `getSourceArtifact(name, owner)`: the source artifact `name` under the workspace root
     /// (`Root.fromPath(rootDirectory)`) with the given owner.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1440 BuildViewTestCase.getSourceArtifact
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1440 BuildViewTestCase.getSourceArtifact
     pub fn get_source_artifact_with_owner(
         &mut self,
         name: &str,
@@ -2739,7 +2739,7 @@ impl BuildViewTestCase {
     }
 
     /// `getSourceArtifact(name)`: the source artifact `name` under the workspace root.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1445 BuildViewTestCase.getSourceArtifact
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1445 BuildViewTestCase.getSourceArtifact
     pub fn get_source_artifact(&mut self, name: &str) -> Artifact {
         let root = blaze_vfs::Root::from_path(self.root_directory.clone());
         self.get_source_artifact_in_root(&PathFragment::create(name), &root)
@@ -2747,7 +2747,7 @@ impl BuildViewTestCase {
 
     /// `getDerivedArtifact(rootRelativePath, root, owner)` for a configured target's key: the
     /// output of one of the owner's actions with that path and root.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1455 BuildViewTestCase.getDerivedArtifact
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1455 BuildViewTestCase.getDerivedArtifact
     fn get_derived_artifact(
         &mut self,
         root_relative_path: &PathFragment,
@@ -2790,7 +2790,7 @@ impl BuildViewTestCase {
 
     /// `artifactsToStrings(artifacts)`: `AnalysisTestUtil.artifactsToStrings(targetConfig,
     /// artifacts)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1424 BuildViewTestCase.artifactsToStrings
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1424 BuildViewTestCase.artifactsToStrings
     pub fn artifacts_to_strings<'a>(
         &mut self,
         artifacts: impl IntoIterator<Item = &'a Artifact>,
@@ -2802,7 +2802,7 @@ impl BuildViewTestCase {
     /// `getGeneratingAction(target, outputName)`: the artifact of `filesToBuild` whose
     /// `prettyPrint()` equals `outputName` (a missing one throws `NoSuchElementException`), then
     /// its generating action (`null` when there is none).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:991 BuildViewTestCase.getGeneratingAction
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:991 BuildViewTestCase.getGeneratingAction
     pub fn get_generating_action_for_output(
         &mut self,
         target: &ConfiguredTarget,
@@ -2817,7 +2817,7 @@ impl BuildViewTestCase {
     // update (AnalysisTestCase / BuildViewTestCase).
 
     /// `AnalysisTestCase.update(labels...)` with `defaultFlags()`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:470 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:470 AnalysisTestCase.update
     pub fn update(&mut self, labels: &[&str]) -> Result<&AnalysisResult, UpdateError> {
         let flags = self.default_flags();
         self.update_with(&flags, &[], labels)
@@ -2827,7 +2827,7 @@ impl BuildViewTestCase {
     ///
     /// PORT: top-level aspects are not ported; a non-empty `aspects` fails loudly in
     /// `BuildView.update` (`BuildView.createTopLevelAspectKeys`) until the aspects wave lands.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:474 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:474 AnalysisTestCase.update
     pub fn update_with_aspects(
         &mut self,
         aspects: &[&str],
@@ -2838,7 +2838,7 @@ impl BuildViewTestCase {
     }
 
     /// `AnalysisTestCase.update(aspects, aspectsParameters, labels...)`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:478 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:478 AnalysisTestCase.update
     pub fn update_with_aspects_parameters(
         &mut self,
         aspects: &[&str],
@@ -2857,7 +2857,7 @@ impl BuildViewTestCase {
     /// aspectsParameters, labels...)`.
     ///
     /// PORT: the event bus is the reporter's (none).
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
     pub fn update_with(
         &mut self,
         config: &FlagBuilder,
@@ -2869,7 +2869,7 @@ impl BuildViewTestCase {
 
     /// `AnalysisTestCase.update(eventBus, config, explicitTargetPatterns, aspects,
     /// aspectsParameters, labels...)` with `explicitTargetPatterns`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
     pub fn update_with_explicit_target_patterns(
         &mut self,
         config: &FlagBuilder,
@@ -2891,7 +2891,7 @@ impl BuildViewTestCase {
 
     /// `AnalysisTestCase.update(eventBus, config, explicitTargetPatterns, aspects,
     /// aspectsParameters, labels...)` with `aspectsParameters`.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
     fn update_with_parameters(
         &mut self,
         config: &FlagBuilder,
@@ -2939,7 +2939,7 @@ impl BuildViewTestCase {
 
     /// `BuildViewTestCase.update(targets, aspects, keepGoing, loadingPhaseThreads, doAnalysis,
     /// eventBus)`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1970 BuildViewTestCase.update
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1970 BuildViewTestCase.update
     pub fn update_targets(
         &mut self,
         targets: &[&str],
@@ -3017,7 +3017,7 @@ impl BuildViewTestCase {
         // BuildViewForTesting.update scans the graph after loading, before BuildView.update. The
         // executor and the configurations of createBuildView exist from `state()` above, so the
         // scan sees the nodes their creation evaluated (the platforms), as Java's does.
-        // Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:233 BuildViewForTesting.update
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:233 BuildViewForTesting.update
         self.populate_action_lookup_key_map_and_get_diff();
         let is_analysis = self.kind == TestCaseKind::Analysis;
         let state = self.state();
@@ -3051,7 +3051,7 @@ impl BuildViewTestCase {
         // OutputGroupInfo.DEFAULT_GROUPS) to BuildView.update as `topLevelOptions`.
         // PORT: Blaze's BuildView.update reads it from the executor (see
         // `SkyframeExecutor::set_top_level_artifact_context_for_conflict_pruning`).
-        // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:82 AnalysisTestUtil.TOP_LEVEL_ARTIFACT_CONTEXT
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:82 AnalysisTestUtil.TOP_LEVEL_ARTIFACT_CONTEXT
         state
             .executor
             .set_top_level_artifact_context_for_conflict_pruning(
@@ -3077,7 +3077,7 @@ impl BuildViewTestCase {
         self.analysis_result.as_ref().expect("analysis result")
     }
 
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:646 AnalysisTestCase.clearAnalysisResult
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:646 AnalysisTestCase.clearAnalysisResult
     pub fn clear_analysis_result(&mut self) {
         self.analysis_result = None;
         self.result_graph = None;
@@ -3090,7 +3090,7 @@ impl BuildViewTestCase {
     /// PORT: the action is then found among the value's actions by output
     /// ([`Self::get_generating_action`]) rather than by `getActionIndex()`; both name the same
     /// action of the same value.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:638 AnalysisTestCase.getActionGraph
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:638 AnalysisTestCase.getActionGraph
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2702 SkyframeExecutor.getGeneratingAction
     pub fn get_action_graph_generating_action(
         &mut self,
@@ -3114,7 +3114,7 @@ impl BuildViewTestCase {
         self.get_generating_action(artifact)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:356 AnalysisTestCase.ensureUpdateWasCalled
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:356 AnalysisTestCase.ensureUpdateWasCalled
     pub fn ensure_update_was_called(&self) {
         blaze_util::check_state!(
             self.analysis_result.is_some(),
@@ -3165,8 +3165,8 @@ impl BuildViewTestCase {
     /// the provider defined by the .bzl file of the target's rule class.
     ///
     /// PORT: Java overloads `getStarlarkProvider`; this overload is named after its argument.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:882 BuildViewTestCase.getStarlarkProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:882 BuildViewTestCase.getStarlarkProvider
     pub fn get_starlark_provider_by_symbol(
         &mut self,
         target: &ConfiguredTarget,
@@ -3189,7 +3189,7 @@ impl BuildViewTestCase {
 
     /// `AnalysisTestCase.getStarlarkProvider(ProviderCollection target, String label, String
     /// providerSymbol)` for an aspect.
-    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:715 AnalysisTestCase.getStarlarkProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:715 AnalysisTestCase.getStarlarkProvider
     pub fn get_starlark_provider_of_aspect(
         aspect: &AspectValue,
         bzl_label: &str,
@@ -3204,7 +3204,7 @@ impl BuildViewTestCase {
 
     /// `BuildViewTestCase.getAspect(label)`: the only done aspect node whose aspect name is
     /// `label`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1205 BuildViewTestCase.getAspect
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1205 BuildViewTestCase.getAspect
     pub fn get_aspect(&mut self, label: &str) -> Arc<AspectValue> {
         let ev = self.get_evaluator();
         let values: Vec<Arc<AspectValue>> = ev
@@ -3235,7 +3235,7 @@ impl BuildViewTestCase {
     /// PORT: Java re-resolves the target's dependencies with `DependencyResolver`; here they are
     /// the configured targets of the `ConfiguredTargetKey` edges of the target's node in the
     /// graph, in edge order.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:744 BuildViewTestCase.getDirectPrerequisites
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:744 BuildViewTestCase.getDirectPrerequisites
     pub fn get_direct_prerequisites(&mut self, target: &ConfiguredTarget) -> Vec<ConfiguredTarget> {
         let key = SkyKey::new(
             ConfiguredTargetKey::builder()
@@ -3260,7 +3260,7 @@ impl BuildViewTestCase {
 
     /// `BuildViewTestCase.getDirectPrerequisite(target, label)`: the first direct prerequisite
     /// whose original label is `label`.
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:753 BuildViewTestCase.getDirectPrerequisite
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:753 BuildViewTestCase.getDirectPrerequisite
     pub fn get_direct_prerequisite(
         &mut self,
         target: &ConfiguredTarget,
@@ -3274,7 +3274,7 @@ impl BuildViewTestCase {
 
     /// `getStarlarkProvider(target, providerSymbol)` with the provider's key (`load(bzl,
     /// symbol)` in Java: the caller builds the `StarlarkProvider.Key`).
-    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:882 BuildViewTestCase.getStarlarkProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:882 BuildViewTestCase.getStarlarkProvider
     pub fn get_starlark_provider(
         target: &ConfiguredTarget,
         bzl_label: &str,
@@ -3293,7 +3293,7 @@ impl BuildViewTestCase {
 ///
 /// PORT: the reader is process-wide (Java: a static of `EvalException`); every test's files are
 /// at absolute paths of the one real file system, so the readers of concurrent tests agree.
-// Java: com/google/devtools/build/lib/testutil/FoundationTestCase.java:88 FoundationTestCase.initializeFileSystemAndDirectories
+// Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:88 FoundationTestCase.initializeFileSystemAndDirectories
 fn install_source_reader(fs: &blaze_vfs::FileSystemRef) {
     let fs = fs.clone();
     blaze_starlark::error::set_source_reader_supplier(Arc::new(move |loc| {
@@ -3315,7 +3315,7 @@ fn install_source_reader(fs: &blaze_vfs::FileSystemRef) {
 }
 
 /// `AnalysisTestUtil.execOptions(targetOptions, skyframeExecutor, handler)`.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:393 AnalysisTestUtil.execOptions
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:393 AnalysisTestUtil.execOptions
 pub fn exec_options(
     skyframe_executor: &SkyframeExecutor,
     target_options: &Arc<BuildOptions>,
@@ -3349,7 +3349,6 @@ pub fn exec_options(
 
     // skyframeExecutor.getStarlarkExecTransition(targetOptionsWithScopeInfo, handler): the .bzl
     // named by --experimental_exec_config, loaded through BZL_LOAD on the executor's evaluator.
-    let semantics = Arc::new(blaze_starlark::StarlarkSemantics::default());
     let exec_transition = skyframe_executor
         .get_starlark_exec_transition(&target_options_with_scope_info, handler.clone())
         .unwrap_or_else(|e| panic!("{e:?}"))
@@ -3361,7 +3360,6 @@ pub fn exec_options(
         &target_options_with_scope_info,
         &exec_transition,
         host_platform.as_ref(),
-        &semantics,
         handler.as_ref(),
     )
     .unwrap_or_else(|_| panic!("InterruptedException"))
@@ -3431,7 +3429,7 @@ pub fn has_error(result: &AnalysisResult) -> bool {
 }
 
 /// `getFilesToBuild(target)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1845 BuildViewTestCase.getFilesToBuild
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1845 BuildViewTestCase.getFilesToBuild
 pub fn get_files_to_build(target: &ConfiguredTarget) -> NestedSet<Artifact> {
     target
         .get_provider::<FileProvider>()
@@ -3441,7 +3439,7 @@ pub fn get_files_to_build(target: &ConfiguredTarget) -> NestedSet<Artifact> {
 }
 
 /// `getExecutable(target)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1896 BuildViewTestCase.getExecutable
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1896 BuildViewTestCase.getExecutable
 pub fn get_executable(target: &ConfiguredTarget) -> Option<Artifact> {
     target
         .get_provider::<FilesToRunProvider>()
@@ -3451,7 +3449,7 @@ pub fn get_executable(target: &ConfiguredTarget) -> Option<Artifact> {
 }
 
 /// `getFilesToRun(target)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1900 BuildViewTestCase.getFilesToRun
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1900 BuildViewTestCase.getFilesToRun
 pub fn get_files_to_run(target: &ConfiguredTarget) -> NestedSet<Artifact> {
     target
         .get_provider::<FilesToRunProvider>()
@@ -3461,7 +3459,7 @@ pub fn get_files_to_run(target: &ConfiguredTarget) -> NestedSet<Artifact> {
 }
 
 /// `getDefaultRunfiles(target)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1916 BuildViewTestCase.getDefaultRunfiles
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1916 BuildViewTestCase.getDefaultRunfiles
 pub fn get_default_runfiles(target: &ConfiguredTarget) -> Runfiles {
     target
         .get_provider::<RunfilesProvider>()
@@ -3471,7 +3469,7 @@ pub fn get_default_runfiles(target: &ConfiguredTarget) -> Runfiles {
 }
 
 /// `getDataRunfiles(target)`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1920 BuildViewTestCase.getDataRunfiles
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1920 BuildViewTestCase.getDataRunfiles
 pub fn get_data_runfiles(target: &ConfiguredTarget) -> Runfiles {
     target
         .get_provider::<RunfilesProvider>()
@@ -3481,7 +3479,7 @@ pub fn get_data_runfiles(target: &ConfiguredTarget) -> Runfiles {
 }
 
 /// `getOutputGroup(target, outputGroup)`: the group's files, empty without `OutputGroupInfo`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1879 BuildViewTestCase.getOutputGroup
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1879 BuildViewTestCase.getOutputGroup
 pub fn get_output_group(target: &ConfiguredTarget, output_group: &str) -> NestedSet<Artifact> {
     use blaze_analysis::providers::output_group_info::OutputGroupInfo;
     match target.get(&blaze_packages::starlark_defs::builtin_providers::OUTPUT_GROUP_INFO.key()) {
@@ -3493,13 +3491,13 @@ pub fn get_output_group(target: &ConfiguredTarget, output_group: &str) -> Nested
 }
 
 /// `ActionsTestUtil.prettyArtifactNames`: each artifact's `prettyPrint()`.
-// Java: com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:626 ActionsTestUtil.prettyArtifactNames
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:626 ActionsTestUtil.prettyArtifactNames
 pub fn pretty_artifact_names<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> Vec<String> {
     artifacts.into_iter().map(|a| a.pretty_print()).collect()
 }
 
 /// `ActionsTestUtil.baseArtifactNames`: each artifact's exec path base name.
-// Java: com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:600 ActionsTestUtil.baseArtifactNames
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:600 ActionsTestUtil.baseArtifactNames
 pub fn base_artifact_names<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> Vec<String> {
     artifacts
         .into_iter()
@@ -3508,7 +3506,7 @@ pub fn base_artifact_names<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>
 }
 
 /// `ActionsTestUtil.execPaths`.
-// Java: com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:610 ActionsTestUtil.execPaths
+// Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:610 ActionsTestUtil.execPaths
 pub fn exec_paths<'a>(artifacts: impl IntoIterator<Item = &'a Artifact>) -> Vec<String> {
     artifacts
         .into_iter()

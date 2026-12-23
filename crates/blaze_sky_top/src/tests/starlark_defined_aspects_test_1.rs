@@ -35,7 +35,7 @@ fn new_test() -> AnalysisTestCase {
     BuildViewTestCase::analysis_test_case()
 }
 
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:88 StarlarkDefinedAspectsTest.keepGoing
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:88 StarlarkDefinedAspectsTest.keepGoing
 fn keep_going() -> bool {
     false
 }
@@ -44,7 +44,7 @@ fn keep_going() -> bool {
 // Private helpers of the Java test class (and of AnalysisTestCase).
 
 /// `getAspectDescriptions(analysisResult)`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:260 StarlarkDefinedAspectsTest.getAspectDescriptions
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:260 StarlarkDefinedAspectsTest.getAspectDescriptions
 fn get_aspect_descriptions(analysis_result: &AnalysisResult) -> Vec<String> {
     analysis_result
         .get_aspects_map()
@@ -60,7 +60,7 @@ fn get_aspect_descriptions(analysis_result: &AnalysisResult) -> Vec<String> {
 }
 
 /// `getLabelsToBuild(analysisResult)`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:318 StarlarkDefinedAspectsTest.getLabelsToBuild
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:318 StarlarkDefinedAspectsTest.getLabelsToBuild
 fn get_labels_to_build(analysis_result: &AnalysisResult) -> Vec<String> {
     analysis_result
         .get_targets_to_build()
@@ -70,7 +70,7 @@ fn get_labels_to_build(analysis_result: &AnalysisResult) -> Vec<String> {
 }
 
 /// `getOutputGroupContents(outputGroupInfo, groupName)`.
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:1593 StarlarkDefinedAspectsTest.getOutputGroupContents
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:1593 StarlarkDefinedAspectsTest.getOutputGroupContents
 fn get_output_group_contents(output_group_info: &OutputGroupInfo, group_name: &str) -> Vec<String> {
     output_group_info
         .get_output_group(group_name)
@@ -119,7 +119,7 @@ fn starlark_provider_key(label: &str, symbol: &str) -> ProviderKey {
 
 /// `AnalysisTestCase.getStarlarkProvider(ProviderCollection, label, providerSymbol)` for an
 /// aspect.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:715 AnalysisTestCase.getStarlarkProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:715 AnalysisTestCase.getStarlarkProvider
 fn get_starlark_provider_of_aspect(
     aspect: &AspectValue,
     label: &str,
@@ -133,7 +133,7 @@ fn get_starlark_provider_of_aspect(
 
 /// `AnalysisTestCase.getStarlarkProvider(ConfiguredTarget, providerSymbol)`: the provider
 /// defined by the .bzl file of the target's rule class.
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:702 AnalysisTestCase.getStarlarkProvider
 fn get_starlark_provider(
     t: &mut AnalysisTestCase,
     target: &ConfiguredTarget,
@@ -2592,7 +2592,7 @@ fn aspect_fragment_access_error() {
     );
 }
 
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:2198 StarlarkDefinedAspectsTest.analyzeConfiguredTargetForAspectFragment
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:2198 StarlarkDefinedAspectsTest.analyzeConfiguredTargetForAspectFragment
 fn analyze_configured_target_for_aspect_fragment(
     t: &mut AnalysisTestCase,
     full_field_name: &str,
@@ -2685,7 +2685,7 @@ repro(name = 'r2', deps = [':r1'])
     build_target_and_check_rule_info(&mut t, &["@@//test:r1"]);
 }
 
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:2271 StarlarkDefinedAspectsTest.buildTargetAndCheckRuleInfo
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:2271 StarlarkDefinedAspectsTest.buildTargetAndCheckRuleInfo
 fn build_target_and_check_rule_info(t: &mut AnalysisTestCase, expected_labels: &[&str]) {
     let configured_target = t
         .update_with_aspects(&[], &["//test:r2"])
@@ -2697,7 +2697,7 @@ fn build_target_and_check_rule_info(t: &mut AnalysisTestCase, expected_labels: &
     assert_contains_exactly(&rule_info_value, expected_labels);
 }
 
-// Java: com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:2280 StarlarkDefinedAspectsTest.aspectBzlFile
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:2280 StarlarkDefinedAspectsTest.aspectBzlFile
 fn aspect_bzl_file(attr_aspects: &str) -> Vec<String> {
     [
         "AspectInfo = provider()",

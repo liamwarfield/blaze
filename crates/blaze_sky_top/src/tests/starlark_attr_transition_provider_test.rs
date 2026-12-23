@@ -1752,7 +1752,6 @@ filegroup(name = "d")
         ],
     );
     let from = t.get_target_configuration();
-    let semantics = Arc::new(blaze_starlark::StarlarkSemantics::default());
     // The checksum of the options the `dep` attribute's transition makes from the target
     // configuration's.
     let mut transitioned_checksum = |name: &str| {
@@ -1780,7 +1779,7 @@ filegroup(name = "d")
         .unwrap_or_else(|e| panic!("TransitionCreationException: {}", e.0));
         let handler = t.event_handler();
         let outputs = transition
-            .apply_arc(from.get_options(), &*handler, &semantics)
+            .apply_arc(from.get_options(), &*handler)
             .unwrap_or_else(|_| panic!("//t:{name}: interrupted"));
         t.assert_no_events();
         assert_eq!(outputs.len(), 1, "//t:{name}");

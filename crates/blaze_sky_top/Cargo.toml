@@ -58,6 +58,8 @@ blaze_bep = { path = "../blaze_bep" }
 blaze_shell = { path = "../blaze_shell" }
 
 [dev-dependencies]
+# CcToolchainVariables and CompileBuildVariables (compile_build_variables_test).
+blaze_cc_features = { path = "../blaze_cc_features" }
 # The engine's test hooks for this crate's own harness build.
 blaze_skyframe = { path = "../blaze_skyframe", features = ["testing"] }
 # The shared ActionsTestUtil helpers (action_template_expansion_function_test).

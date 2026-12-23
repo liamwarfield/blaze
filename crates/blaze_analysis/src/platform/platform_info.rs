@@ -600,7 +600,7 @@ mod tests {
         ConstraintValueInfo::create(setting.clone(), label(l))
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java builder
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java builder
     #[test]
     fn builder() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:s1"));
@@ -621,7 +621,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java constraints_parentPlatform_noOverlaps
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java constraints_parentPlatform_noOverlaps
     #[test]
     fn constraints_parent_platform_no_overlaps() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:s1"));
@@ -649,7 +649,7 @@ mod tests {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java constraints_parentPlatform_overlaps
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java constraints_parentPlatform_overlaps
     #[test]
     fn constraints_parent_platform_overlaps() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:s1"));
@@ -679,7 +679,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java constraints_overlappingError
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java constraints_overlappingError
     #[test]
     fn constraints_overlapping_error() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:basic"));
@@ -710,7 +710,7 @@ mod tests {
             .unwrap()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties
     #[test]
     fn remote_execution_properties() {
         assert_eq!(
@@ -719,7 +719,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_keep
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_keep
     #[test]
     fn remote_execution_properties_parent_platform_keep() {
         let parent = with_remote("parent properties");
@@ -732,7 +732,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_override
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_override
     #[test]
     fn remote_execution_properties_parent_platform_override() {
         let parent = with_remote("parent properties");
@@ -747,7 +747,7 @@ mod tests {
         assert!(platform_info.exec_properties().is_empty());
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_merge
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_merge
     #[test]
     fn remote_execution_properties_parent_platform_merge() {
         let parent = with_remote("parent properties");
@@ -763,7 +763,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_merge_noParent
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_merge_noParent
     #[test]
     fn remote_execution_properties_parent_platform_merge_no_parent() {
         let platform_info = with_remote("child {PARENT_REMOTE_EXECUTION_PROPERTIES} properties");
@@ -773,7 +773,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_merge_parentNotSet
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentPlatform_merge_parentNotSet
     #[test]
     fn remote_execution_properties_parent_platform_merge_parent_not_set() {
         let parent = PlatformInfo::builder().build().unwrap();
@@ -789,7 +789,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentSpecifiesExecProperties_error
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java remoteExecutionProperties_parentSpecifiesExecProperties_error
     #[test]
     fn remote_execution_properties_parent_specifies_exec_properties_error() {
         let parent = PlatformInfo::builder()
@@ -809,7 +809,7 @@ mod tests {
         ));
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_empty
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_empty
     #[test]
     fn exec_properties_empty() {
         let platform_info = PlatformInfo::builder()
@@ -819,7 +819,7 @@ mod tests {
         assert!(platform_info.exec_properties().is_empty());
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_one
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_one
     #[test]
     fn exec_properties_one() {
         let platform_info = PlatformInfo::builder()
@@ -832,7 +832,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_parentPlatform_keep
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_parentPlatform_keep
     #[test]
     fn exec_properties_parent_platform_keep() {
         let parent = PlatformInfo::builder()
@@ -848,7 +848,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_parentPlatform_inheritance
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_parentPlatform_inheritance
     #[test]
     fn exec_properties_parent_platform_inheritance() {
         let parent = PlatformInfo::builder()
@@ -872,7 +872,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_remoteExecProperties_error
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_remoteExecProperties_error
     #[test]
     fn exec_properties_remote_exec_properties_error() {
         let mut builder = PlatformInfo::builder();
@@ -885,7 +885,7 @@ mod tests {
         ));
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_parentSpecifiesRemoteExecutionProperties_error
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java execProperties_parentSpecifiesRemoteExecutionProperties_error
     #[test]
     fn exec_properties_parent_specifies_remote_execution_properties_error() {
         let parent = PlatformInfo::builder()
@@ -904,13 +904,13 @@ mod tests {
         ));
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags_empty
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags_empty
     #[test]
     fn flags_empty() {
         assert!(PlatformInfo::builder().build().unwrap().flags().is_empty());
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags
     #[test]
     fn flags() {
         let platform_info = PlatformInfo::builder()
@@ -923,7 +923,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags_parentPlatform_keep
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags_parentPlatform_keep
     #[test]
     fn flags_parent_platform_keep() {
         let parent = PlatformInfo::builder()
@@ -940,7 +940,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags_parentPlatform_inheritance
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java flags_parentPlatform_inheritance
     #[test]
     fn flags_parent_platform_inheritance() {
         let parent = PlatformInfo::builder()
@@ -954,7 +954,7 @@ mod tests {
         assert_eq!(platform_info.flags(), ["--cpu=arm", "--cpu=k8"]);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java requiredSettings_empty
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java requiredSettings_empty
     #[test]
     fn required_settings_empty() {
         assert!(
@@ -966,7 +966,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java configMatchingProvider
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java configMatchingProvider
     fn config_matching_provider(l: &str, matches: bool) -> ConfigMatchingProvider {
         use crate::config::config_matching_provider::{Diff, MatchResult};
         ConfigMatchingProvider::create(
@@ -982,7 +982,7 @@ mod tests {
         )
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java requiredSettings
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java requiredSettings
     #[test]
     fn required_settings() {
         let platform_info = PlatformInfo::builder()
@@ -1003,7 +1003,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java requiredSettings_parentPlatform_areIgnored
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java requiredSettings_parentPlatform_areIgnored
     #[test]
     fn required_settings_parent_platform_are_ignored() {
         let parent = PlatformInfo::builder()
@@ -1019,7 +1019,7 @@ mod tests {
         assert!(platform_info.required_settings().is_empty());
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java equalsTester
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/PlatformInfoTest.java equalsTester
     #[test]
     fn equals_tester() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:basic"));

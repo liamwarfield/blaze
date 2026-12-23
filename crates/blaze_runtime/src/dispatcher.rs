@@ -533,27 +533,18 @@ impl BlazeCommandDispatcher {
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:447 BlazeCommandDispatcher.execExclusively
         let mut starlark_cpu_profile_started = false;
         if !common_options.starlark_cpu_profile.is_empty() {
-            // createInstrumentationOutput("starlarkCpuProfile",
-            // PathFragment.create(starlarkCpuProfile), WORKING_DIRECTORY_OR_HOME, env,
-            // storedEventHandler, null, null): Bazel has no redirecting builder.
-            // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:128 InstrumentationOutputFactory.createInstrumentationOutput
-            if common_options.redirect_local_instrumentation_output_writes {
-                stored_event_handler.handle(HandlerEvent::warn(
-                    "Redirecting to write Instrumentation Output on a different machine is not \
-                     supported. Defaulting to writing output locally.",
-                ));
-            }
-            let starlark_cpu_profile = crate::profiler_init::LocalInstrumentationOutput::new(
-                "starlarkCpuProfile",
-                env.get_working_directory()
-                    .get_relative(&blaze_vfs::PathFragment::create(
-                        &common_options.starlark_cpu_profile,
-                    )),
-                None,
-                None,
-                None,
-                false,
-            );
+            let starlark_cpu_profile = env
+                .get_runtime()
+                .get_instrumentation_output_factory()
+                .create_instrumentation_output(
+                    /* name= */ "starlarkCpuProfile",
+                    &blaze_vfs::PathFragment::create(&common_options.starlark_cpu_profile),
+                    crate::instrumentation_output_factory::DestinationRelativeTo::WORKING_DIRECTORY_OR_HOME,
+                    &crate::instrumentation_output_factory::InstrumentationOutputEnv::of(&env),
+                    &mut |m| stored_event_handler.handle(HandlerEvent::warn(m)),
+                    /* append= */ None,
+                    /* internal= */ None,
+                );
             let out = match starlark_cpu_profile.create_output_stream() {
                 Ok(out) => out,
                 Err(ex) => {

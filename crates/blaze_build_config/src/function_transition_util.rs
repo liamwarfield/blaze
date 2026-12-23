@@ -3,7 +3,6 @@
 //! `analysis/config/ExecutionTransitionFactory.java` (the exec transition finalizer).
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use blaze_cmdline::label_constants::{
@@ -17,7 +16,6 @@ use blaze_optdefs::fragment::core_options::{
 };
 use blaze_optdefs::fragment::platform_options::PlatformOptions;
 use blaze_options::{Foreign, OptionMetadataTag, OptionsParsingException, Value as OptionValue};
-use blaze_starlark::StarlarkSemantics;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::build_options::{
@@ -40,7 +38,6 @@ pub fn apply_and_validate(
     starlark_transition: &StarlarkDefinedConfigTransition,
     allow_non_configurable_flag_changes: bool,
     is_exec_transition: bool,
-    semantics: &Arc<StarlarkSemantics>,
     handler: &dyn EventHandler,
 ) -> Result<Option<IndexMap<String, BuildOptions>>, crate::starlark_transition::TransitionInterrupted>
 {
@@ -50,7 +47,6 @@ pub fn apply_and_validate(
         allow_non_configurable_flag_changes,
         is_exec_transition,
         &crate::starlark_transition::EmptyTransitionAttrs,
-        semantics,
         handler,
     )
 }
@@ -64,7 +60,6 @@ pub fn apply_and_validate_with_attrs(
     allow_non_configurable_flag_changes: bool,
     is_exec_transition: bool,
     attr: &dyn TransitionAttrObject,
-    semantics: &Arc<StarlarkSemantics>,
     handler: &dyn EventHandler,
 ) -> Result<Option<IndexMap<String, BuildOptions>>, crate::starlark_transition::TransitionInterrupted>
 {
@@ -123,7 +118,6 @@ pub fn apply_and_validate_with_attrs(
             &settings,
             &option_info_map,
             attr,
-            semantics,
             handler,
         ) {
             Ok(Some(transitions)) => transitions,
@@ -1197,7 +1191,6 @@ pub fn function_split_transition_split(
     starlark_transition: &StarlarkDefinedConfigTransition,
     allow_immutable_flag_changes: bool,
     is_exec_transition_provider: bool,
-    semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn EventHandler,
 ) -> Result<IndexMap<String, BuildOptions>, crate::starlark_transition::TransitionInterrupted> {
     Ok(
@@ -1206,7 +1199,6 @@ pub fn function_split_transition_split(
             starlark_transition,
             allow_immutable_flag_changes,
             is_exec_transition_provider,
-            semantics,
             event_handler,
         )? {
             Some(res) => res,
@@ -1233,7 +1225,6 @@ pub fn exec_transition_patch(
     execution_platform: Option<&Label>,
     main_transition: &StarlarkDefinedConfigTransition,
     options: &BuildOptionsView,
-    semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn EventHandler,
 ) -> Result<BuildOptions, crate::starlark_transition::TransitionInterrupted> {
     let Some(execution_platform) = execution_platform else {
@@ -1247,7 +1238,6 @@ pub fn exec_transition_patch(
         main_transition,
         /* allow_immutable_flag_changes= */ true,
         /* is_exec_transition_provider= */ true,
-        semantics,
         event_handler,
     )?;
     if split.len() != 1 {
@@ -1353,7 +1343,6 @@ pub fn adjust_for_exec(
     baseline_options: &BuildOptions,
     starlark_exec_transition: &StarlarkDefinedConfigTransition,
     new_platform: Option<&Label>,
-    semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn EventHandler,
 ) -> Result<BuildOptions, crate::starlark_transition::TransitionInterrupted> {
     // A null executionPlatform actually skips transition application so need some value here
@@ -1375,7 +1364,6 @@ pub fn adjust_for_exec(
         Some(platform),
         starlark_exec_transition,
         &view,
-        semantics,
         event_handler,
     )
 }

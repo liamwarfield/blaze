@@ -909,7 +909,7 @@ impl Fixture {
             self.exec_root.clone(),
             self.temp_path_generator.clone(),
             dummy_remote_output_checker(),
-            Some(Arc::new(ActionOutputDirectoryHelper::new())),
+            Some(Arc::new(ActionOutputDirectoryHelper::create_for_testing())),
             OutputPermissions::Readonly,
         )
     }
@@ -2261,7 +2261,7 @@ fn fetcher_with_exec_root_on_overlay(f: &Fixture, cas: &Cas) -> Arc<RemoteAction
         Path::create(f.exec_root.as_fragment().clone(), &overlay_fs),
         f.temp_path_generator.clone(),
         dummy_remote_output_checker(),
-        Some(Arc::new(ActionOutputDirectoryHelper::new())),
+        Some(Arc::new(ActionOutputDirectoryHelper::create_for_testing())),
         OutputPermissions::Readonly,
     ))
 }

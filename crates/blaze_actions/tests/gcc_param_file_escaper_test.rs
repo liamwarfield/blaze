@@ -8,7 +8,7 @@ fn escape_string(s: &str) -> String {
     GccParamFileEscaper::escape_string(s)
 }
 
-// Java: com/google/devtools/build/lib/util/GccParamFileEscaperTest.java:32 GccParamFileEscaperTest.testEscapeString
+// Java: src/test/java/com/google/devtools/build/lib/util/GccParamFileEscaperTest.java:32 GccParamFileEscaperTest.testEscapeString
 #[test]
 fn test_escape_string() {
     assert_eq!(escape_string(""), "''");
@@ -25,7 +25,7 @@ fn test_escape_string() {
     assert_eq!(escape_string("${filename%.c}.o"), "${filename%.c}.o");
 }
 
-// Java: com/google/devtools/build/lib/util/GccParamFileEscaperTest.java:48 GccParamFileEscaperTest.testEscapeAll
+// Java: src/test/java/com/google/devtools/build/lib/util/GccParamFileEscaperTest.java:48 GccParamFileEscaperTest.testEscapeAll
 #[test]
 fn test_escape_all() {
     let escaped: BTreeSet<String> = GccParamFileEscaper::escape_all(&["foo", "'foo'", "foo\n"])

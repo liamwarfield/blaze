@@ -13,6 +13,7 @@ use blaze_cmdline::RepositoryMapping;
 use blaze_cmdline::label_constants::COMMAND_LINE_OPTION_PACKAGE_IDENTIFIER;
 use blaze_cmdline::label_constants::COMMAND_LINE_OPTION_PREFIX;
 use blaze_starlark::Location;
+use blaze_starlark::StarlarkSemantics;
 use starlark::any::ProvidesStaticType;
 use starlark::coerce::Coerce;
 use starlark::collections::StarlarkHasher;
@@ -73,6 +74,11 @@ pub struct TransitionData {
     pub parent_label: Label,
     pub location: Location,
     pub package_context: LabelPackageContext,
+    /// `RegularTransition.semantics` (`ExecTransition` is its subclass): the semantics of the
+    /// thread that called `transition()`, used for the thread that runs the implementation.
+    /// `None` for an `AnalysisTestTransition`, which has no implementation.
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:381 RegularTransition.semantics
+    pub semantics: Option<Arc<StarlarkSemantics>>,
 }
 
 /// Errors of transition construction (Java `EvalException` from the constructor).
@@ -146,6 +152,7 @@ impl TransitionData {
         parent_label: Label,
         location: Location,
         disallowed_options: &[String],
+        semantics: Option<Arc<StarlarkSemantics>>,
     ) -> Result<TransitionData, TransitionError> {
         let package_context =
             LabelPackageContext::of(parent_label.get_package_identifier(), repo_mapping.clone());
@@ -170,6 +177,7 @@ impl TransitionData {
             parent_label,
             location,
             package_context,
+            semantics,
         })
     }
 
@@ -239,6 +247,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
         impl_: Value<'v>,
         inputs: &[String],
         outputs: &[String],
+        semantics: Arc<StarlarkSemantics>,
         parent_label: Label,
         location: Location,
         repo_mapping: &RepositoryMapping,
@@ -255,6 +264,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
                 parent_label,
                 location,
                 disallowed_options,
+                Some(semantics),
             )?),
         })
     }
@@ -265,6 +275,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
         impl_: Value<'v>,
         inputs: &[String],
         outputs: &[String],
+        semantics: Arc<StarlarkSemantics>,
         parent_label: Label,
         location: Location,
         repo_mapping: &RepositoryMapping,
@@ -281,6 +292,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
                 parent_label,
                 location,
                 disallowed_options,
+                Some(semantics),
             )?),
         })
     }
@@ -306,6 +318,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
                 parent_label,
                 location,
                 disallowed_options,
+                None,
             )?),
         })
     }
@@ -974,6 +987,7 @@ mod java_to_string_tests {
                     imp,
                     &[],
                     &[],
+                    Arc::new(StarlarkSemantics::default()),
                     Label::parse_canonical_unchecked("//p1:defs.bzl"),
                     Location::builtin(),
                     &RepositoryMapping::create(

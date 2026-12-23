@@ -94,7 +94,7 @@ pub struct RuleContextForTestingValue {
 pub type AnalysisServicesSlot = Arc<Mutex<Option<Arc<AnalysisServices>>>>;
 
 /// Registers `RULE_CONTEXT_FOR_TESTING`.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:354 BuildViewForTesting.getRuleContextForTesting
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewForTesting.java:354 BuildViewForTesting.getRuleContextForTesting
 pub fn register(builder: EvaluatorBuilder, slot: AnalysisServicesSlot) -> EvaluatorBuilder {
     builder.typed_function::<RuleContextForTestingKey, _>(move |key, env| {
         let services = slot

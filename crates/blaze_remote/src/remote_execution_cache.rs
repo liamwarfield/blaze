@@ -807,7 +807,7 @@ struct VirtualActionInputBlob {
 static VIRTUAL_ACTION_INPUT_PIPE_THREADS: AtomicU64 = AtomicU64::new(0);
 
 impl Blob for VirtualActionInputBlob {
-    // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:252 RemoteExecutionCache.VirtualActionInputBlob.get
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:253 RemoteExecutionCache.VirtualActionInputBlob.get
     fn get(&self) -> io::Result<Box<dyn Read + Send + '_>> {
         // Avoid materializing and retaining the bytes of the input during the upload; memory use
         // stays at the buffer of the pipe even with many parallel actions with large virtual

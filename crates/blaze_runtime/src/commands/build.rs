@@ -559,6 +559,14 @@ fn run_build_with_bep(
         archived_artifacts_mnemonics_filter: options
             .get_options::<blaze_optdefs::fragment::core_options::CoreOptions>()
             .map(|o| o.archived_artifacts_mnemonics_filter.clone()),
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+        throttle_action_cache_check: options
+            .get_options::<blaze_optdefs::fragment::core_options::CoreOptions>()
+            .map(|o| o.throttle_action_cache_check)
+            .unwrap_or(true),
+        // env.getOutputDirectoryHelper(), which ExecutionTool.createBuilder hands to the executor.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:917 ExecutionTool.createBuilder
+        output_directory_helper: env.output_directory_helper_holder().clone(),
         output_filter: reporter_output_filter.clone(),
         // RemoteModule.registerSpawnStrategies / registerActionContexts / executorInit.
         remote: remote
@@ -2634,6 +2642,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             .prepare_for_execution_phase(
                 &*reporter,
                 &|| self.executor_created(),
+                &|| skyframe_executor.drain_changed_files(),
                 &|modified_output_files| {
                     skyframe_executor.detect_modified_output_files(modified_output_files)
                 },
@@ -2887,6 +2896,9 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         if let Some(state) = skyframe_executor.get_execution() {
             state.prepared.execution_phase_starting();
         }
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:372 ExecutionTool.executeBuild
+        // (skyframeExecutor.drainChangedFiles() at :452, after the listeners)
+        skyframe_executor.drain_changed_files();
 
         // new ExecutionProgressReceiver(countTestActions(exclusiveTests), eventBus): the exclusive
         // tests are `analysisResult.getExclusiveTests()` and `getExclusiveIfLocalTests()` without
@@ -3505,6 +3517,7 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
                 .prepare_for_execution_phase(
                     &*self.reporter,
                     &|| self.executor_created(),
+                    &|| skyframe_executor.drain_changed_files(),
                     &|modified_output_files| {
                         skyframe_executor.detect_modified_output_files(modified_output_files)
                     },

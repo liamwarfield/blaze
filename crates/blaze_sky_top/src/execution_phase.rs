@@ -92,6 +92,7 @@ impl ExecutionState {
         &self,
         reporter: &dyn ExtendedEventHandler,
         executor_created: &dyn Fn(),
+        drain_changed_files: &dyn Fn(),
         detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
         merged: bool,
     ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException> {
@@ -99,6 +100,7 @@ impl ExecutionState {
             &self.config,
             reporter,
             executor_created,
+            drain_changed_files,
             detect_modified_output_files,
             merged,
         )?;

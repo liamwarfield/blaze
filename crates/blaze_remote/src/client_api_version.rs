@@ -111,7 +111,7 @@ impl ServerSupportedStatus {
     }
 }
 
-/// `Comparators.max(a, b)`: if the values compare as equal, the first is returned.
+/// Guava's `Comparators.max(a, b)`; on a tie it gives `a`.
 // Java: com/google/common/collect/Comparators.java Comparators.max
 fn max<'a>(a: &'a ApiVersion, b: &'a ApiVersion) -> &'a ApiVersion {
     if a.compare_to(b) != Ordering::Less {
@@ -121,7 +121,7 @@ fn max<'a>(a: &'a ApiVersion, b: &'a ApiVersion) -> &'a ApiVersion {
     }
 }
 
-/// `Comparators.min(a, b)`: if the values compare as equal, the first is returned.
+/// Guava's `Comparators.min(a, b)`; on a tie it gives `a`.
 // Java: com/google/common/collect/Comparators.java Comparators.min
 fn min<'a>(a: &'a ApiVersion, b: &'a ApiVersion) -> &'a ApiVersion {
     if a.compare_to(b) != Ordering::Greater {

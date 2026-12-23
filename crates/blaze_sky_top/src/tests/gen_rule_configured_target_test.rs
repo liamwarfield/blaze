@@ -224,7 +224,7 @@ fn get_spawn_action(t: &mut BuildViewTestCase, label: &str) -> ActionRef {
     action
 }
 
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1455 BuildViewTestCase.getDerivedArtifact
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1455 BuildViewTestCase.getDerivedArtifact
 /// The output of `owner`'s actions with the given root-relative path and root.
 ///
 /// PORT: Java falls back to `ArtifactFactory.getDerivedArtifact` (a new artifact) when no
@@ -260,7 +260,7 @@ fn get_derived_artifact(
     None
 }
 
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1540 BuildViewTestCase.getBinArtifact
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1540 BuildViewTestCase.getBinArtifact
 /// PORT: `getRuleContext(owner).getBinDirectory()` is the owner's configuration's bin directory
 /// for the rule's repository (`RuleContext.getBinDirectory`); the harness has no
 /// `getRuleContext`.
@@ -279,9 +279,9 @@ fn get_bin_artifact(
     get_derived_artifact(t, &path, &root, owner)
 }
 
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1615 BuildViewTestCase.getGenfilesArtifact
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1632 BuildViewTestCase.getGenfilesArtifact
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1671 BuildViewTestCase.getGenfilesArtifact
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1615 BuildViewTestCase.getGenfilesArtifact
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1632 BuildViewTestCase.getGenfilesArtifact
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1671 BuildViewTestCase.getGenfilesArtifact
 fn get_genfiles_artifact(
     t: &mut BuildViewTestCase,
     package_relative_path: &str,

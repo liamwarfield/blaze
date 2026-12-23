@@ -86,7 +86,7 @@ impl ConfiguredTargetValue {
     /// The configured target. PORT: Java returns null after `clear(true)`; a reader that runs
     /// after the value was cleared fails loudly here (Java's would fail on the null). Readers
     /// that Java lets see null use [`Self::get_configured_target_or_null`].
-    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetValue.java:28 ConfiguredTargetValue.getConfiguredTarget
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredTargetValue.java:25 ConfiguredTargetValue.getConfiguredTarget
     // getConfiguredObject() is getConfiguredTarget().
     // Java: com/google/devtools/build/lib/analysis/ConfiguredTargetValue.java:45 ConfiguredTargetValue.getConfiguredObject
     // PORT: skipped, remote analysis caching (out of scope): ConfiguredTargetValue.getTargetData
@@ -125,7 +125,7 @@ impl ConfiguredTargetValue {
         &self.actions
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetValue.java:34 ConfiguredTargetValue.getTransitivePackages
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredObjectValue.java:45 ConfiguredObjectValue.getTransitivePackages
     pub fn get_transitive_packages(
         &self,
     ) -> Option<

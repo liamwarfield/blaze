@@ -18,23 +18,23 @@ fn java_trim(s: &str) -> &str {
 }
 
 /// Java `MockToolsConfig`.
-// Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:31 MockToolsConfig
+// Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:31 MockToolsConfig
 pub struct MockToolsConfig {
     root_directory: Path,
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:32 MockToolsConfig.realFileSystem
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:32 MockToolsConfig.realFileSystem
     real_file_system: bool,
 }
 
 impl MockToolsConfig {
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:39 MockToolsConfig.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:39 MockToolsConfig.<init>
     pub fn new(root_directory: Path) -> MockToolsConfig {
         MockToolsConfig::new_with_real_file_system(root_directory, false)
     }
 
     /// PORT: Java's runfiles directory (the third constructor argument) is not kept: `copyTool`
     /// reads the prepared test dependencies (see the module comment).
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:43 MockToolsConfig.<init>
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:47 MockToolsConfig.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:43 MockToolsConfig.<init>
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:47 MockToolsConfig.<init>
     pub fn new_with_real_file_system(
         root_directory: Path,
         real_file_system: bool,
@@ -45,7 +45,7 @@ impl MockToolsConfig {
         }
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:64 MockToolsConfig.getPath
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:64 MockToolsConfig.getPath
     pub fn get_path(&self, relative_path: &str) -> Path {
         blaze_util::check_state!(!relative_path.starts_with('/'), "{}", relative_path);
         self.root_directory
@@ -53,7 +53,7 @@ impl MockToolsConfig {
     }
 
     /// Creates the file with the given lines; an existing file must have the same content.
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:69 MockToolsConfig.create
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:69 MockToolsConfig.create
     pub fn create(&self, relative_path: &str, lines: &[&str]) -> Path {
         let path = self.get_path(relative_path);
         if !path.exists() {
@@ -72,7 +72,7 @@ impl MockToolsConfig {
         path
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:94 MockToolsConfig.overwrite
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:94 MockToolsConfig.overwrite
     pub fn overwrite(&self, relative_path: &str, lines: &[&str]) -> Path {
         let path = self.get_path(relative_path);
         if path.exists() {
@@ -86,7 +86,7 @@ impl MockToolsConfig {
         self.create(relative_path, lines)
     }
 
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:102 MockToolsConfig.append
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:102 MockToolsConfig.append
     pub fn append(&self, relative_path: &str, lines: &[&str]) -> Path {
         if relative_path == "WORKSPACE" {
             panic!(
@@ -111,14 +111,14 @@ impl MockToolsConfig {
 
     /// `isRealFileSystem()`: false for the analysis tests (an in-memory file system in Java),
     /// true for the integration tests' workspace (BuildIntegrationTestCase.java:271).
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:62 MockToolsConfig.isRealFileSystem
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:62 MockToolsConfig.isRealFileSystem
     pub fn is_real_file_system(&self) -> bool {
         self.real_file_system
     }
 
     /// `copyTool(rlocationPath, dest)`: overwrites `dest` with the lines of `source` (read as
     /// Latin-1).
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:171 MockToolsConfig.copyTool
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:171 MockToolsConfig.copyTool
     pub fn copy_tool(&self, source: &std::path::Path, dest: &str) {
         let bytes = std::fs::read(source)
             .unwrap_or_else(|e| panic!("IOException: {}: {e}", source.display()));
@@ -131,7 +131,7 @@ impl MockToolsConfig {
     /// `copyDirectory(path, to, depth, useEmptyBuildFiles)`: copies every file under `source`
     /// (up to `depth` levels) to `to`; a file whose name ends in `BUILD` is created empty when
     /// `use_empty_build_files`.
-    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:214 MockToolsConfig.copyDirectory
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/MockToolsConfig.java:214 MockToolsConfig.copyDirectory
     pub fn copy_directory(
         &self,
         source: &std::path::Path,

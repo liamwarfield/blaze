@@ -218,7 +218,7 @@ mod tests {
         Label::parse_canonical_unchecked(s)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ConstraintValueInfoTest.java constraintValue_equalsTester
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ConstraintValueInfoTest.java constraintValue_equalsTester
     #[test]
     fn constraint_value_equals_tester() {
         let setting1 = ConstraintSettingInfo::create(label("//constraint:basic"));

@@ -435,7 +435,7 @@ pub fn apply_rule_transition(
                     options.get::<CoreOptions>().expect("CoreOptions"),
                     Some(&pc),
                     pre_rule_transition_key.get_execution_platform_label(),
-                    compute_toolchain_configuration_key(options, services, event_handler),
+                    compute_toolchain_configuration_key(options, event_handler),
                 );
             platform_configuration = Some(pc);
             match result {
@@ -624,14 +624,9 @@ fn apply_and_take_patch(
 // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:187 RuleTransitionApplier.computeToolchainConfigurationKey
 pub fn compute_toolchain_configuration_key(
     build_options: &Arc<BuildOptions>,
-    services: &AnalysisServices,
     event_handler: &StoredEventHandler,
 ) -> BuildConfigurationKey {
-    let toolchain_options = patch_toolchain_tagged_trimming_arc(
-        build_options,
-        event_handler,
-        &services.starlark_semantics,
-    );
+    let toolchain_options = patch_toolchain_tagged_trimming_arc(build_options, event_handler);
     BuildConfigurationKey::create(toolchain_options)
 }
 

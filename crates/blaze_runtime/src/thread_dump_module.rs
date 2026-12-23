@@ -16,15 +16,16 @@ use blaze_events::EventHandler;
 use blaze_optdefs::command::common_command_options::CommonCommandOptions;
 use blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions;
 use blaze_protos::failure_details::FailureDetail;
-use blaze_vfs::{Path, PathFragment};
+use blaze_vfs::PathFragment;
 use parking_lot::Mutex;
 
 use crate::command_environment::CommandEnvironment;
 use crate::exit_code::{DetailedExitCode, ExitCode};
-use crate::module::AbruptExitException;
-use crate::profiler_init::{
-    BuildEventArtifactInstrumentationOutput, InstrumentationOutput, LocalInstrumentationOutput,
+use crate::instrumentation_output_factory::{
+    DestinationRelativeTo, InstrumentationOutputEnv, InstrumentationOutputFactory,
 };
+use crate::module::AbruptExitException;
+use crate::profiler_init::InstrumentationOutput;
 
 /// The module's running task, shared with its subscriber and with [`build_complete`].
 static TASK: Mutex<Option<Arc<ThreadDumpTask>>> = Mutex::new(None);
@@ -72,12 +73,14 @@ impl ThreadDumpModule {
         let thread_dump_task = ThreadDumpTask::start(
             std::process::id() as i64,
             output_base_relative_dump_directory,
-            env.get_output_base().clone(),
+            InstrumentationOutputEnv::of(env),
+            env.get_runtime()
+                .get_instrumentation_output_factory()
+                .clone(),
             command_options.thread_dump_action_execution_inactivity_duration,
             command_options.thread_dump_interval,
             streaming_uploads,
             crate::jvm_signals::thread_dump_product(),
-            command_options.redirect_local_instrumentation_output_writes,
             env.get_reporter().clone(),
         );
         let old_thread_dump_task = TASK.lock().replace(thread_dump_task.clone());
@@ -180,13 +183,12 @@ struct TaskState {
 struct ThreadDumpTask {
     pid: i64,
     output_base_relative_dump_directory: PathFragment,
-    output_base: Path,
+    /// `env` and `env.getRuntime().getInstrumentationOutputFactory()` of the command.
+    output_env: InstrumentationOutputEnv,
+    output_factory: Arc<InstrumentationOutputFactory>,
     thread_dump_action_execution_inactivity_duration: Duration,
     streaming_uploads: bool,
     runtime_version: String,
-    /// `--redirect_local_instrumentation_output_writes`, warned about on `reporter` for each
-    /// dump (`InstrumentationOutputFactory.createInstrumentationOutput`).
-    redirect_local_instrumentation_output_writes: bool,
     reporter: Arc<blaze_events::Reporter>,
     state: Mutex<TaskState>,
     requests: Mutex<Option<mpsc::Sender<Request>>>,
@@ -206,23 +208,23 @@ impl ThreadDumpTask {
     fn start(
         pid: i64,
         output_base_relative_dump_directory: PathFragment,
-        output_base: Path,
+        output_env: InstrumentationOutputEnv,
+        output_factory: Arc<InstrumentationOutputFactory>,
         thread_dump_action_execution_inactivity_duration: Duration,
         thread_dump_interval: Duration,
         streaming_uploads: bool,
         runtime_version: String,
-        redirect_local_instrumentation_output_writes: bool,
         reporter: Arc<blaze_events::Reporter>,
     ) -> Arc<ThreadDumpTask> {
         let (sender, receiver) = mpsc::channel();
         let task = Arc::new(ThreadDumpTask {
             pid,
             output_base_relative_dump_directory,
-            output_base,
+            output_env,
+            output_factory,
             thread_dump_action_execution_inactivity_duration,
             streaming_uploads,
             runtime_version,
-            redirect_local_instrumentation_output_writes,
             reporter,
             state: Mutex::new(TaskState {
                 instrumentation_outputs: Vec::new(),
@@ -379,32 +381,25 @@ impl ThreadDumpTask {
 
     // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:266 ThreadDumpModule.ThreadDumpTask.createThreadDumpOutput
     fn create_thread_dump_output(&self, name: &str) -> InstrumentationOutput {
+        let output_factory = &self.output_factory;
         if self.streaming_uploads {
             return InstrumentationOutput::BuildEventArtifact(
-                BuildEventArtifactInstrumentationOutput::new(name),
+                output_factory.create_build_event_artifact_instrumentation_output(name),
             );
         }
-        // createInstrumentationOutput(name, dir.getRelative(name), OUTPUT_BASE, env, reporter,
-        // null, null, createParent=true): Bazel has no redirecting builder.
-        // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:128 InstrumentationOutputFactory.createInstrumentationOutput
-        if self.redirect_local_instrumentation_output_writes {
-            self.reporter.handle(&blaze_events::Event::warn(
-                "Redirecting to write Instrumentation Output on a different machine is not \
-                 supported. Defaulting to writing output locally.",
-            ));
-        }
-        InstrumentationOutput::Local(LocalInstrumentationOutput::new(
-            name,
-            self.output_base.get_relative(
-                &self
-                    .output_base_relative_dump_directory
-                    .get_relative_str(name),
-            ),
-            None,
-            None,
-            None,
-            true,
-        ))
+        output_factory.create_instrumentation_output_with_create_parent(
+            /* name= */ name,
+            /* destination= */
+            &self
+                .output_base_relative_dump_directory
+                .get_relative_str(name),
+            DestinationRelativeTo::OUTPUT_BASE,
+            &self.output_env,
+            &mut |m| self.reporter.handle(&blaze_events::Event::warn(m)),
+            /* append= */ None,
+            /* internal= */ None,
+            /* create_parent= */ true,
+        )
     }
 }
 

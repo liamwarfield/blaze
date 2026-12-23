@@ -27,7 +27,6 @@ use blaze_bep::runtime::{
 };
 use blaze_events::{Event, EventHandler, ExtendedEventHandler, JavaClock};
 use blaze_exec::actions::action_adapters::artifact_input;
-use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
 use blaze_exec::actions::spawn_strategy::SpawnStrategy;
 use blaze_exec::actions::{ActionInputRef, BasicActionInput};
 use blaze_exec::exec::action_execution_context::ActionInputPrefetcher;
@@ -333,9 +332,10 @@ fn set_up_module(
         env.get_reporter().clone(),
         output_permissions,
         // env.getOutputDirectoryHelper() (the command has BuildRequestOptions).
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:331 RemoteModule.createActionInputFetcher
         build_request_options
             .is_some()
-            .then(|| Arc::new(ActionOutputDirectoryHelper::new())),
+            .then(|| env.get_output_directory_helper()),
     );
     // RemoteModule.setup ends both cache paths with initRepoHelpersAndOverlayFs.
     init_repo_helpers_and_overlay_fs(

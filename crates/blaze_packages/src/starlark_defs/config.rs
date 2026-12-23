@@ -311,6 +311,7 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] outputs: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<StarlarkDefinedConfigTransition<'v>> {
+        let semantics = ThreadContext::get(eval)?.semantics.clone();
         let module = module_context_or_throw(eval)?;
         let inputs_list = sequence_cast_strings(inputs, "inputs")?;
         let outputs_list = sequence_cast_strings(outputs, "outputs")?;
@@ -322,6 +323,7 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
             implementation,
             &inputs_list,
             &outputs_list,
+            semantics,
             module.label().clone(),
             location,
             &module.repo_mapping,
@@ -340,6 +342,7 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
         // TODO: blaze-configurability-team - When we relax this, add checks that regular usages
         // of transitions (ie, rule and attribute) cannot use exec_transition.
         super::util::fail_if_called_outside_builtins(eval)?;
+        let semantics = ThreadContext::get(eval)?.semantics.clone();
         let module = module_context_or_throw(eval)?;
         let inputs_list = sequence_cast_strings(inputs, "inputs")?;
         let outputs_list = sequence_cast_strings(outputs, "outputs")?;
@@ -351,6 +354,7 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
             implementation,
             &inputs_list,
             &outputs_list,
+            semantics,
             module.label().clone(),
             location,
             &module.repo_mapping,

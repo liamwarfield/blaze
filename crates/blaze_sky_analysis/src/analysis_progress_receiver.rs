@@ -113,7 +113,7 @@ impl AnalysisProgressReceiver {
 mod tests {
     use super::AnalysisProgressReceiver;
 
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:28 AnalysisProgressReceiverTest.testTargetCounted
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:28 AnalysisProgressReceiverTest.testTargetCounted
     #[test]
     fn test_target_counted() {
         // If the configuration of a target is completed it is counted as fully configured
@@ -134,7 +134,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:47 AnalysisProgressReceiverTest.testDownloadedTargetCounted
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:47 AnalysisProgressReceiverTest.testDownloadedTargetCounted
     #[test]
     fn test_downloaded_target_counted() {
         let progress = AnalysisProgressReceiver::new();
@@ -153,7 +153,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:61 AnalysisProgressReceiverTest.testAspectCounted
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:61 AnalysisProgressReceiverTest.testAspectCounted
     #[test]
     fn test_aspect_counted() {
         let progress = AnalysisProgressReceiver::new();
@@ -174,7 +174,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:79 AnalysisProgressReceiverTest.testDownloadedAspectCounted
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:79 AnalysisProgressReceiverTest.testDownloadedAspectCounted
     #[test]
     fn test_downloaded_aspect_counted() {
         let progress = AnalysisProgressReceiver::new();
@@ -193,7 +193,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:95 AnalysisProgressReceiverTest.testTargetAndAspectCounted
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:95 AnalysisProgressReceiverTest.testTargetAndAspectCounted
     #[test]
     fn test_target_and_aspect_counted() {
         let progress = AnalysisProgressReceiver::new();
@@ -218,7 +218,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:112 AnalysisProgressReceiverTest.testReset
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/AnalysisProgressReceiverTest.java:112 AnalysisProgressReceiverTest.testReset
     #[test]
     fn test_reset() {
         // After resetting, messages should be as immediately after creation.

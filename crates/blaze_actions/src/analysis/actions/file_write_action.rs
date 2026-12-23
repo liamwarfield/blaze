@@ -468,7 +468,7 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 /// `GZIPInputStream.readHeader`: checks the member header at the start of `input` and returns
 /// its length (the optional extra field, file name and comment skipped, the header CRC checked).
 /// Java's `EOFException` (no message) is an `UnexpectedEof` error without text.
-// Java: java.base/java/util/zip/GZIPInputStream.java:192 GZIPInputStream.readHeader (JDK 21 source)
+// Java: java.base/java/util/zip/GZIPInputStream.java:194 GZIPInputStream.readHeader (JDK 25.0.1 source)
 fn gzip_read_header(input: &[u8]) -> io::Result<usize> {
     const GZIP_MAGIC: u32 = 0x8b1f;
     const FHCRC: u32 = 2;
@@ -477,20 +477,20 @@ fn gzip_read_header(input: &[u8]) -> io::Result<usize> {
     const FCOMMENT: u32 = 16;
     let eof = || io::Error::from(io::ErrorKind::UnexpectedEof);
     let mut pos = 0usize;
-    // Java: GZIPInputStream.java:291 readUByte
+    // Java: GZIPInputStream.java:293 readUByte
     let mut read_u_byte = |pos: &mut usize| -> io::Result<u32> {
         let b = *input.get(*pos).ok_or_else(eof)?;
         *pos += 1;
         Ok(b as u32)
     };
-    // Java: GZIPInputStream.java:283 readUShort
+    // Java: GZIPInputStream.java:285 readUShort
     let read_u_short = |pos: &mut usize,
                         read_u_byte: &mut dyn FnMut(&mut usize) -> io::Result<u32>|
      -> io::Result<u32> {
         let b = read_u_byte(pos)?;
         Ok((read_u_byte(pos)? << 8) | b)
     };
-    // Java: GZIPInputStream.java:310 skipBytes
+    // Java: GZIPInputStream.java:312 skipBytes
     let skip_bytes = |pos: &mut usize, n: usize| -> io::Result<()> {
         if input.len() - *pos < n {
             return Err(eof());

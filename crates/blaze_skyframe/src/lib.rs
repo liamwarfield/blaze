@@ -65,6 +65,30 @@
 //! finish in this evaluation (abort, cycle, interrupt) ends this evaluation "undone", its entry
 //! still evaluating, which is the in-flight node Java leaves behind. See
 //! `docs/skyframe-incremental.d/engine.md` for the mapping.
+//!
+//! ## Restartable mode (restart plan, stage 0b)
+//!
+//! A function named with [`EvaluatorBuilder::restartable`] runs as in Java. Its requests only
+//! read the graph: a dep that is not done reads as missing and nothing evaluates it during the
+//! run. When the function returns `None` (with keep_going also: throws with values missing),
+//! the engine registers the run's new deps in Java's order (`AbstractParallelEvaluator.Evaluate
+//! .run`, `enqueueChild`): each dep that needs scheduling is handed to its pool, and the node is
+//! enqueued again when its last dep signals it, and runs from the top, reading the deps of its
+//! earlier runs first. A restartable root is a task of its pool, and in an evaluation with one,
+//! every root is one task, in root order. A restartable node's dep whose function is blocking
+//! is claimed and handed to its pool; its task computes it as today.
+//!
+//! PORT: no Java counterpart (the mode flag goes in stage 7, when every function is
+//! restartable). In stage 0b only test functions are restartable. A blocking request (or a
+//! deferring lookup) of a restartable node that is not done enqueues it and parks the frame
+//! until the node has an outcome, giving its slot back; the commit that makes the frame's node
+//! ready pushes the frame's resume where Java enqueues the parent again (states 1 and 8 of the
+//! plan). Not ported yet, each failing loudly: a dirty restartable node that checks the deps of
+//! its last build (stage 0b-2); a stallable restartable key (stage 5); a cycle through blocking
+//! frames parked on restartable nodes, found when the evaluation is quiescent (the plan's
+//! state 4 step); an inline commit that enqueues a restartable parent behind its inline
+//! parent's place, where Java runs that parent before the inline parent (N-29, stage 0b-1d).
+//! `Environment::depend_on_future` still waits for its future within the run.
 
 //! ## Errors
 //!

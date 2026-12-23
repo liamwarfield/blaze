@@ -339,7 +339,7 @@ custom_rule(
 /// `BuildViewTestCase.getAspect(label)`: the only done aspect node whose aspect name is `label`.
 ///
 /// PORT: the harness has no `getAspect`; written here over the evaluator's done nodes.
-// Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1205 BuildViewTestCase.getAspect
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1205 BuildViewTestCase.getAspect
 fn get_aspect(t: &mut BuildViewTestCase, label: &str) -> Arc<AspectValue> {
     let ev = t.get_evaluator();
     let values: Vec<Arc<AspectValue>> = ev

@@ -315,11 +315,11 @@ pub trait BlazeModule: std::any::Any + Send + Sync {
 // PORT: skipped, set where used: ServerBuilder.addBuildEventArtifactUploaderFactory
 // PORT: skipped, set where used: ServerBuilder.getBuildEventArtifactUploaderMap
 // PORT: skipped, set where used: ServerBuilder.setRepositoryHelpersFactory, ServerBuilder.getRepositoryHelpersFactory
-// PORT: skipped, set where used: ServerBuilder.getInstrumentationOutputFactoryBuilder
-// PORT: skipped, set where used: ServerBuilder.createInstrumentationOutputFactory
 pub struct ServerBuilder {
     commands: Vec<Arc<dyn BlazeCommand>>,
     info_items: IndexMap<String, Arc<dyn InfoItem>>,
+    instrumentation_output_factory_builder:
+        crate::instrumentation_output_factory::InstrumentationOutputFactoryBuilder,
 }
 
 impl ServerBuilder {
@@ -330,6 +330,22 @@ impl ServerBuilder {
     // Java: com/google/devtools/build/lib/runtime/ServerBuilder.java:70 ServerBuilder.getCommands
     pub fn get_commands(&self) -> &[Arc<dyn BlazeCommand>] {
         &self.commands
+    }
+
+    /// The builder of the `InstrumentationOutputFactory`, so that modules can give the suppliers
+    /// of the outputs.
+    // Java: com/google/devtools/build/lib/runtime/ServerBuilder.java:177 ServerBuilder.getInstrumentationOutputFactoryBuilder
+    pub fn get_instrumentation_output_factory_builder(
+        &mut self,
+    ) -> &mut crate::instrumentation_output_factory::InstrumentationOutputFactoryBuilder {
+        &mut self.instrumentation_output_factory_builder
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/ServerBuilder.java:185 ServerBuilder.createInstrumentationOutputFactory
+    pub fn create_instrumentation_output_factory(
+        &self,
+    ) -> crate::instrumentation_output_factory::InstrumentationOutputFactory {
+        self.instrumentation_output_factory_builder.build()
     }
 
     // Java: com/google/devtools/build/lib/runtime/ServerBuilder.java:57 ServerBuilder.getInfoItems

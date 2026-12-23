@@ -632,7 +632,7 @@ mod tests {
             .unwrap()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testSetArithmetic
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testSetArithmetic
     #[test]
     fn test_set_arithmetic() {
         let setting1 = setting("//foo:s1");
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(collection.find_missing([&value3]), vec![value3.clone()]);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testSetArithmetic_withDefaultValues
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testSetArithmetic_withDefaultValues
     #[test]
     fn test_set_arithmetic_with_default_values() {
         let setting =
@@ -677,7 +677,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testRepeatedConstraintValue
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testRepeatedConstraintValue
     #[test]
     fn test_repeated_constraint_value() {
         let setting1 = setting("//foo:s1");
@@ -695,7 +695,7 @@ mod tests {
         assert!(collection.contains_all([&value1, &value2]));
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testDiff
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testDiff
     #[test]
     fn test_diff() {
         let setting1 = setting("//foo:s1");
@@ -722,7 +722,7 @@ mod tests {
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testDiff_withParent
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ConstraintCollectionTest.java testDiff_withParent
     #[test]
     fn test_diff_with_parent() {
         let setting1 = setting("//foo:s1");

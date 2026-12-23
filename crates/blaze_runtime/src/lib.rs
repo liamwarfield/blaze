@@ -36,6 +36,7 @@ pub mod execution_graph_module;
 pub mod exit_code;
 pub mod idle_tasks;
 pub mod info_item;
+pub mod instrumentation_output_factory;
 pub mod interrupt;
 pub mod interrupted_failure_details;
 pub mod jvm_signals;

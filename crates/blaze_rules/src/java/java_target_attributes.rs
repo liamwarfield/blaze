@@ -24,7 +24,7 @@ pub static JAVA_SOURCE: std::sync::LazyLock<blaze_packages::types::FileType> =
     std::sync::LazyLock::new(|| blaze_packages::types::FileType::of(&[".java"]));
 
 /// `JavaSemantics.JAVA_SOURCE.matches(filename)`.
-// Java: com/google/devtools/build/lib/util/FileType.java:153 FileType.matches
+// Java: com/google/devtools/build/lib/util/FileType.java:154 FileType.matches
 fn is_java_source(filename: &str) -> bool {
     JAVA_SOURCE.apply(filename)
 }

@@ -989,6 +989,12 @@ pub struct TransitionData {
     /// `AnalysisTestTransition.changedSettings` (given setting -> value); empty for other kinds.
     #[allocative(skip)]
     pub changed_settings: Vec<(String, JavaObject)>,
+    /// `RegularTransition.semantics`: the semantics of the thread that called `transition()`,
+    /// used for the thread that runs the implementation; `None` for an
+    /// `AnalysisTestTransition`.
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:381 RegularTransition.semantics
+    #[allocative(skip)]
+    pub semantics: Option<Arc<StarlarkSemantics>>,
 }
 
 /// The Starlark value `transition()`/`exec_transition()` return (Java
@@ -1455,14 +1461,12 @@ impl StarlarkDefinedConfigTransition {
         &self,
         previous_settings: &IndexMap<String, JavaObject>,
         option_info_map: &IndexMap<String, OptionInfo>,
-        semantics: &Arc<StarlarkSemantics>,
         handler: &dyn EventHandler,
     ) -> Result<Option<IndexMap<String, IndexMap<Label, JavaObject>>>, TransitionInterrupted> {
         self.evaluate_with_attrs(
             previous_settings,
             option_info_map,
             &EmptyTransitionAttrs,
-            semantics,
             handler,
         )
     }
@@ -1478,7 +1482,6 @@ impl StarlarkDefinedConfigTransition {
         previous_settings: &IndexMap<String, JavaObject>,
         option_info_map: &IndexMap<String, OptionInfo>,
         attr_object: &dyn TransitionAttrObject,
-        semantics: &Arc<StarlarkSemantics>,
         handler: &dyn EventHandler,
     ) -> Result<Option<IndexMap<String, IndexMap<Label, JavaObject>>>, TransitionInterrupted> {
         let interrupted = std::cell::Cell::new(false);
@@ -1486,7 +1489,6 @@ impl StarlarkDefinedConfigTransition {
             previous_settings,
             option_info_map,
             attr_object,
-            semantics,
             handler,
             &interrupted,
         );
@@ -1503,7 +1505,6 @@ impl StarlarkDefinedConfigTransition {
         previous_settings: &IndexMap<String, JavaObject>,
         option_info_map: &IndexMap<String, OptionInfo>,
         attr_object: &dyn TransitionAttrObject,
-        semantics: &Arc<StarlarkSemantics>,
         handler: &dyn EventHandler,
         interrupted: &std::cell::Cell<bool>,
     ) -> Option<IndexMap<String, IndexMap<Label, JavaObject>>> {
@@ -1564,7 +1565,14 @@ impl StarlarkDefinedConfigTransition {
         // needs a 'static sink) and handed to `handler` in order right after the call returns.
         let print_events = Arc::new(blaze_starlark::thread::CollectingEvents::default());
         let result = blaze_starlark::eval::run_on_evaluation_thread(|| {
-            let ctx = ThreadContext::new(Phase::Analysis, semantics.clone(), print_events.clone());
+            // StarlarkThread.createTransient(mu, semantics): the transition's own semantics.
+            // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:563 RegularTransition.evaluate
+            let semantics = self
+                .data
+                .semantics
+                .clone()
+                .expect("a RegularTransition carries its semantics");
+            let ctx = ThreadContext::new(Phase::Analysis, semantics, print_events.clone());
             // PORT: the result is frozen, so that an object the function returns for a build
             // setting (a struct, ...) can reach the next transition of a composition, as Java's
             // object does (`and_then`; JavaObject::StarlarkObject).

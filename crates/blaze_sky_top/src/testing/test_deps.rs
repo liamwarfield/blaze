@@ -81,7 +81,7 @@ impl TestDeps {
     }
 
     /// `ResourceLoader.readFromResources(path)`: the file read as UTF-8.
-    // Java: com/google/devtools/build/lib/packages/util/ResourceLoader.java:29 ResourceLoader.readFromResources
+    // Java: src/test/java/com/google/devtools/build/lib/packages/util/ResourceLoader.java:29 ResourceLoader.readFromResources
     pub fn read_resource(&self, file: &std::path::Path) -> String {
         let bytes = std::fs::read(file)
             .unwrap_or_else(|e| missing(&format!("cannot read {}: {e}", file.display())));

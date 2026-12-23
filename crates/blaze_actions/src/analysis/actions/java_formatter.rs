@@ -3,9 +3,9 @@
 //! command-line string first).
 //!
 //! The source is the JDK's `java.base/java/util/Formatter.java`; line numbers below are those of
-//! JDK 21 (the source shipped with the JDK in the repository cache). Bazel 9.3.2 runs on its
-//! embedded JDK 25; the expected values of the tests were printed by JDK 25
-//! (`~/.cache/blaze/work/debugger-fix/fmt`, `Fmt.java`).
+//! JDK 25.0.1 (`~/.cache/blaze/work/jdk-skew-audit/25.0.1`). Bazel 9.3.2 runs on its embedded
+//! JDK 25 (25.0.2 in the oracle's install base); the expected values of the tests were printed by
+//! that runtime (`~/.cache/blaze/work/debugger-fix/fmt` and `fm1`, `Fmt.java`).
 //!
 //! A Java exception is a panic whose message is the exception's class name and its
 //! `getMessage()`, as elsewhere in this crate (Java lets it escape `CommandLine.arguments`).
@@ -15,7 +15,7 @@
 //! which `str::to_uppercase` (Unicode's default mapping) matches.
 
 /// The flags of a format specifier.
-// Java: java.base/java/util/Formatter.java:4627 Formatter.Flags
+// Java: java.base/java/util/Formatter.java:4774 Formatter.Flags
 mod flags {
     pub const NONE: u32 = 0;
     pub const LEFT_JUSTIFY: u32 = 1 << 0;
@@ -36,7 +36,7 @@ mod flags {
         flags & f != 0
     }
 
-    // Java: java.base/java/util/Formatter.java:4662 Formatter.Flags.parse
+    // Java: java.base/java/util/Formatter.java:4809 Formatter.Flags.parse
     pub fn parse(s: &[char]) -> u32 {
         let mut f = 0;
         for &c in s {
@@ -63,7 +63,7 @@ mod flags {
         f
     }
 
-    // Java: java.base/java/util/Formatter.java:4690 Formatter.Flags.toString
+    // Java: java.base/java/util/Formatter.java:4844 Formatter.Flags.toString
     pub fn to_string(f: u32) -> String {
         let mut sb = String::new();
         for (flag, c) in [
@@ -85,7 +85,7 @@ mod flags {
     }
 }
 
-// Java: java.base/java/util/Formatter.java:4747 Formatter.Conversion.isValid
+// Java: java.base/java/util/Formatter.java:4901 Formatter.Conversion.isValid
 fn conversion_is_valid(c: char) -> bool {
     matches!(
         c,
@@ -112,32 +112,32 @@ fn conversion_is_valid(c: char) -> bool {
     )
 }
 
-// Java: java.base/java/util/Formatter.java:4775 Formatter.Conversion.isGeneral
+// Java: java.base/java/util/Formatter.java:4929 Formatter.Conversion.isGeneral
 fn conversion_is_general(c: char) -> bool {
     matches!(c, 'b' | 'B' | 's' | 'S' | 'h' | 'H')
 }
 
-// Java: java.base/java/util/Formatter.java:4788 Formatter.Conversion.isCharacter
+// Java: java.base/java/util/Formatter.java:4942 Formatter.Conversion.isCharacter
 fn conversion_is_character(c: char) -> bool {
     matches!(c, 'c' | 'C')
 }
 
-// Java: java.base/java/util/Formatter.java:4797 Formatter.Conversion.isInteger
+// Java: java.base/java/util/Formatter.java:4951 Formatter.Conversion.isInteger
 fn conversion_is_integer(c: char) -> bool {
     matches!(c, 'd' | 'o' | 'x' | 'X')
 }
 
-// Java: java.base/java/util/Formatter.java:4808 Formatter.Conversion.isFloat
+// Java: java.base/java/util/Formatter.java:4962 Formatter.Conversion.isFloat
 fn conversion_is_float(c: char) -> bool {
     matches!(c, 'e' | 'E' | 'g' | 'G' | 'f' | 'a' | 'A')
 }
 
-// Java: java.base/java/util/Formatter.java:4822 Formatter.Conversion.isText
+// Java: java.base/java/util/Formatter.java:4976 Formatter.Conversion.isText
 fn conversion_is_text(c: char) -> bool {
     matches!(c, 'n' | '%')
 }
 
-// Java: java.base/java/util/Formatter.java:4868 Formatter.DateTime.isValid
+// Java: java.base/java/util/Formatter.java:5022 Formatter.DateTime.isValid
 fn date_time_is_valid(c: char) -> bool {
     matches!(
         c,
@@ -175,14 +175,14 @@ fn date_time_is_valid(c: char) -> bool {
 }
 
 /// The parts of a format string.
-// Java: java.base/java/util/Formatter.java:2859 Formatter.FormatString
+// Java: java.base/java/util/Formatter.java:2978 Formatter.FormatString
 enum FormatString {
     /// Java `FixedString` (index -2).
     Fixed(String),
     Specifier(FormatSpecifier),
 }
 
-// Java: java.base/java/util/Formatter.java:2895 Formatter.FormatSpecifier
+// Java: java.base/java/util/Formatter.java:3006 Formatter.FormatSpecifier
 struct FormatSpecifier {
     /// -2: text (`%n`, `%%`); -1: the previous argument (`<`); 0: the next ordinary argument;
     /// else the explicit 1-based index.
@@ -205,7 +205,7 @@ fn parse_int(digits: &[char]) -> Option<i32> {
 }
 
 impl FormatSpecifier {
-    // Java: java.base/java/util/Formatter.java:2970 FormatSpecifier.<init>(char)
+    // Java: java.base/java/util/Formatter.java:3081 FormatSpecifier.<init>(char)
     fn of_conversion(conv: char) -> FormatSpecifier {
         let mut spec = FormatSpecifier {
             index: 0,
@@ -225,7 +225,7 @@ impl FormatSpecifier {
         spec
     }
 
-    // Java: java.base/java/util/Formatter.java:2981 FormatSpecifier.<init>(String, Matcher)
+    // Java: java.base/java/util/Formatter.java:3092 FormatSpecifier.<init>(String, int, int, int, int, int, char, char)
     fn of_match(m: &SpecifierMatch<'_>) -> FormatSpecifier {
         let mut spec = FormatSpecifier {
             index: 0,
@@ -235,7 +235,7 @@ impl FormatSpecifier {
             dt: false,
             c: m.conversion,
         };
-        // Java: java.base/java/util/Formatter.java:2905 FormatSpecifier.index
+        // Java: java.base/java/util/Formatter.java:3016 FormatSpecifier.index
         if let Some(digits) = m.index {
             match parse_int(digits) {
                 Some(index) if index > 0 => spec.index = index,
@@ -249,19 +249,19 @@ impl FormatSpecifier {
                 ),
             }
         }
-        // Java: java.base/java/util/Formatter.java:2923 FormatSpecifier.flags
+        // Java: java.base/java/util/Formatter.java:3034 FormatSpecifier.flags
         spec.flags = flags::parse(m.flags);
         if flags::contains(spec.flags, flags::PREVIOUS) {
             spec.index = -1;
         }
-        // Java: java.base/java/util/Formatter.java:2929 FormatSpecifier.width
+        // Java: java.base/java/util/Formatter.java:3040 FormatSpecifier.width
         if let Some(digits) = m.width {
             match parse_int(digits) {
                 Some(width) => spec.width = width,
                 None => panic!("java.util.IllegalFormatWidthException: {}", i32::MIN),
             }
         }
-        // Java: java.base/java/util/Formatter.java:2941 FormatSpecifier.precision
+        // Java: java.base/java/util/Formatter.java:3052 FormatSpecifier.precision
         if let Some(digits) = m.precision {
             match parse_int(digits) {
                 Some(precision) => spec.precision = precision,
@@ -274,7 +274,7 @@ impl FormatSpecifier {
                 spec.flags |= flags::UPPERCASE;
             }
         }
-        // Java: java.base/java/util/Formatter.java:2954 FormatSpecifier.conversion
+        // Java: java.base/java/util/Formatter.java:3065 FormatSpecifier.conversion
         if !spec.dt {
             if !conversion_is_valid(spec.c) {
                 panic!(
@@ -291,6 +291,7 @@ impl FormatSpecifier {
             }
         }
 
+        // Java: java.base/java/util/Formatter.java:3129 FormatSpecifier.check
         if spec.dt {
             spec.check_date_time();
         } else if conversion_is_general(spec.c) {
@@ -312,7 +313,7 @@ impl FormatSpecifier {
         spec
     }
 
-    // Java: java.base/java/util/Formatter.java:3211 FormatSpecifier.toString
+    // Java: java.base/java/util/Formatter.java:3345 FormatSpecifier.toString
     fn to_java_string(&self) -> String {
         let mut sb = String::from("%");
         sb.push_str(&flags::to_string(self.flags & !flags::UPPERCASE));
@@ -344,7 +345,7 @@ impl FormatSpecifier {
         )
     }
 
-    // Java: java.base/java/util/Formatter.java:4509 FormatSpecifier.failMismatch
+    // Java: java.base/java/util/Formatter.java:4656 FormatSpecifier.failMismatch
     fn fail_mismatch(f: u32, c: char) -> ! {
         panic!(
             "java.util.FormatFlagsConversionMismatchException: Conversion = {c}, Flags = {}",
@@ -352,12 +353,12 @@ impl FormatSpecifier {
         )
     }
 
-    // Java: java.base/java/util/Formatter.java:4514 FormatSpecifier.failConversion
+    // Java: java.base/java/util/Formatter.java:4661 FormatSpecifier.failConversion
     fn fail_conversion(c: char) -> ! {
         panic!("java.util.IllegalFormatConversionException: {c} != java.lang.String")
     }
 
-    // Java: java.base/java/util/Formatter.java:3228 FormatSpecifier.checkGeneral
+    // Java: java.base/java/util/Formatter.java:3362 FormatSpecifier.checkGeneral
     fn check_general(&self) {
         if (self.c == 'b' || self.c == 'h') && flags::contains(self.flags, flags::ALTERNATE) {
             Self::fail_mismatch(flags::ALTERNATE, self.c);
@@ -375,7 +376,7 @@ impl FormatSpecifier {
         );
     }
 
-    // Java: java.base/java/util/Formatter.java:3239 FormatSpecifier.checkDateTime
+    // Java: java.base/java/util/Formatter.java:3373 FormatSpecifier.checkDateTime
     fn check_date_time(&self) {
         if self.precision != -1 {
             panic!(
@@ -403,7 +404,7 @@ impl FormatSpecifier {
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3251 FormatSpecifier.checkCharacter
+    // Java: java.base/java/util/Formatter.java:3385 FormatSpecifier.checkCharacter
     fn check_character(&self) {
         if self.precision != -1 {
             panic!(
@@ -425,7 +426,7 @@ impl FormatSpecifier {
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3261 FormatSpecifier.checkInteger
+    // Java: java.base/java/util/Formatter.java:3395 FormatSpecifier.checkInteger
     fn check_integer(&self) {
         self.check_numeric();
         if self.precision != -1 {
@@ -441,14 +442,14 @@ impl FormatSpecifier {
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3274 FormatSpecifier.checkBadFlags
+    // Java: java.base/java/util/Formatter.java:3408 FormatSpecifier.checkBadFlags
     fn check_bad_flags(&self, bad_flags: u32) {
         if self.flags & bad_flags != 0 {
             Self::fail_mismatch(self.flags & bad_flags, self.c);
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3280 FormatSpecifier.checkFloat
+    // Java: java.base/java/util/Formatter.java:3414 FormatSpecifier.checkFloat
     fn check_float(&self) {
         self.check_numeric();
         match self.c {
@@ -460,7 +461,7 @@ impl FormatSpecifier {
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3292 FormatSpecifier.checkNumeric
+    // Java: java.base/java/util/Formatter.java:3426 FormatSpecifier.checkNumeric
     fn check_numeric(&self) {
         // The width and the precision are never negative here: the pattern admits digits only
         // (Java's checks of `width < 0` and `precision < 0` cannot fire).
@@ -481,7 +482,7 @@ impl FormatSpecifier {
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3310 FormatSpecifier.checkText
+    // Java: java.base/java/util/Formatter.java:3444 FormatSpecifier.checkText
     fn check_text(&self) {
         if self.precision != -1 {
             panic!(
@@ -518,7 +519,7 @@ impl FormatSpecifier {
     }
 
     /// Prints the specifier with the argument `arg` (`None` for text: `%n`, `%%`).
-    // Java: java.base/java/util/Formatter.java:3012 FormatSpecifier.print
+    // Java: java.base/java/util/Formatter.java:3146 FormatSpecifier.print
     fn print(&self, out: &mut String, arg: Option<&str>) {
         if self.dt {
             // Java: printDateTime: a String is none of Long, Date, Calendar, TemporalAccessor.
@@ -527,10 +528,10 @@ impl FormatSpecifier {
         match self.c {
             // Java: printInteger, printFloat, printCharacter: a String is none of their types.
             'd' | 'o' | 'x' | 'e' | 'g' | 'f' | 'a' | 'c' => Self::fail_conversion(self.c),
-            // Java: java.base/java/util/Formatter.java:3162 FormatSpecifier.printBoolean (a
+            // Java: java.base/java/util/Formatter.java:3296 FormatSpecifier.printBoolean (a
             // non-null argument that is not a Boolean).
             'b' => self.print_string(out, "true"),
-            // Java: java.base/java/util/Formatter.java:3147 FormatSpecifier.printString (a
+            // Java: java.base/java/util/Formatter.java:3281 FormatSpecifier.printString (a
             // String is not Formattable).
             's' => {
                 if flags::contains(self.flags, flags::ALTERNATE) {
@@ -538,7 +539,7 @@ impl FormatSpecifier {
                 }
                 self.print_string(out, arg.expect("an argument"));
             }
-            // Java: java.base/java/util/Formatter.java:3173 FormatSpecifier.printHashCode
+            // Java: java.base/java/util/Formatter.java:3307 FormatSpecifier.printHashCode
             'h' => {
                 let hex = format!("{:x}", java_string_hash_code(arg.expect("an argument")));
                 self.print_string(out, &hex);
@@ -550,7 +551,7 @@ impl FormatSpecifier {
         }
     }
 
-    // Java: java.base/java/util/Formatter.java:3180 FormatSpecifier.print(Formatter, String, Locale)
+    // Java: java.base/java/util/Formatter.java:3314 FormatSpecifier.print(Formatter, String, Locale)
     fn print_string(&self, out: &mut String, s: &str) {
         let mut s = s.to_owned();
         if self.precision != -1 && (self.precision as usize) < utf16_len(&s) {
@@ -562,7 +563,7 @@ impl FormatSpecifier {
         self.append_justified(out, &s);
     }
 
-    // Java: java.base/java/util/Formatter.java:3193 FormatSpecifier.appendJustified
+    // Java: java.base/java/util/Formatter.java:3327 FormatSpecifier.appendJustified
     fn append_justified(&self, out: &mut String, cs: &str) {
         if self.width == -1 {
             out.push_str(cs);
@@ -621,10 +622,9 @@ fn java_string_hash_code(s: &str) -> u32 {
     h as u32
 }
 
-/// A match of Java's `FORMAT_SPECIFIER` pattern at a `%`:
-/// its parts in order, each optional but the last: an argument index closed by `$`; flags
-/// drawn from `-#+ 0,(<`; a width; a `.` with a precision; a `t` or `T`; one conversion
-/// letter, or `%`.
+/// The parts of a format specifier that `FormatSpecifierParser.parse` finds after a `%`, in
+/// order: an argument index closed by `$`; flags drawn from `-#+ 0,(<`; a width; a `.` with a
+/// precision; a `t` or `T`; one conversion letter, or `%`.
 struct SpecifierMatch<'a> {
     index: Option<&'a [char]>,
     flags: &'a [char],
@@ -632,75 +632,111 @@ struct SpecifierMatch<'a> {
     /// The digits after the `.`.
     precision: Option<&'a [char]>,
     date_time: Option<char>,
+    /// `'\0'` when a `t` or `T` is followed by a character that is not a conversion.
     conversion: char,
-    /// The position after the match.
+    /// The position after the specifier.
     end: usize,
 }
 
-/// Java `FORMAT_SPECIFIER_PATTERN.matcher(s).find(n) && m.start() == n`, `n` at a `%`.
+// Java: java.base/java/util/Formatter.java:2970 Formatter.isConversion
+fn is_conversion(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '%'
+}
+
+/// The specifier whose `%` is at `n`, or `None` when the characters after it make none (Java's
+/// `parse` returning 0).
 ///
-/// The regex's backtracking reduces to two choices: the index group exists only when its digits
-/// are followed by `$` (otherwise the flags and width groups cannot reach a conversion through
-/// the `$`); and `[tT]` is taken only when a conversion character follows it (otherwise the
-/// `t`/`T` is the conversion). Giving fewer `0` flags to the width group never changes whether
-/// the rest matches.
+/// When a `t` or `T` is followed by a character that is not a conversion, the `t` is not taken
+/// and the conversion is `'\0'`; if any earlier part is present the specifier is still made
+/// (and its conversion check fails on the `'\0'`), else none is.
+// Java: java.base/java/util/Formatter.java:2877 Formatter.FormatSpecifierParser.parse
 fn match_specifier(s: &[char], n: usize) -> Option<SpecifierMatch<'_>> {
+    let max = s.len();
+    // Java: java.base/java/util/Formatter.java:2974 Formatter.isDigit
     let digits_end = |from: usize| {
         let mut i = from;
-        while i < s.len() && s[i].is_ascii_digit() {
+        while i < max && s[i].is_ascii_digit() {
             i += 1;
         }
         i
     };
-    let is_conversion = |c: char| c.is_ascii_alphabetic() || c == '%';
-    let mut i = n + 1;
+    let mut off = n + 1;
+    // Java: java.base/java/util/Formatter.java:2924 FormatSpecifierParser.parseArgument
     let mut index = None;
-    let d = digits_end(i);
-    if d > i && d < s.len() && s[d] == '$' {
-        index = Some(&s[i..d]);
-        i = d + 1;
+    let d = digits_end(off);
+    if d > off && d < max && s[d] == '$' {
+        index = Some(&s[off..d]);
+        off = d + 1;
     }
-    let flags_start = i;
-    while i < s.len() && "-#+ 0,(<".contains(s[i]) {
-        i += 1;
+    // Java: java.base/java/util/Formatter.java:2942 FormatSpecifierParser.parseFlag
+    let flags_start = off;
+    // Java: java.base/java/util/Formatter.java:4836 Formatter.Flags.isFlag
+    while off < max && "-#+ 0,(<".contains(s[off]) {
+        off += 1;
     }
-    let flags = &s[flags_start..i];
+    let flags = &s[flags_start..off];
+    // Java: java.base/java/util/Formatter.java:2950 FormatSpecifierParser.parseWidth
     let mut width = None;
-    let d = digits_end(i);
-    if d > i {
-        width = Some(&s[i..d]);
-        i = d;
+    let d = digits_end(off);
+    if d > off {
+        width = Some(&s[off..d]);
+        off = d;
+    }
+    // Every character the parts above stopped at is a digit, a flag or `$` when `off` is at the
+    // end, none of which is `.`, `t`, `T` or a conversion.
+    if off >= max {
+        return None;
     }
     let mut precision = None;
-    if i < s.len() && s[i] == '.' {
-        let d = digits_end(i + 1);
-        if d > i + 1 {
-            precision = Some(&s[i + 1..d]);
-            i = d;
+    if s[off] == '.' {
+        // Java: java.base/java/util/Formatter.java:2958 FormatSpecifierParser.parsePrecision
+        let d = digits_end(off + 1);
+        if d == off + 1 {
+            return None;
+        }
+        precision = Some(&s[off + 1..d]);
+        off = d;
+        if off >= max {
+            return None;
         }
     }
+    let c = s[off];
     let mut date_time = None;
-    if i + 1 < s.len() && (s[i] == 't' || s[i] == 'T') && is_conversion(s[i + 1]) {
-        date_time = Some(s[i]);
-        i += 1;
-    }
-    if i < s.len() && is_conversion(s[i]) {
-        Some(SpecifierMatch {
-            index,
-            flags,
-            width,
-            precision,
-            date_time,
-            conversion: s[i],
-            end: i + 1,
-        })
+    let mut conversion = '\0';
+    if (c == 't' || c == 'T') && off + 1 < max {
+        if is_conversion(s[off + 1]) {
+            date_time = Some(c);
+            conversion = s[off + 1];
+            off += 2;
+        }
+    } else if is_conversion(c) {
+        conversion = c;
+        off += 1;
     } else {
-        None
+        return None;
     }
+    if index.is_none()
+        && flags.is_empty()
+        && width.is_none()
+        && precision.is_none()
+        && date_time.is_none()
+        && conversion == '\0'
+    {
+        return None;
+    }
+    Some(SpecifierMatch {
+        index,
+        flags,
+        width,
+        precision,
+        date_time,
+        conversion,
+        end: off,
+    })
 }
 
 /// Finds the format specifiers of a format string.
-// Java: java.base/java/util/Formatter.java:2816 Formatter.parse
+// Java: java.base/java/util/Formatter.java:2780 Formatter.parse
 fn parse(s: &[char]) -> Vec<FormatString> {
     let mut al = Vec::new();
     let mut i = 0;
@@ -738,7 +774,7 @@ fn parse(s: &[char]) -> Vec<FormatString> {
 }
 
 /// Java `String.format(format, args)` with `String` arguments.
-// Java: java.base/java/util/Formatter.java:2766 Formatter.format
+// Java: java.base/java/util/Formatter.java:2736 Formatter.format
 pub fn java_string_format(format: &str, args: &[String]) -> String {
     let chars: Vec<char> = format.chars().collect();
     let mut out = String::with_capacity(format.len());
@@ -796,32 +832,36 @@ pub fn java_string_format(format: &str, args: &[String]) -> String {
 mod tests {
     use super::java_string_format;
 
-    /// `String.format(spec, "ab", "Cd", "e")` on JDK 25 (`Fmt.java`): the result in brackets
-    /// (`\n` written as `\\n`), or the exception's simple class name and message.
+    /// `String.format(spec, "ab", "Cd", "e")`: the result in brackets (`\n` written as `\\n`, a NUL
+    /// as `\\u0000`), or the exception's simple class name and message. Printed by the oracle's
+    /// embedded runtime (the install base's `embedded_tools/jdk`, JDK 25.0.2; the table's header
+    /// names it) running `java_formatter_jdk25.java`, which lies next to the table.
     const JAVA: &str = include_str!("java_formatter_jdk25.txt");
 
     #[test]
     fn string_arguments_as_jdk25() {
         let args = ["ab".to_owned(), "Cd".to_owned(), "e".to_owned()];
         let mut rows = 0;
-        for line in JAVA.lines() {
+        for line in JAVA.lines().filter(|l| !l.starts_with("# ")) {
             let (spec, want) = line.split_once('\t').expect("SPEC<TAB>RESULT");
             let got = std::panic::catch_unwind(|| java_string_format(spec, &args));
             let got = match got {
-                Ok(s) => format!("[{}]", s.replace('\n', "\\n")),
+                Ok(s) => format!("[{}]", s.replace('\n', "\\n").replace('\0', "\\u0000")),
                 Err(p) => {
                     let msg = p
                         .downcast_ref::<String>()
                         .cloned()
                         .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
                         .unwrap();
-                    msg.strip_prefix("java.util.").unwrap_or(&msg).to_owned()
+                    msg.strip_prefix("java.util.")
+                        .unwrap_or(&msg)
+                        .replace('\0', "\\u0000")
                 }
             };
             assert_eq!(got, want, "{spec}");
             rows += 1;
         }
-        assert_eq!(rows, 119);
+        assert_eq!(rows, 129);
     }
 
     #[test]

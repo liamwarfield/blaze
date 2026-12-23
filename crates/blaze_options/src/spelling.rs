@@ -71,3 +71,129 @@ impl SpellChecker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // Port of the JUnit class SpellCheckerTest, for this copy of SpellChecker (the
+    // starlark-rust copy is tested in starlark_conformance/tests/patches.rs).
+    use super::SpellChecker;
+
+    // Java: src/test/java/net/starlark/java/spelling/SpellCheckerTest.java:31 SpellCheckerTest.assertDistance
+    fn assert_distance(s1: &str, s2: &str, distance: i32) {
+        assert_eq!(
+            SpellChecker::edit_distance(s1, s2, 100),
+            distance,
+            "{s1} {s2}"
+        );
+        assert_eq!(
+            SpellChecker::edit_distance(s1, s2, distance),
+            distance,
+            "{s1} {s2}"
+        );
+
+        // Symmetry
+        assert_eq!(
+            SpellChecker::edit_distance(s2, s1, 100),
+            distance,
+            "{s2} {s1}"
+        );
+        assert_eq!(
+            SpellChecker::edit_distance(s2, s1, distance),
+            distance,
+            "{s2} {s1}"
+        );
+    }
+
+    // Java: src/test/java/net/starlark/java/spelling/SpellCheckerTest.java:41 SpellCheckerTest.editDistance_1
+    #[test]
+    fn edit_distance_1() {
+        // Deletion
+        assert_distance("abcdef", "abdef", 1);
+        assert_distance("abcdef", "abcde", 1);
+        assert_distance("abcdef", "bcdef", 1);
+
+        // Replacement
+        assert_distance("abcdef", "_bcdef", 1);
+        assert_distance("abcdef", "abc_ef", 1);
+        assert_distance("abcdef", "abcde_", 1);
+
+        // Insertion
+        assert_distance("abcdef", "_abcdef", 1);
+        assert_distance("abcdef", "abcd_ef", 1);
+        assert_distance("abcdef", "abcdef_", 1);
+    }
+
+    // Java: src/test/java/net/starlark/java/spelling/SpellCheckerTest.java:59 SpellCheckerTest.editDistance_general
+    #[test]
+    fn edit_distance_general() {
+        assert_distance("", "", 0);
+        assert_distance("abcd", "abcd", 0);
+        assert_distance("abcde", "", 5);
+        assert_distance("abcde", "12345", 5);
+        assert_distance("ab", "ba", 2);
+        assert_distance("abba", "acca", 2);
+        assert_distance("abaa", "aaca", 2);
+        assert_distance("kitten", "sitting", 3);
+        assert_distance("kitten kitten", "sitting sitting", 6);
+        assert_distance("flaw", "lawn", 2);
+    }
+
+    // Java: src/test/java/net/starlark/java/spelling/SpellCheckerTest.java:73 SpellCheckerTest.editDistance_maxDistance
+    #[test]
+    fn edit_distance_max_distance() {
+        assert_eq!(SpellChecker::edit_distance("kitten", "sitting", 0), -1);
+        assert_eq!(SpellChecker::edit_distance("kitten", "sitting", 1), -1);
+        assert_eq!(SpellChecker::edit_distance("kitten", "sitting", 2), -1);
+        assert_eq!(SpellChecker::edit_distance("kitten", "sitting", 3), 3);
+        assert_eq!(SpellChecker::edit_distance("kitten", "sitting", 4), 3);
+
+        assert_eq!(SpellChecker::edit_distance("abcdefg", "s", 2), -1);
+    }
+
+    // Java: src/test/java/net/starlark/java/spelling/SpellCheckerTest.java:84 SpellCheckerTest.suggest
+    #[test]
+    fn suggest() {
+        let dict = [
+            "isalnum",
+            "isalpha",
+            "isdigit",
+            "islower",
+            "isupper",
+            "find",
+            "join",
+            "range",
+            "rsplit",
+            "rstrip",
+            "split",
+            "splitlines",
+            "startswith",
+            "strip",
+            "title",
+            "upper",
+            "x",
+            "xyz",
+        ];
+        let suggest = |input: &str| SpellChecker::suggest(input, dict);
+
+        assert_eq!(suggest("isdfit").as_deref(), Some("isdigit"));
+        assert_eq!(suggest("rspit").as_deref(), Some("rsplit"));
+        assert_eq!(suggest("IS_LOWER").as_deref(), Some("islower"));
+        assert_eq!(suggest("sartwigh").as_deref(), Some("startswith"));
+        assert_eq!(suggest("SplitAllLines").as_deref(), Some("splitlines"));
+        assert_eq!(suggest("fird").as_deref(), Some("find"));
+        assert_eq!(suggest("stip").as_deref(), Some("strip"));
+        assert_eq!(suggest("isAln").as_deref(), Some("isalnum"));
+        assert_eq!(suggest("targe").as_deref(), Some("range"));
+        assert_eq!(suggest("rarget").as_deref(), Some("range"));
+        assert_eq!(suggest("xyw").as_deref(), Some("xyz"));
+
+        assert_eq!(suggest("target"), None);
+        assert_eq!(suggest("isAl"), None);
+        assert_eq!(suggest(""), None);
+        assert_eq!(suggest("f"), None);
+        assert_eq!(suggest("fir"), None);
+        assert_eq!(suggest("wqevxc"), None);
+        assert_eq!(suggest("ialsnuaip"), None);
+        assert_eq!(suggest("xy"), None);
+    }
+}

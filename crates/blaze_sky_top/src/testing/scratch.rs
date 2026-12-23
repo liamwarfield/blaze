@@ -82,7 +82,7 @@ fn remove_test_directory(root: &Path) -> std::io::Result<()> {
 }
 
 /// `Scratch.linesAsString`: each line followed by a newline.
-// Java: com/google/devtools/build/lib/testutil/Scratch.java:224 Scratch.linesAsString
+// Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:224 Scratch.linesAsString
 pub fn lines_as_string(lines: &[&str]) -> String {
     let mut s = String::new();
     for line in lines {
@@ -93,7 +93,7 @@ pub fn lines_as_string(lines: &[&str]) -> String {
 }
 
 /// Java `Scratch`: creates files relative to a working directory.
-// Java: com/google/devtools/build/lib/testutil/Scratch.java:39 Scratch
+// Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:39 Scratch
 pub struct Scratch {
     fs: FileSystemRef,
     working_dir: Path,
@@ -117,7 +117,7 @@ impl Scratch {
     }
 
     /// `Scratch.resolve`: an absolute name as is, a relative one against the working directory.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:96 Scratch.resolve
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:96 Scratch.resolve
     pub fn resolve(&self, path_name: &str) -> Path {
         if path_name.starts_with('/') {
             return self.fs.get_path(path_name);
@@ -127,7 +127,7 @@ impl Scratch {
     }
 
     /// `Scratch.dir`.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:110 Scratch.dir
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:110 Scratch.dir
     pub fn dir(&self, path_name: &str) -> Path {
         let dir = self.resolve(path_name);
         std::fs::create_dir_all(os(&dir)).expect("create scratch directory");
@@ -137,13 +137,13 @@ impl Scratch {
     /// `Scratch.file(pathName, lines...)`: fails if the file exists. Written with
     /// `DEFAULT_CHARSET` (ISO-8859-1): a test literal "é" (U+00E9) is the byte E9; pass the
     /// internal form (`latin1_decode("é".as_bytes())`) for the UTF-8 bytes.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:121 Scratch.file
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:121 Scratch.file
     pub fn file(&self, path_name: &str, lines: &[&str]) -> Path {
         self.file_bytes(path_name, &latin1_encode_lossy(&lines_as_string(lines)))
     }
 
     /// `Scratch.file(pathName, byte[] content)`.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:140 Scratch.file
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:140 Scratch.file
     pub fn file_bytes(&self, path_name: &str, content: &[u8]) -> Path {
         let file = self.new_file(path_name);
         std::fs::write(os(&file), content).expect("write scratch file");
@@ -153,7 +153,7 @@ impl Scratch {
 
     /// `Scratch.overwriteFile`: like [`Scratch::file`], but the file is first deleted if it
     /// already exists.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:188 Scratch.overwriteFile
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:188 Scratch.overwriteFile
     pub fn overwrite_file(&self, path_name: &str, lines: &[&str]) -> Path {
         let old_file = self.resolve(path_name);
         let _ = std::fs::remove_file(os(&old_file));
@@ -168,7 +168,7 @@ impl Scratch {
     }
 
     /// `Scratch.appendFile`.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:162 Scratch.appendFile
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:162 Scratch.appendFile
     pub fn append_file(&self, path_name: &str, lines: &[&str]) -> Path {
         let path = self.resolve(path_name);
         let mut content = String::new();
@@ -181,7 +181,7 @@ impl Scratch {
     }
 
     /// `Scratch.deleteFile`.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:208 Scratch.deleteFile
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:208 Scratch.deleteFile
     pub fn delete_file(&self, path_name: &str) -> bool {
         let deleted = std::fs::remove_file(os(&self.resolve(path_name))).is_ok();
         self.modified.store(true, Ordering::SeqCst);
@@ -189,14 +189,14 @@ impl Scratch {
     }
 
     /// `Scratch.readFile`: decoded with `DEFAULT_CHARSET` (ISO-8859-1).
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:146 Scratch.readFile
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:146 Scratch.readFile
     pub fn read_file(&self, path_name: &str) -> String {
         let bytes = std::fs::read(os(&self.resolve(path_name))).expect("read scratch file");
         latin1_decode(&bytes).into_owned()
     }
 
     /// Creates a new scratch file, ensuring parents exist.
-    // Java: com/google/devtools/build/lib/testutil/Scratch.java:213 Scratch.newFile
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/Scratch.java:213 Scratch.newFile
     fn new_file(&self, path_name: &str) -> Path {
         let file = self.resolve(path_name);
         let parent = file

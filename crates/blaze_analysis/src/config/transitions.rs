@@ -50,7 +50,6 @@ use blaze_packages::native_rules::base_rule_classes::TAGGED_TRIMMING_ATTR;
 use blaze_packages::rule_class::StarlarkCallable;
 use blaze_packages::target::{Rule, RuleOrMacroInstance};
 use blaze_packages::types::{AttrValue, Type};
-use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::structs::{StarlarkInfo, StructProvider};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -589,7 +588,6 @@ impl ConfigurationTransition {
         &self,
         build_options: &Arc<BuildOptions>,
         event_handler: &dyn EventHandler,
-        semantics: &Arc<StarlarkSemantics>,
     ) -> Result<
         IndexMap<String, Arc<BuildOptions>>,
         blaze_build_config::starlark_transition::TransitionInterrupted,
@@ -649,10 +647,10 @@ impl ConfigurationTransition {
             }
             ConfigurationTransition::Composing(t1, t2) => {
                 // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:169 ComposingTransition.apply
-                let transition1_output = t1.apply_arc(build_options, event_handler, semantics)?;
+                let transition1_output = t1.apply_arc(build_options, event_handler)?;
                 if transition1_output.len() == 1 {
                     let (key1, value1) = transition1_output.into_iter().next().expect("len 1");
-                    let transition2_output = t2.apply_arc(&value1, event_handler, semantics)?;
+                    let transition2_output = t2.apply_arc(&value1, event_handler)?;
                     if key1 == PATCH_TRANSITION_KEY {
                         return Ok(transition2_output);
                     }
@@ -670,7 +668,7 @@ impl ConfigurationTransition {
                 }
                 let mut to_options: IndexMap<String, Arc<BuildOptions>> = IndexMap::new();
                 for (key1, value1) in &transition1_output {
-                    let transition2_output = t2.apply_arc(value1, event_handler, semantics)?;
+                    let transition2_output = t2.apply_arc(value1, event_handler)?;
                     for (key2, value2) in transition2_output {
                         let key = compose_keys(key1, &key2);
                         if to_options.contains_key(&key) {
@@ -686,7 +684,7 @@ impl ConfigurationTransition {
             _ => {}
         }
         Ok(self
-            .apply(&restrict(self, build_options), event_handler, semantics)?
+            .apply(&restrict(self, build_options), event_handler)?
             .into_iter()
             .map(|(k, v)| (k, Arc::new(v)))
             .collect())
@@ -696,7 +694,6 @@ impl ConfigurationTransition {
         &self,
         build_options: &BuildOptionsView,
         event_handler: &dyn EventHandler,
-        semantics: &Arc<StarlarkSemantics>,
     ) -> Result<
         IndexMap<String, BuildOptions>,
         blaze_build_config::starlark_transition::TransitionInterrupted,
@@ -705,14 +702,10 @@ impl ConfigurationTransition {
             ConfigurationTransition::Composing(t1, t2) => {
                 // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:169 ComposingTransition.apply
                 let mut to_options: IndexMap<String, BuildOptions> = IndexMap::new();
-                let transition1_output = t1.apply(
-                    &restrict(t1, build_options.underlying()),
-                    event_handler,
-                    semantics,
-                )?;
+                let transition1_output =
+                    t1.apply(&restrict(t1, build_options.underlying()), event_handler)?;
                 for (key1, value1) in &transition1_output {
-                    let transition2_output =
-                        t2.apply(&restrict(t2, value1), event_handler, semantics)?;
+                    let transition2_output = t2.apply(&restrict(t2, value1), event_handler)?;
                     for (key2, value2) in transition2_output {
                         let key = compose_keys(key1, &key2);
                         if to_options.contains_key(&key) {
@@ -742,7 +735,6 @@ impl ConfigurationTransition {
                         allow_immutable_flag_changes,
                         is_exec_transition_provider,
                         &*t.attr_object,
-                        semantics,
                         event_handler,
                     )?;
                     let res = match res {
@@ -760,11 +752,9 @@ impl ConfigurationTransition {
                     );
                     Ok(res)
                 }
-                StarlarkTransitionKind::FunctionPatch => Ok(singleton(self.patch(
-                    build_options,
-                    event_handler,
-                    semantics,
-                )?)),
+                StarlarkTransitionKind::FunctionPatch => {
+                    Ok(singleton(self.patch(build_options, event_handler)?))
+                }
             },
             // Java: com/google/devtools/build/lib/analysis/config/transitions/SplitTransition.java:63 SplitTransition.apply
             ConfigurationTransition::Native(t) if t.is_split() => {
@@ -774,11 +764,7 @@ impl ConfigurationTransition {
                 }
                 Ok(split_options)
             }
-            _ => Ok(singleton(self.patch(
-                build_options,
-                event_handler,
-                semantics,
-            )?)),
+            _ => Ok(singleton(self.patch(build_options, event_handler)?)),
         }
     }
 
@@ -788,10 +774,9 @@ impl ConfigurationTransition {
         &self,
         options: &BuildOptionsView,
         event_handler: &dyn EventHandler,
-        semantics: &Arc<StarlarkSemantics>,
     ) -> Result<BuildOptions, blaze_build_config::starlark_transition::TransitionInterrupted> {
         let interrupted = std::cell::Cell::new(false);
-        let result = self.patch_reporting(options, event_handler, semantics, &interrupted);
+        let result = self.patch_reporting(options, event_handler, &interrupted);
         if interrupted.get() {
             return Err(blaze_build_config::starlark_transition::TransitionInterrupted);
         }
@@ -804,7 +789,6 @@ impl ConfigurationTransition {
         &self,
         options: &BuildOptionsView,
         event_handler: &dyn EventHandler,
-        semantics: &Arc<StarlarkSemantics>,
         interrupted: &std::cell::Cell<bool>,
     ) -> BuildOptions {
         match self {
@@ -820,7 +804,6 @@ impl ConfigurationTransition {
                 execution_platform.as_ref(),
                 &main_transition.definition,
                 options,
-                semantics,
                 event_handler,
             ) {
                 Ok(o) => o,
@@ -920,7 +903,6 @@ impl ConfigurationTransition {
                     false,
                     t.is_exec_transition(),
                     &*t.attr_object,
-                    semantics,
                     event_handler,
                 );
                 let result = match result {
@@ -1379,6 +1361,7 @@ pub fn starlark_defined_config_transition_of(
             package_context: data.package_context.clone(),
             repo_mapping: data.package_context.repo_mapping().clone(),
             changed_settings,
+            semantics: data.semantics.clone(),
         },
         transition.heap_stamp(),
     ));
@@ -1939,11 +1922,10 @@ pub fn toolchain_tagged_trimming_transition() -> ConfigurationTransition {
 pub fn patch_toolchain_tagged_trimming(
     options: &BuildOptions,
     event_handler: &dyn EventHandler,
-    semantics: &Arc<StarlarkSemantics>,
 ) -> BuildOptions {
     let transition = toolchain_tagged_trimming_transition();
     transition
-        .patch(&restrict(&transition, options), event_handler, semantics)
+        .patch(&restrict(&transition, options), event_handler)
         .expect("the tagged trimming transition evaluates no Starlark")
 }
 
@@ -1954,7 +1936,6 @@ pub fn patch_toolchain_tagged_trimming(
 pub fn patch_toolchain_tagged_trimming_arc(
     options: &Arc<BuildOptions>,
     event_handler: &dyn EventHandler,
-    semantics: &Arc<StarlarkSemantics>,
 ) -> Arc<BuildOptions> {
     if options
         .get::<ConfigFeatureFlagOptions>()
@@ -1962,11 +1943,7 @@ pub fn patch_toolchain_tagged_trimming_arc(
     {
         return Arc::clone(options);
     }
-    Arc::new(patch_toolchain_tagged_trimming(
-        options,
-        event_handler,
-        semantics,
-    ))
+    Arc::new(patch_toolchain_tagged_trimming(options, event_handler))
 }
 
 /// Java `TestTrimmingTransition.INSTANCE.patch(new BuildOptionsView(buildOptions,
@@ -1977,17 +1954,16 @@ pub fn patch_toolchain_tagged_trimming_arc(
 pub fn patch_test_trimming_instance(
     options: &BuildOptions,
     event_handler: &dyn EventHandler,
-    semantics: &Arc<StarlarkSemantics>,
 ) -> Result<BuildOptions, blaze_build_config::starlark_transition::TransitionInterrupted> {
     let transition = ConfigurationTransition::TestTrimming { testonly: false };
-    transition.patch(&restrict(&transition, options), event_handler, semantics)
+    transition.patch(&restrict(&transition, options), event_handler)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactoryTest.java composeKeys
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactoryTest.java composeKeys
     #[test]
     fn compose_keys_absorbs_patch_keys() {
         assert_eq!(compose_keys("", "x"), "x");
@@ -2050,6 +2026,8 @@ mod converted_transitions_tests {
                 ),
                 repo_mapping: main,
                 changed_settings: Vec::new(),
+                // Never evaluated here.
+                semantics: None,
             },
             stamp,
         ))

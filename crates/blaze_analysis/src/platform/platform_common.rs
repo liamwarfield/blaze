@@ -156,7 +156,7 @@ def _p(x):
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/ToolchainInfoTest.java toolchainInfo_equalsTester
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/ToolchainInfoTest.java toolchainInfo_equalsTester
     #[test]
     fn toolchain_info_equals_tester() {
         assert_eq!(
@@ -173,7 +173,7 @@ c = platform_common.ToolchainInfo(foo = "val1", bar = "val3")
         );
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/TemplateVariableInfoTest.java templateVariableInfoConstructor
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/platform/TemplateVariableInfoTest.java templateVariableInfoConstructor
     #[test]
     fn template_variable_info_constructor() {
         assert_eq!(

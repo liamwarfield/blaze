@@ -33,6 +33,10 @@ DIFFERENT with the orders seen. Workspace and output roots are deleted at the en
 Modules resolve through the repository cache and the default registry (decisions.md:4376-4378);
 run it under `systemd-run --user --collect -P -p MemoryMax=12G -p MemorySwapMax=0 ...` with no
 root guard or suite unit active.
+
+On the Blaze side each case also prints `peak_threads`: the largest peak thread count of the
+evaluations of all its runs, read from the PORT measurement lines its server log gained
+(erratum 10, E1).
 """
 
 import collections
@@ -104,6 +108,31 @@ def output_base(out_root):
     return None
 
 
+# PORT measurement lines of the Blaze server log (restart plan erratum 10, E1): the evaluator
+# logs one per evaluation; the oracle logs none.
+PEAK_RE = re.compile(r"PORT measurement: peak_threads=(\d+)")
+
+
+def log_sizes(out_root):
+    """The size of each server log file under the output user root."""
+    sizes = {}
+    for path in glob.glob(os.path.join(out_root, "*", "java.log*")):
+        if not os.path.islink(path) and os.path.isfile(path):
+            sizes[path] = os.path.getsize(path)
+    return sizes
+
+
+def peak_threads_since(out_root, sizes):
+    """(largest peak_threads, number of evaluations) in the server log lines written since
+    `sizes` (from log_sizes); None when no line was written."""
+    peaks = []
+    for path in log_sizes(out_root):
+        with open(path, "rb") as f:
+            f.seek(sizes.get(path, 0))
+            peaks += [int(m) for m in PEAK_RE.findall(f.read().decode(errors="replace"))]
+    return (max(peaks), len(peaks)) if peaks else None
+
+
 def run_side(side, binary, repeat, only, keep, extra=(), dump=False):
     base = os.path.join(ROOT, side)
     ws = os.path.join(base, "ws")
@@ -123,6 +152,7 @@ def run_side(side, binary, repeat, only, keep, extra=(), dump=False):
                 shutil.rmtree(ws)
             make_workspace(ws, variant)
             runs = []
+            sizes = log_sizes(out_root)
             try:
                 for run in range(1, repeat + 1):
                     subprocess.run(startup + ["clean"] + COMMON[:2], cwd=ws, env=env,
@@ -162,6 +192,10 @@ def run_side(side, binary, repeat, only, keep, extra=(), dump=False):
             finally:
                 subprocess.run(startup + ["shutdown"], cwd=ws, env=env, capture_output=True,
                                timeout=120)
+            peak = peak_threads_since(out_root, sizes)
+            if peak:
+                print("%s %s peak_threads: %d (largest of %d evaluations, all runs)"
+                      % ((side, name) + peak))
             seen[name] = runs
     finally:
         if not keep:

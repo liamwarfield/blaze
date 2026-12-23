@@ -85,7 +85,7 @@ fn configured_target_function_exceptions_are_caught_by_their_cause() {
     assert!(catch_configured_target_error(&inconsistent_null_config).is_none());
 }
 
-// Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsFunctionTest.java testRegisteredToolchainsValue_equalsAndHashCode
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsFunctionTest.java testRegisteredToolchainsValue_equalsAndHashCode
 #[test]
 fn test_registered_toolchains_value_equals_and_hash_code() {
     let toolchain = |impl_: &str, target: &str| {
@@ -120,7 +120,7 @@ fn test_registered_toolchains_value_equals_and_hash_code() {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/toolchains/SingleToolchainResolutionFunctionTest.java testToolchainResolutionValue_equalsAndHashCode
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/toolchains/SingleToolchainResolutionFunctionTest.java testToolchainResolutionValue_equalsAndHashCode
 #[test]
 fn test_toolchain_resolution_value_equals_and_hash_code() {
     let test_toolchain_type_info = ToolchainTypeInfo::create(label("//test:toolchain"));
@@ -161,7 +161,7 @@ fn test_toolchain_resolution_value_equals_and_hash_code() {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredExecutionPlatformsFunctionTest.java testRegisteredExecutionPlatformsValue_equalsAndHashCode
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/toolchains/RegisteredExecutionPlatformsFunctionTest.java testRegisteredExecutionPlatformsValue_equalsAndHashCode
 #[test]
 fn test_registered_execution_platforms_value_equals_and_hash_code() {
     use crate::toolchains::RegisteredExecutionPlatformsValue;

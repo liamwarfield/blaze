@@ -2,14 +2,317 @@
 //!
 //! Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java.
 //! The Java tests build a `StarlarkRepositoryContext` over a mocked Skyframe `Environment` and
-//! call its methods from Starlark. Not ported yet: a test harness that runs a repository rule
-//! implementation with an `ExternalContext` payload (needs `RepositoryFetchFunction`'s setup).
-//! `test_attr` runs a real repository rule in a scratch workspace instead (`common::Scratch`).
+//! call its methods directly. Here a real repository rule runs in a scratch workspace
+//! (`common::Scratch`) and calls them from its implementation (see `fetch_rule`).
 
 mod common;
 
+use blaze_starlark::StarlarkSemantics;
 use common::Scratch;
 use common::run;
+use indexmap::IndexMap;
+
+use std::path::{Path, PathBuf};
+
+/// The directory around the scratch workspace. Java's absolute paths outside the workspace and
+/// the repository (`/bin`, `/path/sbin`, `/abcde/b`, `/some/inner`, `/my/folder`) are made under
+/// it (PORT: Java's tests use an in-memory file system rooted at `/`).
+fn scratch_root(s: &Scratch) -> PathBuf {
+    s.workspace.parent().unwrap().to_path_buf()
+}
+
+/// Java's `setUpRepo` environment: repo and client environment `FOO=BAR`.
+fn java_env() -> Vec<(&'static str, String)> {
+    vec![("FOO", "BAR".to_string())]
+}
+
+/// The directory of the repository `name` of `my_rule` (Java's `outputDirectory`).
+fn repo_dir(s: &Scratch, name: &str) -> PathBuf {
+    s.output_base
+        .join("external")
+        .join(format!("+my_rule+{name}"))
+}
+
+/// Fetches the repository `name` of a rule `my_rule` whose implementation runs `body` (Starlark
+/// lines, indented by two spaces), with the given repo and client environment and semantics;
+/// returns the repository's directory or the fetch's error text.
+///
+/// PORT: Java builds a `StarlarkRepositoryContext` over a mocked Skyframe environment and calls
+/// its methods from Java. Here a real repository rule calls them, and what Java asserts is
+/// written into files of the repository (or, for an expected failure, found in the fetch's
+/// error text); a failing call ends the rule, so a test that expects several failures runs one
+/// fetch per failure. The listener mock is `Scratch::events`.
+fn fetch_rule(
+    s: &Scratch,
+    name: &str,
+    body: &str,
+    env: &[(&str, String)],
+    semantics: StarlarkSemantics,
+) -> Result<PathBuf, String> {
+    s.file(
+        "MODULE.bazel",
+        &format!("my_rule = use_repo_rule('//:rule.bzl', 'my_rule')\nmy_rule(name = '{name}')\n"),
+    );
+    s.file("BUILD", "");
+    // Java's `setUp` writes `/wsRoot/WORKSPACE`; `delete` finds the workspace root through it
+    // (`PathPackageLocator.getWorkspaceFile`).
+    s.file("WORKSPACE", "");
+    s.file(
+        "rule.bzl",
+        &format!("def _impl(rctx):\n{body}\nmy_rule = repository_rule(implementation = _impl)\n"),
+    );
+    let env: IndexMap<String, String> = env
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    let ev = s.evaluator_with_semantics(&[], Default::default(), env, semantics);
+    s.fetch(&ev, &format!("+my_rule+{name}"))
+}
+
+/// `fetch_rule` that must succeed.
+fn fetch_ok(s: &Scratch, name: &str, body: &str, env: &[(&str, String)]) -> PathBuf {
+    fetch_rule(s, name, body, env, StarlarkSemantics::default())
+        .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()))
+}
+
+/// `fetch_rule` that must fail with an error containing `expected` (Java checks the cause's
+/// message of the `RepositoryFunctionException` / `EvalException`; here the fetch's error
+/// text contains it).
+fn fetch_fails_with(s: &Scratch, name: &str, body: &str, expected: &str) {
+    match fetch_rule(s, name, body, &java_env(), StarlarkSemantics::default()) {
+        Ok(_) => panic!("expected a failure containing {expected:?}"),
+        Err(e) => assert!(e.contains(expected), "expected {expected:?} in:\n{e}"),
+    }
+}
+
+fn write_executable(path: &Path, executable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "").unwrap();
+    let mode = if executable { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn write_file(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:246 StarlarkRepositoryContextTest.testWhich
+#[test]
+fn test_which() {
+    run(|| {
+        let s = Scratch::new();
+        let root = scratch_root(&s);
+        // PORT: Java's PATH `/bin:/path/sbin:.` with `/bin` and `/path` under the scratch root.
+        let path = format!(
+            "{}:{}:.",
+            root.join("bin").display(),
+            root.join("path/sbin").display()
+        );
+        write_executable(&root.join("bin/true"), true);
+        write_executable(&root.join("path/sbin/true"), true);
+        write_executable(&root.join("path/sbin/false"), true);
+        write_executable(&root.join("path/bin/undef"), true);
+        write_executable(&root.join("path/bin/def"), true);
+        write_executable(&root.join("bin/undef"), false);
+
+        let dir = fetch_ok(
+            &s,
+            "test",
+            "  r = [rctx.which(p) for p in ['anything', 'def', 'undef', 'true', 'false']]\n\
+             \x20 rctx.file('which.txt', repr([str(p) if p != None else None for p in r]))",
+            &[("PATH", path)],
+        );
+
+        assert_eq!(
+            s.read(&dir.join("which.txt")),
+            format!(
+                "[None, None, None, \"{}\", \"{}\"]",
+                root.join("bin/true").display(),
+                root.join("path/sbin/false").display()
+            )
+        );
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:269 StarlarkRepositoryContextTest.testFile
+#[test]
+fn test_file() {
+    let create_files = "  rctx.file(rctx.path('foobar'), '', True, True)\n\
+                        \x20 rctx.file(rctx.path('foo/bar'), 'foobar', True, True)\n\
+                        \x20 rctx.file(rctx.path('bar/foo/bar'), '', True, True)\n";
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(&s, "test", create_files, &java_env());
+        for (rel, content) in [("foobar", ""), ("foo/bar", "foobar"), ("bar/foo/bar", "")] {
+            assert!(dir.join(rel).exists(), "{rel}");
+            assert_eq!(s.read(&dir.join(rel)), content, "{rel}");
+        }
+    });
+    // PORT: the repository directory is `<output base>/external/+my_rule+test`, so Java's
+    // `/somepath` (outside `/outputDir`) is `<output base>/external/somepath` and
+    // `/outputDir_1` is that directory with `_1`.
+    run(|| {
+        let s = Scratch::new();
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!("{create_files}  rctx.file(rctx.path('/absolute'), '', True, True)"),
+            "Cannot write outside of the repository directory for path /absolute",
+        );
+    });
+    for relative in ["../somepath", "foo/../../somepath"] {
+        run(|| {
+            let s = Scratch::new();
+            let expected = format!(
+                "Cannot write outside of the repository directory for path {}",
+                s.output_base.join("external/somepath").display()
+            );
+            fetch_fails_with(
+                &s,
+                "test",
+                &format!("{create_files}  rctx.file(rctx.path('{relative}'), '', True, True)"),
+                &expected,
+            );
+        });
+    }
+    run(|| {
+        let s = Scratch::new();
+        let expected = format!(
+            "Cannot write outside of the repository directory for path {}_1",
+            repo_dir(&s, "test").display()
+        );
+        fetch_fails_with(
+            &s,
+            "test",
+            &format!("{create_files}  rctx.file(str(rctx.path('')) + '_1', '', True, True)"),
+            &expected,
+        );
+    });
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:323 StarlarkRepositoryContextTest.testDelete
+#[test]
+fn test_delete() {
+    run(|| {
+        let s = Scratch::new();
+        let root = scratch_root(&s);
+        write_file(&root.join("abcde/b"), "123");
+        std::fs::create_dir_all(root.join("some/inner/deeper")).unwrap();
+        write_file(&root.join("some/inner/deeper.txt"), "");
+        write_file(&root.join("some/inner/deeper/1.txt"), "");
+
+        let dir = fetch_ok(
+            &s,
+            "testDelete",
+            &format!(
+                "  bar_path = rctx.path(str(rctx.path('')) + '/foo/bar')\n\
+                 \x20 rctx.file(bar_path, 'content', True, True)\n\
+                 \x20 r = [rctx.delete(bar_path)]\n\
+                 \x20 r.append(rctx.delete(bar_path))\n\
+                 \x20 r.append(rctx.delete(rctx.path('{}')))\n\
+                 \x20 r.append(rctx.delete('{}'))\n\
+                 \x20 rctx.file('delete.txt', repr(r))",
+                root.join("abcde/b").display(),
+                root.join("some/inner").display()
+            ),
+            &java_env(),
+        );
+
+        assert_eq!(s.read(&dir.join("delete.txt")), "[True, False, True, True]");
+    });
+    run(|| {
+        let s = Scratch::new();
+        fetch_fails_with(
+            &s,
+            "testDelete",
+            &format!(
+                "  rctx.delete('{}')",
+                s.workspace.join("under_workspace").display()
+            ),
+            "delete() can only be applied to external paths",
+        );
+    });
+    // PORT: Java's `IgnoredSubdirectories.of({"under_workspace"})` reaches the context from the
+    // main repository's `.bazelignore` here.
+    run(|| {
+        let s = Scratch::new();
+        s.file("under_workspace", "123");
+        s.file(".bazelignore", "under_workspace\n");
+        let dir = fetch_ok(
+            &s,
+            "test",
+            &format!(
+                "  rctx.file('delete.txt', repr(rctx.delete('{}')))",
+                s.workspace.join("under_workspace").display()
+            ),
+            &java_env(),
+        );
+        assert_eq!(s.read(&dir.join("delete.txt")), "True");
+    });
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:364 StarlarkRepositoryContextTest.testRead
+#[test]
+fn test_read() {
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(
+            &s,
+            "test",
+            "  rctx.file(rctx.path('foo/bar'), 'foobar', True, True)\n\
+             \x20 rctx.file('read.txt', repr(rctx.read(rctx.path('foo/bar'), watch = 'auto')))",
+            &java_env(),
+        );
+        assert_eq!(s.read(&dir.join("read.txt")), "\"foobar\"");
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:622 StarlarkRepositoryContextTest.testDirectoryListing
+#[test]
+fn test_directory_listing() {
+    run(|| {
+        let s = Scratch::new();
+        let folder = scratch_root(&s).join("my/folder");
+        for name in ["a", "b", "c"] {
+            write_file(&folder.join(name), "");
+        }
+        let dir = fetch_ok(
+            &s,
+            "test",
+            &format!(
+                "  r = rctx.path('{}').readdir(watch = 'no')\n\
+                 \x20 rctx.file('readdir.txt', repr(sorted([str(p) for p in r])))",
+                folder.display()
+            ),
+            &java_env(),
+        );
+        // `containsExactly`: any order.
+        assert_eq!(
+            s.read(&dir.join("readdir.txt")),
+            format!("[\"{0}/a\", \"{0}/b\", \"{0}/c\"]", folder.display())
+        );
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContextTest.java:635 StarlarkRepositoryContextTest.testWorkspaceRoot
+#[test]
+fn test_workspace_root() {
+    run(|| {
+        let s = Scratch::new();
+        let dir = fetch_ok(
+            &s,
+            "test",
+            "  rctx.file('root.txt', str(rctx.workspace_root))",
+            &java_env(),
+        );
+        assert_eq!(
+            s.read(&dir.join("root.txt")),
+            s.workspace.display().to_string()
+        );
+    })
+}
 
 /// Java: `context.getAttr().getFieldNames()` contains "foo" and `getValue("foo")` is "bar" for a
 /// repo `test` of a rule with the string attribute `foo`, instantiated with `foo = "bar"`.
@@ -39,22 +342,6 @@ fn test_attr() {
         assert_eq!(s.read(&dir.join("attr.txt")), "[True, \"bar\"]");
     })
 }
-
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_which() {}
-
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_file() {}
-
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_delete() {}
-
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_read() {}
 
 #[test]
 #[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
@@ -201,14 +488,6 @@ fn test_rename_conflict() {}
 #[test]
 #[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
 fn test_symlink() {}
-
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_directory_listing() {}
-
-#[test]
-#[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]
-fn test_workspace_root() {}
 
 #[test]
 #[ignore = "needs a harness running repository_ctx methods with an ExternalContext over a Skyframe environment"]

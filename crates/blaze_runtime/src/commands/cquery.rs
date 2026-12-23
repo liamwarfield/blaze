@@ -307,6 +307,14 @@ pub(crate) fn construct_execution_tool(
             .map(|o| o.experimental_writable_outputs)
             .unwrap_or(false),
         archived_artifacts_mnemonics_filter: None,
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+        throttle_action_cache_check: options
+            .get_options::<blaze_optdefs::fragment::core_options::CoreOptions>()
+            .map(|o| o.throttle_action_cache_check)
+            .unwrap_or(true),
+        // env.getOutputDirectoryHelper(), which ExecutionTool.createBuilder hands to the executor.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:917 ExecutionTool.createBuilder
+        output_directory_helper: env.output_directory_helper_holder().clone(),
         output_filter: None,
         remote: Default::default(),
         // Java's cquery makes no ExecutionTool, so no module's registerSpawnStrategies runs.

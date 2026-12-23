@@ -15,7 +15,6 @@ use blaze_events::{Event, EventHandler, ExtendedEventHandler, StoredEventHandler
 use blaze_optdefs::fragment::core_options::CoreOptions;
 use blaze_packages::types::{AttrValue, Type};
 use blaze_skyframe::{FunctionHermeticity, Key, SkyFunctionName};
-use blaze_starlark::StarlarkSemantics;
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::RwLock;
 
@@ -826,7 +825,6 @@ impl StarlarkTransitionCache {
         transition: &ConfigurationTransition,
         details: &StarlarkBuildSettingsDetailsValue,
         event_handler: &dyn ExtendedEventHandler,
-        semantics: &Arc<StarlarkSemantics>,
     ) -> Result<IndexMap<String, Arc<BuildOptions>>, ComputeTransitionError> {
         let cache_key = CacheKey {
             transition: transition.cache_key(),
@@ -854,7 +852,6 @@ impl StarlarkTransitionCache {
         let result = match transition.apply(
             &restrict(transition, &adjusted_options),
             &handler_with_error_status,
-            semantics,
         ) {
             Ok(result) => result,
             Err(blaze_build_config::starlark_transition::TransitionInterrupted) => {
@@ -904,10 +901,9 @@ impl StarlarkTransitionCache {
         transition: &ConfigurationTransition,
         details: &StarlarkBuildSettingsDetailsValue,
         event_handler: &dyn ExtendedEventHandler,
-        semantics: &Arc<StarlarkSemantics>,
     ) -> Result<IndexMap<String, BuildOptions>, ComputeTransitionError> {
         Ok(self
-            .compute_if_absent_arc(from_options, transition, details, event_handler, semantics)?
+            .compute_if_absent_arc(from_options, transition, details, event_handler)?
             .into_iter()
             .map(|(k, v)| (k, (*v).clone()))
             .collect())

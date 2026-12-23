@@ -43,8 +43,8 @@ pub(crate) enum InvalidationType {
 
 /// The number of threads of a visitor's pool: one per processor, read once.
 ///
-/// PORT: JDK `Runtime.availableProcessors`, behaviour from its documented contract (the number of
-/// processors available to the process); not a port of its source.
+/// PORT: stands in for JDK `Runtime.availableProcessors` (java/lang/Runtime.java:609): Rust's
+/// `std::thread::available_parallelism`, 1 when it cannot tell; not a port of its source.
 // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:74 InvalidatingNodeVisitor.DEFAULT_THREAD_COUNT
 pub(crate) fn default_thread_count() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();

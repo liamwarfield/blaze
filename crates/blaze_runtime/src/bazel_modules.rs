@@ -267,25 +267,19 @@ impl BlazeModule for CommandLogModule {
         }
 
         if common_options.write_command_log && env.get_command_name() != "clean" {
-            // env.getRuntime().getInstrumentationOutputFactory().createInstrumentationOutput(
-            //     "command_log", PathFragment.create("command.log"), OUTPUT_BASE, env,
-            //     env.getReporter(), /* append= */ false, /* internal= */ true)
-            // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:126 InstrumentationOutputFactory.createInstrumentationOutput
-            if common_options.redirect_local_instrumentation_output_writes {
-                // Bazel has no redirecting InstrumentationOutputBuilder.
-                env.get_reporter().handle(&blaze_events::Event::warn(
-                    "Redirecting to write Instrumentation Output on a different machine is not \
-                     supported. Defaulting to writing output locally.",
-                ));
-            }
-            let command_log_output = crate::profiler_init::LocalInstrumentationOutput::new(
-                "command_log",
-                env.get_output_base().get_relative_str("command.log"),
-                None,
-                Some(false),
-                Some(true),
-                false,
-            );
+            // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1645 BlazeRuntime.getInstrumentationOutputFactory
+            let command_log_output = env
+                .get_runtime()
+                .get_instrumentation_output_factory()
+                .create_instrumentation_output(
+                    "command_log",
+                    &blaze_vfs::PathFragment::create("command.log"),
+                    crate::instrumentation_output_factory::DestinationRelativeTo::OUTPUT_BASE,
+                    &crate::instrumentation_output_factory::InstrumentationOutputEnv::of(env),
+                    &mut |m| env.get_reporter().handle(&blaze_events::Event::warn(m)),
+                    /* append= */ Some(false),
+                    /* internal= */ Some(true),
+                );
             match command_log_output.create_output_stream() {
                 Ok(stream) => {
                     let log_output_stream: Arc<dyn blaze_events::OutputStream> =

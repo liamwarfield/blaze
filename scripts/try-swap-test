@@ -13,8 +13,9 @@
 #   fails, the step ends with exit 2 and nothing is swapped.
 #   Exits 1 when the check or the tests fail, 3 when scripts/try-swap refused a stale staged
 #   copy (nothing swapped: make the staged copy again from the tree and retry).
+#   The whole output of the test runs goes to ~/.cache/blaze/work/try-swap-test/<time>-<pid>.log.
 set -euo pipefail
-if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,15p' "$0"; exit 0; fi
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,16p' "$0"; exit 0; fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 swap_args=(); pairs=(); test_args=(); prepare=""
 while [[ $# -gt 0 ]]; do
@@ -26,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "try-swap-test: bad argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,15p' "$0"; exit 2; }
+[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,16p' "$0"; exit 2; }
 cd "$root"
 # One tree-wide lock around every step, taken before the Cargo slot (always in that order, so
 # no step holds a slot while it waits for the tree). A step is wide when its targets lie in
@@ -173,10 +174,21 @@ for a in "${test_args[@]}" --then; do
   fi
 done
 trap - TERM INT HUP
+# The whole output of the test runs, kept for reading after the step.
+log_dir="$HOME/.cache/blaze/work/try-swap-test"; mkdir -p "$log_dir"
+log="$log_dir/$(date +%Y%m%d-%H%M%S)-$$.log"
+printf '%s' "$out" > "$log"
+# Failed tests and panics first, at most 40 lines with a count of the rest, then every
+# `test result` line, which no cap cuts. (2026-12-22: 45 FAILED lines pushed the result line
+# out of a 40-line cap, and the run read as a crash without a result.)
 # `|| true`: with no matching line (the tests did not compile) grep exits 1, and under
 # `set -e -o pipefail` the script would end here, before the restore below.
-{ grep -E '^test result|FAILED|panicked' <<<"$out" || true; } | head -40
+mapfile -t failed < <({ grep -E 'FAILED|panicked' <<<"$out" || true; } | { grep -v '^test result' || true; })
+for l in "${failed[@]:0:40}"; do printf '%s\n' "$l"; done
+[[ ${#failed[@]} -le 40 ]] || echo "... and $((${#failed[@]} - 40)) more failure lines (see the log)"
+{ grep -E '^test result' <<<"$out" || true; }
 { grep -E -A8 '^error' <<<"$out" || true; } | head -60 >&2
+echo "try-swap-test: full test output: $log"
 if [[ $rc -ne 0 ]] || grep -qE 'FAILED|^error' <<<"$out" || ! grep -q '^test result' <<<"$out"; then
   restore
   echo "try-swap-test: tests failed (exit $rc); targets restored, staged copies kept" >&2

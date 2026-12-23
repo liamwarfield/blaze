@@ -2212,6 +2212,9 @@ mod timestamp_builder_tests {
                     containing_package_root_lookup: None,
                     output_checker: remote.output_checker.clone(),
                     finalize_actions: false,
+                    output_directory_helper: Arc::new(
+                        blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper::create_for_testing(),
+                    ),
                 })
                 .with_lost_inputs_policy(remote.lost_inputs_policy.clone())
                 .with_bug_reporter(

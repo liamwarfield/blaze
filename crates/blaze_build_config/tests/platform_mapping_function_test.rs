@@ -3,11 +3,6 @@
 //! Unit tests for `PlatformMappingFunction` (blaze_build_config `compute_platform_mapping`); the
 //! parsing tests are in blaze_sky_analysis `platform_mapping_function_parser_test.rs`.
 //!
-//! PORT: the harness has no public `createBuildOptions` (Java
-//! `skyframeExecutor.createBuildOptionsForTesting(reporter, args)`); the options of `args` are
-//! parsed the way blaze_sky_top's flag_set_function_test does: `useConfiguration(args)`, then the
-//! build options of that configuration.
-//!
 //! PORT: `scratch.setWorkingDir("/other/package/path")`: the harness's scratch writes to the real
 //! file system, so the other package path is `<test directory>/other/package/path`, beside the
 //! workspace, instead of a directory at the file system's root.
@@ -156,12 +151,14 @@ fn other_file(t: &BuildViewTestCase, name: &str, lines: &[&str]) {
     t.scratch.file(path.get_path_string(), lines);
 }
 
-/// `createBuildOptions(args)` (see the PORT note at the top). The stand-in builds a configuration
-/// of `args`, which Java's method does not; the tests that use it are ignored until the harness's
-/// `createBuildOptions` is public.
+/// `createBuildOptions(args)`: `skyframeExecutor.createBuildOptionsForTesting(reporter, args)`;
+/// its exception fails the test (the Java helper `throws Exception`).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:462 BuildViewTestCase.createBuildOptions
 fn create_build_options(t: &mut BuildViewTestCase, args: &[&str]) -> Arc<BuildOptions> {
-    t.use_configuration(args);
-    t.get_build_options()
+    Arc::new(
+        t.create_build_options(args)
+            .unwrap_or_else(|e| panic!("createBuildOptions({args:?}): {e:?}")),
+    )
 }
 
 /// `executeFunction(key)`: the value, or the message of the PlatformMappingException.
@@ -221,7 +218,6 @@ fn invalid_mapping_file_does_not_exist_custom_location() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn invalid_mapping_file_does_not_exist_default_location() {
     let mut t = new_test_case();
     let value = execute_function(&mut t, PlatformMappingKey::default_key()).unwrap();
@@ -250,7 +246,6 @@ fn invalid_mapping_file_is_directory() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_platform() {
     let mut t = new_test_case();
     t.scratch.file("my_mapping_file", &STR_OPTION_ONE);
@@ -265,7 +260,6 @@ fn map_from_platform() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_platform_from_alternate_package_path() {
     let mut t = new_test_case();
     let module = t.scratch.read_file("MODULE.bazel");
@@ -296,7 +290,6 @@ fn map_from_platform_no_workspace() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn multiple_package_paths() {
     let mut t = new_test_case();
     other_file(&t, "my_mapping_file", &STR_OPTION_ONE);
@@ -316,7 +309,6 @@ fn multiple_package_paths() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn multiple_package_paths_first_wins() {
     let mut t = new_test_case();
     t.scratch.file("my_mapping_file", &STR_OPTION_ONE);
@@ -343,7 +335,6 @@ fn multiple_package_paths_first_wins() {
 // Internal flags (OptionMetadataTag.INTERNAL) cannot be set from the command-line, but
 // platform mapping needs to access them.
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_platform_internal_option() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -365,7 +356,6 @@ fn map_from_platform_internal_option() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_platform_starlark_flag() {
     let mut t = new_test_case();
     write_starlark_flag(&t);
@@ -399,7 +389,6 @@ fn map_from_platform_starlark_flag() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_platform_list_flag_overrides_config() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -545,7 +534,6 @@ fn platform_transition_with_starlark_flag_mapping() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_flag() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -563,7 +551,6 @@ fn map_from_flag() {
 }
 
 #[test]
-#[ignore = "needs BuildViewTestCase.createBuildOptions (BuildViewTestCase.java:462, SkyframeExecutor.createBuildOptionsForTesting), private in blaze_sky_top build_view_test_case.rs:1980; the stand-in useConfiguration builds a top-level configuration, which Java does not (it fails on the unloaded //platforms:one, or the options come back already mapped)"]
 fn map_from_flag_starlark_flag() {
     let mut t = new_test_case();
     write_starlark_flag(&t);

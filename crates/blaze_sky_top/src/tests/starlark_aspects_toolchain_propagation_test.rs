@@ -262,7 +262,7 @@ platform(
 /// default `LoadingOptions`, as every test of this class has) and calls
 /// `BuildView.update` with the parameters. The fail-fast check is done on the collected events
 /// (the fail-fast handler is registered in every caller).
-// Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:364 AnalysisTestCase.update
 fn update_with_aspects_parameters(
     t: &mut AnalysisTestCase,
     aspects: &[&str],

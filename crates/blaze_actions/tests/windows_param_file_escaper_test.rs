@@ -9,7 +9,7 @@ fn escape_string(s: &str) -> String {
     WindowsParamFileEscaper::escape_string(s)
 }
 
-// Java: com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:33 WindowsParamFileEscaperTest.testEscapeString
+// Java: src/test/java/com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:33 WindowsParamFileEscaperTest.testEscapeString
 #[test]
 fn test_escape_string() {
     assert_eq!(escape_string(""), "\"\"");
@@ -26,7 +26,7 @@ fn test_escape_string() {
     assert_eq!(escape_string("${filename%.c}.o"), "${filename%.c}.o");
 }
 
-// Java: com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:49 WindowsParamFileEscaperTest.escapesBackslashesBeforeQuotes
+// Java: src/test/java/com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:49 WindowsParamFileEscaperTest.escapesBackslashesBeforeQuotes
 #[test]
 fn escapes_backslashes_before_quotes() {
     for count in [1, 2, 3] {
@@ -45,7 +45,7 @@ fn escapes_backslashes_before_quotes() {
     }
 }
 
-// Java: com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:59 WindowsParamFileEscaperTest.escapesTrailingBackslashesInQuotedArguments
+// Java: src/test/java/com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:59 WindowsParamFileEscaperTest.escapesTrailingBackslashesInQuotedArguments
 #[test]
 fn escapes_trailing_backslashes_in_quoted_arguments() {
     for count in [1, 2, 3] {
@@ -57,7 +57,7 @@ fn escapes_trailing_backslashes_in_quoted_arguments() {
     }
 }
 
-// Java: com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:66 WindowsParamFileEscaperTest.preservesBackslashesWithoutFollowingQuotes
+// Java: src/test/java/com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:66 WindowsParamFileEscaperTest.preservesBackslashesWithoutFollowingQuotes
 #[test]
 fn preserves_backslashes_without_following_quotes() {
     assert_eq!(escape_string("C:\\SDK\\"), "C:\\SDK\\");
@@ -68,7 +68,7 @@ fn preserves_backslashes_without_following_quotes() {
     );
 }
 
-// Java: com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:73 WindowsParamFileEscaperTest.escapeAllPreservesArgumentBoundaries
+// Java: src/test/java/com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:73 WindowsParamFileEscaperTest.escapeAllPreservesArgumentBoundaries
 #[test]
 fn escape_all_preserves_argument_boundaries() {
     assert_eq!(
@@ -77,7 +77,7 @@ fn escape_all_preserves_argument_boundaries() {
     );
 }
 
-// Java: com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:82 WindowsParamFileEscaperTest.testEscapeAll
+// Java: src/test/java/com/google/devtools/build/lib/util/WindowsParamFileEscaperTest.java:82 WindowsParamFileEscaperTest.testEscapeAll
 #[test]
 fn test_escape_all() {
     let escaped: BTreeSet<String> =

@@ -1,4 +1,8 @@
 //! Port of `com.google.devtools.build.lib.concurrent.TaskDeduplicator`.
+// PORT: `lib/concurrent` is ported in blaze_util, but this class is here: at the pin its only
+// users are `remote/merkletree/MerkleTreeComputer.java` and
+// `remote/RemoteExternalOverlayFileSystem.java`, and the `ListenableFuture` it hands out is
+// `util::listenable_future` of this crate.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -107,7 +111,8 @@ where
 /// A future that completes with the outcome of its delegate and is cancelled only when `cancel`
 /// has been called one more time than `retain`.
 ///
-/// PORT: skipped, `pendingToString`: only Guava's `toString` reads it, and no `toString` is ported.
+/// PORT: skipped, TaskDeduplicator.RefcountedFuture.pendingToString: only Guava's `toString`
+/// reads it, and no `toString` is ported.
 // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:111 TaskDeduplicator.RefcountedFuture
 pub struct RefcountedFuture<A, V> {
     attributes: A,
@@ -208,7 +213,8 @@ impl<A: Send + Sync, V: Clone + Send + Sync + 'static> ListenableFuture<V>
 /// A future that forwards cancellation to its delegate but is cancelled itself even when the
 /// delegate is not.
 ///
-/// PORT: skipped, `pendingToString`: only Guava's `toString` reads it, and no `toString` is ported.
+/// PORT: skipped, TaskDeduplicator.IndividuallyCancelableFuture.pendingToString: only Guava's
+/// `toString` reads it, and no `toString` is ported.
 // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:168 TaskDeduplicator.IndividuallyCancelableFuture
 struct IndividuallyCancelableFuture<A, V> {
     /// The `AbstractFuture` this class extends (`super`).
@@ -221,6 +227,7 @@ impl<A: Send + Sync + 'static, V: Clone + Send + Sync + 'static>
 {
     // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:172 TaskDeduplicator.IndividuallyCancelableFuture.wrap
     fn wrap(delegate: Arc<RefcountedFuture<A, V>>) -> Arc<dyn ListenableFuture<V>> {
+        // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:178 TaskDeduplicator.IndividuallyCancelableFuture.<init>
         let wrapped_future = Arc::new(IndividuallyCancelableFuture {
             base: AbstractFuture::new(),
             delegate: delegate.clone(),

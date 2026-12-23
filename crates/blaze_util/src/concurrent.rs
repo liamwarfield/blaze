@@ -17,7 +17,10 @@
 //! visitor's behaviour is observable (error propagation, interruption), it is ported at the use
 //! (for example `DiskCacheGarbageCollector::run` checks for an interrupt before each directory
 //! and each deletion, as `awaitQuiescence(true)` stops the work). The lines below name, per Java
-//! method, what plays its role.
+//! method or per class with its methods, what plays its role.
+//!
+//! A skip reason names its own class before any other class, because `scripts/coverage/java-map`
+//! counts the comment against the first class name in the reason that matches a Java file.
 
 pub mod abstract_queue_visitor;
 #[cfg(test)]
@@ -58,15 +61,7 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.intern
 // PORT: skipped (rust-idiom): the task interface is a closure type (`Task<E>`, blaze_remote/src/cancellable_task.rs): CancellableTask.run
 // PORT: ported elsewhere, in blaze_remote/src/cancellable_task.rs: CancellableTask.runIfNotCancelled, CancellableTask.awaitCompletion, CancellableTask.awaitCompletionUninterruptibly, CancellableTask.cancelAndAwait, CancellableTask.checkCanAwait, CancellableTask.runCompletion
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.tryAppend
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.take
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.size
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.clear
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.toString
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.getQueueForTesting
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.getQueueOffset
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.decrementSkips
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.incrementSkips
+// PORT: skipped (dead-at-pin): ConcurrentFifo's only user at the pin is RequestBatcher, itself dead at the pin (docs/not-ported.md, 2026-12-22): ConcurrentFifo.tryAppend, ConcurrentFifo.take, ConcurrentFifo.size, ConcurrentFifo.clear, ConcurrentFifo.toString, ConcurrentFifo.getQueueForTesting, ConcurrentFifo.getQueueOffset, ConcurrentFifo.decrementSkips, ConcurrentFifo.incrementSkips
 // PORT: skipped, unused at the pin (no other class refers to it): ErrorHandler.handle
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.get
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.computeValue
@@ -83,38 +78,19 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.asImmutableMap
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.getCounter
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.clear
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.getCount
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.tryAcquireShared
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.tryReleaseShared
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.increaseCount
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.await
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.countDown
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.increment
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.toString
-// PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.awaitUninterruptibly
+// PORT: skipped (dead-at-pin): IncrementableCountDownLatch's only user at the pin is TaskGroup, itself dead at the pin (docs/not-ported.md, 2026-12-22): IncrementableCountDownLatch.getCount, IncrementableCountDownLatch.tryAcquireShared, IncrementableCountDownLatch.tryReleaseShared, IncrementableCountDownLatch.increaseCount, IncrementableCountDownLatch.await, IncrementableCountDownLatch.countDown, IncrementableCountDownLatch.increment, IncrementableCountDownLatch.toString, IncrementableCountDownLatch.awaitUninterruptibly
 // PORT: skipped, replaced by blocking evaluation (decision D5): InterruptiblePromptableSupplier.startGet
 // PORT: skipped, replaced by blocking evaluation (decision D5): InterruptibleSupplier.get
 // PORT: skipped, replaced by parking_lot locks: KeyedLocker.close
 // PORT: skipped, replaced by parking_lot locks: KeyedLocker.writeLock
-// PORT: skipped, replaced by blocking evaluation (decision D5): MemoizingInterruptibleSupplier.isInitialized
-// PORT: skipped, replaced by blocking evaluation (decision D5): MemoizingInterruptibleSupplier.of
-// PORT: skipped, replaced by blocking evaluation (decision D5): MemoizingInterruptibleSupplier.get
+// PORT: skipped (jvm): MemoizingInterruptibleSupplier's only users are the default async batch methods of the graph interfaces QueryableGraph and ProcessableGraph, which defer the batch call into a supplier read once; the engine makes that call directly where Java reads the supplier, so the deferral is not observable: MemoizingInterruptibleSupplier.isInitialized, MemoizingInterruptibleSupplier.of, MemoizingInterruptibleSupplier.get
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.waitForAllInterruptiblyFailFast
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.allAsListOrCancelAll
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.waitForFutureAndGet
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.waitForFutureAndGetWithCheckedException
 // PORT: skipped, documentation annotations with no behaviour (Rust states thread safety through Send and Sync): ThreadSafety.Immutable, ThreadSafety.ThreadSafe, ThreadSafety.ThreadCompatible, ThreadSafety.ThreadHostile, ThreadSafety.ConditionallyThreadSafe, ThreadSafety.ConditionallyThreadCompatible
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.acquireAll
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.releaseAll
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.estimateCurrentNumUniqueValues
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.unbounded
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.maxNumUniqueValues
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.build
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.newBuilder
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.instance
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.computeNumNeededPermitsLocked
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): PaddedAddresses.createPaddedBaseAddress
-// PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): PaddedAddresses.getAlignedAddress
+// PORT: skipped (declared deviation SQ-3): MultisetSemaphore's users are SkyQuery and the target pattern resolution; SkyQuery's port evaluates sequentially and passes no semaphore (blaze_query sky_query_environment.rs module comment), and target pattern resolution passes an unbounded one: MultisetSemaphore.acquireAll, MultisetSemaphore.releaseAll, MultisetSemaphore.estimateCurrentNumUniqueValues, MultisetSemaphore.unbounded, MultisetSemaphore.maxNumUniqueValues, MultisetSemaphore.build, MultisetSemaphore.newBuilder, MultisetSemaphore.instance, MultisetSemaphore.computeNumNeededPermitsLocked
+// PORT: skipped (dead-at-pin): PaddedAddresses' only user at the pin is RequestBatcher, itself dead at the pin (docs/not-ported.md, 2026-12-22): PaddedAddresses.createPaddedBaseAddress, PaddedAddresses.getAlignedAddress
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.weakIntern
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.removeWeak
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.intern
@@ -125,12 +101,7 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.shrinkAsNewWeakInterner
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getMapReflectively
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getOrWeakIntern
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.increment
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.decrement
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.notifyException
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.getValue
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.doneWithError
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingFuture.run
+// PORT: skipped (serialization): every user of QuiescingFuture at the pin is under skyframe/serialization (remote analysis caching, out of scope): QuiescingFuture.increment, QuiescingFuture.decrement, QuiescingFuture.notifyException, QuiescingFuture.getValue, QuiescingFuture.doneWithError, QuiescingFuture.run
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.execute
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.acceptResponse
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.acceptFailure
@@ -148,27 +119,13 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.setResponse
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.errorIfFutureUnset
 // PORT: skipped, unused at the pin (no other class refers to it): RequestBatcher.setException
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.key
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.tryTakeOwnership
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.completeWith
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.failWith
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.verifyComplete
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.onSuccess
-// PORT: skipped, replaced by blocking evaluation (decision D5): SettableFutureKeyedValue.onFailure
+// PORT: skipped (serialization): SettableFutureKeyedValue's users at the pin are under skyframe/serialization, plus the future node of FileOpNodeOrFuture, which only serialization creates: SettableFutureKeyedValue.key, SettableFutureKeyedValue.tryTakeOwnership, SettableFutureKeyedValue.completeWith, SettableFutureKeyedValue.failWith, SettableFutureKeyedValue.verifyComplete, SettableFutureKeyedValue.onSuccess, SettableFutureKeyedValue.onFailure
 // PORT: skipped, replaced by the evaluator sharded maps (blaze_skyframe): Sharder.add
 // PORT: skipped, replaced by the evaluator sharded maps (blaze_skyframe): Sharder.immutableListOfLists
 // PORT: skipped, replaced by the evaluator sharded maps (blaze_skyframe): Sharder.iterator
 // PORT: skipped, unused at the pin (no other class refers to it): StripedKeyedLocker.lockAndMakeAutoUnlocker
 // PORT: skipped, unused at the pin (no other class refers to it): StripedKeyedLocker.writeLock
-// PORT: ported elsewhere, in blaze_remote/src/merkletree/merkle_tree_computer.rs: TaskDeduplicator.execute
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.ongoingExecutionForTesting
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.attributes
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.cancel
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.pendingToString
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.retain
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.activeUses
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.wrap
-// PORT: skipped, replaced by tokio tasks (blaze_remote): TaskDeduplicator.run
+// PORT: ported elsewhere, in blaze_remote/src/util/task_deduplicator.rs: TaskDeduplicator.execute, TaskDeduplicator.ongoingExecutionForTesting, TaskDeduplicator.attributes, TaskDeduplicator.cancel, TaskDeduplicator.retain, TaskDeduplicator.activeUses, TaskDeduplicator.wrap, TaskDeduplicator.run
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.ensureOwner
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.ensureNotJoined
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.ensureJoinedIfOwner
@@ -196,23 +153,4 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.voidOrThrow
 // PORT: skipped, unused at the pin (no other class refers to it): TaskGroup.getError
 // PORT: ported elsewhere, in blaze_sky_top/src/skyframe_executor.rs: Uninterruptibles.callUninterruptibly
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.add
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.poll
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.steal
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.run
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.addTask
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.pollRemainingTasks
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.registerWorker
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.assignWorkerToNewThread
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.deregisterWorker
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.scan
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.pollOrStealOrWaitTask
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.signalOneWorker
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.signalAllWorkers
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.shutdown
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.shutdownNow
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.isShutdown
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.isTerminated
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.awaitTermination
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.getRandomWorker
-// PORT: skipped, replaced by std::thread::scope workers (blaze_skyframe): WorkStealingThreadPoolExecutor.execute
+// PORT: skipped (async execution): WorkStealingThreadPoolExecutor's only user is the --experimental_async_execution branch of QuiescingExecutorsImpl, and Blaze refuses that flag (docs/not-ported.md, 2026-12-12; blaze_runtime quiescing_executors_impl.rs): WorkStealingThreadPoolExecutor.add, WorkStealingThreadPoolExecutor.poll, WorkStealingThreadPoolExecutor.steal, WorkStealingThreadPoolExecutor.run, WorkStealingThreadPoolExecutor.addTask, WorkStealingThreadPoolExecutor.pollRemainingTasks, WorkStealingThreadPoolExecutor.registerWorker, WorkStealingThreadPoolExecutor.assignWorkerToNewThread, WorkStealingThreadPoolExecutor.deregisterWorker, WorkStealingThreadPoolExecutor.scan, WorkStealingThreadPoolExecutor.pollOrStealOrWaitTask, WorkStealingThreadPoolExecutor.signalOneWorker, WorkStealingThreadPoolExecutor.signalAllWorkers, WorkStealingThreadPoolExecutor.shutdown, WorkStealingThreadPoolExecutor.shutdownNow, WorkStealingThreadPoolExecutor.isShutdown, WorkStealingThreadPoolExecutor.isTerminated, WorkStealingThreadPoolExecutor.awaitTermination, WorkStealingThreadPoolExecutor.getRandomWorker, WorkStealingThreadPoolExecutor.execute
