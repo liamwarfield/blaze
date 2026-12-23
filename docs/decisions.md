@@ -5857,3 +5857,23 @@ Each entry: date, decision, why, who decided.
   step; the sweep owner adds a whole-comment comparison for short comments to its tool and runs it over
   every file that cites a JDK or Guava path; the same role re-checks at the next checkpoint. The licence and
   history question on wording already pushed stays open for the user.
+- 2026-12-22, 21:30. **Analysis, config and server re-check 1: STOP at `e7fac18c` on one S1 older than the range; routed.**
+  The reviewer (Fable 5.2, read-only, nothing run; `docs/reviews/2026-12-22-analysis-config-57q-recheck1.md`)
+  returned STOP bound to `e7fac18c`: S1 1, S2 1, S3 1, S4 1. Earlier findings: S2-1, S2-2 and S2-3 closed,
+  S4-2 answered, S4-1 open in part. Blocking, S1-1: two users of `InstrumentationOutputFactory` still open
+  their file directly, the `--explain` file (`build.rs:2438`, ExecutionTool.java:811-822) and the build event
+  files (`bep.rs:1686`, BuildEventServiceModule.java:1037-1049), so with
+  `--redirect_local_instrumentation_output_writes` Bazel prints its warning per output and Blaze prints none;
+  two more Java users (DumpCommand.java:392, BuildTool.java:1420) were not checked by it. Older than the
+  range; server-5 moves all four sites onto the factory and compares the warning with the oracle on both
+  sides. Not blocking: S2-4, the port of RepositoryMappingFunction reads a constant tools repository where
+  Java reads the provider and accepts null (RepositoryMappingFunction.java:85), and a PORT note in
+  `rule_class_provider.rs:174` says every reader fails (config and server-5); S3-1,
+  `InstrumentationOutputFactoryTest` (8) is not ported yet (query-6 has it staged behind a constructor of
+  server-5's); S4-1, about 59 of the 374 marker lines the range added in `blaze_sky_top` kept old line
+  numbers and sit outside the member they name, 14 of them in the new `compile_build_variables_test.rs`
+  (Analysis 2 and the patch owner; query-6's marker checker is offered to both). Holding by its reading: the
+  factory and its five converted sites, the transition-semantics step, the RecursivePkgKey check, the test
+  ports it compared, `blaze.diff` equal to a regeneration from the tree apart from header timestamps. Whole-
+  crate runs on the tree after 57q so far, by the owners' reports, all without a failing test: sweep's seven
+  crates 2,556/0/41, remote-9's two 1,110/0/7, exec-6's three 1,824/0/33, config's three 1,294/0/33.
