@@ -7144,3 +7144,47 @@ Each entry: date, decision, why, who decided.
   (root's yes; server-5's is asked); Analysis 2's replacement of four placeholders in
   blaze_runtime by a comment (server-5's yes).
   (9) B-4 is with the user, unanswered.
+- 2026-12-23, 11:40. **The reviewer's STOP on checkpoint 58d, the guard, and a hang found by
+  an un-ignored engine test.**
+  (1) The engine and execution reviewer's verdict on `678f764d` is STOP
+  (`docs/reviews/2026-12-23-engine-exec-58d.md`). One blocking finding: the second half of
+  B-4 (`skyframe_action_executor.rs:1482-1503` reads the remote lost-inputs policy where
+  `SkyframeActionExecutor.java:355-357` reads the options), S2, masked today because the
+  policy's two fields come from the same two options; open for the fourth checkpoint with
+  neither the step nor the user's decision. Root does not overrule it. The STOP is lifted by
+  B-4 alone: the staged step lands, or the user's decision is recorded here (a decision to
+  leave it, with the reason, counts). The step stays staged with the execution owner; that
+  owner's session refused to run it, root does not run a refused step for another session,
+  and the question is with the user. The other four conditions of 58c are met and closed:
+  A-15 (fixed), A-4b in blocking mode and B-6 (each with tests red before), A-10 and the
+  gate, the two tests N-1 and F-1. New for the next checkpoint: K-1 (S2), the recreate path
+  of a dropped dep entry with the note at `environment.rs:306-307` corrected; K-2 (S3), the
+  in-test check at `graph_listener.rs:258`, ported or marked; the restartable half of A-4b
+  with stage 0b-3. Six S4 items are in the report.
+  (2) Guard on `blaze-678f764`, 11:23:54 to 11:40:04: one-process mode 145412 matching, 58
+  allowed, of 145505; server mode 145418 matching, 56 allowed, of 145507. Both lines are
+  equal to checkpoint 58b's (`e7743b8`), including the standing flag "re2/outputs MATCH ->
+  DIFF" against the referee baseline `blaze-ef66f55e904e`. The upstream suite in server mode
+  started at 11:40:05 in the unit that holds the owners' Cargo.
+  (3) The engine owner's hook step did not land: the test it un-ignores
+  (`spawn_failure_of_every_root_worker_crashes`) hangs. Cause, read by the owner from the
+  stack dump: when the pool cannot start a worker, the visitor records the error as Java's
+  `recordError` does, but the engine waits on its own task count and never reads the
+  visitor's catastrophe, and the queued task is neither run nor dropped. Java ends the wait
+  and `evaluate` throws the `OutOfMemoryError`. S1, rare in the product (a failed thread
+  start), masked until now by the `#[ignore]`. Root's ruling: the hook lands with the test
+  still ignored under a reason that names the hang (re-cut `d95a4fd0…`, three lines more
+  than the approved diff); the fix is the owner's next item, ahead of the dropped-node item,
+  in the form that leaves the pool as Java has it (the engine reads the catastrophe where
+  `awaitQuiescence` rethrows; a run-alive token makes a queued task inert once its
+  evaluation is gone), plan with Java lines to root before code.
+  (4) Other findings since 11:25, each with an owner: the background upload path of
+  blaze_remote builds the upload manifest on the calling thread and lacks three profile
+  tasks of `UploadManifest.java` (:618, :623, :645), where Java runs the whole upload on the
+  background thread (remote-9; found by its new test's red run and an existing oracle
+  profile; fix step F, diff to root first). `rule` attributes, `ctx.outputs` and
+  `subrule_ctx` are hashable in Java once their rule context is closed or locked, and never
+  in Blaze (Analysis 2; a port item with oracle cases after the chain). 274 tests of
+  blaze_skyframe's lib have no JUnit counterpart and no `blaze_only_` prefix; no rename step
+  now, new tests carry the prefix.
+  (5) B-4 is with the user, unanswered.
