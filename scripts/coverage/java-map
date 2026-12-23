@@ -346,8 +346,10 @@ def parse_java(src):
                         meth = method_header(h, stack)
                         if meth:
                             name, mk = meth
+                            # A constructor is no test method, whatever its annotations (a
+                            # parameterized class's constructor carries @TestParameters).
                             p.methods.append((".".join(stack), name, line_at[hs], line_at[end],
-                                              mk, "@Test" in header.replace(" ", "")))
+                                              mk, mk != "ctor" and "@Test" in header.replace(" ", "")))
                         elif h in ("", "static"):
                             pass
                         else:
