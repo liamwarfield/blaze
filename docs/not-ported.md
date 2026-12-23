@@ -445,6 +445,15 @@ method's place and no stub. The running total of `windows` is not restated here:
 paragraphs give 15 at the ruling, `SleepPreventionModuleTest` (1),
 `WindowsPathOperationsTest.testGetLongPath` (1) and one more counted with it; this is one more.
 
+Added on 2026-12-23, 03:06 (root; found in the method-level map's list for `blaze_collect`, the
+Java read by root). `serialization`, 4 more: `DeferredNestedSetCodecTest` (`empty` `:33`,
+`singleton` `:45`, `array` `:58`, `diamond` `:73` of
+`collect/nestedset/DeferredNestedSetCodecTest.java`). The first three are `SerializationTester`
+round trips of nested sets through `DeferredNestedSetCodec`; `diamond` builds `ObjectCodecs` with
+that codec (`:87`) and round-trips a diamond-shaped set. The codec is not ported
+(`crates/blaze_collect/src/nestedset/mod.rs:6`, the `PORT: skipped, serialization` line). 82 in
+that category. No stub.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
