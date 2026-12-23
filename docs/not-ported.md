@@ -493,6 +493,13 @@ bare-name grep of `PathFragmentFilter` over `src/main` finds only its own file a
 (`StringUtilities.java:48`, `:55`) is called only from test code (the blackbox framework under
 `src/test`), and it is not ported. The other four methods of `StringUtilitiesTest` are ported.
 
+Added on 2026-12-23, 04:19 (root; named by the test-port thread at the start of its port of
+`RuleConfiguredTargetTest`, the Java read by root). `serialization`, 1 more:
+`RuleConfiguredTargetTest.testCodec` (`analysis/RuleConfiguredTargetTest.java:772`). It round-trips
+a `RuleConfiguredTarget` through `roundTripWithSkyframe` with `ObjectCodecs` built from the
+analysis codec registry and compares the result. 83 in that category. No stub; a comment in the
+ported test file names it in the method's place.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
