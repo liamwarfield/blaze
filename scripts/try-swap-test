@@ -198,8 +198,26 @@ trap 'restore; echo "try-swap-test: interrupted; targets restored, staged copies
 out=""; rc=0; group=(); runs=0
 run_group() {
   [[ ${#group[@]} -gt 0 ]] || { echo "try-swap-test: empty test run (a stray --then)" >&2; rc=2; return; }
-  local o r
-  o="$("$root/scripts/cargo-capped" test "${group[@]}" 2>&1)" && r=0 || r=$?
+  local o r part hb
+  # A progress line on stderr once a minute while the run's output grows. scripts/hang-watch
+  # takes silence of this command as a hang, and the output of a run is held back until the
+  # run ends; without the line a run longer than its --idle was killed with every test still
+  # finishing (2026-12-23). A run whose tests stop finishing stays silent and is still killed.
+  part=$(mktemp "${TMPDIR:-/tmp}/try-swap-test-run.XXXXXX")
+  (
+    last=0
+    while kill -0 $$ 2> /dev/null && sleep 60 > /dev/null 2>&1 < /dev/null; do
+      now=$(wc -c < "$part" 2> /dev/null || echo 0)
+      [[ $now -ne $last ]] || continue
+      last=$now
+      echo "try-swap-test: test run $((runs + 1)) still running, $({ grep -cE '^test .* \.\.\. ' "$part" 2> /dev/null || true; }) tests finished" >&2
+    done
+  ) > /dev/null &
+  hb=$!
+  o="$("$root/scripts/cargo-capped" test "${group[@]}" 2>&1 | tee -- "$part")" && r=0 || r=$?
+  kill "$hb" 2> /dev/null || true
+  wait "$hb" 2> /dev/null || true
+  rm -f -- "$part"
   out+="$o"$'\n'; runs=$((runs + 1))
   if [[ $r -ne 0 ]] || grep -qE 'FAILED|^error' <<<"$o" || ! grep -q '^test result' <<<"$o"; then
     [[ $r -ne 0 ]] && rc=$r || rc=1
