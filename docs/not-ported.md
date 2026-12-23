@@ -477,7 +477,7 @@ first four test the `LogHandlerQuerier` lookup of a handler's file through a
 `java.util.logging.Logger` (the class of the `FileHandlerQuerierTest` row); Blaze asks its one
 handler directly. The fifth tests that the thread's interrupt flag survives the handler's I/O.
 Ruled on 2026-12-04 and until now recorded only in a comment
-(`crates/blaze_runtime/src/server_log.rs`). And `ThreadUtilsTest.smoke`
+(`crates/blaze_runtime/src/server_log.rs`). And, `jvm` too, `ThreadUtilsTest.smoke`
 (`util/ThreadUtilsTest.java:37`): it asserts the bug report of
 `ThreadUtils.warnAboutSlowInterrupt` and the method names in the Java stack trace it wraps (the
 longest stack of all Java threads); the port writes the first log line and skips the thread dump
