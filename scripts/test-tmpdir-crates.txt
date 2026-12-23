@@ -1,0 +1,4 @@
+# Crates whose `test` runs get TEST_TMPDIR set by scripts/cargo-capped (Bazel's runner sets it
+# for every Java test; TestType.isInTest reads it once per process). One crate name a line.
+# Root adds a crate after its owner's trial of the whole crate (lib and tests) with the
+# variable set; see docs/decisions.md, 2026-12-23, 11:49.

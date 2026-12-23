@@ -7211,3 +7211,19 @@ Each entry: date, decision, why, who decided.
   Java throws at once and lets running tasks run on) may stop new evaluations in Blaze, because
   Blaze must wait for its started tasks. I3's first plan stopped the evaluation in both cases;
   root asked for the change before any code.
+
+- 2026-12-23, 11:49. **"In a test" for the port's tests: a list of crates, not one switch.**
+  The plan of 11:25 (6) was a default of TEST_TMPDIR for every test run after a trial on a
+  checkpoint commit. A trial of the whole workspace is 618 test files beside the 43 lib
+  binaries, about 145 GB of test binaries at once, with 113 GB free; and the variable reaches
+  far (BugReport crashes in a test, BugReport.java:78; the loading-phase thread cap; the client
+  of every Blaze a test starts). So: `scripts/cargo-capped` sets TEST_TMPDIR for a `test` run
+  whose every `-p` crate is in `scripts/test-tmpdir-crates.txt` (empty in this commit, so
+  nothing changes yet), to `~/.cache/blaze/work/test-tmpdir/<first crate>`; a caller's own
+  value wins; `BLAZE_NO_TEST_TMPDIR=1` leaves it unset for a test of the other behaviour. A
+  crate enters the list by root's commit after its owner has run the whole crate (lib and
+  tests) once with the variable set and once without, and every difference is explained or
+  fixed in the same step. Steps whose tests need the variable wait for their crate's line,
+  no longer for a tree-wide commit. Root tried the argument reading on nine command lines
+  (one and two crates, a crate outside the list, `--package=`, `-pNAME`, `check`,
+  `--workspace`, names after `--`, the opt-out). Root.

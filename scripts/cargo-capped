@@ -16,9 +16,12 @@
 #   already in Cargo.lock resolves from the local index cache instead of retrying the registry.
 # BLAZE_HANG_WATCH_ID (set by scripts/hang-watch) is passed on to Cargo and so to the test
 #   binaries, which is how hang-watch knows the binaries of its own command.
-# TEST_TMPDIR, when the caller sets it, is passed on (nothing is set by default): Java's
-#   TestType reads only whether the variable is set, and Bazel's test runner sets it for
-#   every test, so a ported test that depends on "in a test" behaviour sets it for its run.
+# TEST_TMPDIR, when the caller sets it, is passed on: Java's TestType reads only whether the
+#   variable is set, and Bazel's test runner sets it for every test. For a `test` run whose
+#   every -p crate is listed in scripts/test-tmpdir-crates.txt (one crate name a line; root
+#   adds a crate after its owner's trial of the whole crate with the variable set), it is set
+#   here to ~/.cache/blaze/work/test-tmpdir/<first crate> when the caller has not set it.
+#   BLAZE_NO_TEST_TMPDIR=1 leaves it unset for that run (a test of "not in a test" behaviour).
 # Each call re-applies scripts/cpu-cap (two cores stay free for the rest of the machine).
 # While root's measurement run is active (user unit root-suite-5f68157) no Cargo starts: the
 # call waits here, before and after it takes its slot, and goes on when the unit ends.
@@ -26,6 +29,27 @@ set -euo pipefail
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,9p' "$0"; exit 0; fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+test_tmpdir_default() {
+  [[ -n "${TEST_TMPDIR:-}" || "${BLAZE_NO_TEST_TMPDIR:-}" == 1 ]] && return 0
+  [[ "${1:-}" == test ]] || return 0
+  local list="$root/scripts/test-tmpdir-crates.txt" a prev="" pkgs=()
+  [[ -f "$list" ]] || return 0
+  for a in "$@"; do
+    [[ "$a" == "--" ]] && break
+    case "$a" in
+      -p=*|--package=*) pkgs+=("${a#*=}") ;;
+      -p?*) pkgs+=("${a#-p}") ;;
+    esac
+    if [[ "$prev" == "-p" || "$prev" == "--package" ]]; then pkgs+=("$a"); fi
+    prev="$a"
+  done
+  [[ ${#pkgs[@]} -gt 0 ]] || return 0
+  for a in "${pkgs[@]}"; do grep -qxF -- "$a" "$list" || return 0; done
+  TEST_TMPDIR="$HOME/.cache/blaze/work/test-tmpdir/${pkgs[0]}"
+  mkdir -p "$TEST_TMPDIR"
+  export TEST_TMPDIR
+}
+test_tmpdir_default "$@"
 jobs="${BLAZE_CARGO_JOBS:-4}"
 mem="${BLAZE_CARGO_MEM:-10G}"
 export CARGO_BUILD_JOBS="$jobs"
