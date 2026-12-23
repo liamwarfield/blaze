@@ -63,6 +63,29 @@ a JDK or Guava file
 JAVA_FILE is a named one when there is one. OTHER_JAVA_FILES is the count of further Java files
 that hold the same unit. Exit 1 when any row has FOLLOWS yes, else 0.
 
+Limits (what this tool does not see; read such cases by hand):
+  - Sources read. Java side: only the .java files of the extracts given (--jdk, --guava), so
+    only those JDK and Guava versions. No C or C++ file is read (.c, .cpp, .hpp, .h: HotSpot
+    and the JDK's native libraries), even when it lies under --jdk. JDK test sources
+    (test/jdk, test/hotspot) are read only when an extract given holds them; the default JDK
+    extract holds library sources only. String literals, package.html and .properties files
+    are not read. Rust side: comments of .rs files only, not #[doc = "..."] attributes, string
+    literals, .md files or test data.
+  - Edited copies: matching is word for word, so a comment with one word changed, added,
+    dropped or moved, or with clauses reordered, is not reported.
+  - Short pieces inside longer text: three words or fewer inside a longer Rust sentence are
+    not reported unless they make a whole Java `//` comment and the Rust unit has at most
+    eight words; a stretch of more than eight words that is a whole unit on neither side is
+    left to the five- and six-word run tools.
+  - Naming: a Rust file that names no JDK or Guava file is skipped without --all; a short hit
+    in a file that names the class only by a class word is reported FOLLOWS no, and a class
+    word that is also a Bazel .java file name does not count as naming.
+  - Bazel text: a unit that is also a comment of the Bazel source is dropped, even when Bazel
+    itself took it from the JDK or Guava.
+  - Splitting: sentences end at `.`, `!` or `?` before a capital or a quote, and at blank
+    lines, so abbreviations and sentences that end in code can be cut wrongly; labels and
+    marker lines are recognised only in the forms described above.
+
 Check (re-check 6): over `git archive d371a833` the tool must report, FOLLOWS yes,
 pseudo_action.rs:129-132, platform_configuration.rs:141, html_utils.rs:20, reset.rs:24,
 map_codec.rs:143, 155, 168 (and matcher.rs:1310, 1336 before their rewording).
