@@ -149,6 +149,20 @@ under the bzl-inlining row above (the class it builds by hand has no port);
 `PrinterTest` (3) are NOT ruled out: they are interpreter tests and go with the other
 `net/starlark` classes to the owner of `blaze_starlark`; only the parts that format raw Java
 objects (`null`, a Java `Integer` or `double` passed to `Starlark.format`) are `jvm`.
+
+Added on 2026-12-22, 19:13 (root; the engine owner's read of the ten replaced concurrency classes,
+58 tests, table `~/.cache/blaze/work/i3/concurrency-test-classes-2026-12-22.md`; bare-name greps
+over `src/main`, `src/tools` and `third_party`): `serialization` 14 (`QuiescingFutureTest` 9,
+`SettableFutureKeyedValueTest` 5: every user is under `skyframe/serialization`); `dead at the pin`
+19 (`ConcurrentFifoTest` 6 and `PaddedAddressesTest` 1, whose only user is the dead
+`RequestBatcher`; `IncrementableCountDownLatchTest` 7, only user the dead `TaskGroup`;
+`MoreFuturesTest` 5, the two tested methods have no caller outside their file); the
+`--experimental_async_execution` row 6 (`WorkStealingThreadPoolExecutorTest`); `jvm` 12
+(`MemoizingInterruptibleSupplierTest` 8; `PooledInternerTest` 4, heap layout only);
+`MultisetSemaphoreTest` 6 under SkyQuery's declared deviation SQ-3 (its port is sequential and
+passes no semaphore), which replaces the sentence above about it. One test stays owed:
+`PooledInternerTest.noGlobalPoolTestIntern` (equal values give one instance), to be written
+against `blaze_cmdline`'s interner.
 `LineFlushingOutputStream` has no test class at the pin.
 
 Added to the same category on 2026-12-22 (root): the 12 tests of `EvictableSupplierTest`
