@@ -6006,3 +6006,31 @@ Each entry: date, decision, why, who decided.
   a prepare script ran `rm -rf` on a variable path under `~/.cache/blaze`, once, on its own directory;
   the older scripts with the same line are not rerun. A slip of root's: three messages stamped "date
   read 22:46" were sent with 22:44:09 and 22:45:48 as the last times read.
+- 2026-12-22, 22:53. **Two verdicts on 57r (`d371a833`): analysis, config and server PASS; JDK and Guava wording STOP on thirteen older lines; the engine's step d has root's word.**
+  Analysis, config and server, re-check 2 (`docs/reviews/2026-12-22-analysis-config-57r-recheck2.md`,
+  read-only, nothing run): PASS, S1 0, S2 2, S3 2, S4 2. S1-1, S2-4 and S3-1 closed; of the four Java
+  users of the instrumentation output factory three are ported and on it, and the fourth
+  (BuildTool.java:1420) runs only with the remote analysis cache, which is out of scope, so none is owed.
+  Routed: S2-5 is the config owner's Option step; S3-2 (a glob test without the assertion it is named
+  for) to config; S4-1 (markers in `aggregating_attribute_mapper.rs`, `profiler_init.rs`) to server-5 and
+  the older `blaze_sky_top` production markers to Analysis 2, later; S4-2 (a helper that checks `contains`
+  where Java checks equality) to remote-9; S2-6 (`FileType::of` types compare by value) is listed, with
+  its PORT line; S3-3 was already a comment and a row in the tree. JDK and Guava wording, re-check 6
+  (`docs/reviews/2026-12-22-jdk-version-skew-recheck6.md`): STOP, S1 0, S2 1, S4 2. All of re-check 5 is
+  repaired and the range added no copied wording. Blocking, N6a: thirteen comment lines in five files,
+  all older than the checkpoint, that equal a whole JDK or Guava comment in a file following the class
+  (`pseudo_action.rs`, `platform_configuration.rs`, `html_utils.rs`, `reset.rs`, `map_codec.rs`), which
+  the sweep's tool cannot see: it printed no row. Each owner has its lines as a comment-only step before
+  its next landing; the three `map_codec.rs` rows are bit patterns, and root does not rule on whether
+  notation is wording: they are reduced to cites like the rest. The sweep owner closes the tool's gaps
+  (block comments, files naming a class without a `.java` path, Javadoc sentences over several lines or
+  with inline tags, a short comment after a label) and reruns it over all crates, with the five N6a rows
+  as its test cases. N6b (four two-word rows) goes with the owners' steps. The same role re-checks at the
+  next checkpoint. The engine owner's step 0b-1d has root's word to land: its three order probes
+  (fork order by default and in analysis, action order) are equal before and after on binaries that
+  differ by the step alone, and the thread peaks were 51 before and 50 after. Other rulings: Analysis 2's
+  plan for the rule sets (BazelRuleClassProviderTest, 15 owed) is accepted in three steps (server-5,
+  config, Analysis 2); three `CcCommonTest` methods Java ignores join `java-ignored` (25 now) and
+  `testClangClParameters` stays owed; the two ParserTest stack-overflow methods are not ruled `jvm`:
+  Java turns deep nesting into a syntax error (Parser.java:278, :1371), root's grep finds no such
+  handling in the Rust parser, and the patch owner first reports what Blaze does with 5,000 open braces.
