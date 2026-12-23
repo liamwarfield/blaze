@@ -7330,3 +7330,51 @@ Each entry: date, decision, why, who decided.
   queued, one at a time). Root deleted twenty of its own old checkpoint binaries under
   `~/.cache/blaze/work/root-runs/` (kept: 678f764, e7743b8, 5ddb36c, 7a01607, cc6c29a3ede8).
   (8) B-4 is with the user, unanswered.
+- 2026-12-23, 13:13. **Landings since 12:36, a new S1 (dsf), the engine's catastrophe fix approved, four rulings, disk.**
+  (1) Landed and verified by root (tree sums against the staged copies, totals from the full
+  logs); none is in checkpoint 58d: test-port's comment steps in blaze_rules (five files,
+  118/0/0), blaze_collect (22/0/0) and blaze_bzlmod_model (34/0/0); remote-9's U2 (38/0/0);
+  sweep's two lane marks (170/0/0; 41/0/0 and 2/0/0), which completes the four; query-6's qe
+  (12/0/0), sde (6/0/0) and aquery D step 2 (38 binaries, 308/0/14); config's S2-5 v2 (ten
+  binaries, 1622/0/9) and efh (1/0/0, 15/0/0); Analysis 2's pis (1/0/0, whole blaze_sky_top lib
+  2786/0/12); exec-6's log2 (17/0/0), log3 (44/0/0, 39/0/0) and log4 (6/0/0, 2/0/0).
+  (2) Two rules from those landings. config's report of efh named a sum that was written before
+  its hash command returned; the tree had another (4a5d236b…), which config confirmed: no sum
+  goes into a message before the command's output is read. exec-6's log2 ran on a diff changed
+  by two lines after root's yes, and one of its judges matched no test: a rewritten diff's sum
+  goes to root before it runs, and a judge filter is checked to match a test before launch.
+  (3) New S1, **dsf**. With `--watchfs`, when the stat of a changed file fails in the diff
+  check, Java throws AbruptExitException (FileSystemValueCheckerInferringAncestors.java:216-233)
+  and the oracle exits 36 with "ERROR: Unknown error: Failed to check dirtiness of …" (record
+  `~/.cache/blaze/work/server-5/diff-stat-failed-results.txt`, 3cabd732…). Blaze drops the graph
+  and goes on (blaze_sky_top incremental.rs:1734-1740; query exits 7, canonicalize-flags 0).
+  Port item for server-5, one step across blaze_sky_top and blaze_runtime after ue, with
+  Analysis 2's yes on its hunk; the error variant carries the whole DetailedExitCode.
+  (4) server-5's ue. Its first design was wrong (query and mod are refused by beforeCommand
+  after a Skyfocus build, in Java and in Blaze) and was withdrawn; the harness's exit 36 was a
+  fixture fault (no `--repository_cache`). Approved cut: f249fb43…; oracle record 40690c36….
+  info's other creation errors (it maps every one to BUILD_CONFIGURATION_UNKNOWN) go into the
+  sync-errors step.
+  (5) The engine's catastrophe fix, **F1** (the S1 of the worker-start failure). Approved at
+  3314d66e…, after four function-level markers on functions that do not port
+  AbstractQueueVisitor.awaitQuiescence became prose cites. Its first held-back run failed two
+  of its own new tests on `live_threads() == 0`: the visitor rethrows the catastrophe
+  (AbstractQueueVisitor.java:611) before it would shut down a private pool (:625-627), so the
+  pools live on, in Java and in Blaze. Test-only fix approved (f1.diff e1ae4543…); it runs
+  before query-6's D step 1. D step 1 is at its third cut (14268131…): guards for submit,
+  invoke_all and get from a worker of any pool, the last one I3's condition.
+  (6) Rulings. (a) Exception names: one table in blaze_util (sweep's jex, approved; 17
+  entries); 45 more house-form names at 162 sites are a text-only gap (list c947ee36…).
+  (b) OracleRepos is removed with `blaze-query-dev` and its test file; the unused second copy
+  of symlinkRepoRoot in blaze_sky_loading goes in the same step (the running port is
+  blaze_repo_rules repository_fetch_function.rs:1338); the step's two file deletions run under
+  the tree lock; root then deletes the four scripts under scripts/w3 that fed it.
+  (c) Analysis 2's alv (the traversal's ExecutionException wrap and interrupt path,
+  SkyframeExecutor.java:4296-4310) is approved less two markers on a not-applicable comment;
+  the two catches of VisitActionLookupKey.compute get a row in docs/not-ported.md when it
+  lands. HASH and alv may run ahead of tcc-b. (d) exec-6 corrected root: WindowsSandboxUtil's
+  first IOException place is reachable on Linux with `--experimental_use_windows_sandbox`; an
+  oracle probe of both values is ordered.
+  (7) Disk: 98 GB free at 12:30 while the clean waited behind nine queued steps; root deleted
+  twenty of its own old checkpoint binaries; cleans at 12:36 (130 GB) and 13:09 (128 GB).
+  (8) B-4 is with the user, unanswered.
