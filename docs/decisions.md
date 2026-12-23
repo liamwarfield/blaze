@@ -7543,3 +7543,50 @@ Each entry: date, decision, why, who decided.
   owner, done). (c) A test-only fix of a test that fails by timing needs no red run.
   (7) Disk: clean at 14:50 (97 to 129 GB); it waited 16 minutes for a slot behind ten queued
   steps. B-4 is with the user, unanswered.
+- 2026-12-23, 15:30. **Landings since 14:50, the reviewer's STOP on aquery's parallel output, two time-dependent tests fixed, a survey of other owners' "not ported" lines.**
+  (1) Landed, each checked by root against the tree's sha256 sums and the summed log totals; none
+  is in checkpoint 58d: alv (Analysis 2; the two `InterruptedException` catches of
+  `VisitActionLookupKey.compute`, row in not-ported.md, commit a8c45198), G3 recut (remote-9,
+  295/0/4), rw-a (patch owner, nine comment rewords in blaze_actions, 274/0/14), ltr and log9
+  (exec-6; log9 adds no test, four FINE lines and the moveFileOutErr warning are not reached by a
+  test, a plain run of dynamic_spawn_strategy_test is owed), tic (config, lib 1054/0/1), the bep
+  and packages comment diffs (test-port, 19/0/1 and 550/0/7), jts and jts2 (server-5, whole
+  blaze_runtime lib 294/0/21 both times), sweep's batches A (115/0/2) and B (508/0/3; the five
+  jdk-cgroup test stubs removed, row rewritten, commit 0b815f0d).
+  (2) Review of query-6's D step 3 (aquery's parallel output, step3-cquery.diff a32c7e1c…):
+  STOP, report docs/reviews/2026-12-23-aquery-parallel-output-d3.md. Root does not overrule it.
+  F1 (S1): with one available processor the consumer holds the pool's only slot in `take` and
+  the build hangs; the JDK's condition await goes through managedBlock. The fix is in
+  blaze_util's queue waits, not at the call sites (I3, step MB, after item (4); rulings: (A) one
+  doc line on `managed_block`, (B) one more PORT sentence on the difference that remains).
+  F2 (S1): an unreadable template would crash because blaze_actions merges IOException with
+  EvalException; the patch owner's step F2 separates them first (`AqueryTemplateError`), with
+  query-6's yes on the cquery side. F3 (S2): the proto close must not flush the underlying
+  stream. F4 (S2): a test expectation taken from Blaze; it now comes from an oracle record
+  (query-6/tp-oracle/textproto.txt 5ed1a8f4…). F5 to F12 are fixed in the re-cut; P1, P2, P4
+  are older defects and become query-6's D step 4. A new review task reads the final re-cut.
+  The patch owner's yes on step3-actions.diff ends when F2 lands (re-merge, new sum, yes again).
+  (3) Two tests in blaze_runtime failed by timing under load and stopped test-port's comment
+  step twice: the thread-dump test (the worker slept a fixed time) and the process-memory test
+  (two reads of /proc/self/status compared). Both are fixed by server-5 (jts: the worker signals
+  from its body and waits for release; jts2: both fields from one read). test-port has the word
+  for one more run.
+  (4) remote-9: G4 approved (3bf54de0…; the marker cites the line that holds the method name).
+  The gdch credentials difference is a fix (G4c) with its text from an oracle record, not a
+  not-ported row; a note that quotes library source text stays out of the repository. Oracle
+  records of the transport causes: remote-9/transport-probe-oracle-1223.out c968269f… and
+  …-gdch.out 7b516abe…. remote-9 withdrew a claim it had not measured (no gRPC-log entry for a
+  refused connection on Blaze's side); root withdrew the S1 ruling that rested on it; the case
+  is measured with the next checkpoint's binary.
+  (5) Sweep surveys, read-only, every "not ported / PORT: deviation" comment line in other
+  owners' crates and sorts each into STALE, SKIP (with its not-ported row) or MISSING. First
+  table: server-5's crates, 19 lines: 6 STALE, 8 SKIP, 5 MISSING. Root changed one row: the
+  `info worker_metrics` formatting is not a wait on persistent workers (they are ported and
+  registered); it is a small port. Rule for the survey: a "waits on <feature>" verdict needs a
+  grep of the feature's Java class name in crates/ first. Side finding for server-5:
+  BazelLockFileModule.afterCommand's `hasSyncedPackageLoading` check is not at Blaze's call
+  sites. The work list is with server-5.
+  (6) Rulings: (d) a step that adds no test needs no held-back run; (e) the hang-watch tokens of
+  two steps that could overlap must not be a prefix of one another.
+  (7) Disk: cleans at 14:50 and 15:14 (97 and 101 to 129 GB), a third started at 15:29 at
+  109 GB. B-4 is with the user, unanswered.
