@@ -6351,3 +6351,76 @@ Each entry: date, decision, why, who decided.
   (12) `docs/not-ported.md`: `BazelRuleClassProviderTest.pathOrDefaultOnWindows` (windows);
   `DeferredNestedSetCodecTest` (serialization, 4; 82). Owed in root's crates and not yet assigned:
   `LtoBackendActionTest` (4) and `DigestMapTest` (2).
+
+- 2026-12-23, 03:57. **After checkpoint 58a: two review verdicts, landings 03:07 to 03:51, the
+  whole-lib judge in seven parts, two tool changes, rulings.** Numbers below are the owners'
+  focused runs on the uncommitted tree after `ef318436` (passed/failed/ignored), not a full run.
+  (1) Reviews of `ef318436`. Wording re-check 7: STOP, finding N7a (95 comment lines in
+  `blaze_util`'s `java_regex/engine/regex_test*.rs` and 3 in `blaze_optdefs`'s
+  `container_tests.rs` equal whole comments of the JDK test sources those files follow); N6a and
+  N6b closed. The fix (comment lines only) is the sweep thread's, ahead of its other work;
+  re-check 8 by the same role follows on the next checkpoint. Engine and execution: PASS with
+  five conditions (the stall step lands with erratum 14 amended for P14-1 to P14-4 and tests;
+  A-4 in its own step; a product crash with "found no cycle" goes to the engine owner with the
+  run kept; no `EvaluatorBuilder::restartable` outside the crate's tests before the first two
+  are met and re-read; B-4). Reports: `docs/reviews/2026-12-23-jdk-version-skew-recheck7.md`,
+  `docs/reviews/2026-12-23-engine-exec-58a.md`.
+  (2) Landings. Config: the dict-reader seam (03:07:53; one `NOT_RECORDING` entry granted by
+  root for `get_tool_paths`), `tcc` (03:26:40), `ign9` (03:38:37; `starlark_transition_test`
+  24/0/0, no ignore left). Test-port thread: `StarlarkIntegrationTest` batches 4 to 9 (class at
+  128/0/3 at 03:50:51; 135 methods, 132 in the file; owed: `test_transition_equality`, two
+  doAnalysis=false tests). Execution: `StandaloneSpawnStrategyTest` (7), `TimestampBuilderTest`
+  (22), `FileWriteStrategyTest` with the close-error product change (6/0/0); its owed list from
+  the map is empty but three `RewindingTest` rows that wait on the engine. Server: the top-level
+  artifact and `FileSystemUtils` steps of point (10) of the last entry. Sweep: the closable
+  stream of point (7) (`blaze_vfs` whole 773/0/14). Patch owner: starlark-rust patch 0107
+  (03:33:57; a type application with three or more arguments parses; `dynamic_type_check_test`
+  15/0/0; `blaze_starlark` whole 448/0/0; `starlark_conformance` whole 141/0/0; both sides
+  print the arity error once in a probe). Query: `CcLibraryConfiguredTargetTest` batches (56/0/2
+  at 03:37:51). Remote: 11 BES gRPC tests, the removal of a test stub from the product path, the
+  per-module test seam with one more upload test (12/0/0), the empty crate `blaze_network`.
+  (3) The whole-lib judge of `blaze_sky_top --lib`: five parts from 03:09, seven from 03:27
+  (one part had reached 8.0 GB of the 10 GB cap), each its own process with `--test-threads=4`,
+  summed against the whole-lib count (2509 at 03:26). Temporary: it ends when the harness
+  release below holds one process under about 6 GB.
+  (4) Memory. The analysis thread's harness-only release (ruled 03:05) reached 3.3 GB peak
+  against 8.2 to 8.4 GB in a partial run of 1850 tests, with 274 releases because the
+  allocator kept freed pages; an allocator trim after each release and a trigger of the larger
+  of 3 GiB and the size after the trim plus 1 GiB are staged; try 3 is queued. Not landed.
+  (5) Tools (root). `scripts/cargo-capped` passes `BLAZE_TEST_NO_ARENA_RELEASE` into its unit
+  (`e9554b4d`). `scripts/try-swap-test` prints a progress line once a minute while a test run's
+  output grows (`f459e653`): the tool holds a run's output until the run ends, `scripts/hang-watch`
+  takes silence as a hang, and try 2 of point (4) was killed at 03:47:36 with its tests still
+  finishing. A run in which no test finishes for the idle time is still killed.
+  (6) The engine's stall step (it removes the last `unported!` and two `unreachable!` sites):
+  held-back run 3 at 03:28:50 gave `blaze_skyframe` 755/0/19 with 9 new tests and one failing
+  Skymeld parallelism test at overlap 0 (30 jobs in 24.4 s against 3.2 s by default). Ruled: the
+  four points P14-1 to P14-4 of the engine review are answered in the staged code and in erratum
+  14 before the step lands; the overlap-0 test stays failing and listed (the execution thread's
+  session refused the `#[ignore]`, and the reviewer agrees it should stay visible).
+  (7) Rulings on ports. `testTransitionEquality`: `PartialEq`, `Eq` and `Hash` on the
+  Starlark-defined transition with a unit test per arm, two test accessors for the analysis
+  thread's yes, the transition kept in the Starlark cache entries; the attribute-equality site
+  is recorded S4 (`RuleClass.java:821`). `BuildViewTestCase.update` with doAnalysis=false: a
+  harness sibling, approved by the analysis thread. `LtoBackendActionTest`: an accessor in
+  `blaze_rules` (root's yes), `ActionTester` and two more helpers ported into the `blaze_sky_top`
+  harness (the analysis thread's yes), the wide step is the query thread's; the eight private
+  `ActionTester` copies in other test files stay for now (S4; three of them check less than
+  Java's, listed for their owners). B-4: the executor takes `rewind_lost_inputs` and the retry
+  flag when it is prepared (`SkyframeActionExecutor.java:355-357`), one step over four crates
+  after the server thread's yes on the `blaze_runtime` part; the analysis thread's one-site fix
+  beside it is approved. Connectivity status: the provider trait goes into the new crate
+  `blaze_network`, found through the module list and not the services registry; its probe uses
+  a local fake on 127.0.0.1. `ParserTest` (172 methods, 71 ported, 101 owed): the string-literal
+  interner is ported with `testStringsAreDeduped`; the identifier interner is skipped with a
+  `PORT: skipped` line only if the port does not keep the tree after compiling, else ported.
+  (8) The guard and suite chain is not run on 58a; it runs on the next checkpoint, after the
+  stall step, because it stops every owner's Cargo for about an hour.
+  (9) The method map at 03:20 (`d840f6aa` plus the working tree): 11,066 methods in 790 classes;
+  ported by marker 6,504, by name 3,417, not-ported rows 510, ignored-owed 56, comment pointers
+  9, undecided 23, unmatched 547. Open (ignored-owed, undecided, unmatched and comment pointers):
+  635, against 946 at 01:58.
+  (10) `docs/not-ported.md`: the identity assertion of
+  `FileWriteStrategyTest.writeOutputToFile_errorInWriter_returnsFailure` (`1ce29304`).
+  (11) Two rule breaches reported by their authors, no damage: the query thread removed its own
+  scratch files with a variable path; the execution thread started one step with a shell `&`.
