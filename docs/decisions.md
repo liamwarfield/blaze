@@ -7433,3 +7433,51 @@ Each entry: date, decision, why, who decided.
   12:35 is the read one; root told test-port a wrong Java line (:225 for :226) from misreading
   its own output, test-port checked and was right.
   (8) Disk: clean at 13:30 (129 GB). B-4 is with the user, unanswered.
+- 2026-12-23, 14:26. **Landings since 13:45, the dropped-node registration (K-1) cut twice, a gap in the vendored interpreter for the user, two surveys of "not ported" lines, rulings.**
+  (1) Landed and verified by root (tree sums, totals from the full logs); none is in checkpoint
+  58d: exec-6's log7 (17/0/0, 2/0/0), **dnr** (the S1 of 13:45: 26/0/0, 17/0/0, 3/0/0; its
+  before-run failed on the 10 s timeout as designed) and log8 (48/0/0 over six judges: the
+  worker classes' server-log lines); sweep's LoggingUtil (blaze_util lib 335/0/0) and jex
+  (2/0/0); query-6's 2b (1334/0/43 over 57 binaries, 21 files) and D step 1 (`concurrent::`
+  84/0/0); Analysis 2's tcc-a (4/0/0, 24/0/0); server-5's plc-b (4/0/0); the patch owner's
+  sh2 (142/0/2; no test reaches the two changed error branches in blaze_runtime and
+  blaze_remote, listed); test-port's comment steps in blaze_build_config (63/0/0),
+  blaze_optdefs (479/0/8), blaze_sky_loading (1060/0/2) and blaze_repo_fetch (92/0/0).
+  (2) K-1 (I3; the review's finding on 58d): a dep whose node left the graph between a
+  function's read and its registration. The diff ports Java's two lookups
+  (AbstractParallelEvaluator.java:1018-1027 with :1077-1091 after a value or error; :394-400
+  with :745-746 after null). Its held-back run failed four of its six new tests and I3
+  stopped. Three were wrong expectations, corrected from the Java (two notes after a value,
+  :1087-1089 then :1126-1128; the whole crash text). One was a deviation of the port, now
+  fixed in the same step: BUILDING_PARENT_FOUND_UNDONE_CHILD was noted after a null return,
+  where Java's enqueueChild (:172-215) notes nothing. Second cut approved; not landed yet.
+  (3) Approved and in their runs: server-5's dsf (two parts, Analysis 2's yes on the
+  blaze_sky_top part; a failed stat under --watchfs fails the command, exit 36, the test
+  replays the oracle's sequence), remote-9's G3 recut (credentials failures: retryable
+  UNAVAILABLE and retried, else UNAUTHENTICATED once; no key in the diff, test runs have
+  loopback only), config's OracleRepos removal (the lock file loses two lines of blaze_query's
+  list, both from the approved manifest hunk), I3's item (4) (entry interrupt checks; the
+  nine cited lines checked in the 25.0.1 sources on disk), Analysis 2's HASH, alv and tcc-b,
+  exec-6's ltr, sweep's batch 1 and two reword batches, the patch owner's two reword batches.
+  (4) Surveys of the comment lines that say "not ported": sweep's crates 31 lines, the patch
+  owner's 16 plus 4 the pattern missed. Almost all are stale (the code is ported in another
+  crate) and are reworded to say where; five ignored stubs of HotSpot's cgroup tests go
+  (row `jdk-cgroup` keeps its count); real items passed on: BugReport.setRuntime's product
+  name and BlazeCommandDispatcherRcoptionsTest through the dispatcher (server-5), a
+  param-file test with execution (exec-6).
+  (5) For the user, not blocking. With `--internal_starlark_utf_8_byte_strings=false` (not
+  the default) the vendored interpreter fails on any string with a character outside the BMP
+  in the methods that count UTF-16 units (patch 0088). Ruling: the patch owner ports Java's
+  unit counts and every result that is a valid string now; what remains is a result Java
+  holds as an unpaired surrogate (`s[i]` on half a pair, a slice or elems cutting one), which
+  a Rust `str` cannot hold. Holding it needs another string form in the vendored crate; that
+  choice is the user's and is listed.
+  (6) Rulings. (a) The remote logger's callers are split by owner, no cross-crate step:
+  server-5 the three in blaze_runtime and the two dead sites in blaze_packages (skip lines),
+  exec-6 the one in TestSummaryPrinter. (b) A `// Java:` marker for a method ported elsewhere
+  is not put on its consumers (dsf's three, sweep's two test fixtures): prose cites. (c) A
+  staged file that was approved and is rewritten, mechanics included, comes to root with its
+  new sum before it runs (config, once; recorded by it). (d) test-port's runtime comment diff
+  lands without command_environment.rs, which its owner had rewritten; the owner adds the one
+  skip line itself.
+  (7) Disk: cleans at 13:56 (125 GB), 14:19 (129 GB). B-4 is with the user, unanswered.
