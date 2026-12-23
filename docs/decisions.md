@@ -5906,3 +5906,63 @@ Each entry: date, decision, why, who decided.
   coincidences. Disk: the clean queued at 21:28 held the tree lock from 21:30:57 and got both Cargo slots
   only at 21:38:12, after I asked four owners to hold Cargo; 79 GB before, 120 GB after. A queued clean
   blocks landings for as long as it waits, so the next ones are announced to the owners first.
+
+- 2026-12-22, 22:19. **After the three verdicts on 57q: the fixes for both STOPs are in the tree; the Java map's count of unmatched tests is replaced by a method-by-method split; rulings.**
+  (1) Whole-crate runs on the tree after 57q are complete, by the owners' reports: every crate 0 failed
+  (server-5's ten 2,618/0/143; query-6's five 784/0/0; the patch owner's eight, with `blaze_rules` 125/0/0;
+  Analysis 2's `blaze_sky_top` lib 2,223/0/14 after its fix of the 67, step uc, 21:47:42).
+  (2) Skew re-check 5 (STOP): every owner's rows are in. sweep 82 lines in 15 files (21:44:23); I3 3
+  (21:44:29); server-5 5 and then 8 (about 22:05); remote-9 4 and 7 (21:49:50, 21:59:48); config 3
+  (21:56:40); exec-6 1 (21:50:17); query-6 1 (21:56:21); the patch owner the 12 lines of `java_formatter.rs`
+  (21:56:45). Rows left are said per row as coincidences (the file does not follow the class named, or the
+  words are Bazel's own). sweep wrote `scripts/jdk-short-comments` (whole comment lines, Javadoc and Guava
+  included, from two words up); its first table had 34 rows in files citing the matching Java file, 24
+  outside `java_formatter.rs`, all routed and answered. Its broad run 4 on 57q: 951 hits, 0 copied.
+  (3) Analysis/config/server re-check 1 (STOP): S1-1 is fixed by server-5's step s11 (about 21:59, with
+  sweep's yes on the `blaze_bep` diff): `--explain`, the build event files and `dump --skylark_memory` go
+  through the instrumentation output factory; an oracle probe on both sides shows the redirect warning at
+  the same stderr lines in all three cases (before: one missing in each). S2-4 is fixed by config's step
+  (22:07:21, with server-5's yes on the accessor `get_tools_repository_or_null`; its test red first). The
+  same guess at `BzlLoadConfig.tools_repository` (`unwrap_or(BAZEL_TOOLS)`, BzlLoadFunction.java:905)
+  becomes a second step of config's in three files of server-5's, diff to server-5 first. S4-1: Analysis 2's
+  marker step (449 lines), the patch owner's wd1 (16 markers) and mk1 (189 stale test markers in 22
+  `blaze_exec` test files, with exec-6's yes, 22:07:51).
+  (4) The Java map's "unmatched tests" (1,570 at 57p) is not a measure of what is owed. sweep split six
+  crates of its own method by method: of 331 unmatched, 1 was owed by it (landed) and 6 by others; the rest
+  are macro-generated tests, markers on nested test classes, bare-name collisions, or ruled-out methods.
+  The same split, read-only, for other crates so far: `blaze_starlark` 388 tests, 10 ported, 367 owed;
+  `blaze_exec` 152, 32 ported, 118 owed; `blaze_packages` 146, 34 ported, 33 ruled out, 78 owed (+1,
+  `StringUtilTest.listItemsWithLimit`, which is ported inline in `blaze_sky_exec`; a note saying root had
+  ruled it out has no ruling behind it); `blaze_analysis` 181, 82 ported, 85 owed. Handed out: the
+  `blaze_starlark` tests that need no production change to sweep (new test files only); the rest of
+  `blaze_starlark` stays the patch owner's; `blaze_exec` to exec-6; `blaze_packages` to query-6 and
+  server-5; `blaze_analysis` to the thread repo-tests-1, restarted with a fresh brief. Rules for these
+  ports: new test files; a failing test is not bent; a text-only difference is `#[ignore = "owed: …"]` and
+  listed; a behaviour difference stops the class. The rule of 19:11 stands (a not-applicable method gets a
+  comment and a row, no stub). Lines with `#[ignore` in the tree now: 329, of them 205 old "not
+  applicable" stubs and 124 owed.
+  (5) Rulings written into `docs/not-ported.md` today after 21:46: `SearchPathTest` 2 (not 1);
+  `GcThrashingDetectorTest` 9 (`jvm`); two fileset tests of `CompletionContextTest` (dead at the pin);
+  `DarwinSandboxedSpawnRunnerTest` 2 (macOS host); `ComparingTransitionTest` 10, `TestProgressTest` 2,
+  `UtilTest.testContainsHyphen` (dead at the pin); two `checkProvider` tests and
+  `StarlarkThreadTest.testBindToNullThrowsException` (`jvm`); 13 tests of the Java interpreter's own API
+  (starlark-rust decision). Kept owed: `AnalysisUtils.isStampingEnabled` and its eight tests, because
+  `CcCommonTest.java:1037`, an owed test of another class, calls it: a member is dead at the pin only when
+  its callers are its own tests. NodePrinter's statement and def-signature printing: dead at the pin by the
+  patch owner's read and root's grep (`printNode` only from Node.java:105 and the test), with the limit
+  that implicit string conversions were searched by grep only; the row follows the method split.
+  (6) exec-6: 5b-1 landed 22:11:16 (the registry in `blaze_exec`, B-1 with it). Its plan for 5b-2
+  (`~/.cache/blaze/work/exec-6/5b2-plan.md`, D1 to D4) is accepted: ExecutionTool builds the real registry
+  in Java's order, cquery and aquery register what build registers (BuildTool.java:520), per-build
+  registrations run at their module's place; one step after server-5's and Analysis 2's yes; oracle probes
+  for `--test_strategy=foo` on build and cquery.
+  (7) Root's own: `scripts/build-staged-binary` (a binary of the tree with an owner's staged files in,
+  under the tree lock and both Cargo slots, tree restored; six cases tried in a fake root). The guard on
+  57q is not run: both STOPs force checkpoint 57r, and the two guards and the suite run there. Cleans:
+  21:38 (79 to 120 GB) and 22:01 (78 to 132 GB); the second was not announced, against what the 21:46
+  entry says, because the runs that starved the first were over; it waited two and a half minutes for
+  the lock and held the slots for 15 seconds. Slips of root's: two messages stamped 21:48 and 21:51 were
+  sent between 21:45 and 21:47; later stamps ran one to two minutes ahead; one time in `docs/not-ported.md`
+  was corrected by a second commit. Messages now carry only the time read. sweep landed one test in
+  `blaze_cmdline` (server-5's) taking the crate for its own; it stands, server-5 is told. The patch owner
+  ran `blaze_exec` whole taking it for its own (1,426/0/12); recorded as exec-6's.
