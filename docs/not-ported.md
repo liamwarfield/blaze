@@ -344,6 +344,18 @@ ignored body becomes a comment naming this row, and a `blaze_only_*` test keeps 
 (`:59`, `:92`) are ported and pass; Java does not run them either, and nothing in them disagrees
 with the code.
 
+Added on 2026-12-23, 01:31 (root; the patch owner's port, the Java read by root). One assertion of
+two ported methods, no test added to any count: `ParserTest.testParseFileStackOverflow`
+(`ParserTest.java:2206`) and `testParseExpressionStackOverflow` (`:2215`) each assert that the error
+message contains `parseDictEntry` (`:2209`, `:2219`), the name of a Java stack frame. Java appends
+the stack trace of the `StackOverflowError` to the message (`Parser.java:282-286`, `:1385-1389`,
+`Throwables.getStackTraceAsString`); Blaze has no Java stack and its message ends before that part.
+Category `jvm`. The methods' other assertions are ported and hold word for word (`internal error:
+stack overflow`, `Please report the bug`, `include the text of foo.star`, `while parsing Starlark
+expression <<{{{{`); both Rust tests carry a comment naming this paragraph. The depth at which the
+error appears is not Java's, which has no fixed depth: see the note on `PARSER_STACK_BUDGET_BYTES`
+in `crates/blaze_starlark/src/syntax/java/parser.rs`.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
