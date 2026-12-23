@@ -466,6 +466,33 @@ assertion-level. The method is ported for all three failure modes in
 `java.io.IOException: oh no!` in its place, with both exit-code assertions of the Java. No stub,
 no count changes.
 
+Added on 2026-12-23, 04:09 (root; named by the remote thread's read of the map's unmatched list
+for the server thread's crates, each Java file and each grep read again by root). No stub for any.
+`jvm`, 6 more: `SimpleLogHandlerTest` (5 of `util/SimpleLogHandlerTest.java`:
+`getLoggerFilePath_onSimpleLogHandler_withFile_returnsPath` `:453`,
+`getLoggerFilePath_onSimpleLogHandler_withoutFile_returnsEmpty` `:471`,
+`getLoggerFilePath_onUnsupportedLogHandler_fails` `:482`,
+`getLoggerFilePath_onMissingLogHandler_fails` `:494`, `publish_handlesInterrupt` `:502`). The
+first four test the `LogHandlerQuerier` lookup of a handler's file through a
+`java.util.logging.Logger` (the class of the `FileHandlerQuerierTest` row); Blaze asks its one
+handler directly. The fifth tests that the thread's interrupt flag survives the handler's I/O.
+Ruled on 2026-12-04 and until now recorded only in a comment
+(`crates/blaze_runtime/src/server_log.rs`). And `ThreadUtilsTest.smoke`
+(`util/ThreadUtilsTest.java:37`): it asserts the bug report of
+`ThreadUtils.warnAboutSlowInterrupt` and the method names in the Java stack trace it wraps (the
+longest stack of all Java threads); the port writes the first log line and skips the thread dump
+and the report (`crates/blaze_server/src/command_manager.rs`, the `PORT: skipped, JVM-only`
+lines).
+`dead at the pin`, 7 more: `PathFragmentFilterTest` (4 of `util/PathFragmentFilterTest.java`:
+`emptyFilter` `:43`, `inclusions` `:50`, `exclusions` `:63`, `inclusionsAndExclusions` `:76`); a
+bare-name grep of `PathFragmentFilter` over `src/main` finds only its own file and
+`util/BUILD`, and the class is not ported (`crates/blaze_util/src/java_idioms.rs`, the
+`PORT: skipped (dead-at-pin)` lines). And the three `joinLines` tests of
+`util/StringUtilitiesTest.java` (`emptyLinesYieldsEmptyString` `:30`, `twoLinesGetjoinedNicely`
+`:35`, `aTrailingNewlineIsAvailableWhenYouNeedIt` `:40`): `StringUtilities.joinLines`
+(`StringUtilities.java:48`, `:55`) is called only from test code (the blackbox framework under
+`src/test`), and it is not ported. The other four methods of `StringUtilitiesTest` are ported.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
