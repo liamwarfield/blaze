@@ -7378,3 +7378,58 @@ Each entry: date, decision, why, who decided.
   (7) Disk: 98 GB free at 12:30 while the clean waited behind nine queued steps; root deleted
   twenty of its own old checkpoint binaries; cleans at 12:36 (130 GB) and 13:09 (128 GB).
   (8) B-4 is with the user, unanswered.
+- 2026-12-23, 13:45. **Landings since 13:13, two new findings (a hang in dynamic execution, the gRPC log's cause text), the failed-start text, two outside fetches, rulings.**
+  (1) Landed and verified by root (tree sums against the staged copies, totals from the full
+  logs); none is in checkpoint 58d: I3's F1 (nine files; blaze_util `concurrent::` 72/0/0,
+  blaze_skyframe lib 773/0/17), which closes the S1 of the worker-start failure in the tree;
+  sweep's rcm (4/0/0) and closeNow (151/0/2); server-5's ue (2/0/0) and plc-a (1/0/0, one
+  line more in Cargo.lock); Analysis 2's iep (2/0/0, 20/0/0) and cfd (4/0/0, 22/0/0);
+  exec-6's log5 (17/0/0, 6/0/0) and log6 (17, 25, 5 and 6 passed); remote-9's F and P
+  (84/0/0; an S1: background uploads built their manifest on the calling thread, three
+  profile calls missing) and C1 (three stale comments, 81/0/0); the patch owner's ti1
+  (127/0/1: Tool compares by identity, the last declared deviation of that file gone) and sh1
+  (108/0/1); query-6's comment step in blaze_cc_features (124/0/1); test-port's comment steps
+  in blaze_bzlmod_model (34/0/0), blaze_server (26/0/0) and blaze_repo_rules (41/0/0).
+  (2) New S1, **dnr** (exec-6, found on root's question about log7): a dynamic-execution
+  branch that was cancelled by the other and whose strategy then panics never releases its
+  `done` semaphore; the other branch waits on it and the build hangs until interrupted. Java
+  releases it in a finally (LocalBranch.java:189-191, RemoteBranch the same). Port item ahead
+  of log8: a drop guard, a test that times out on the tree first.
+  (3) The text of a failed process start. exec-6's oracle probe of
+  `--experimental_use_windows_sandbox` (record 2b90809a…; auto exits 0 with a warning, yes
+  exits 36) showed "Cannot run program "…" (in directory "…"): Exec failed, error: 2 (No such
+  file or directory) " with a trailing space, where Blaze printed "error=2, No such file or
+  directory" and a test of blaze_shell asserted that form without a Java or oracle source.
+  sh1 ports the child-side form in blaze_shell. Ruling: the parent-side form (a multi-line
+  detail) is in no oracle record and only in the JDK's source, so it is not copied; those
+  sites keep their text under a "PORT: not ported yet:" line (a text-only gap, for the user,
+  with the licence question). sh2 (cut, waiting for server-5's yes) moves two hand-built
+  copies in blaze_runtime and blaze_remote to one exported function.
+  (4) Outside fetches by root, each a public file with nothing of the project in the request:
+  five files of OpenJDK 25.0.2 (openjdk/jdk25u, tag jdk-25.0.2-ga): ProcessImpl_md.c,
+  childproc.c, childproc.h, jspawnhelper.c, jni_util_md.c, kept at
+  `~/.cache/blaze/src/jdk-25.0.2-procimpl/`; one request for a file name that does not exist
+  at the tag returned 404. Lines cited, nothing of the text in the repository.
+  (5) remote-9's credentials probe (oracle only, both ends on 127.0.0.1, a key generated for
+  the probe; records cbc27ed9… and b1445c4e…): credential headers come after the
+  interceptors' headers; a token endpoint answering 500 or refusing the connection gives
+  UNAVAILABLE and six GetCapabilities calls, one answering 400 gives UNAUTHENTICATED and one
+  call. Blaze's staged cut assumed UNAUTHENTICATED for all and is withdrawn; the recut follows
+  the oracle. New S1 from the same record: the gRPC log's status cause lacks its class name
+  (LoggingInterceptor.java:178), a port item after the recut. The classes in the oracle's
+  server jar are grpc-java 1.71.0 and google-auth-library 1.24.1; cites take those labels.
+  (6) Rulings. (a) `blaze-query-dev` goes with OracleRepos, and blaze_query's `testing`
+  feature and unused serde_json line with it (query-6's yes; the step is re-cut after
+  query-6's 2b). `blaze-fetch-dev` stays until scripts/w5r/compare-repos is moved to
+  `blaze fetch`; the `Unported` arm of builtin_providers.rs is reached by test harnesses and
+  the dev binaries only. (b) LoggingUtil (sweep) is approved; its callers and the test crash
+  logger's install (BlazeRuntime.java:1502-1504, live under any test environment, our
+  upstream suite included) are a follow-up step across three crates. (c) remote-9: Guava's
+  getDone message is a row in docs/not-ported.md; the missing executor shutdown for chunked
+  downloads (CombinedCache.java:886, :894) is a port item. (d) A judge filter that matches no
+  test is a fault, reported as one (three today). (e) A stale-copy refusal is answered by
+  regenerating from the tree, not by touching timestamps.
+  (7) Root's errors: the 13:13 entry gives 12:30 for the 98 GB reading, the 12:36 entry's
+  12:35 is the read one; root told test-port a wrong Java line (:225 for :226) from misreading
+  its own output, test-port checked and was right.
+  (8) Disk: clean at 13:30 (129 GB). B-4 is with the user, unanswered.
