@@ -5341,3 +5341,32 @@ Each entry: date, decision, why, who decided.
   (3) exec-6: marker step landed 17:29:14 and the `BlazeExecutor.java:82` `spawnStrategyRegistry.notifyUsed` call
   landed 17:39:08 with a new test file (2 passed, 0 failed); :81 waits for the registry port. Root's :62 for
   `ExecutorBuilder.addExecutorLifecycleListener` was wrong; the name is on :63, as exec-6 cited it.
+- 2026-12-22, 17:47. **The trim trace: the harness, not the engine; stage 0b-1's step plan accepted; two text fixes granted; disk.**
+  (1) The engine owner traced `flag_on_different_test_options_cache_kept_between_runs` (two held-back runs, both
+  restored, no trace code left in the tree). Build 2 dirties the two config-A configured-target nodes through the
+  baseline precomputeds and never visits them; `BuildTool::build_targets` (`build_tool.rs:1021-1023`) then calls
+  `delete_old_nodes(0)` and deletes them, and build 3 builds them fresh. The product does what Java does
+  (BuildTool.java:442-447, default window 0). The difference is the harness: Java's `AnalysisTestCase.update` calls
+  `buildView.update` directly (AnalysisTestCase.java:419-420) and never reaches BuildTool's finally block, while
+  `analysis_common` `update` in `blaze_runtime` runs a real `build --nobuild`. Root re-read both Java places.
+  server-5 has a GO for one step: `--version_window_for_dirty_node_gc=-1` in the harness's `update` (before the
+  test's own configuration, with the Java reason) and the un-ignore of that test; any other test changing its
+  result stops the step. The second trim test (a `BuildInfoKey` node evaluated after every analysis) probably
+  comes from the next line of the same block (`ensure_build_info_posted`, BuildTool.java:450); that is not
+  verified, and server-5 checks it read-only and proposes a harness-only change. No product-code hook.
+  (2) Stage 0b-1 of the restart plan lands in four steps: a (the pool: continue-deque flag as a new function,
+  parked deques, resume task, held slot, unwind give-back, failed thread start), b (the restartable path for test
+  keys), c (states 1 and 8), d (N-31, the only step that changes a product path). Each is judged by the whole
+  `blaze_skyframe` crate. Root's conditions: a to c change no product path and each end line shows it by grep;
+  before d lands root cuts a checkpoint with a to c and the other owners' landings and runs the guard and the
+  server-mode suite on it; d lands on root's word after those results, with the three order probes on both
+  sides, and the suite runs again after it. Sizes as given by the owner: 4.5 to 6 days for the four.
+  (3) The patch owner has a GO for two small text fixes that take ignored tests off the list, each with one row
+  in `third_party/starlark-rust/PATCHES.md` (protected; root's word given for those two rows): the repr of a
+  builtin with a receiver (`<built-in method NAME of TYPE value>`, BuiltinFunction.java:192-203), and a new
+  `Arguments` method that yields named and `**kwargs` entries with duplicates kept (Eval.java:751-756), so that
+  the provider reports its own "got multiple values" message; the switch in `blaze_packages` and the un-ignores
+  are server-5's and the config owner's own steps. Its comment step cm1 landed 17:43:15
+  (`TemplateExpansionContext.java` fully marked: five members by marker, three by a skip line).
+  (4) Disk: 87 GB free at 17:46:00; `scripts/clean-target-quiet --older-than 20 --give-up-after 25` gave 135 GB
+  at 17:46:09. The owners' three delete-list messages arrived after the deletions; none of the listed paths exists.
