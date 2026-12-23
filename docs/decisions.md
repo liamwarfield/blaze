@@ -5877,3 +5877,32 @@ Each entry: date, decision, why, who decided.
   ports it compared, `blaze.diff` equal to a regeneration from the tree apart from header timestamps. Whole-
   crate runs on the tree after 57q so far, by the owners' reports, all without a failing test: sweep's seven
   crates 2,556/0/41, remote-9's two 1,110/0/7, exec-6's three 1,824/0/33, config's three 1,294/0/33.
+
+- 2026-12-22, 21:46. **Engine and execution review of 57q: PASS at `e7fac18c`, with four conditions; a second
+  regression found by a whole-crate run; the clean of 21:38.** Report
+  `docs/reviews/2026-12-22-engine-exec-57q.md` (S1 0, S2 4, S3 1, S4 7, nothing run, all by reading). The
+  gate holds: `.restartable(` has one caller, in `blaze_skyframe`'s tests, and with the mode off the reviewer
+  found no line that changes a product evaluation. Wrong inside the mode without a marker: A-1 (a resume
+  pushed behind the inline parent's place sets no mark; mixed batch), A-2 (the cycle B1 -> R -> B2 -> B1
+  hangs by reading; the state 4 check does not see it), A-3 (N-28, a blocking frame on a fresh thread past
+  the inline depth, has no site and no note). A-4 is the frame woken after an abort (product path, older,
+  the owner's item after 0b-2). Execution: F-1, F-2 and F-9 closed, the `docs/not-ported.md` row honest.
+  Root's rulings on the conditions: (1) A-1 and A-3 are closed in 0b-1d with a test each (the mixed-batch
+  graph for A-1); until d lands, A-3 gets a line in `lib.rs`'s list. (2) A-2 gets a test now, under a time
+  limit; if it hangs as read, the owner either widens the quiescence check or makes the case fail loudly
+  at the state 4 site, and the state 4 step names it. (3) A-5: the `check_state!` at `evaluator.rs:4045`
+  becomes an `unported!` with a PORT line naming 0b-2, and the comment above it is corrected. That is a
+  fifth temporary site; the count goes 5, then 4 at 0b-1d, 2 at 0b-2, 1 at 0b-4, 0 at stage 5. A wider
+  guard was not chosen because it would also fail a changed node that finishes in one run. (4) The gate
+  stays: no `EvaluatorBuilder::restartable` call outside `blaze_skyframe`'s tests while any of these is
+  open. S4 items A-6 to A-9 and B-1 to B-3 go to their owners as a list. Whole-crate runs: Analysis 2's
+  `blaze_sky_top` lib gave 2,156 passed, 67 failed, 14 ignored, all 67 new since its own step of 17:18
+  (`7104aa9a`: three aspect test files read the target configuration before the first update); the fix
+  (step uc, test files only) goes first in its queue and the crate is run whole again. So 57q has 67
+  failing tests in `blaze_sky_top`. Others by owners' reports, 0 failed: `blaze_analysis` 202/0/5,
+  `blaze_sky_analysis` 40/0/0, query-6's `blaze_query` 44/0/0, `blaze_query_engine` 56/0/0,
+  `blaze_query_testing` 570/0/0, `blaze_cquery` 34/0/0. JDK-wording rows: I3 changed three (dump.rs two,
+  evaluator.rs:7068) and left one as Bazel's own comment; query-6, config and exec-6 found only
+  coincidences. Disk: the clean queued at 21:28 held the tree lock from 21:30:57 and got both Cargo slots
+  only at 21:38:12, after I asked four owners to hold Cargo; 79 GB before, 120 GB after. A queued clean
+  blocks landings for as long as it waits, so the next ones are announced to the owners first.
