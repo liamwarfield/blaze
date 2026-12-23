@@ -314,6 +314,15 @@ lines checked by root). `java-ignored`, 2 more tests Java does not run at the pi
 first keeps its test with `#[ignore]` carrying Java's reason, as the config owner staged it; the
 second gets the same when its class is ported.
 
+Added on 2026-12-22, 23:29 (root; the sweep thread's read of `blaze_sky_analysis` and `blaze_rules`,
+the lines checked by root). `java-ignored`, 1 more:
+`BuildOptionsScopeFunctionTest.buildOptionsScopesFunction_returnsCorrectScope`
+(`BuildOptionsScopeFunctionTest.java:110`, `@Ignore("TODO(b/359622692): ...")` at `:109`); 28 in
+the category. `serialization`, 1 more:
+`LtoBackendActionTest.serializationRoundTrip_resetsInputs` (`LtoBackendActionTest.java:262`), which
+runs the action through `SerializationTester` and checks the deserialized structure; 58 in that
+category. The other four unported methods of `LtoBackendActionTest` are owed.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
