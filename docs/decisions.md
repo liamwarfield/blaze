@@ -6823,3 +6823,48 @@ Each entry: date, decision, why, who decided.
   (13) Disk: 130 GB free after the clean of 08:37, 87 GB at 09:10 after the checkpoint's
   build; a clean was started at 09:11.
   (14) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
+- 2026-12-23, 09:25. **The engine and execution re-check: PASS at 58c, five conditions; rulings
+  09:11 to 09:25.**
+  (1) The same reviewer role re-checked at `5ddb36c9` and returned PASS
+  (`docs/reviews/2026-12-23-engine-exec-58c.md`, committed as `7446fd2f`). The STOP of 58b is
+  lifted: C-1 is fixed by the code (no memo keyed by an address remains for conversions; ten
+  other tables of that class were read and each has its lifetime argument), C-2 is closed.
+  (2) Its conditions for the next checkpoint, and where each stands:
+  B-4's second half lands or the user's decision is recorded here; it is the third carry, and
+  an open B-4 without either blocks the next checkpoint's review. It is still the user's
+  decision; the step is not run and not routed to another thread.
+  A-15 marked in code: the comment-only step landed in the tree at 09:22; the fix follows A-4b.
+  A-4b lands before stage 0b-3; B-6 lands with its test: the execution owner's shared-action
+  step landed at 09:11 with it.
+  The standing rule A-10 and the gate continue (`unported!`, `unimplemented!`, `todo!`: no
+  call in any `.rs` file at the commit, by the reviewer's own grep).
+  Two tests: one user transition converted in two commands of one server (front of Analysis
+  2's queue); the output-service test pinned to the oracle's record (the remote owner's step
+  landed at 09:13, after the commit).
+  (3) A correction to root's own record: the message of commit `5ddb36c9` calls the
+  output-service test "from the oracle". At that commit its expectations came from reading
+  the Java and its header said so; the step that pins it to the oracle's record landed
+  eleven minutes after the checkpoint's copy. The history is not rewritten; this line is the
+  correction.
+  (4) The reviewer's small findings went to their owners as comment steps (a stale sentence
+  in the packages crate and one in the arena, two points of erratum 15, a comment on the
+  xattr provider's fallback), and two lifetime arguments it could not finish by reading went
+  to the patch owner as reading tasks (the per-command table of `map_each` adaptors; the
+  cache keyed by the address of a builtins environment).
+  (5) 19 of the server owner's 53 census rows moved to the patch owner, whose queue was
+  empty; each diff still needs the server owner's yes. Seven are staged as three diffs.
+  Twelve need no port and are accepted without rows: five of `SkymeldModule` are already
+  ported (the census tool missed literals that span lines; the tool is being corrected),
+  `SystemSuspensionModule.java:58` is reached only on macOS, `BugReport.java:345` follows
+  `halt()`, `BugReport.java:383`, `:386`, `:388` are the JVM's heap dump on out-of-memory,
+  `BzlLoadFunction.java:1550` and `CrashFailureDetails.java:77` are dead at the pin. Three
+  rows filed under the wrong crate went to their owners (the engine's two, Analysis 2's one).
+  (6) Two rulings on the package factory, found while porting its log calls. An interrupt
+  that stops the eager glob prefetch is not ignored if the check consumed the thread's flag:
+  `Globber.runAsync` may throw the interrupt and `executeBuildFile` lets it out
+  (Globber.java:47-49). The flag set again at PackageFactory.java:549, when an interrupt is
+  suppressed because the package already has an error, is ported, with a test.
+  (7) A cross-crate step whose base moved may re-apply its approved diffs under the lock
+  with no fuzz and fail if a hunk does not fit; the log shows where each hunk went. A yes is
+  on the added and removed lines.
+  (8) Disk: the clean of 09:11 ended at 09:23 with 129 GB free.
