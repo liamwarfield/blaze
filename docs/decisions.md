@@ -5282,3 +5282,25 @@ Each entry: date, decision, why, who decided.
   - *The plan under `docs/`.* The reviewer pointed out that the plan 0b starts on lay only in the engine owner's work directory, that `docs/skyframe-restart.md` is revision 4, and that `PORTING.md` pointed to it. Copied unchanged (hashes checked): `docs/skyframe-restart-r9.md` (`a2f248da…`), `docs/skyframe-restart-r10.md` (`08e5f958…`), `docs/skyframe-restart-r11.md` (`22d7c808…`). `PORTING.md`'s pointer names them; `docs/skyframe-restart.md` stays as history. The stale sentence in `docs/STATUS.md` (the parallelism regression "waits for restart stage 0b") is corrected to stages 5 and 7.
   - *Disk, the owners' lists.* Root deleted the paths of three lists written by their owners today, each path spelled out in a script kept beside its output (`~/.cache/blaze/work/root-runs/delete-1222-owners.sh`, `delete-1222-config.sh`): exec-6's 36, the patch owner's 42, the config owner's 79 distinct (80 lines, one twice). Each path was checked to exist, to lie inside its owner's directory and to be no symlink; nothing was running from those directories. One read-only output directory (`exec-6/ur-bazel`) needed its write bits set first. Kept, by the owners' own "kept, and why" sections: binaries that a review response names, oracle records, workspaces and scripts that tests or this file cite. Free space: 102 GB before the lists, 111 GB at 17:28, with builds running.
   - *Landed.* Analysis 2 mk57o 17:22:18 (markers; five more wrong existing lines corrected, each by grep). Engine step 12 17:23:45 (the 17 `Lookup.java` markers; `Lookup.toString` gets a PORT line, since the parent is an index with no printable form); `blaze_skyframe` whole crate after it, 17:23:50 to 17:28:09: lib 686 passed, 0 failed, 24 ignored; `blaze_util --lib concurrent::` 48 passed, 0 failed. Sweep's marker step 17:27:51, its first landing since the user's answer, with no refusal (`syscall_cache_test` 9 passed, 0 failed). Analysis 2's `info` probe (`~/.cache/blaze/work/ea-8/infop/out/`): `query //:all` byte-identical; `info` the same 24 keys; node counts after `info` equal for every function except the two environment-variable functions, 51 on the oracle and 52 on Blaze (one more variable name requested; not identified).
+- 2026-12-22, 17:35. **exec-6's classification ruled on; three flags that do less than Java put on file as open; bfe landed.**
+  (1) exec-6's skip proposals for `ModuleActionContextRegistry.notifyUsed` and `ActionContext.usedContext`
+  are refused: `ModuleActionContextRegistryTest.java:156` overrides `usedContext`, and the full registry
+  port (with its 10 JUnit tests) is already approved, so both are ported with it. `DummyCppIncludeScanningContext`
+  gets no not-ported row: it is ported with the registry step and registered, then overridden, as Java does;
+  root grants the one registration line in `blaze_rules` for that step. `wasAnalysisCacheDropped` has only its
+  declaration by root's bare-name grep over `src/` and gets a dead-at-pin skip line. `NodeDroppingInconsistencyReceiver`
+  gets a skip line for now and is ported if node dropping is ported.
+  (2) `--discard_analysis_cache`, `--notrack_incremental_state` and `--heuristically_drop_nodes` are accepted by
+  Blaze and, by exec-6's reading, drop no graph nodes. A flag that is accepted and does less than Java is not
+  counted by the `unported!(` count (0), so the three are listed here as open; Analysis 2 reports what Java and
+  Blaze each do and the size of a port, and root then rules port or a not-ported row.
+  (3) server-5's cross-crate step bfe (`BuildFailedException` message as `Option<String>`, `error_already_shown`;
+  `blaze_sky_top`, `blaze_server`, `blaze_runtime`) landed as one step run by Analysis 2, end 17:34:07 by its
+  `date`. Focused runs it reports: `commands::build` 6/0/0, `skyframe_error_processor` 5/0/0,
+  `skymeld_build_integration_test` 44/0/0, `rewinding_test` 30/0/7, `action_execution_function_test` 2/0/0,
+  `aspect_completion_test` 4/0/0. No whole-suite run and no guard on it.
+  (4) server-5 re-ran the two trim tests on the tree after dlt: 15 passed, 2 failed, 1 ignored; rolled back, both
+  stay ignored. One fails on a `BuildInfoKey` node rebuilt per build (Analysis 2), the other on two test targets
+  re-analyzed at the third build (engine owner, tracing).
+  (5) `MissingInputFileException` (map row UNTOUCHED, 3 members) goes to the config owner as one marker and two
+  skip lines at `blaze_build_config` `skyframe.rs:432-441`; its only constructions are PlatformMappingFunction.java:102/:138.
