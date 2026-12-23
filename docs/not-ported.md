@@ -409,6 +409,15 @@ not Java's and are corrected: `bufferReadsAfterIntervalInGermany_usesPeriodAsSep
 (`crates/blaze_bzlmod/tests/module_file_function_test.rs`); the port stands, and their old stubs in
 `module_file_globals_test.rs` are removed by the bzlmod owner.
 
+Added on 2026-12-23, 02:09 (root; the patch owner's port of `PrinterTest`, the Java read by root).
+One assertion, not a test: `PrinterTest.testFormatPositional` (`PrinterTest.java:103`) asserts at
+`:110-111` that `format("%s %s %s", StarlarkInt.of(1), null, StarlarkInt.of(3))` is `1 null 3`. A
+Java `null` among the arguments has no Starlark value, so there is nothing to pass in its place.
+Category `jvm`. The method's other assertions are ported in
+`crates/blaze_starlark/tests/printer_test.rs` (Java's `Integer` and `Double` arguments are Starlark
+ints and a float there, with the same expected texts); the test carries a comment at the
+assertion's place. No count changes: the method is ported.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
