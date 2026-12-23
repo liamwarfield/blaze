@@ -1,5 +1,13 @@
 # Missing features
 
+**Out of date (root, 2026-12-23).** This list was compiled on 2026-11-19, when the tree held 883
+`unported!` sites; it holds none now, and many items below are ported since (for example
+persistent workers, dynamic execution, the Docker sandbox, sandbox cgroups, action rewinding).
+Do not cite a line of this file as the reason a path is not ported: grep the Java class name in
+`crates/` instead. What is left out on purpose is in `docs/not-ported.md`; what is still owed is
+in the `#[ignore]` reasons and the owners' work lists in `docs/decisions.md`. The file is
+rewritten at the next checkpoint.
+
 Compiled 2026-11-19 (root) from the tree at checkpoint `2574fef`.
 
 Sources: the 883 `unported!` sites (`grep -rn 'unported!(' crates`), the command registry
