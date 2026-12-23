@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""option-readers: list options that Blaze defines but no Blaze code reads.
+
+Usage:
+  scripts/coverage/option-readers build --out DIR [--crates DIR] [--java DIR]
+  scripts/coverage/option-readers help
+
+It reads the option structs transcribed in crates/blaze_optdefs (name, Rust field, effect
+tags), then counts for each option:
+
+  blaze_field_reads   `.field` in crates/*/src outside blaze_optdefs (tests/ directories are
+                      left out; #[cfg(test)] modules inside src are not)
+  blaze_name_strings  the quoted option name in the same files (a read by name)
+  java_field_reads    `.camelCaseField` in src/main/java outside the defining Java file
+
+A count is a word match, not a resolved reference: a field that shares its name with
+another member counts as read. So a zero is a fact (nothing reads the field by that name)
+and a non-zero is not a proof. A field that other crates read only through a method defined
+in blaze_optdefs (`--experimental_sandbox_limits` through `get_limits`) shows as unread, and
+so does a Java field read only through a getter of its own options class.
+The list this tool is for is `candidates.tsv`: options with
+blaze_field_reads = 0 and blaze_name_strings = 0 whose Java field has a reader and whose
+effect tags are not NO_OP. Each row is to be read by a person against the Java.
+
+Outputs in DIR: options.tsv (every option), candidates.tsv, README.md (counts).
+No Cargo, no network; reads only.
+"""
+import collections
+import os
+import re
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+JAVA_DEFAULT = os.path.expanduser("~/.cache/blaze/src/bazel-9.3.2/src/main/java")
+
+OPTION_RE = re.compile(
+    r"#\[option\((.*?)\n\s*\)\]\s*\n(?:\s*(?:///?|#\[)[^\n]*\n)*\s*pub\s+([a-z_0-9]+)\s*:\s*([^\n]+?),?\n", re.S
+)
+NAME_RE = re.compile(r'\bname\s*=\s*"([^"]+)"')
+TAGS_RE = re.compile(r"\beffect_tags\s*=\s*\[([^\]]*)\]")
+META_RE = re.compile(r"\bmetadata_tags\s*=\s*\[([^\]]*)\]")
+TRANSCRIBED_RE = re.compile(r"Transcription of `([^`]+\.java)`")
+DOT_IDENT_RE = re.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
+STRING_RE = re.compile(r'"([a-z_0-9]+)"')
+
+
+def camel(field):
+    parts = field.split("_")
+    return parts[0] + "".join(p[:1].upper() + p[1:] for p in parts[1:])
+
+
+def walk(root, suffix, skip_dirs=()):
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for f in files:
+            if f.endswith(suffix):
+                yield os.path.join(base, f)
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def build(out, crates, java):
+    optdefs = os.path.join(crates, "blaze_optdefs", "src")
+    options = []
+    for path in sorted(walk(optdefs, ".rs")):
+        text = read(path)
+        m = TRANSCRIBED_RE.search(text)
+        java_file = m.group(1) if m else "-"
+        for om in OPTION_RE.finditer(text):
+            attrs, field, ty = om.group(1), om.group(2), om.group(3).strip()
+            nm = NAME_RE.search(attrs)
+            if not nm:
+                continue
+            tags = TAGS_RE.search(attrs)
+            meta = META_RE.search(attrs)
+            options.append(
+                {
+                    "name": nm.group(1),
+                    "field": field,
+                    "type": ty,
+                    "effect_tags": re.sub(r"\s+", "", tags.group(1)) if tags else "-",
+                    "metadata_tags": re.sub(r"\s+", "", meta.group(1)) if meta and meta.group(1).strip() else "-",
+                    "rust_file": os.path.relpath(path, os.path.dirname(crates)),
+                    "java_file": java_file,
+                }
+            )
+
+    blaze_dot = collections.Counter()
+    blaze_str = collections.Counter()
+    for crate in sorted(os.listdir(crates)):
+        if crate == "blaze_optdefs":
+            continue
+        src = os.path.join(crates, crate, "src")
+        if not os.path.isdir(src):
+            continue
+        for path in walk(src, ".rs", skip_dirs=("tests",)):
+            text = read(path)
+            blaze_dot.update(DOT_IDENT_RE.findall(text))
+            blaze_str.update(STRING_RE.findall(text))
+
+    java_dot_total = collections.Counter()
+    java_dot_by_file = {}
+    for path in walk(java, ".java"):
+        c = collections.Counter(DOT_IDENT_RE.findall(read(path)))
+        java_dot_total.update(c)
+        java_dot_by_file[os.path.relpath(path, java)] = c
+
+    os.makedirs(out, exist_ok=True)
+    cols = [
+        "name",
+        "field",
+        "type",
+        "effect_tags",
+        "metadata_tags",
+        "blaze_field_reads",
+        "blaze_name_strings",
+        "java_field",
+        "java_field_reads",
+        "rust_file",
+        "java_file",
+    ]
+    rows = []
+    for o in options:
+        jf = camel(o["field"])
+        own = java_dot_by_file.get(o["java_file"], {}).get(jf, 0)
+        o["java_field"] = jf
+        o["java_field_reads"] = java_dot_total.get(jf, 0) - own
+        o["blaze_field_reads"] = blaze_dot.get(o["field"], 0)
+        o["blaze_name_strings"] = blaze_str.get(o["name"], 0)
+        rows.append(o)
+    rows.sort(key=lambda r: (r["rust_file"], r["name"]))
+
+    def write(name, sel):
+        tmp = os.path.join(out, name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\t".join(cols) + "\n")
+            for r in sel:
+                fh.write("\t".join(str(r[c]) for c in cols) + "\n")
+        os.rename(tmp, os.path.join(out, name))
+
+    def no_op(r):
+        return "NO_OP" in r["effect_tags"]
+
+    cand = [
+        r
+        for r in rows
+        if r["blaze_field_reads"] == 0 and r["blaze_name_strings"] == 0 and r["java_field_reads"] > 0 and not no_op(r)
+    ]
+    write("options.tsv", rows)
+    write("candidates.tsv", cand)
+    unread = [r for r in rows if r["blaze_field_reads"] == 0 and r["blaze_name_strings"] == 0]
+    lines = [
+        "# option-readers",
+        "",
+        f"- options transcribed in blaze_optdefs: {len(rows)}",
+        f"- with no `.field` and no quoted name outside blaze_optdefs: {len(unread)}",
+        f"  - of these tagged NO_OP: {sum(1 for r in unread if no_op(r))}",
+        f"  - of these with no Java reader of the camelCase field outside the defining file: "
+        f"{sum(1 for r in unread if not no_op(r) and r['java_field_reads'] == 0)}",
+        f"  - candidates (Java reads the field by name, Blaze does not): {len(cand)}",
+        "",
+        "Counts are word matches; see `scripts/coverage/option-readers help`.",
+        "",
+    ]
+    with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    print("\n".join(lines))
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    if argv[1] != "build":
+        print(__doc__)
+        return 2
+    args = argv[2:]
+    out = None
+    crates = os.path.join(REPO, "crates")
+    java = JAVA_DEFAULT
+    i = 0
+    while i < len(args):
+        if args[i] == "--out" and i + 1 < len(args):
+            out = args[i + 1]
+        elif args[i] == "--crates" and i + 1 < len(args):
+            crates = args[i + 1]
+        elif args[i] == "--java" and i + 1 < len(args):
+            java = args[i + 1]
+        else:
+            print(f"unknown argument: {args[i]}", file=sys.stderr)
+            return 2
+        i += 2
+    if not out:
+        print("--out DIR is required", file=sys.stderr)
+        return 2
+    build(out, os.path.abspath(crates), os.path.abspath(java))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -5304,3 +5304,40 @@ Each entry: date, decision, why, who decided.
   re-analyzed at the third build (engine owner, tracing).
   (5) `MissingInputFileException` (map row UNTOUCHED, 3 members) goes to the config owner as one marker and two
   skip lines at `blaze_build_config` `skyframe.rs:432-441`; its only constructions are PlatformMappingFunction.java:102/:138.
+- 2026-12-22, 17:41. **A scan for options that are accepted and never read; the fresh Java map; five rows.**
+  (1) New tool `scripts/coverage/option-readers` (root's; no Cargo, reads only). For each of the 1,218 options
+  transcribed in `blaze_optdefs` it counts `.field` and the quoted option name in the other crates' `src`, and
+  `.camelCaseField` in `src/main/java` outside the defining file. The counts are word matches: a zero is a fact, a
+  non-zero is no proof, and a field read only through a method of the options crate shows as unread. Run on the
+  working tree at 17:39 (`~/.cache/blaze/work/root-runs/optread-1740/`): 224 options with no reader, of which 136
+  are tagged NO_OP, 65 have no Java reader by that name either, and 23 are candidates. Root read each of the 23
+  against the Java:
+  - JVM only, accepted without effect, rows added today: the four `--gc_thrashing_*` / `--gc_churning_*` flags,
+    `--heap_dump_on_oom`, `--jvm_heap_histogram_internal_object_pattern`. Already ruled:
+    `--skyframe_high_water_mark_full_gc_drops_per_invocation` (2026-12-12).
+  - Remote analysis caching, seven flags: read in Java only when the mode is not `off`, or behind a supplier that
+    returns null in Bazel; one row added.
+  - `--experimental_inmemory_dotincludes_files`: feeds only the grep-includes spawn that Bazel never makes; row added.
+  - No effect in Bazel itself, so nothing to port and no row: `--experimental_allow_project_files` (no module
+    overrides `BlazeModule.createProjectFileProvider`, BlazeModule.java:456, so the provider is null and
+    ProjectFileSupport.java:55-57 never reaches the read at :61); `--experimental_strict_fileset_output`
+    (`BuildConfigurationValue.isStrictFilesetOutput`, :491, has no caller in `src/`; the exec transition copies the
+    option by name); `--host_features` and `--host_action_env` as fields (the only field reads are
+    `ComparingTransition.java:213`, dead at the pin, and `CoreOptions.java:1254` in the options class; the exec
+    transition reads both by name).
+  - Not a gap: `--experimental_sandbox_limits` (read through `SandboxOptions.get_limits`).
+  - Open, do less than Java today, sent to their owners for a size and a proposal (port expected unless nothing a
+    build can observe depends on them): `--experimental_throttle_action_cache_check` (SkyframeActionExecutor.java:368-371)
+    and `--directory_creation_cache` (CommandEnvironment.java:1060, ActionOutputDirectoryHelper.java:53-55) with
+    exec-6; `--experimental_reuse_include_scanning_threads` and the include pool (IncludeScanningModule.java:316-351)
+    with the patch owner. With the three node-dropping flags of the entry before this one, that makes six flags on
+    file as accepted and doing less than Java.
+  (2) A Java map on the working tree at 17:36 (`~/.cache/blaze/work/root-runs/map-wt-1736/`; no commit, the tree
+  holds uncommitted landings after `b02f625e`): of the 54 needed files that were not fully marked at 57o, 32 are
+  now fully marked (by a marker or a skip line; the map does not tell the two apart) and 22 are left: 10 untouched
+  (289 lines) and 12 partly marked (32 methods with a body). All 22 are in an owner's queue; the one that was not,
+  `SequencedSkyframeExecutorFactory`, went to server-5 with a question about where and how often Blaze builds its
+  executor. Serialization (the 11-19 ruling) is not in these numbers.
+  (3) exec-6: marker step landed 17:29:14 and the `BlazeExecutor.java:82` `spawnStrategyRegistry.notifyUsed` call
+  landed 17:39:08 with a new test file (2 passed, 0 failed); :81 waits for the registry port. Root's :62 for
+  `ExecutorBuilder.addExecutorLifecycleListener` was wrong; the name is on :63, as exec-6 cited it.
