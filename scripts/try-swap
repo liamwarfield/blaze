@@ -77,7 +77,9 @@ lock_targets() {
     flock "$fd"
   done < <(for pair in "${pairs[@]}"; do printf '%s\n' "${pair#*=}"; done | sort -u)
 }
-lock_targets
+# scripts/try-swap-test takes these locks itself, before its `--prepare`, and holds them
+# through its tests; a second flock here on the same files would wait for the caller for ever.
+[[ "${BLAZE_SWAP_TARGETS_LOCKED:-}" == 1 ]] || lock_targets
 backups=(); created=()
 for pair in "${pairs[@]}"; do
   staged="${pair%%=*}"; target="${pair#*=}"

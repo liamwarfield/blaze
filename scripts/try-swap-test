@@ -8,9 +8,9 @@
 #   `--then` starts a further `cargo test` run in the same step (each with its own packages and
 #   filters); the runs go in order and the first that fails ends the step.
 #   `--prepare <command>` runs `bash -c <command>` in the repository root once the step holds
-#   the tree lock and before anything is swapped: for a staged copy that must be made from the
-#   tree as it is at that moment (a `mod` line added to a file other steps also add to). If it
-#   fails, the step ends with exit 2 and nothing is swapped.
+#   the tree lock, its Cargo slot and the locks of its target files, before anything is swapped:
+#   for a staged copy that must be made from the tree as it is at that moment (a `mod` line added
+#   to a file other steps also add to). If it fails, the step ends with exit 2, nothing swapped.
 #   Exits 1 when the check or the tests fail, 3 when scripts/try-swap refused a stale staged
 #   copy (nothing swapped: make the staged copy again from the tree and retry).
 #   The whole output of the test runs goes to ~/.cache/blaze/work/try-swap-test/<time>-<pid>.log.
@@ -63,9 +63,6 @@ take_tree_lock() {
   export BLAZE_TREE_LOCK_HELD=1
 }
 [[ "${BLAZE_TREE_LOCK_HELD:-}" == 1 ]] || take_tree_lock
-if [[ -n "$prepare" ]]; then
-  if ! bash -c "$prepare"; then echo "try-swap-test: --prepare failed; nothing swapped" >&2; exit 2; fi
-fi
 # One Cargo slot for the whole step, taken before the tree changes and held until this script
 # exits (as scripts/try-swap does for its check): the tree then differs from its last accepted
 # state only while this step holds a slot, also between the check and the tests and while the
@@ -114,6 +111,25 @@ recover_orphans() {
   exec 3>&-
 }
 recover_orphans
+# One step at a time per target file, from before `--prepare` until this script exits: the
+# locks of scripts/try-swap (same files under locks/swap-targets, sorted order, after the Cargo
+# slot as there) end with its check, so a second step could swap, test and restore a shared
+# `mod.rs` under this step's tests, and a `--prepare` that ran while this step still waited
+# for its slot was stale by the time of the swap. (2026-12-23, 00:18-00:27: one step's prepared
+# `mod.rs` was refused as stale three times; a peer's step changed the file each time.)
+lock_targets() {
+  local lockdir="$HOME/.cache/blaze/locks/swap-targets"; mkdir -p "$lockdir"
+  local t abs name fd
+  while IFS= read -r t; do
+    abs="$(realpath -m -- "$t")"; name="$(printf '%s' "$abs" | sha1sum | cut -c1-40)"
+    exec {fd}>"$lockdir/$name"
+    flock "$fd"
+  done < <(for pair in "${pairs[@]}"; do printf '%s\n' "${pair#*=}"; done | sort -u)
+}
+if [[ "${BLAZE_SWAP_TARGETS_LOCKED:-}" != 1 ]]; then lock_targets; export BLAZE_SWAP_TARGETS_LOCKED=1; fi
+if [[ -n "$prepare" ]]; then
+  if ! bash -c "$prepare"; then echo "try-swap-test: --prepare failed; nothing swapped" >&2; exit 2; fi
+fi
 # The state before the swap, kept beside each target until the step ends.
 backups=(); created=()
 for pair in "${pairs[@]}"; do
