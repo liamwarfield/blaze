@@ -7188,3 +7188,26 @@ Each entry: date, decision, why, who decided.
   blaze_skyframe's lib have no JUnit counterpart and no `blaze_only_` prefix; no rename step
   now, new tests carry the prefix.
   (5) B-4 is with the user, unanswered.
+
+- 2026-12-23, 11:46. **SQ-3 is no longer a resting place; aquery's output tasks; the shape of the
+  engine's catastrophe fix.**
+  (1) SQ-3 (sequential SkyQuery, declared 2026-11-26) was declared before the user put unported
+  code first (2026-12-03, 2026-12-22). Parallel SkyQuery is not a part that makes no sense to
+  port. The record stays as the reason it is not ported today; the rows of the survey that rest
+  on it (SkyQueryEnvironment's futures and executor, ParallelSkyQueryUtils' visitors,
+  MultisetSemaphore with its six tests) are PART, not IDIOM, get no skip line, and the port is an
+  item of query-6 after the survey groups and comment landings, plan first.
+  (2) aquery's AqueryOutputTask.call, toTasks and StreamedConsumingOutputHandler.startConsumer
+  (one task per target on an executor, one consumer thread) are PART and a port item of
+  query-6, ahead of (1); the two existing skip lines for processOutputInParallel and
+  stopConsumer become plain "not ported yet" notes so the methods count as owed.
+  (3) The immediate futures of the other query environments stay IDIOM: Java composes them on
+  directExecutor (AbstractBlazeQueryEnvironment.java:359, :366).
+  (4) The engine's hang when a pool refuses a worker (found 11:34, I3). Root read
+  AbstractQueueVisitor.java:263-284, :321-338, :382-395, :593-628. The fix follows the Java's two
+  cases: a refusal during the wait takes only the refused task off the count (the finally at
+  :393) and stops nothing else (markToStopJobs false, :391; the error is thrown after
+  quiescence, :611); only a catastrophe already present when the wait begins (:264-266, where
+  Java throws at once and lets running tasks run on) may stop new evaluations in Blaze, because
+  Blaze must wait for its started tasks. I3's first plan stopped the evaluation in both cases;
+  root asked for the change before any code.
