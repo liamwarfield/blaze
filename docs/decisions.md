@@ -6119,3 +6119,31 @@ Each entry: date, decision, why, who decided.
   four short part-matches on the tree, all four to be reworded. Owed-test splits read for ten crates; rows
   added to `docs/not-ported.md` since the last entry: `FileSystemUtilsTest.testGetFileSystem` (dead at the
   pin), three `java-ignored` (28 now), two `serialization` (59 now).
+
+- 2026-12-23, 00:25. **Landings after the chain on 57r; the restart model's dirty-node path is in; 0b-4 plan accepted with conditions.**
+  All owner-reported unless marked; focused runs, not a full run; nothing committed yet (next checkpoint).
+  (1) Landed in the tree, one step each: exec-6's 33 `// Java:` markers in three `blaze_exec` test files
+  (00:07); the sweep owner's `StarlarkInfoTest` port (`crates/blaze_packages/tests/starlark_info_test.rs`,
+  7 tests, 00:10); query-6's harness step hca (six files under `crates/blaze_sky_top/src`, 00:11); the config
+  owner's `FragmentRegistrations` step frs (00:11), which releases Analysis 2's rule-sets step 3; server-5's
+  `BuildEventArtifactInstrumentationOutput` uploader port beo (00:13); exec-6's 5b-2 (17 files, 782 passed,
+  40 ignored over its judges, 00:18); I3's rewording of `blocking_queue.rs:124` (00:21).
+  (2) I3's 0b-2 landed at 00:13: the dirty-node path of the restartable model. `blaze_skyframe` whole:
+  726 passed, 0 failed, 19 ignored (715 / 0 / 24 before); the five released tests, six new ones and the
+  blocking-path test passed 25 of 25 repeats. The gate grep (`.restartable(` outside
+  `crates/blaze_skyframe/src/tests/`) finds only a doc comment; I3 found and corrected its own slip (tester
+  forms first staged in `src/tests.rs`). `unported!(` in the tree by root's grep: 2, both in
+  `evaluator.rs` (`:2970` state 4, `:3903` the stallable key of stage 5).
+  (3) I3's plan for 0b-4 (state 4 of `docs/skyframe-restart-r9.md` :1171-1205) is accepted. It keeps today's
+  data check for quiescence instead of the full activity account of :1172; that is a change to a reviewed
+  plan, so root asked for an erratum that maps each input of the account to the datum that covers it, for
+  the engine reviewer to judge. Root's further conditions: a release that finds no cycle is a crash, not an
+  answer; the gate release precedes the cycle release; the flag lives for one evaluation; expected results
+  cite their Java lines; the matrix runs at more than one thread. 0b-4 lands after Analysis 2's B.3 b,
+  whose engine hunk sits in the same file.
+  (4) Refused: making `completion_function.rs:451` public for a test (query-6's staged step removes that
+  function; `TargetCompleteEventTest` is written against the shared `ArtifactsToBuild` port instead).
+  Granted: to the patch owner, one helper line in the sweep owner's `starlark_info_test.rs` inside the
+  identity-token step (the helper builds a token by hand and must follow the new owner type).
+  (5) Disk: 118 GB free at 00:13 with builds running, 109 GB at 00:14; root's clean brought it to 133 GB at
+  00:20. Cleans go on by hand about every twenty minutes while landings run.
