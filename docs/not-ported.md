@@ -590,6 +590,10 @@ On 2026-12-22 three more were ported and run (the remote thread, landed 13:57:22
 `http.nonProxyHosts` tests of `proxy_helper_test`, with the proxy system properties read as Java
 reads them), and five stubs were removed under the amendment above, so 57 are not applicable
 today, 40 of them with a stub (counted 2026-12-23; the 52 written here before was wrong).
+On 2026-12-23 three more were ported and run (the sweep thread, landed 10:38: `test_virtual_thread`,
+`test_virtual_thread_task_started_after_stop` and `test_virtual_thread_task_ended_after_stop` of
+`profiler_test`, with the profiler's lanes of virtual threads ported: Profiler.java:1005-1150), so
+54 are not applicable today, 37 of them with a stub (the three had one each).
 
 Stubs removed on 2026-12-22 (the engine owner's step 1, landed 13:10:54; the amendment above), counted in the `jvm` row:
 
