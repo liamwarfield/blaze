@@ -5470,3 +5470,30 @@ Each entry: date, decision, why, who decided.
   (4) Handed out: remote-9, whose own crates have only ignores with rows left, plans the 28 ignored tests of
   `blaze_repo_rules` and `blaze_repo_fetch` (18 need one harness) read-only first; the sweep owner shows its
   JDK-wording sweep on a `git archive` of `b02f625e` and then tables the ignored tests of its crates.
+- 2026-12-22, 18:09. **The stale exec baseline is fixed; speed-only gaps get a list; the Java test table becomes the next work list.**
+  (1) Analysis 2's step landed 18:07:48: `set_baseline_configuration` sets both precomputed values and recomputes
+  the exec side on every call (SkyframeExecutor.java:1539-1541). Its new test
+  (`edited_exec_transition_changes_the_exec_baseline_of_the_same_options`) was first run against the old code
+  and failed there (the graph still held the first exec baseline). Focused runs after: `baseline_configuration_test`
+  1/0/0, `analysis_caching_test` 53/0/0, `build_view` 61/0/2, `execution_transition_factory_test` 2/0/0,
+  `starlark_attr_transition_provider_test` 63/0/0, `trim_test_configuration_test` 16/0/2,
+  `sequenced_skyframe_executor_test` 8/0/25, `commands::info` 17/0/6, `skymeld_build_integration_test` 44/0/0. No
+  analysis-caching expectation changed.
+  (2) Ruling on things that are ordinary code, change nothing a build can observe by the owner's reading, and
+  are large: they are listed in `docs/missing-features.md` under "Speed-only and memory-only gaps" and taken up
+  after everything observable. They are not rows of `docs/not-ported.md`, which is for what will not be ported.
+  First entries: the include pool (the patch owner's read: nothing observable depends on it; a port is 700 to
+  900 lines), the edgeless graph of `--notrack_incremental_state` (still open), one executor per command
+  (server-5's report; standing under D2 and D6), and the several `ActionKeyContext` instances (not audited).
+  (3) The Java map's test table, read on the working tree at 17:36: 7,720 JUnit test methods in 652 classes;
+  6,061 have a Rust test of the same snake_case name somewhere in the tree; 1,659 in 194 classes do not (136
+  classes with none matched, 1,052 methods; 58 classes partly matched, 607 methods). It is a name match: some are
+  ported under another name, some belong to classes ruled not applicable or dead at the pin, so 1,659 is an upper
+  bound on unported tests, not a count of them. Largest by crate: `blaze_starlark` 375, `blaze_vfs` 156,
+  `blaze_util` 141, `blaze_exec` 125, `blaze_packages` 116, `blaze_analysis` 100, `blaze_cc_features` 86,
+  `blaze_build_config` 79, `blaze_runtime` 71, `blaze_sky_loading` 65. The list is
+  `~/.cache/blaze/work/root-runs/map-wt-1736/tests-unmatched.tsv`. With `unported!(` at 0 and the file list down
+  to about twenty, this table and the 348 ignored tests are the work list from here. Each owner classifies its
+  classes (ported under another name, not applicable under a ruling, dead, or to port with a size) and then
+  ports class by class; a ported test that differs from Java stops the step. Started today with the patch
+  owner, the sweep owner, remote-9 and the config owner (`PlatformMappingFunctionTest`, 17 tests).

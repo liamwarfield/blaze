@@ -201,3 +201,27 @@ in, not re-reviewed). Missing:
 - Bazel's full integration suite has not been run against Blaze (only the remote subset).
 - Work after baseline `ef66f55` (workerd, aspects, byte strings, remote fixes) is not accepted.
 - 22 oracle-driven Rust tests pass silently when recordings are missing.
+
+## Speed-only and memory-only gaps (listed 2026-12-22, root)
+
+This section is newer than the rest of the file, which was compiled on 2026-11-19 and has not been
+brought up to date. Each item below is ordinary code with a Rust counterpart, is accepted to produce
+the same outputs, messages and exit codes by the owner's reading (not by a measurement), and is to be
+taken up after everything a build can observe.
+
+- Include scanning runs in the action's thread. Java's include pool
+  (`--experimental_include_scanning_parallelism`, default 80, and
+  `--experimental_reuse_include_scanning_threads`; `IncludeScanningModule.java:325-363`) is not
+  ported, and both flags are accepted and unread. Java also shuffles each file's inclusions with a
+  shared `Random(88)`; Blaze does not. One file can be parsed twice across concurrent actions where
+  Java's future-based cache parses it once. Size of a port by the patch owner's estimate: 700 to
+  900 lines across `blaze_util`, `blaze_rules` and the action context's lifetime.
+- `--notrack_incremental_state` builds a graph that still keeps its edges (Java's is edgeless). The
+  warnings, the event filter and the discard type are ported. Open: a read of who uses edges outside
+  the engine; then port or stay listed.
+- One `SkyframeExecutor` is built per command (Java: one per workspace,
+  `WorkspaceBuilder.java:105-122`); only the graph and the cross-command state outlive a command, and
+  only with `BLAZE_INCREMENTAL` (decisions D2 and D6). Size of reversing it by server-5's estimate:
+  about 700 lines of construction in `blaze_sky_top` and 11 call sites in `blaze_runtime`.
+- `ActionKeyContext` is created at several product sites (one per executor among them) where Java
+  hands down the runtime's single instance. Not audited; believed to be a cache only.
