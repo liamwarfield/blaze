@@ -623,7 +623,7 @@ class Model:
     pass
 
 
-SKIP_REF_RE = re.compile(r"\b([A-Z][\w$]*(?:\.[A-Z][\w$]*)*)\.(<init>|[a-z][\w$]*)")
+SKIP_REF_RE = re.compile(r"\b([A-Z][\w$]*(?:\.[A-Z][\w$]*)*)\.(<init>|[a-z][\w$]*)(?:@(\d+))?")
 
 
 def skip_reference_marks(reason, by_name, parsed):
@@ -631,13 +631,18 @@ def skip_reference_marks(reason, by_name, parsed):
 
     `Class.method` (Class the file's top-level class) names every method of that name in the
     file; `Outer.Nested.method` the methods of that name in the nested class `Outer.Nested`;
-    `Class.<init>` and `Outer.Nested.<init>` the constructors of that class.
+    `Class.<init>` and `Outer.Nested.<init>` the constructors of that class. A Java line after
+    `@` (`Class.method@321`, `Outer.Nested.<init>@88`) names one overload: of the methods the
+    reference names, the one whose line range holds that line (the innermost one if ranges
+    nest); a line in none of them names nothing.
     """
     out = []
     for cm in SKIP_REF_RE.finditer(reason):
         classpath, member = cm.group(1), cm.group(2)
+        jline = int(cm.group(3)) if cm.group(3) else None
         top = classpath.split(".")[0]
         for g in sorted(by_name.get(top, ())):
+            hits = []
             for i, m in enumerate(parsed[g].methods):
                 if member == "<init>":
                     hit = m[4] == "ctor" and m[0] == classpath
@@ -645,8 +650,11 @@ def skip_reference_marks(reason, by_name, parsed):
                     hit = m[1] == member and m[0] == classpath
                 else:
                     hit = m[1] == member
-                if hit:
-                    out.append((g, i))
+                if hit and (jline is None or m[2] <= jline <= m[3]):
+                    hits.append(i)
+            if jline is not None and hits:
+                hits = [min(hits, key=lambda i: parsed[g].methods[i][3] - parsed[g].methods[i][2])]
+            out += [(g, i) for i in hits]
     return out
 
 
@@ -654,6 +662,7 @@ SKIP_REF_CASE = """package p;
 public final class Outer {
   public Outer() {}
   public void run() {}
+  public void run(int times) {}
   static class Nested {
     Nested(int x) {}
     void run() {}
@@ -676,6 +685,18 @@ SKIP_REF_EXPECTED = [
     ("unknown class: Other.run, Outer.Missing.run", set()),
 ]
 
+# One overload by line (`@line`): (reason, expected (class path, name, kind, start line)).
+SKIP_REF_LINE_EXPECTED = [
+    ("one overload: Outer.run@5", {("Outer", "run", "method", 5)}),
+    ("the other overload: Outer.run@4", {("Outer", "run", "method", 4)}),
+    ("both by line: Outer.run@4, Outer.run@5", {("Outer", "run", "method", 4), ("Outer", "run", "method", 5)}),
+    ("all overloads, no line: Outer.run", {("Outer", "run", "method", 4), ("Outer", "run", "method", 5),
+                                           ("Outer.Nested", "run", "method", 8)}),
+    ("nested by line: Outer.Nested.run@8", {("Outer.Nested", "run", "method", 8)}),
+    ("constructor by line: Outer.Nested.<init>@7", {("Outer.Nested", "Nested", "ctor", 7)}),
+    ("a line in no overload: Outer.run@9", set()),
+]
+
 
 def check_skip_references():
     """The parser check's test case for `skip_reference_marks`; returns the number of failures."""
@@ -689,7 +710,14 @@ def check_skip_references():
         if got != expected:
             failures += 1
             print(f"skip-reference case FAILED: {reason!r}: got {sorted(got)}, want {sorted(expected)}")
-    print(f"skip-reference cases: {len(SKIP_REF_EXPECTED) - failures} of {len(SKIP_REF_EXPECTED)} pass")
+    for reason, expected in SKIP_REF_LINE_EXPECTED:
+        ms = parsed["p/Outer.java"].methods
+        got = {(ms[i][0], ms[i][1], ms[i][4], ms[i][2]) for g, i in skip_reference_marks(reason, by_name, parsed)}
+        if got != expected:
+            failures += 1
+            print(f"skip-reference case FAILED: {reason!r}: got {sorted(got)}, want {sorted(expected)}")
+    n = len(SKIP_REF_EXPECTED) + len(SKIP_REF_LINE_EXPECTED)
+    print(f"skip-reference cases: {n - failures} of {n} pass")
     return failures
 
 
@@ -1001,7 +1029,10 @@ def build_model():
         else:
             status = "PORTED" if M.file_markers[f] and not M.unported_sites[f] else ("PARTIAL" if touched else "UNTOUCHED")
         reason, rule = "", ""
-        if status != "PORTED":
+        # A file of the Starlark interpreter (net/starlark/java) takes its class from the path
+        # rule even when markers make it PORTED: the markers that cite it still count, but its
+        # unmarked methods are not owed (root's ruling of 2026-12-23).
+        if status != "PORTED" or f.startswith("net/starlark/java/"):
             r = first_rule(SCOPE_RULES, f, None)
             has_body = any(m[4] != "abstract" for m in meths)
             if r:
