@@ -7227,3 +7227,56 @@ Each entry: date, decision, why, who decided.
   no longer for a tree-wide commit. Root tried the argument reading on nine command lines
   (one and two crates, a crate outside the list, `--package=`, `-pNAME`, `check`,
   `--workspace`, names after `--`, the opt-out). Root.
+
+- 2026-12-23, 12:22. **Checkpoint 58d: the suite; two JDK files fetched; findings of the surveys and their owners.**
+  (1) The upstream suite on `678f764d` (binary `blaze-678f764`, server mode, 11:40:05 to
+  12:22:10): 220 of 237 targets; functions 2871 passed, 33 failed, 3 skipped; the same 17
+  failing targets and the same counts per target as on `e7743b8a` (root compared the two
+  results files); no flaky target. The second reference (`oracle-9.3.2-relink-1222`) matches
+  100% for brotli and re2, outputs and execution log, in both modes. With the guard (11:40
+  entry) the chain on 58d is complete. The reviewer's STOP on B-4 stands.
+  (2) Outside fetches, by root, each one public file with nothing of the project in the
+  request: `ForkJoinPool.java` and `ForkJoinTask.java` of OpenJDK 25.0.2 (repository
+  openjdk/jdk25u, tag jdk-25.0.2-ga), kept at `~/.cache/blaze/src/jdk-25.0.2-fjp/` and
+  `~/.cache/blaze/src/jdk-25.0.2-fjt/`; each is byte-identical to the 25.0.1 copy in the
+  upstream tests' remote JDK. For the port of aquery's parallel output (invokeAll, the
+  interruptible task). The standing rule holds: lines cited, nothing of the text in the
+  repository.
+  (3) aquery's parallel proto output (query-6, plan accepted): five steps (the bounded queue
+  with submit and invokeAll in blaze_util's concurrent, I3's yes; the dump and id caches
+  shared between tasks in blaze_actions, patch owner's yes given on 445a2097…; the query
+  output stream as `Arc<Mutex<dyn Write + Send>>`, yes of root for blaze_rules and of server-5
+  for blaze_runtime on def801a9…; the executor and consumer; an oracle judge that compares
+  decoded messages as a multiset after id renaming). Two end states of Java are ported as
+  written with a note each: a producer blocked on a full queue after the consumer died, and
+  the consumer parked after an interrupt in invokeAll. No `unported!` for submit or invokeAll
+  called from a worker of the pool: no caller at the pin is one (four calls,
+  ActionGraphProtoOutputFormatterCallback.java:163-164, SequencedSkyframeExecutor.java:605-606,
+  each on a pool made the line before); a guard under a dead-at-pin line.
+  (4) Root's error, corrected the same hour: root called FeatureConfiguration's interner
+  observable from the interner and its equals alone; its callers are serialization, the static
+  empty configuration and one test (CcToolchainFeatures.java:837, :866-876; production builds
+  with `new`, FeatureSelection.java:192). No port item; the four rows are serialization. Rule
+  for the surveys: an interner or cache row is called observable only after its callers are
+  listed. A second error of root's: a marker correction asked of remote-9 was wrong (the name
+  of buildUploadManifest is on RemoteExecutionService.java:1727); withdrawn.
+  (5) Missing branches found by the surveys of unmarked methods of 4 to 10 lines, with owners
+  (all Analysis 2 unless named): BuildView.pollInterruptedStatus (BuildView.java:248) and the
+  order of the progress-receiver reset and the analysis-started event (step pis, approved);
+  InvalidExecutionPlatformLabelException.getDetailedExitCode
+  (RegisteredExecutionPlatformsFunction.java:275-282; iep, approved); ConfigFlagDefinitions'
+  equality compared how names interleave (cfd, approved); the toolchain exception's converter
+  ignored three kinds of cause with a code of their own (tcc-a approved; tcc-b after two small
+  items: a generated reverse lookup from a failure category to its names in blaze_util, sweep,
+  approved; `PackageLoadingCode::from_number` and `DetailedExitCode::from_util` in
+  blaze_packages, server-5, the first approved on fb8b7dc1…); two panics of dependency
+  resolution with Java's text. AnalysisFailureReportingTest (7 tests) has no port, no ignore
+  and no row: owed, Analysis 2 (afr). The test helper's Target for an alias (cta). A toString
+  called dead was live (TargetAndConfiguration, ToolchainException.java:93); query-6 re-ran a
+  statement-level scan on every toString row filed as dead, all others hold.
+  (6) remote-9's F (the upload manifest built on the background thread, the three upload
+  profiles; fa2575d3…) and its test P (f75ddd66…) approved by root after reading
+  RemoteExecutionService.java:1726-1755, :1829-1838, :1893-1904 and UploadManifest.java:612-650;
+  P runs red first. I3's mechanism for the catastrophe fix accepted: a refusal hook carried
+  with the hand-off, one task taken off the count on refusal.
+  (7) B-4 is with the user, unanswered.
