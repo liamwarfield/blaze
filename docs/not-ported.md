@@ -242,6 +242,16 @@ is ported, `TypeResolver.java:226`, reads only identifiers that introduce a name
 `bind` fills (`syntax/java/resolver.rs:428`), by the patch owner's read; nothing is guessed there. The other 53
 `ResolverTest` methods are ported and run.
 
+Added on 2026-12-22, 22:51 (root; the sweep thread's read of `blaze_cc_features`'s test classes). To
+`java-ignored`, 3 tests of `CcCommonTest` that Java does not run at the pin, each
+`@Ignore("(b/484481656): Starlark does not support warnings.")`:
+`testCcLibraryBadIncludesWarnedAndIgnored` (`CcCommonTest.java:779`),
+`testCcLibraryUplevelIncludesWarned` (`:795`) and `testIncludeAbsoluteHeaders` (`:1053`). They
+were not among the 22 counted in the table above, so 25 are in that category today. The other 68
+unported methods of `CcCommonTest` are owed (the patch owner), `testClangClParameters` among them:
+its present Rust test (`crates/blaze_rules/src/cpp/cpp_compile_action.rs:3873`) checks only the
+parsing of the copts and does not stand for the Java method.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
