@@ -143,6 +143,14 @@ lock_targets() {
   done < <(for pair in "${pairs[@]}"; do printf '%s\n' "${pair#*=}"; done | sort -u)
 }
 if [[ "${BLAZE_SWAP_TARGETS_LOCKED:-}" != 1 ]]; then lock_targets; export BLAZE_SWAP_TARGETS_LOCKED=1; fi
+# Again, now that the target locks are held: a step that was killed while this one waited for
+# one of its target files left that file swapped and its journal behind, and the first
+# recovery above ran before it died. Without this, `--prepare` and the swap below would build
+# on the killed step's unjudged text, and a later step's recovery would then put the killed
+# step's backup over this step's landed file. Every step that gets a lock a killed step held
+# gets it after that step's death and passes here before it prepares; the recovery lock makes
+# the first of them restore all of the journal and the others find it gone.
+recover_orphans
 if [[ -n "$prepare" ]]; then
   if ! bash -c "$prepare"; then echo "try-swap-test: --prepare failed; nothing swapped" >&2; exit 2; fi
 fi
