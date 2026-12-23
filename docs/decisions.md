@@ -5370,3 +5370,35 @@ Each entry: date, decision, why, who decided.
   (`TemplateExpansionContext.java` fully marked: five members by marker, three by a skip line).
   (4) Disk: 87 GB free at 17:46:00; `scripts/clean-target-quiet --older-than 20 --give-up-after 25` gave 135 GB
   at 17:46:09. The owners' three delete-list messages arrived after the deletions; none of the listed paths exists.
+- 2026-12-22, 17:58. **Analysis 2's three reports ruled on: a stale exec baseline (S1), the node-dropping flags, the build monitor; the config owner's landings.**
+  Root re-read SkyframeExecutor.java:1537-1541, SequencedSkyframeExecutor.java:321-340 and :736-758 for these.
+  (1) *S1, not yet seen in a run.* `set_baseline_configuration` (`blaze_sky_top` `skyframe_executor.rs:2183-2188`)
+  returns early when both baseline values are set and the options are equal. Java always sets
+  `BASELINE_CONFIGURATION` and always recomputes `adjustForExec` (:1539-1541). So on a kept server, with the same
+  options, an edited exec-transition `.bzl` leaves the old exec baseline in place. Analysis 2 has a GO to remove
+  the early return as its own step, with a test that fails on today's tree, before the semantics work.
+  (2) *The three flags.* `--discard_analysis_cache` is ported (exec-6's reading that no node is dropped was wrong
+  for it); the rest is Java's `ignoreInvalidations` window around the delete (:741, :756), about 20 lines, GO.
+  `--heuristically_drop_nodes` drops nothing today and is to be ported as one cross-crate step run by Analysis 2:
+  its progress receiver (SkyframeExecutor.java:3552-3573, :3619-3637, :3662), one engine accessor for the removal,
+  and `NodeDroppingInconsistencyReceiver` ported for real and chosen as :321-340 chooses it; the skip line exec-6
+  wrote for that class today comes out then. `--notrack_incremental_state`: warnings, event filter and discard
+  type are ported; the graph still keeps its edges although the engine has the switch. Memory only by Analysis
+  2's reading; root rules port or list after a read of who uses edges outside the engine.
+  (3) *`SkyframeIncrementalBuildMonitor`* is to be ported by Analysis 2 (created per sync :3063, fed at
+  :4144/:4145, posted at drainChangedFiles :1065-1067; `drain_changed_files` is a no-op today), with
+  `ChangedFilesMessage` as a real type, and `LocalDiffAwarenessIntegrationTest` (7 tests) then ported by exec-6 in
+  its harness crate.
+  (4) Analysis 2 landed its row step 17:43:46 (comments; `skyframe_error_processor` 5/0/0, `build_view` 61/0/2)
+  and the DIFF_CHECK message 17:52:51 (`incremental` 5/0/0, `analysis_caching_test` 53/0/0,
+  `sequenced_skyframe_executor_test` 8/0/25). The 52nd environment-variable node of the info probe was the
+  probe's own `BLAZE_SERVER_MODE` on the Blaze side; with it removed both sides have the same 102 keys.
+  (5) The config owner landed the one-key test for the three `starlark_semantics` statics 17:39:49 (2/0/0;
+  `Cargo.lock` gained 2 lines), the first half of the `toString` fix 17:45:39 (a nested `None` and a nested dict
+  now as Java prints them; 40/0/0 over three targets; the new tests were not run against the old code) and the
+  `MissingInputFileException` lines 17:55:44. It has a GO for the def-function and builtin forms (new tests shown
+  failing first) and for porting `PlatformMappingFunctionTest` (17 tests, none ported today).
+  (6) exec-6 landed the watchdog's JUnit class 17:45:46 (2/0/0, with a `Sleep` trait and the :114 constructor)
+  and a comment step 17:56:13. Its two dead-at-pin claims (`BlazeExecutor.getFileSystem`, `getBugReporter`) were
+  repeated by root over all of `src/`: the only readers are ActionExecutionContext.java:366 and :429, which have
+  no caller.
