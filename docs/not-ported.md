@@ -171,6 +171,19 @@ Added to the same category on 2026-12-22 (root): the 12 tests of `EvictableSuppl
 all of `src/` (bare-name grep by the sweep thread, repeated by root over main, test and tools); it
 carries skip lines in `crates/blaze_util/src/concurrent.rs`.
 
+Added on 2026-12-22, 21:59 (root; the sweep thread's read of its six crates, method by method; the
+counts checked by root in the pinned test files): `GcThrashingDetectorTest` (9) joins `jvm`: all
+nine feed `MemoryPressureEvent`s to `GcThrashingDetector.handle`, the detector of the row
+"`GcThrashingDetector` and `GcChurningDetector`" in the table above, which has no port because
+Blaze has no garbage collector to report on. `CompletionContextTest.fileset_noExpansion` and
+`fileset_withExpansion` (2) join `dead at the pin` (filesets, ruling of 2026-12-04: only Google's
+unreleased fileset rule creates them, and `completion_context.rs` checks that no artifact is one);
+the class's other two tests are ported in `crates/blaze_bep/tests/completion_context_test.rs`.
+The same read found that these six crates (`blaze_vfs`, `blaze_util`, `blaze_events`,
+`blaze_optdefs`, `blaze_options`, `blaze_bep`) owe no test: the Java map of 57p counted 331
+unmatched methods there, all of them macro-generated tests, markers on nested test classes,
+methods ruled out in this file, or classes ported since.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
