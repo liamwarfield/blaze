@@ -6207,3 +6207,72 @@ Each entry: date, decision, why, who decided.
   (3.13 s for 1 target, 24.3 s for 30, with and without Skymeld step 1); the cause is on the execution
   owner's list. The query owner now repairs `scripts/coverage/java-map`, whose test table (1,351 of
   7,720 methods unmatched at 57r) neither reads `docs/not-ported.md` nor matches generated tests.
+
+- 2026-12-23, 02:16. **Landings and rulings from 01:23 to 02:16; one `unported!` left; the method-level map; the whole `blaze_sky_top` lib no longer fits the memory cap.**
+  Times are the owners' end lines unless marked; counts are focused runs on the uncommitted tree
+  (HEAD `b86a0a56` at the time of writing), passed/failed/ignored.
+  (1) Engine: 0b-4 landed 02:07 (I3; `blaze_skyframe` whole 746/0/19, the cycle matrix 4/0; before
+  the word: 75 of 75 repeats of the copied test binary, analysis time re2 10.0 s to 10.0 s, brotli
+  7.9 s to 7.9 s, workerd 23.9 s to 24.4 s as medians of 5, peak memory within 0.2%, reuse-check ok;
+  the after-binary also carried every tree landing up to 01:25). `unported!(` in `crates`: 1
+  (`blaze_skyframe/src/evaluator.rs:3974`, the stallable key of a restartable function). Named
+  deviations for the engine reviewer: K-4 (`released_answer`), K-5 (evaluation goes on after a cycle
+  release), K-6 (the evaluating thread counts as running while it hands the roots on). Erratum 12 is
+  written (`docs/skyframe-restart-r12.md`), erratum 13 was written before; both uncommitted until the
+  next checkpoint. Of the 10 open engine test methods, 9 belong to 0b-3 and 1 to stage 2.
+  (2) The known failing overlap-0 Skymeld test: the execution owner found the cause (each stalled
+  completion key holds a forced worker and a hand-off waiter, 75 live threads against the merged
+  evaluation's cap of 64, so a batch then runs its slots one at a time); Java queues stalled runnables
+  without a thread (`MultiExecutorQueueVisitor.java:99-110`, `:149-158`). Ruled: I3 pulls the stage-5
+  stall queue forward as its own engine step ("5-stall") after erratum 12, under 0b-4's regime
+  (erratum, held-back run, repeats, measurements, root's word). Order then: test modes, 0b-3.
+  (3) Other landings: remote thread review-code items (01:36; 170, 10, 10, 20 passed),
+  `parent_domain` (01:54; 8/0/0); test-port thread `TargetPatternUtilTest` (01:47; 1),
+  `CcToolchainProviderTest` (02:06; 14/0/0, with a `blaze_rules` diff approved by root); patch owner
+  `CcCommonTest` batch 1 (01:46; 17/0/0 and 2/0/0), `StarlarkSemantics::java_default()` (01:53; no
+  test changed result in five switched files), `PrinterTest` (02:09; 3/0/0); execution owner the
+  helper switch (01:50), `CgroupsInfoCollectorTest` and `PsInfoCollectorTest` (02:08), 35 cgroup
+  markers (02:11); sweep thread the `ActionResult` switch in `metrics_collector.rs` (01:50), the PORT
+  line (01:42), `method_library_test.rs` onto `java_default()` (02:07; 53/0/0), the
+  `GenericTypeHelper` comments (02:09); server thread keyed symbol owners at five sites (01:56) and
+  download-cache markers (02:06); Analysis 2 B.3 c (02:10; 128/0/2 focused); query thread the
+  doc-extraction harness check (no test changed result; edited in place, told to use the swap tool).
+  (4) Not landed: the config seam (three attempts restored: a bad judge argument, a silence limit
+  under load, an out-of-memory kill of the whole-lib judge; its own tests pass and it is not slower:
+  60/0/0 in 5.09 s with it, 5.82 s without). Skymeld step 2 (check failed on a field left unread by
+  the function it removes; a revised diff that removes the field waits for Analysis 2's yes).
+  (5) Memory: the whole `blaze_sky_top --lib` (2,350 tests) is killed at the 10 G cap on the plain
+  tree (config owner's measurement: the test binary's own VmHWM 10,317,208 kB at about 1,800 tests,
+  rising with tests run, not with threads). Analysis 2's reading: test binaries never release the
+  build arena (`blaze_util/src/build_arena.rs:36-40`). Ruled: until the harness releases a fixture's
+  memory, the whole-lib judge of that crate is three complementary runs in three processes
+  (`tests::s`; `tests::a tests::c --skip tests::s`; the rest by three `--skip`s), with the three
+  result lines summed against the `--list` total. Analysis 2 writes a design note first; no code
+  before root's word.
+  (6) Landing tool: `scripts/try-swap-test` runs the orphan recovery a second time once the target
+  locks are held (`eea83775`), closing the case where a step that waited on a killed step's file
+  landed on its unjudged text and was later overwritten by its backup. Syntax-checked only.
+  (7) Coverage: `scripts/coverage/java-map` now gives one state per Java test method
+  (`2d94bfc8`, by the query thread). Its run on the working tree at 01:58: 11,053 methods in 788
+  classes; ported 9,617, not-ported row 490, ignored-owed 73, comment-pointer 17, undecided 57,
+  unmatched 799. It checks presence, not fidelity. Root's error the same hour: classes handed to
+  two threads from the old class-level table already had rows; those items were withdrawn. Owed
+  lists (`~/.cache/blaze/work/query-6/map/final3/owed/`) went to the owners: `StarlarkIntegrationTest`
+  124 (test-port thread), `ParserTest` 101, `NodePrinterTest` 17, `NodeVisitorTest` 11,
+  `DynamicTypeCheckTest` 11, `CcCommonTest` 51 (patch owner), `CcLibraryConfiguredTargetTest` 84
+  (query thread), `ConfigurableAttributesTest` 71 and `FileSystemUtilsTest` 52 (sweep thread), the
+  build-event-service module stubs 13 and small runtime classes (remote thread), by root's grants
+  for test code in other owners' crates.
+  (8) Product finding from the new tests: `Label.workspace_root` and `Label.workspace_name` are not
+  gated on `--incompatible_enable_deprecated_label_apis` (`Label.java:389`, `:551`; only `relative`
+  is gated in `blaze_starlark/src/label.rs`). With the patch owner, before its next item; the one
+  test that shows it is ignored as owed meanwhile.
+  (9) Rulings: the four build-event-service tests that use an unresolvable host in Java are ported
+  with a closed 127.0.0.1 port (no lookup leaves the machine; no assertion names the host);
+  `ConnectivityStatusProvider` (116 Java lines, always OK in Bazel) is to be ported, plan first;
+  the `FileSystemType.JAVA` case of `VirtualActionInputTest` is not applicable (`JavaIoFileSystem`
+  is Bazel's no-JNI fallback), a row and no stub; the GC thrashing tracker stays unported (its row).
+  (10) `docs/not-ported.md`: `GenericTypeHelperTest` moved to `dead at the pin` (no caller at the
+  pin); `testNoRuleOutputsParam` java-ignored (30); `FileAccessExceptionTest.testCodec`
+  serialization (78); two assertion- or value-level rows; totals and names corrected from the
+  query thread's comparison (75/76/77; 40 jvm stubs; two method names).
