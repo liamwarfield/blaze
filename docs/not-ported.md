@@ -390,7 +390,7 @@ Added on 2026-12-23, 02:03 (root; named by the test-port thread, the Java read b
 category. No stub: the Rust file `crates/blaze_sky_top/src/tests/starlark_integration_test.rs`
 names this paragraph in a comment when the class's batches reach that line.
 
-Corrected on 2026-12-23, 02:09 (root; from query-6's comparison of this file with the method-level
+Corrected on 2026-12-23, 02:07 (root; from query-6's comparison of this file with the method-level
 map, `~/.cache/blaze/work/query-6/map/not-ported-proposal.md`; each point checked by root in the
 Java or by grep). (1) The running totals of `serialization` in three paragraphs of 2026-12-22 and
 2026-12-23 read 57, 58 and 59; they left out the 18 tests added by two earlier paragraphs
