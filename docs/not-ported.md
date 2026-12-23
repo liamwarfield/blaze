@@ -186,6 +186,11 @@ nested test classes, methods ruled out in this file, or classes ported since. Th
 other threads: `JavaOptionsTest` (1, the config thread) and `TargetCompleteEventTest` (5, the
 analysis thread).
 
+Added on 2026-12-22, 22:04 (root; the sweep thread's read of `blaze_exec`'s test classes):
+`DarwinSandboxedSpawnRunnerTest` (2: `testSimpleExecution`, `testSupportsParamFiles`) needs a
+macOS host and tests the macOS sandbox runner, which has no port because Blaze targets Linux
+x86-64 only. It is counted with `windows` as a test that needs another host system (16 with it).
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
