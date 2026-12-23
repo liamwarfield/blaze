@@ -6034,3 +6034,43 @@ Each entry: date, decision, why, who decided.
   `testClangClParameters` stays owed; the two ParserTest stack-overflow methods are not ruled `jvm`:
   Java turns deep nesting into a syntax error (Parser.java:278, :1371), root's grep finds no such
   handling in the Rust parser, and the patch owner first reports what Blaze does with 5,000 open braces.
+- 2026-12-22, 23:15. **Engine step 0b-1d landed; the guard and suite chain on 57r started; rulings while it runs.**
+  Times here are the owners' unless said. Step 0b-1d (the restartable mode's fork path) landed at 22:55:10:
+  `blaze_skyframe` whole 715 passed, 0 failed, 24 ignored; `blaze_util --lib concurrent::` 68, 0, 0; four
+  `unported!` sites remain in `evaluator.rs` (two go at 0b-2, one at 0b-4, one at stage 5), and no
+  production code calls `.restartable(`. All five files of the wording STOP (N6a) have their lines changed
+  in the tree; the same reviewer role re-checks at the next checkpoint. The chain on 57r (`d371a833`,
+  binary `blaze-d371a83`): root told the ten owners at 23:00:35 to start no Cargo, probe or server until
+  "chain done"; seven owners had a step in flight that began before they read it, all ended before the
+  guard began at 23:04:58 (root's `date`), and the clean before it took the disk from 95 to 134 GB free.
+  The one-process guard on 57r reads 145,412 matching and 58 allowed of 145,505, the same as on 57p.
+  Rulings: (1) Six failures of `StarlarkTransitionTest` are defects of the test harness, not of the
+  product, by the config owner's reading (the harness parses flags itself instead of using Java's
+  `PARSED_FLAGS`, and creates configurations at the first command where Java creates them in
+  `useConfiguration`); root had called them product bugs to the user and corrected that. The config
+  owner drafts the harness change in `blaze_sky_top/src/testing/build_view_test_case.rs`, runs the whole
+  crate held back first, and it lands after Analysis 2's yes on the exact diff; a product probe of
+  `--flag_alias` on the oracle and Blaze is still ordered. (2) Deep nesting is an S1: 5,000 open braces
+  abort a 2 MiB thread and 200,000 abort the 256 MiB production stack, where Java reports a syntax error
+  (Parser.java:278, :1371). The patch owner's means is accepted: the repo's own `JavaStack` check in the
+  recursive descent, with a budget measured on the oracle's JDK (a local run, 2 GB cap, no network) and on
+  the Rust parser; the two tests hold unbent, and their stack-trace assertion becomes a comment and a row.
+  (3) Analysis 2's design for the two inconsistency receivers is accepted (`DelegatingGraphInconsistencyReceiver`
+  in `blaze_skyframe` after the engine owner's yes, `NodeDroppingInconsistencyReceiver` in `blaze_sky_exec`
+  after the execution owner's); the delegate is read as a shared read with no wrapper lock held while it
+  runs. (4) Step 0b-2's plan is accepted with two conditions: the blocking path stays as it is or the
+  shared-helper change is named by line with a test, and each of the five released tests is reported by
+  name. (5) Grants: the sweep owner writes one file, `crates/blaze_packages/tests/starlark_info_test.rs`;
+  the query owner one in-crate test file in `crates/blaze_skyframe/src/tests/`, landing after 0b-2 on
+  root's word, and 17 tests in `blaze_sky_exec` and `blaze_buildtool`; the execution owner four
+  `FileSystemUtils` methods into `blaze_vfs` after the sweep owner's yes; the config owner
+  `BuildConfigurationKeyMapProducerTest` (11) with one `ProducerTestCase` port. (6) Rows in
+  `docs/not-ported.md` since 22:53: three `CcCommonTest` methods Java ignores; `StarlarkInfoTest.testSortPairs`;
+  `StarlarkListTest.testCopyOfTakesCopy` (root's 22:12 paragraph had called it owed; only the immutable
+  form is ported, under the starlark-rust decision); `SkyKeyTest.testHashCodeTransience` (serialization);
+  `FileSystemUtilsTest.testCommonAncestor`, `testRelativePath` and `testGetFileSystem` (dead at the pin;
+  root's 23:10 paragraph had listed `getFileSystem` as owed and `8c4239a5` corrects it). Owed-test splits
+  read by the owners: `blaze_runtime` 73 (18 portable now, 51 behind a `CommandEnvironment` fixture, 4
+  rows), `blaze_cc_features` 85 (16 and 69), `blaze_skyframe` 49 (36 serialization, 5, 1, 7).
+  A slip of the patch owner's is noted: one `rm -rf` with a variable path under `~/.cache/blaze`, on its
+  own directory; it does not rerun the older scripts.
