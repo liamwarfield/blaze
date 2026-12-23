@@ -1,0 +1,32 @@
+#!/bin/bash
+# Records sequences of java.util.Random (nextInt, nextInt(bound), nextBoolean, nextBytes, setSeed)
+# and Collections.shuffle(List, Random) for fixed seeds, bounds and lists, on the oracle's
+# embedded JDK, as expected values for crates/blaze_util/src/java_random.rs. Nothing is fetched.
+# Compiles with a host JDK 25 compiler ($HOST_JAVA, default /usr/lib/jvm/java-25-openjdk/bin/java).
+# Usage: scripts/java-random/record [help] [--out FILE]
+#   --out FILE  where the record goes
+#               (default: ~/.cache/blaze/work/sweep-2/java-random/record.txt)
+set -euo pipefail
+if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+work=$HOME/.cache/blaze/work/sweep-2/java-random
+out=$work/record.txt
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out=$2; shift 2 ;;
+    *) echo "record: unknown argument $1 (see: record help)" >&2; exit 2 ;;
+  esac
+done
+I=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
+mkdir -p "$work/classes"
+"${HOST_JAVA:-/usr/lib/jvm/java-25-openjdk/bin/java}" -m jdk.compiler/com.sun.tools.javac.Main \
+  -d "$work/classes" "$here/JavaRandomRecord.java"
+"$I/embedded_tools/jdk/bin/java" -cp "$work/classes" JavaRandomRecord \
+  > "$work/record.tmp" 2> "$work/stderr.txt"
+test -s "$work/record.tmp"
+chmod 644 "$work/record.tmp"
+mv "$work/record.tmp" "$out"
+wc -l "$out"

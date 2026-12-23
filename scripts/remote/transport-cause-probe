@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Probe of what --remote_grpc_log records when a gRPC call fails in the transport (the cause's
+# toString() in the entry's message), and when --google_credentials names a
+# gdch_service_account key. Everything runs on 127.0.0.1: the fakes are
+# scripts/remote/transport-cause-fake.py (raw HTTP/2 and TLS) and scripts/remote/cred-order-fake.py
+# (reapi, plaintext gRPC); keys and certificates are generated for the run under the side's
+# directory, never real ones. The whole run is in a systemd unit with PrivateNetwork=yes and the
+# host resolver's sockets made inaccessible (/run/systemd/resolve, /run/avahi-daemon, /run/nscd),
+# as scripts/cargo-capped does for BLAZE_NO_NETWORK=1: no packet and no name query can leave the
+# machine. Without that isolation a name lookup could go out through mdns or systemd-resolved
+# (nsswitch: files myhostname mdns4_minimal resolve dns), which is why the unknown-host case
+# exists only inside it.
+#
+# usage: scripts/remote/transport-cause-probe <oracle|BINARY> <side-name> <case>...
+#        scripts/remote/transport-cause-probe help
+#
+# Cases (each runs `build //:foo` (a genrule) with --remote_cache=<target> and
+# --remote_grpc_log=<log>, after a `clean`):
+#   refused       grpc://127.0.0.1:<port nothing listens on>
+#   tcp-reset     the fake closes the connection with a TCP reset when the first call's HEADERS
+#                 arrive
+#   rst-stream    the fake answers every call with RST_STREAM (INTERNAL_ERROR)
+#   bad-frame     the fake sends a DATA frame on stream 0 after a call's HEADERS (PROTOCOL_ERROR)
+#   tls-alert     grpcs://127.0.0.1:<port>, --tls_certificate=<the run's CA>; the fake requires a
+#                 client certificate the client does not have (a fatal alert in the handshake)
+#   unknown-host  grpc://transport-probe-unknown-host:<port>: a name no local source resolves
+#   gdch          --google_credentials=<a made-up gdch_service_account key> against the reapi
+#                 fake (its token_uri on 127.0.0.1; the library fails before any token request)
+# For each case: the exit code, the console's ERROR/WARNING/FATAL lines, the --remote_grpc_log
+# entries (dumped with target/debug/blaze-remote-grpc-log, one JSON line each) and the fake's log.
+# One workspace and one output root per side: $TRANSPORT_PROBE_BASE/<side-name>/{ws,ur,log,home}
+# (default ~/.cache/blaze/work/remote-9/transport-probe). One server for all cases (startup
+# --max_idle_secs=60), shut down at the end; --jobs=4. Blaze runs with BLAZE_SERVER_MODE=daemon.
+# Before each build it checks that every URL on the command line and in the key is 127.0.0.1
+# (the unknown-host target excepted, which the isolation covers).
+set -uo pipefail
+if [[ $# -lt 3 || "$1" == "help" ]]; then
+  sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"; shift 2
+ROOT="${TRANSPORT_PROBE_BASE:-$CACHE/work/remote-9/transport-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${TRANSPORT_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    -p PrivateNetwork=yes -p InaccessiblePaths=-/run/systemd/resolve \
+    -p InaccessiblePaths=-/run/avahi-daemon -p InaccessiblePaths=-/run/nscd \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=TRANSPORT_PROBE_IN_UNIT=1 \
+    --setenv=TRANSPORT_PROBE_BASE="$ROOT" "$(realpath "$0")" "$ORIG" "$SIDE" "$@"
+fi
+REAL_HOME="$HOME"
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"; EMPTY_HOME="$BASE/home"; KEYS="$BASE/keys"
+mkdir -p "$WS" "$UR" "$LOG" "$EMPTY_HOME" "$KEYS"
+cd "$WS"
+LOCKFILE="$REAL_HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+printf 'genrule(name = "foo", outs = ["foo.txt"], cmd = "echo -n foo > $@")\n' > BUILD
+DUMP="${BLAZE_GRPC_LOG_DUMP:-$REAL_HOME/.t3/projects/blaze/target/debug/blaze-remote-grpc-log}"
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+# Certificates and keys made for this run (never real ones), kept under $KEYS.
+if [[ ! -s "$KEYS/ca.pem" ]]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=transport-probe-ca" \
+    -keyout "$KEYS/ca.key" -out "$KEYS/ca.pem" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" -keyout "$KEYS/server.key" \
+    -out "$KEYS/server.csr" 2>/dev/null
+  printf 'subjectAltName=IP:127.0.0.1\n' > "$KEYS/server.ext"
+  openssl x509 -req -in "$KEYS/server.csr" -CA "$KEYS/ca.pem" -CAkey "$KEYS/ca.key" \
+    -CAcreateserial -days 2 -extfile "$KEYS/server.ext" -out "$KEYS/server.pem" 2>/dev/null
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=transport-probe-client-ca" \
+    -keyout "$KEYS/client-ca.key" -out "$KEYS/client-ca.pem" 2>/dev/null
+fi
+# google-auth-library 1.24.1 reads a GDCH key as an RSA PKCS#8 key (an EC key fails in fromJson).
+if [[ ! -s "$KEYS/gdch-rsa.pem" ]]; then
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$KEYS/gdch-rsa.pem" 2>/dev/null
+fi
+write_gdch_key() {  # write_gdch_key TOKEN_PORT
+  local pk
+  pk=$(python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$KEYS/gdch-rsa.pem")
+  cat > "$KEYS/gdch.json" <<J
+{
+  "type": "gdch_service_account",
+  "format_version": "1",
+  "project": "probe-project",
+  "private_key_id": "0123456789abcdef",
+  "private_key": $pk,
+  "name": "probe-identity",
+  "ca_cert_path": "$KEYS/ca.pem",
+  "token_uri": "https://127.0.0.1:$1/authenticate"
+}
+J
+}
+# Every URL on the command line and in the key must be on 127.0.0.1.
+check_local() {
+  local bad
+  bad=$( { [[ -s "$KEYS/gdch.json" ]] && grep -oE '[a-z]+://[^"/ ]+' "$KEYS/gdch.json"; printf '%s\n' "$@" | grep -oE '[a-z]+://[^"/ ]+'; } \
+    | grep -vE '^[a-z]+://127\.0\.0\.1(:[0-9]+)?$' | grep -vE '^grpc://transport-probe-unknown-host:[0-9]+$' || true)
+  if [[ -n "$bad" ]]; then echo "refused: a URL off the machine: $bad"; exit 3; fi
+}
+
+env_args=(env HOME="$EMPTY_HOME" GCE_METADATA_HOST="127.0.0.1:1" BLAZE_SERVER_MODE=daemon)
+bz() { "${env_args[@]}" "$BIN" --output_user_root="$UR" --max_idle_secs=60 "$@"; }
+rm -f "$KEYS/gdch.json"
+for case in "$@"; do
+  echo "== $case"
+  port=$(free_port); token_port=$(free_port)
+  : > "$LOG/$case.fake.log"; rm -f "$LOG/$case.grpc.log"
+  FAKE=""
+  target="grpc://127.0.0.1:$port"
+  extra=()
+  case "$case" in
+    refused) ;;
+    tcp-reset|rst-stream|bad-frame)
+      python3 "$HERE/transport-cause-fake.py" "$case" "$port" "$LOG/$case.fake.log" & FAKE=$! ;;
+    tls-alert)
+      python3 "$HERE/transport-cause-fake.py" tls-alert "$port" "$LOG/$case.fake.log" \
+        "$KEYS/server.pem" "$KEYS/server.key" "$KEYS/client-ca.pem" & FAKE=$!
+      target="grpcs://127.0.0.1:$port"; extra=(--tls_certificate="$KEYS/ca.pem") ;;
+    unknown-host) target="grpc://transport-probe-unknown-host:$port" ;;
+    gdch)
+      python3 "$HERE/cred-order-fake.py" reapi "$port" "$LOG/$case.fake.log" & FAKE=$!
+      write_gdch_key "$token_port"; extra=(--google_credentials="$KEYS/gdch.json") ;;
+    *) echo "unknown case $case"; continue ;;
+  esac
+  sleep 1
+  flags=(--jobs=4 --repository_cache="$REAL_HOME/.cache/blaze/repo-cache"
+         --remote_cache="$target" --remote_grpc_log="$LOG/$case.grpc.log" "${extra[@]}")
+  check_local "${flags[@]}"
+  bz clean > /dev/null 2>&1
+  bz build "${flags[@]}" //:foo > "$LOG/$case.build.out" 2>&1
+  code=$?
+  [[ -n "$FAKE" ]] && { kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null; }
+  rm -f "$KEYS/gdch.json"
+  sub() { sed "s|$BASE|<base>|g; s|127.0.0.1:$port|127.0.0.1:<port>|g; s|127.0.0.1:$token_port|127.0.0.1:<token>|g"; }
+  echo "exit $code"
+  echo "-- console (ERROR/WARNING/FATAL)"
+  grep -hE "^(ERROR|WARNING|FATAL)" "$LOG/$case.build.out" | sub
+  echo "-- remote_grpc_log"
+  if [[ -s "$LOG/$case.grpc.log" ]]; then "$DUMP" "$LOG/$case.grpc.log" | sub; else echo "(no entries)"; fi
+  echo "-- fake"
+  sub < "$LOG/$case.fake.log"
+done
+bz shutdown > /dev/null 2>&1
+echo "server shut down; output root left for deletion by its full path: $UR"

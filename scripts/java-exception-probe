@@ -1,0 +1,74 @@
+#!/bin/bash
+# Usage: scripts/java-exception-probe run [--out DIR] [QUALIFIED_NAME...]
+#        scripts/java-exception-probe help
+#
+# Resolves Java exception class names with the oracle's embedded JDK and the oracle's
+# A-server.jar on the class path (so Guava's classes are the pin's), and prints, per name:
+# Class.getName(), whether it is a Throwable, whether it is unchecked (a RuntimeException or an
+# Error), and Throwable.toString() of an instance made with no message, with the empty message
+# (in brackets) and with the message "rest" where the class has such a constructor ("-" where it
+# has none). With no names, checks
+# the default list: the classes of blaze_util::java_exception's table.
+#
+# Writes the probe's Java source, classes and output under DIR (default
+# ~/.cache/blaze/work/sweep-2/probe-java-exception). Compiles with the compiler module of the
+# system `java` (25) against the jar; runs with the install base's embedded java. It starts no
+# Bazel server (only that java runs); no network, no Cargo.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "java-exception-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/sweep-2/probe-java-exception"
+if [[ "${1:-}" == "--out" ]]; then out="$2"; shift 2; fi
+names=("$@")
+if [[ ${#names[@]} -eq 0 ]]; then
+  names=(java.lang.NullPointerException java.lang.IllegalStateException
+    java.lang.IllegalArgumentException java.lang.ClassCastException
+    java.lang.UnsupportedOperationException java.lang.IndexOutOfBoundsException
+    java.lang.NumberFormatException java.lang.ArithmeticException java.lang.RuntimeException
+    java.lang.AssertionError java.util.NoSuchElementException
+    java.util.ConcurrentModificationException com.google.common.base.VerifyException
+    java.lang.OutOfMemoryError java.lang.StringIndexOutOfBoundsException
+    java.util.regex.PatternSyntaxException java.util.UnknownFormatConversionException)
+fi
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+jar="$base/A-server.jar"
+java_bin="$base/embedded_tools/jdk/bin/java"
+mkdir -p "$out/classes"
+cat > "$out/JavaExceptionProbe.java" <<'JAVA'
+public class JavaExceptionProbe {
+  static String make(Class<?> c, String message) {
+    try {
+      Object o = message != null
+          ? c.getConstructor(String.class).newInstance(message)
+          : c.getConstructor().newInstance();
+      return o.toString();
+    } catch (ReflectiveOperationException e) {
+      return "-";
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    for (String name : args) {
+      Class<?> c;
+      try {
+        c = Class.forName(name);
+      } catch (ClassNotFoundException e) {
+        System.out.println(name + "\tNOT FOUND");
+        continue;
+      }
+      boolean throwable = Throwable.class.isAssignableFrom(c);
+      boolean unchecked =
+          RuntimeException.class.isAssignableFrom(c) || Error.class.isAssignableFrom(c);
+      System.out.println(
+          c.getName() + "\tthrowable=" + throwable + "\tunchecked=" + unchecked
+              + "\tno-message=" + make(c, null) + "\tempty-message=[" + make(c, "")
+              + "]\twith-message=" + make(c, "rest"));
+    }
+  }
+}
+JAVA
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/classes" "$out/JavaExceptionProbe.java"
+"$java_bin" -cp "$out/classes:$jar" JavaExceptionProbe "${names[@]}" | tee "$out/output.txt"

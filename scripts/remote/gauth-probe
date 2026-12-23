@@ -57,6 +57,8 @@
 #   external-url-iae / external-url-warn / external-url-uaempty  external-url with a header that
 #               HttpHeaders refuses before any connection ("Accept-Encoding": 5; "Warning": "w";
 #               "User-Agent": []). Runs on Blaze too.
+#   external-noaud  external without "audience" (token_url on a closed 127.0.0.1 port): the
+#               library's builder refuses it before any request. Runs on Blaze too.
 #   external-file-cce  external with a JSON subject-token file whose token field is a number
 #               (subject_token_field_name "id_token", {"id_token": 1}). Runs on Blaze too.
 #   gdch        --google_credentials with a gdch_service_account file (the sa key, format_version
@@ -149,7 +151,7 @@ for case in "$@"; do
   fi
   if [[ "$case" == external* && "$case" != external-user && "$case" != external-aws-imds && "$case" != external-exec* \
         && "$case" != external-url-iae && "$case" != external-url-warn && "$case" != external-url-uaempty \
-        && "$case" != external-file-cce && "$ORIG" != oracle ]]; then
+        && "$case" != external-file-cce && "$case" != external-noaud && "$ORIG" != oracle ]]; then
     echo "$case: oracle only (Blaze trusts only the webpki roots); see the unit tests"
     continue
   fi
@@ -298,6 +300,9 @@ X
   "quota_project_id": "ext-quota"$extra
 }
 J
+    if [[ "$case" == external-noaud ]]; then
+      sed -i -e '/"audience"/d' -e "s|https://localhost:$token_port/v1/token|https://127.0.0.1:$closed_port/v1/token|" "$BASE/key.json"
+    fi
   fi
   env_args=(env HOME="$EMPTY_HOME" GCE_METADATA_HOST="127.0.0.1:$closed_port" BLAZE_SERVER_MODE=daemon)
   flags=(--google_credentials="$BASE/key.json")

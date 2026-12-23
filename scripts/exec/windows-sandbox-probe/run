@@ -1,0 +1,48 @@
+#!/bin/bash
+# Probe for WindowsSandboxUtil.isAvailable on Linux (log4, place (a)): the warning
+# "Windows sandbox binary at %s seems to be missing" with its cause, and the =yes error of
+# SandboxModule.shouldUseWindowsSandbox.
+# usage: scripts/exec/windows-sandbox-probe/run OUTDIR
+#        scripts/exec/windows-sandbox-probe/run help
+# Writes a workspace under OUTDIR/ws (an empty MODULE.bazel and one genrule //:g) and runs, in one
+# output user root (OUTDIR/ur) with --max_idle_secs=60:
+#   auto   build --jobs=4 --experimental_use_windows_sandbox=auto //:g
+#   yes    build --jobs=4 --experimental_use_windows_sandbox=yes  //:g
+# (the default --experimental_windows_sandbox_path, BazelSandbox.exe), then shuts the server
+# down. Each case writes OUTDIR/<case>.out, OUTDIR/<case>.err and OUTDIR/<case>.exit. After the
+# cases the server log (<output_base>/java.log) is copied to OUTDIR/java.log and its lines naming
+# WindowsSandboxUtil or "windows-sandbox", with the line after each, go to OUTDIR/windows.log.
+# Run it under
+#   systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0 ...
+# PROBE_BINARY=<path> runs that binary instead of the oracle (a Blaze binary: also set
+# BLAZE_SERVER_MODE=daemon, so the cases share one server as the oracle's do).
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 1 ]; then sed -n 2,19p "$0"; exit 0; fi
+out=$(readlink -f "$1")
+bin=${PROBE_BINARY:-$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64}
+ws=$out/ws
+mkdir -p "$ws"
+: > "$ws/MODULE.bazel"
+cat > "$ws/BUILD" <<'BLD'
+genrule(
+    name = "g",
+    outs = ["g.txt"],
+    cmd = "echo g > $@",
+)
+BLD
+cd "$ws"
+for case in auto yes; do
+  "$bin" --output_user_root="$out/ur" --max_idle_secs=60 build --jobs=4 \
+    --experimental_use_windows_sandbox=$case \
+    --repository_cache="$HOME/.cache/blaze/repo-cache" --color=no --curses=no \
+    //:g > "$out/$case.out" 2> "$out/$case.err"
+  echo $? > "$out/$case.exit"
+done
+base=$("$bin" --output_user_root="$out/ur" --max_idle_secs=60 info output_base 2> "$out/info.err")
+"$bin" --output_user_root="$out/ur" --max_idle_secs=60 shutdown
+if [ -n "$base" ] && [ -e "$base/java.log" ]; then
+  cp -L "$base/java.log" "$out/java.log"
+  grep -n -A1 -e 'WindowsSandboxUtil' -e 'windows-sandbox' "$out/java.log" > "$out/windows.log"
+else
+  echo "no java.log under output base '$base'" > "$out/windows.log"
+fi

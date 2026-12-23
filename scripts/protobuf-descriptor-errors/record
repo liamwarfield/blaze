@@ -1,0 +1,35 @@
+#!/bin/bash
+# Records what protobuf-java in the oracle's A-server.jar, on the oracle's embedded JDK, throws
+# from FieldDescriptor.getExtensionScope, getMessageType and getEnumType on a field that is not an
+# extension, not of message type and not of enum type (the three texts at
+# crates/blaze_protos/src/descriptors.rs, FieldDescriptor). Nothing is fetched.
+# Compiles with a host JDK 25 compiler ($HOST_JAVA, default /usr/lib/jvm/java-25-openjdk/bin/java).
+# Usage: scripts/protobuf-descriptor-errors/record [help] [--out FILE]
+#   --out FILE  where the record goes
+#               (default: ~/.cache/blaze/work/sweep-2/protobuf-descriptor-errors/record.txt)
+set -euo pipefail
+if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
+  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+work=$HOME/.cache/blaze/work/sweep-2/protobuf-descriptor-errors
+out=$work/record.txt
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out=$2; shift 2 ;;
+    *) echo "record: unknown argument $1 (see: record help)" >&2; exit 2 ;;
+  esac
+done
+I=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
+test -f "$I/A-server.jar"
+mkdir -p "$work/classes"
+"${HOST_JAVA:-/usr/lib/jvm/java-25-openjdk/bin/java}" -m jdk.compiler/com.sun.tools.javac.Main \
+  -cp "$I/A-server.jar" -d "$work/classes" "$here/ProtobufDescriptorErrors.java"
+"$I/embedded_tools/jdk/bin/java" -cp "$work/classes:$I/A-server.jar" ProtobufDescriptorErrors \
+  > "$work/record.tmp" 2> "$work/stderr.txt"
+test -s "$work/record.tmp"
+test "$(grep -vc '^#' "$work/record.tmp")" -eq 6
+chmod 644 "$work/record.tmp"
+mv "$work/record.tmp" "$out"
+cat "$out"

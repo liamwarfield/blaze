@@ -1,0 +1,154 @@
+#!/bin/bash
+# Usage: scripts/jdk-process-failure-probe run [--out DIR]
+#        scripts/jdk-process-failure-probe help
+#
+# Records what the oracle's embedded JDK prints when ProcessBuilder.start() fails before the
+# child runs, in three cases, under each value of the system property
+# jdk.lang.Process.launchMechanism (POSIX_SPAWN, FORK, VFORK; Bazel sets none, so it gets the
+# JDK's default, which the record names as "default"):
+#   pipe   descriptor exhaustion in the parent: the Java process lowers its own soft
+#          RLIMIT_NOFILE (prlimit on its own pid) to the number of descriptors it has open plus
+#          an offset (0..12, 16, 24), so the first, second, ... descriptor the start needs fails
+#          (the larger offsets show where the start succeeds); once with
+#          three pipes, once with the error stream merged into stdout.
+#   fork   process-count exhaustion in the parent: the Java process lowers its own soft
+#          RLIMIT_NPROC to 1 (prlimit on its own pid). The limit is per process, so only that
+#          one Java process is limited; no shell's or other process's limit is changed.
+#   nul    a command with a NUL character in it.
+# Each line: case, mechanism, detail, then the exception chain (class and message per link,
+# outermost first; in a message a backslash is doubled and a line break is written as \n), or
+# "started" if the start did not fail. The JVM's own warnings are on their own lines.
+#
+# Writes the Java source, classes and the record (record.txt) under DIR (default
+# ~/.cache/blaze/work/debugger-fix/jdk-process-failure). Compiles with the compiler module of
+# the system `java` (25); runs each case in its own JVM of the install base's embedded java,
+# all inside one systemd-run --user job (MemoryMax=2G). No Bazel server, no network, no Cargo.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) shift ;;
+  *) echo "jdk-process-failure-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+out="$HOME/.cache/blaze/work/debugger-fix/jdk-process-failure"
+if [[ "${1:-}" == "--out" ]]; then out="$2"; shift 2; fi
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+java_bin="$base/embedded_tools/jdk/bin/java"
+mkdir -p "$out/classes"
+cat > "$out/JdkProcessFailureProbe.java" <<'JAVA'
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Stream;
+
+public class JdkProcessFailureProbe {
+  static String chain(Throwable t) {
+    StringBuilder sb = new StringBuilder();
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      if (sb.length() > 0) {
+        sb.append("\tcaused by ");
+      }
+      sb.append(c.getClass().getName()).append(": [").append(escape(c.getMessage())).append(']');
+    }
+    return sb.toString();
+  }
+
+  // One record line per case: a backslash is doubled and a line break is written as \n.
+  static String escape(String m) {
+    return m == null ? "null" : m.replace("\\", "\\\\").replace("\n", "\\n");
+  }
+
+  // Starts and waits for one child before any limit is lowered, so the JVM's thread that waits
+  // for children already exists when the limited start runs.
+  static void warmUp() throws Exception {
+    new ProcessBuilder("/bin/true").start().waitFor();
+  }
+
+  static long openDescriptors() throws IOException {
+    try (Stream<Path> s = Files.list(Path.of("/proc/self/fd"))) {
+      return s.count();
+    }
+  }
+
+  // Runs prlimit on this JVM's own pid; the limit change affects this process only.
+  static void limitSelf(String resource, long soft) throws Exception {
+    long pid = ProcessHandle.current().pid();
+    Process p = new ProcessBuilder(
+            "/usr/bin/prlimit", "--pid", Long.toString(pid), "--" + resource + "=" + soft + ":")
+        .inheritIO()
+        .start();
+    if (p.waitFor() != 0) {
+      throw new IllegalStateException("prlimit failed");
+    }
+  }
+
+  static String attempt(ProcessBuilder pb) {
+    try {
+      Process p = pb.start();
+      p.destroyForcibly();
+      return "started";
+    } catch (Throwable t) {
+      return chain(t);
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    String kind = args[0];
+    String mechanism = System.getProperty("jdk.lang.Process.launchMechanism", "default");
+    String detail;
+    String result;
+    switch (kind) {
+      case "pipe": {
+        int offset = Integer.parseInt(args[1]);
+        boolean merged = args[2].equals("merged");
+        ProcessBuilder pb = new ProcessBuilder("/bin/true").redirectErrorStream(merged);
+        warmUp();
+        // The spawn of prlimit happens first, so the classes the start needs are loaded and its
+        // descriptors are closed again before the count.
+        limitSelf("nofile", 4096);
+        long open = openDescriptors() - 1; // minus the descriptor of the listing itself
+        limitSelf("nofile", open + offset);
+        detail = (merged ? "merged" : "three-pipes") + " offset=" + offset;
+        result = attempt(pb);
+        break;
+      }
+      case "fork": {
+        ProcessBuilder pb = new ProcessBuilder("/bin/true");
+        warmUp();
+        limitSelf("nproc", 1);
+        detail = "nproc=1";
+        result = attempt(pb);
+        break;
+      }
+      case "nul": {
+        detail = "command=/bin/true<NUL>x";
+        result = attempt(new ProcessBuilder(List.of("/bin/true\0x")));
+        break;
+      }
+      default:
+        throw new IllegalArgumentException(kind);
+    }
+    System.out.println(kind + "\t" + mechanism + "\t" + detail + "\t" + result);
+  }
+}
+JAVA
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/classes" "$out/JdkProcessFailureProbe.java"
+"$java_bin" -version > "$out/java-version.txt" 2>&1
+runner="$out/run-cases.sh"
+cat > "$runner" <<EOF
+#!/bin/bash
+set -u
+j() { "$java_bin" -Xmx64m -XX:+UseSerialGC -cp "$out/classes" "\$@" JdkProcessFailureProbe "\${case[@]}" 2>&1; }
+for m in default POSIX_SPAWN FORK VFORK; do
+  if [[ \$m == default ]]; then prop=(); else prop=(-Djdk.lang.Process.launchMechanism=\$m); fi
+  case=(nul); j "\${prop[@]}"
+  case=(fork); j "\${prop[@]}"
+  for merged in three merged; do
+    for off in 0 1 2 3 4 5 6 7 8 9 10 11 12 16 24; do case=(pipe \$off \$merged); j "\${prop[@]}"; done
+  done
+done
+EOF
+chmod +x "$runner"
+systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=2G -p MemorySwapMax=0 \
+  "$runner" | tee "$out/record.txt"
+sha256sum "$out/record.txt"
