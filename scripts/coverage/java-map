@@ -5,6 +5,9 @@ Usage:
   scripts/coverage/java-map build [--out DIR] [--crates DIR] [--label TEXT]
                                                 scan, classify, write DIR (default docs/coverage):
                                                 java-map.tsv, java-methods.tsv.gz, java-tests.tsv,
+                                                java-test-methods.tsv (one state per Java @Test
+                                                method), owed/<crate>.md, tests-summary.md,
+                                                not-ported-parse.tsv, not-ported-differences.md,
                                                 markers-unresolved.tsv, and the generated sections
                                                 of README.md (between BEGIN/END GENERATED lines)
   scripts/coverage/java-map summary             print the totals and cluster tables only
@@ -430,7 +433,8 @@ def clean_doc(s):
 # Rust scanning
 # --------------------------------------------------------------------------------------------
 
-MARK_PATH_RE = re.compile(r"Java:\s*`?((?:[\w$-]+/)*[\w$-]+\.(?:java|cc|h|c|proto))`?(?::(\d+)(?:-\d+)?)?(?:\s+`?([\w$.<>\[\]]+))?")
+# The extension must end the name: `Foo.catastrophicBuild` is a member, not the file `Foo.c`.
+MARK_PATH_RE = re.compile(r"Java:\s*`?((?:[\w$-]+/)*[\w$-]+\.(?:java|cc|h|c|proto))(?![\w$])`?(?::(\d+)(?:-\d+)?)?(?:\s+`?([\w$.<>\[\]]+))?")
 MARK_BARE_RE = re.compile(r"Java:\s*`?([A-Z][\w$]*(?:\.[\w$<>]+)+)")
 UNPORTED_RE = re.compile(r'(?:\bunported!\(\s*"|\bunimplemented!\(\s*"Java:\s*)([^"]*)"')
 SKIP_RE = re.compile(r"//+\s*PORT:\s*skipped,?\s*(.*)")
@@ -1055,44 +1059,982 @@ def build_model():
 # --------------------------------------------------------------------------------------------
 # Tests (part 4)
 # --------------------------------------------------------------------------------------------
+#
+# Every @Test method of the Java test classes in scope gets exactly one state, by the first rule
+# that decides it (TEST_STATES, in order). The tool never guesses: what no rule decides is
+# `undecided`, with the reason in the `rule` column.
+#
+#   ported-marker    a `// Java: src/test/java/<path>:<line> Class.method` marker names the method
+#                    and sits on a Rust #[test] fn that is not ignored (directly above it, or in
+#                    its body before the first statement), or on a helper fn that a test or test
+#                    macro list names without an ignore attribute (suites run per file system,
+#                    per graph kind, ...). A marker naming a subclass with a method the subclass
+#                    inherits counts for the declaring class.
+#   ported-name      no marker; a Rust #[test] fn named snake_case(method) (a @TestParameter
+#                    method also `<name>_<case>`) in a file the class (or a test subclass) maps
+#                    to, by the first of: a file with a marker into the class; a file or module
+#                    dir named `<snake class>`, `tests_<base>` or `<base>_tests` (any crate), or
+#                    `<base>` (the class's crate: the production class's #[cfg(test)] module);
+#                    a file whose leading `//!` paragraph names the class (its path, or the
+#                    simple name in backquotes when one test file has it); a file whose name
+#                    contains the class name (`*_<snake class>`, `<base>_*_test`, unless the name
+#                    is another test class's); an inline `mod <snake class> { }` (only the fns
+#                    inside it). The `rule` column says which.
+#   not-ported-row   docs/not-ported.md rules the method into a category: by name, by a class with
+#                    a count that equals the class's open methods, or by a row of the audit its
+#                    category table cites (docs/reviews/2026-12-04-audit-ignored-tests.md section 4,
+#                    sections the table took whole; AUDIT_PARTIAL lists the others); or the Rust
+#                    test's ignore reason is `not applicable (root, <date>, <category>)`. A ruled
+#                    method with a running Rust test stays ported (the document lets the port
+#                    stand) and the ruling goes to `notes`.
+#   ignored-owed     the only Rust test the marker or the name finds is #[ignore] (other reason).
+#   comment-pointer  a marker names the method but sits on no fn (a comment left for it).
+#   undecided        a rule found evidence it may not use: a test of that name outside the files
+#                    the class maps to, a helper fn named by no test, a doc class count that does
+#                    not equal the open methods, a doc clause naming several categories or none.
+#   unmatched        nothing (a doc sentence that says the method is owed is kept in `notes`).
+#
+# A simple class name shared by several test files (TargetCompleteEventTest) is resolved in the
+# document only by the count or the method it gives, and in a path-less marker not at all.
+#
+# The test classes in scope: `FooTest.java` whose production class `Foo.java` is PORTED or PARTIAL
+# (the old table), plus every test class a marker or docs/not-ported.md names (`scope` column).
+
+TEST_STATE_DOC = {
+    "ported-marker": "a test marker names it, on a running Rust test (or a helper a test runs)",
+    "ported-name": "a running Rust test of its name in a file the class maps to (`rule` says how)",
+    "not-ported-row": "docs/not-ported.md (or a `not applicable` ignore reason) rules it out; `reason` is the category",
+    "ignored-owed": "its only Rust test is #[ignore] for another reason (`reason`)",
+    "comment-pointer": "a marker names it but sits on no fn",
+    "undecided": "evidence no rule may use (`rule` says what); never counted as ported",
+    "unmatched": "nothing found",
+}
+TEST_STATES = ["ported-marker", "ported-name", "not-ported-row", "ignored-owed", "comment-pointer",
+               "undecided", "unmatched"]
+NA_IGNORE_RE = re.compile(r"not applicable \(root,\s*(\d{4}-\d\d-\d\d)[^,)]*,\s*([^):]+?)\s*\)")
+RUST_FN_RE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"\w+\"\s+)?fn\s+(\$?\w+)")
+IGNORED_REF_RE = re.compile(r'#\[ignore(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\s*\]\s*(?:#\[[^\]]*\]\s*)*([a-z_][a-z0-9_]*)\b')
+IDENT_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")
+
+
+def code_only(line):
+    """The line without a trailing `//` comment and without string contents (rough)."""
+    out = []
+    instr = False
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if instr:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                instr = False
+                out.append('"')
+        elif c == '"':
+            instr = True
+            out.append('"')
+        elif c == "/" and line.startswith("//", i):
+            break
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def inline_mods(text):
+    """For each line (1-based list index), the names of the inline `mod name { ... }` blocks that
+    enclose it. Braces inside strings (plain and raw), char literals and comments are skipped."""
+    n_lines = text.count("\n") + 2
+    opens = []          # (name, depth after its `{`, first line)
+    regions = []        # (name, first line, last line)
+    depth, line, i, n = 0, 1, 0, len(text)
+    pending = None      # a `mod name` seen, waiting for `{` or `;`
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            line += text.count("\n", i, j)
+            i = j
+            continue
+        rm = re.match(r'b?r(#*)"', text[i:i + 12]) if c in "rb" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) else None
+        if rm:
+            close = '"' + rm.group(1)
+            j = text.find(close, i + rm.end())
+            j = n if j < 0 else j + len(close)
+            line += text.count("\n", i, j)
+            i = j
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            line += text.count("\n", i, j)
+            i = j
+            continue
+        if c == "'":
+            cm = re.match(r"'(?:\\.|[^\\'])'", text[i:i + 12]) or re.match(r"'\\u\{[0-9a-fA-F]+\}'", text[i:i + 12])
+            if cm:
+                i += cm.end()
+                continue
+        mm = re.match(r"mod\s+([A-Za-z_]\w*)\s*", text[i:i + 200]) if c == "m" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) else None
+        if mm:
+            pending = mm.group(1)
+            i += mm.end()
+            continue
+        if c == "{":
+            depth += 1
+            if pending:
+                opens.append((pending, depth, line))
+            pending = None
+        elif c == "}":
+            while opens and opens[-1][1] >= depth:
+                name, _, first = opens.pop()
+                regions.append((name, first, line))
+            depth -= 1
+        elif c == ";":
+            pending = None
+        i += 1
+    for name, _, first in opens:
+        regions.append((name, first, n_lines))
+    mods = [[] for _ in range(n_lines + 1)]
+    for name, first, last in sorted(regions, key=lambda r: (r[1], -r[2])):
+        for k in range(first, min(last, n_lines) + 1):
+            mods[k].append(name)
+    return mods
+
+
+def scan_rust_fns(M):
+    """Every Rust fn with its #[test]/#[ignore] attributes and the markers attached to it; per
+    crate, the identifiers code names (for helper fns) and those named after an ignore attribute."""
+    marks_at = collections.defaultdict(list)
+    for mk in M.rust.markers:
+        marks_at[(mk["rs"], mk["line"])].append(mk)
+    fns = []
+    refs = collections.defaultdict(collections.Counter)        # crate -> ident -> code mentions
+    ign_refs = collections.defaultdict(lambda: collections.defaultdict(list))  # crate -> ident -> reasons
+    attached = set()     # (rs, line) of markers attached to some fn
+    for f in rust_files():
+        try:
+            text = open(f, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        cr = crate_of(f)
+        rel = os.path.relpath(f, os.path.dirname(CRATES))
+        lines = text.split("\n")
+        mods_at = inline_mods(text)
+        for m in IGNORED_REF_RE.finditer(text):
+            ls = text.rfind("\n", 0, m.start()) + 1
+            if "//" in text[ls:m.start()]:
+                continue
+            # `#[ignore] fn name` is a test, not an entry of a test list
+            if m.group(2) in ("fn", "pub", "async", "unsafe", "const"):
+                continue
+            ign_refs[cr][m.group(2)].append(m.group(1) or "")
+        defs = set()
+        attrs = []
+        attr_buf = None
+        block = []       # line numbers of the comment/attribute block right above the next item
+        for no, line in enumerate(lines, 1):
+            s = line.strip()
+            if attr_buf is not None:
+                attr_buf += " " + s
+                block.append(no)
+                if attr_balanced(attr_buf):
+                    attrs.append(attr_buf)
+                    attr_buf = None
+                continue
+            if s.startswith("//"):
+                block.append(no)
+                continue
+            if s.startswith("#[") or s.startswith("#!["):
+                block.append(no)
+                if attr_balanced(s):
+                    attrs.append(s)
+                else:
+                    attr_buf = s
+                continue
+            fm = RUST_FN_RE.match(s)
+            if fm:
+                name = fm.group(1)
+                is_test = any(re.match(r"#\[(?:\w+::)*test\b", a) for a in attrs)
+                ign = [a for a in attrs if a.startswith("#[ignore")]
+                reason = None
+                if ign:
+                    rm = re.search(r'#\[ignore\s*=\s*"((?:[^"\\]|\\.)*)"', ign[0])
+                    reason = rm.group(1) if rm else ""
+                mks = []
+                for b in block:
+                    mks.extend(marks_at.get((rel, b), []))
+                # markers in the body before its first statement
+                k = no
+                if "{" in code_only(line) and not code_only(line).rstrip().endswith("}"):
+                    k = no + 1
+                    while k <= len(lines):
+                        t = lines[k - 1].strip()
+                        if t.startswith("//"):
+                            mks.extend(marks_at.get((rel, k), []))
+                            k += 1
+                            continue
+                        break
+                for mk in mks:
+                    attached.add((mk["rs"], mk["line"]))
+                fns.append(dict(rs=rel, line=no, crate=cr, name=name, test=is_test,
+                                ignored=bool(ign), reason=reason, markers=mks,
+                                mods=mods_at[no] if no < len(mods_at) else []))
+                defs.add((no, name))
+            block = []
+            if s:
+                attrs = []
+            if s and not s.startswith("//"):
+                code = code_only(line)
+                for ident in IDENT_RE.findall(code):
+                    refs[cr][ident] += 1
+        for no, name in defs:
+            refs[cr][name] -= 1     # the definition itself is not a mention
+    return fns, refs, ign_refs, attached
+
+
+# docs/not-ported.md: the categories as the document writes them, and the phrases that make a
+# clause a statement that its tests are owed or ported (not ruled out).
+NP_CATEGORIES = [
+    ("java-ignored", r"`java-ignored`"),
+    ("serialization", r"`serialization`"),
+    ("windows", r"`windows`|needs a macOS host|needs a Windows host"),
+    ("google", r"`google`"),
+    ("jdk-cgroup", r"`jdk-cgroup`"),
+    ("jvm", r"`jvm`"),
+    ("dead at the pin", r"`dead at the pin`|\b[Dd]ead at the pin\b"),
+    ("package-loader", r"`package-loader`"),
+    ("starlark-rust decision", r"starlark-rust decision"),
+    ("row: --experimental_async_execution", r"`--experimental_async_execution` row"),
+    ("row: bzl-inlining", r"bzl-inlining row"),
+    ("deviation SQ-3", r"\bSQ-3\b"),
+    ("not ported (no category named)", r"\bNot ported, \d+ tests?\b"),
+]
+NP_NEGATION = re.compile(r"\bNOT\b|\b(?:is|are|stays?|remains?) owed\b|\bowed[:(,]|\bowed by\b|\bowed with\b"
+                         r"|\bare owed\b|\bis ported\b|\bare ported\b|\bported and (?:run|pass)|\bport stands\b"
+                         r"|\bowed \(")
+# Audit sections (docs/reviews/2026-12-04-audit-ignored-tests.md, section 4) the category table
+# of docs/not-ported.md did not take whole; their rows are not read as entries.
+AUDIT_PARTIAL = {
+    "jvm": "the table took 65 of the 76 proposals; the refused ones are named only in docs/decisions.md",
+}
+# Phrases that contain a negation word but do not negate the clause's ruling.
+NP_NOT_NEGATION = ["which called it owed"]
+NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+
+
+def np_split(text, seps):
+    """Split text at the characters in seps that are outside parentheses and backquotes; '.' only
+    when followed by whitespace."""
+    out, cur, depth, inq = [], [], 0, False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "`":
+            inq = not inq
+        elif not inq:
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0 and c in seps and (c != "." or i + 1 >= len(text) or text[i + 1].isspace()):
+                out.append("".join(cur))
+                cur = []
+                i += 1
+                continue
+        cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return [s.strip() for s in out if s.strip()]
+
+
+def strip_count_parens(text):
+    """Drop the parenthesis after a backquoted name that starts with a count: `X` (15; ...)."""
+    return re.sub(r"(`[^`]+`)\s*\(\d+[;,:][^()]*(?:\([^()]*\)[^()]*)*\)", r"\1", text)
+
+
+def negates(text):
+    t = text
+    for p in NP_NOT_NEGATION:
+        t = t.replace(p, "")
+    return bool(NP_NEGATION.search(t))
+
+
+def np_parse(M, test_classes):
+    """Parse docs/not-ported.md's test section: entries (doc line, class file, method or None,
+    count or None, category or None, owed-info, rule) and the category counts it states."""
+    path = f"{REPO}/docs/not-ported.md"
+    entries, stated, notes = [], collections.defaultdict(list), []
+    meta = dict(table_line=None, table_date=None)
+    if not os.path.exists(path):
+        return entries, stated, notes, meta
+    lines = open(path, encoding="utf-8").read().split("\n")
+    start = next((i for i, l in enumerate(lines) if l.startswith("## Tests ruled not applicable")), None)
+    if start is None:
+        return entries, stated, notes, meta
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    # blocks: paragraphs and tables, with their first line number
+    blocks, cur, cur_start = [], [], None
+    for i in range(start + 1, end):
+        l = lines[i]
+        kind = "table" if l.startswith("|") else "para"
+        if not l.strip():
+            if cur:
+                blocks.append((cur_start, cur_kind, cur))
+            cur, cur_start = [], None
+            continue
+        if cur and kind != cur_kind:
+            blocks.append((cur_start, cur_kind, cur))
+            cur, cur_start = [], None
+        if not cur:
+            cur_start, cur_kind = i + 1, kind
+        cur.append(l)
+    if cur:
+        blocks.append((cur_start, cur_kind, cur))
+
+    def methods_of(tf):
+        return {m[1] for m in M.test_parsed[tf].methods if m[5]}
+
+    def cats_in(t):
+        return [c for c, pat in NP_CATEGORIES if re.search(pat, t)]
+
+    def resolve_class(name, count=None, method=None):
+        # A simple name shared by several test files is settled only by the count the document
+        # gives or by the method it names; otherwise it stays unresolved (a note).
+        tfs = test_classes.get(name, [])
+        if len(tfs) > 1 and count is not None:
+            tfs = [tf for tf in tfs if len(methods_of(tf)) == count]
+        if len(tfs) > 1 and method is not None:
+            tfs = [tf for tf in tfs if method in methods_of(tf)]
+        return tfs[0] if len(tfs) == 1 else None
+
+    prev_para_cats = []
+    for bstart, kind, blines in blocks:
+        if kind == "table":
+            if blines[0].startswith("| Category"):
+                for l in blines[2:]:
+                    cells = [c.strip() for c in l.strip("|").split("|")]
+                    if len(cells) >= 2 and cells[1].isdigit():
+                        cm = re.match(r"`([^`]+)`", cells[0])
+                        if cm:
+                            stated[cm.group(1)].append((bstart, int(cells[1]), "category table"))
+                continue
+            cat = prev_para_cats[0] if len(prev_para_cats) == 1 else None
+            for off, l in enumerate(blines[2:], 2):
+                cm = re.match(r"\|\s*`([A-Z][\w$]*)\.([\w$]+)`", l)
+                if not cm:
+                    continue
+                tf = resolve_class(cm.group(1), method=cm.group(2))
+                if tf is None:
+                    notes.append((bstart + off, f"table row: class `{cm.group(1)}` not found or not unique"))
+                    continue
+                if cm.group(2) not in methods_of(tf):
+                    notes.append((bstart + off, f"table row: `{cm.group(1)}.{cm.group(2)}` is no @Test method"))
+                    continue
+                entries.append(dict(line=bstart + off, tf=tf, method=cm.group(2), count=None, cat=cat,
+                                    owed=False, rule="table under a paragraph naming one category"
+                                    if cat else "table: no single category above"))
+            continue
+        para = " ".join(l.strip() for l in blines)
+        prev_para_cats = cats_in(para)
+        for sm in re.finditer(r"(\d+) (?:tests? )?(?:are )?in (?:that|the|this) category|(\d+) are not applicable today"
+                              r"|\((\d+) with it\)", para):
+            # the category is the nearest one named before the count
+            before = para[:sm.start()]
+            last = None
+            for c, pat in NP_CATEGORIES:
+                for mm in re.finditer(pat, before):
+                    if last is None or mm.start() > last[0]:
+                        last = (mm.start(), c)
+            if last:
+                stated[last[1]].append((bstart, int(next(g for g in sm.groups() if g)),
+                                        "left of the table" if sm.group(2) else "running total"))
+        for sentence in np_split(para, "."):
+            neg_sentence = negates(strip_count_parens(sentence))
+            for clause in np_split(sentence, ";"):
+                cats = cats_in(clause)
+                neg = negates(strip_count_parens(clause))
+                cur_tf = None
+                last_full = None
+                items = []      # (tf, method or None, count or None)
+                # class mentions with a count: `X` (N...)  `X` N  N of `X`  <word> of `X`
+                toks = list(re.finditer(r"`([^`]+)`", clause))
+                drop_spans = []
+                for t in toks:
+                    after = clause[t.end():]
+                    pm = re.match(r"\s*\((\d+)([;,][^()]*(?:\([^()]*\)[^()]*)*)?\)", after)
+                    if pm and pm.group(2):
+                        drop_spans.append((t.end(), t.end() + pm.end()))
+                for t in toks:
+                    if any(a <= t.start() < b for a, b in drop_spans):
+                        continue
+                    name = t.group(1)
+                    after = clause[t.end():]
+                    before = clause[:t.start()]
+                    count = None
+                    pm = re.match(r"\s*\((\d+)", after) or re.match(r"\s+(\d+)\b", after)
+                    if pm:
+                        count = int(pm.group(1))
+                    bm = re.search(r"\b(\d+|" + "|".join(NUMBER_WORDS) + r")\s+(?:\w+\s+){0,2}of\s+$", before)
+                    if bm and count is None:
+                        w = bm.group(1)
+                        count = int(w) if w.isdigit() else NUMBER_WORDS[w]
+                    bm2 = re.search(r"\b(\d+)\s*\(\s*$", before)
+                    if bm2 and count is None and re.match(r"\s*\)", after):
+                        count = int(bm2.group(1))
+                    cm = re.fullmatch(r"([A-Z][\w$]*)", name)
+                    mm = re.fullmatch(r"([A-Z][\w$]*)\.([\w$]+\*?)", name)
+                    if cm and cm.group(1) in test_classes and re.search(r"\bread of\s*$", before) and count is None:
+                        continue    # provenance ("the owner's read of `X`"), not a ruling
+                    if cm and cm.group(1) in test_classes:
+                        tf = resolve_class(cm.group(1), count=count)
+                        if tf is None:
+                            notes.append((bstart, f"class `{name}` not unique among test files"))
+                            continue
+                        cur_tf = tf
+                        items.append((tf, None, count))
+                    elif mm and mm.group(1) in test_classes:
+                        tf = resolve_class(mm.group(1), method=None if mm.group(2).endswith("*") else mm.group(2))
+                        if tf is None:
+                            notes.append((bstart, f"class `{mm.group(1)}` not unique among test files"))
+                            continue
+                        cur_tf = tf
+                        meth = mm.group(2)
+                        if meth.endswith("*"):
+                            got = sorted(x for x in methods_of(tf) if x.startswith(meth[:-1]))
+                            for x in got:
+                                items.append((tf, x, None))
+                            if not got:
+                                notes.append((bstart, f"`{name}` matches no @Test method"))
+                            continue
+                        if meth in methods_of(tf):
+                            items.append((tf, meth, None))
+                            last_full = meth
+                        else:
+                            notes.append((bstart, f"`{name}` is no @Test method of {tf}"))
+                    elif re.fullmatch(r"_?[a-z][\w$]*", name) and cur_tf:
+                        meth = name
+                        if name.startswith("_") and last_full and "_" in last_full:
+                            meth = last_full.split("_")[0] + name
+                        if meth in methods_of(cur_tf):
+                            items.append((cur_tf, meth, None))
+                            if not name.startswith("_"):
+                                last_full = meth
+                listed = {tf for tf, meth, count in items if meth}
+                items = [it for it in items if it[1] or it[0] not in listed]
+                for tf, meth, count in items:
+                    if neg or neg_sentence and not cats:
+                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=None,
+                                            owed=True, rule="doc says owed or ported"))
+                    elif len(cats) == 1:
+                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=cats[0],
+                                            owed=False, rule="clause naming one category"))
+                    elif len(cats) > 1:
+                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=None,
+                                            owed=False, rule="clause naming several categories: " + ", ".join(cats)))
+                    else:
+                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=None,
+                                            owed=False, rule="clause naming no category"))
+    # The rows table at the top (`## Rows`): a row whose subject names a test class (with its
+    # `(N tests)`) or test methods rules them not applicable.
+    rows_start = next((i for i, l in enumerate(lines) if l.startswith("## Rows")), None)
+    row_entries = []    # they come before the test section, which may change them
+    if rows_start is not None:
+        rows_end = next((i for i in range(rows_start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        for i in range(rows_start + 1, rows_end):
+            l = lines[i]
+            cells = [c.strip() for c in l.strip().strip("|").split("|")] if l.startswith("|") else []
+            if len(cells) < 2 or not re.match(r"\d{4}-\d\d-\d\d$", cells[0]):
+                continue
+            subj, cur_tf, items = cells[1], None, []
+            for t in re.finditer(r"`([^`]+)`", subj):
+                name = re.sub(r"^.*/", "", t.group(1))      # `remote/NativeSslTest`
+                after = subj[t.end():]
+                cnt = re.match(r"\s*\((\d+) tests?\)", after)
+                cm = re.fullmatch(r"([A-Z][\w$]*Test)", name)
+                mm = re.fullmatch(r"([A-Z][\w$]*Test)\.([\w$]+)", name)
+                if cm and cm.group(1) in test_classes:
+                    tf = resolve_class(cm.group(1), count=int(cnt.group(1)) if cnt else None)
+                    if tf is None:
+                        notes.append((i + 1, f"rows table: class `{name}` not unique among test files"))
+                        continue
+                    cur_tf = tf
+                    items.append((tf, None, int(cnt.group(1)) if cnt else None))
+                elif mm and mm.group(1) in test_classes:
+                    tf = resolve_class(mm.group(1), method=mm.group(2))
+                    if tf is None or mm.group(2) not in methods_of(tf):
+                        notes.append((i + 1, f"rows table: `{name}` is no @Test method of a test file"))
+                        continue
+                    cur_tf = tf
+                    items.append((tf, mm.group(2), None))
+                elif cur_tf and re.fullmatch(r"[a-z][\w$]*", name) and name in methods_of(cur_tf):
+                    items.append((cur_tf, name, None))
+            listed = {tf for tf, meth, c in items if meth}
+            for tf, meth, c in items:
+                if meth or tf not in listed:
+                    row_entries.append(dict(line=i + 1, tf=tf, method=meth, count=c, cat="not applicable (row)",
+                                            owed=False, rule="row of the rows table"))
+    entries[:0] = row_entries
+    for e in entries:
+        e["where"], e["pos"] = f"docs/not-ported.md:{e['line']}", e["line"]
+    # The category table takes its rows from the audit it cites (section 4 lists each one with
+    # its Java method). A section is read only where the table took every proposal of it;
+    # NA-JVM is not (eleven of its proposals were refused, and the refused ones are named only
+    # in docs/decisions.md), so its methods come from the Rust ignore reasons alone.
+    table_line = next((l for c in stated for l, n, k in stated[c] if k == "category table"), None)
+    audit_rel = "docs/reviews/2026-12-04-audit-ignored-tests.md"
+    audit_path = f"{REPO}/{audit_rel}"
+    head = " ".join(lines[start:end])
+    audit = []
+    if table_line is not None and audit_rel in head and os.path.exists(audit_path):
+        alines = open(audit_path, encoding="utf-8").read().split("\n")
+        sec = None
+        for i, l in enumerate(alines, 1):
+            if l.startswith("## ") or l.startswith("### "):
+                sec = None      # any other section (`UNSURE`, section 5) ends the rows
+            sm = re.match(r"### `NA-([A-Z-]+)` \((\d+)\)", l)
+            if sm:
+                sec = sm.group(1).lower()
+                if sec not in stated:
+                    notes.append((table_line, f"{audit_rel}:{i}: section NA-{sm.group(1)} has no category in the table"))
+                    sec = None
+                elif sec in AUDIT_PARTIAL:
+                    notes.append((table_line, f"{audit_rel}:{i}: section NA-{sm.group(1)} ({sm.group(2)} proposals) "
+                                              f"not read: {AUDIT_PARTIAL[sec]}"))
+                    sec = None
+                continue
+            if sec is None or not l.startswith("| `"):
+                continue
+            cells = [c.strip() for c in l.strip("|").split("|")]
+            jm = re.match(r"([A-Z][\w$]*)(?:\.[A-Z][\w$]*)*\.([\w$]+) \((?:\.\.\./)?(\S+\.java):\d+\)", cells[1]) if len(cells) > 1 else None
+            if not jm:
+                notes.append((table_line, f"{audit_rel}:{i}: NA-{sec.upper()} row names no Java test method ({cells[1][:40] if len(cells) > 1 else ''})"))
+                continue
+            tfs = [t for t in test_classes.get(jm.group(1), ()) if t.endswith("/" + jm.group(3))]
+            if len(tfs) != 1 or jm.group(2) not in methods_of(tfs[0]):
+                notes.append((table_line, f"{audit_rel}:{i}: `{jm.group(1)}.{jm.group(2)}` is no @Test method of a test file"))
+                continue
+            audit.append(dict(line=i, tf=tfs[0], method=jm.group(2), count=None, cat=sec, owed=False,
+                              rule="audit row the category table cites", where=f"{audit_rel}:{i}", pos=table_line))
+    # the audit's rows come first: the document's later paragraphs change them
+    entries[:0] = audit
+    # the date in the ignore-reason form the ruling prescribes ties those reasons to the table
+    dm = re.search(r"`#\[ignore = \"not applicable \(root, (\d{4}-\d\d-\d\d), <category>\)", head)
+    meta.update(table_line=table_line, table_date=dm.group(1) if dm else None)
+    return entries, stated, notes, meta
+
 
 def test_map(M):
-    rust_by_name = collections.defaultdict(list)
-    for t in M.rust.tests:
-        rust_by_name[t[3]].append(t)
-    rows = []
-    reasons = collections.Counter()
+    """Per-method states (rows), per-class rows, and the not-ported parse."""
+    fns, refs, ign_refs, attached = scan_rust_fns(M)
+    test_set = set(M.test_files)
+    test_classes = collections.defaultdict(list)    # simple top-level class name -> test files
     for tf in M.test_files:
-        if not tf.endswith("Test.java"):
-            continue
-        prod = tf[:-len("Test.java")] + ".java"
-        if prod not in M.rows:
-            continue
-        st = M.rows[prod]["status"]
-        if st not in ("PORTED", "PARTIAL"):
-            continue
-        P = M.test_parsed[tf]
+        test_classes[os.path.basename(tf)[:-5]].append(tf)
+    # superclasses and subclasses among test files (simple names)
+    supers_of, subs_of = {}, collections.defaultdict(set)
+    for tf in M.test_files:
         cls = os.path.basename(tf)[:-5]
-        tests = [m for m in P.methods if m[5]]
-        cls_snake = snake(cls)
-        prod_snake = snake(os.path.basename(prod)[:-5])
-        n_strict = n_loose = n_ign = 0
-        for cp, nm, a, b, k, _ in tests:
-            sn = snake(nm)
-            cands = rust_by_name.get(sn, [])
-            strict = [c for c in cands if cls_snake in c[0] or prod_snake in c[0]
-                      or cls_snake.replace("_test", "") in c[0]]
-            pick = strict or cands
-            if strict:
-                n_strict += 1
+        sup = set()
+        for s in M.test_parsed[tf].supers.get(cls, ()):
+            if len(test_classes.get(s, [])) == 1:
+                sup.add(test_classes[s][0])
+        supers_of[tf] = sup
+        for s in sup:
+            subs_of[s].add(tf)
+
+    def all_subs(tf):
+        out, todo = set(), [tf]
+        while todo:
+            x = todo.pop()
+            for y in subs_of.get(x, ()):
+                if y not in out:
+                    out.add(y)
+                    todo.append(y)
+        return out
+
+    def test_methods(tf):
+        return [(i, m) for i, m in enumerate(M.test_parsed[tf].methods) if m[5]]
+
+    # markers into test files, resolved to (declaring test file, method idx)
+    def resolve_test_marker(mk):
+        path = mk["path"]
+        if not path:
+            # `// Java: FooTest.method` (no path): the first component names a test class
+            comps0 = (mk["member"] or "").split(".")
+            tfs = test_classes.get(comps0[0], [])
+            if len(comps0) < 2 or len(tfs) != 1:
+                return None, None, "no path"
+            path = tfs[0]
+        p2 = re.sub(r"^.*?src/test/java/", "", path)
+        if p2 not in test_set:
+            cands = [t for t in M.test_files if t.endswith("/" + p2) or os.path.basename(t) == p2]
+            if len(cands) != 1:
+                return None, None, "not a test file"
+            p2 = cands[0]
+        member = mk["member"]
+        if not member:
+            return p2, None, "class"
+        mem = re.sub(r"[\[(].*$", "", member).strip(".,;:`")
+        comps = [c for c in mem.split(".") if c]
+        if not comps:
+            return p2, None, "class"
+        last, clsc = comps[-1], comps[:-1]
+        jline = mk["jline"]
+        seen = set()
+        todo = [(p2, "")]
+        while todo:
+            tf, via = todo.pop(0)
+            if tf in seen:
+                continue
+            seen.add(tf)
+            cands = []
+            for i, m in test_methods(tf):
+                if m[1] != last:
+                    continue
+                cps = m[0].split(".")
+                if clsc and not (cps[-len(clsc):] == clsc or cps[-1] == clsc[-1] or clsc[-1] == os.path.basename(p2)[:-5]):
+                    continue
+                cands.append((i, m))
             if cands:
-                n_loose += 1
-            if pick and all(c[4] for c in pick):
-                n_ign += 1
-                reasons[norm_reason(pick[0][5])] += 1
-        rows.append(dict(test=tf, prod=prod, prod_status=st, crate=M.rows[prod]["crate"],
-                         tests=len(tests), matched=n_strict, matched_any=n_loose, ignored=n_ign))
-    return rows, reasons
+                if len(cands) > 1 and jline is not None:
+                    inr = [c for c in cands if c[1][2] <= jline <= c[1][3]]
+                    if len(inr) == 1:
+                        cands = inr
+                if len(cands) == 1:
+                    how = "inherited from " + os.path.basename(tf)[:-5] if via else "method"
+                    return tf, cands[0][0], how + ("" if mk["path"] else ", no path")
+                return tf, None, "several methods of that name"
+            for s in sorted(supers_of.get(tf, ())):
+                todo.append((s, "via"))
+        return p2, None, "member is no @Test method"
+
+    hits = collections.defaultdict(list)      # (tf, idx) -> [(mk, fn or None)]
+    class_files = collections.defaultdict(set)   # tf -> rust files with a marker into tf
+    claimed = {}                                 # (rs, fn line) -> (tf, idx) its markers name
+    fn_of_marker = {}
+    for fn in fns:
+        for mk in fn["markers"]:
+            fn_of_marker[(mk["rs"], mk["line"])] = fn
+    marker_res = collections.Counter()
+    for mk in M.rust.markers:
+        if mk["path"] and "src/test/java/" not in mk["path"] and not mk["path"].endswith("Test.java"):
+            continue
+        if not mk["path"] and not (mk["member"] and mk["member"].split(".")[0] in test_classes):
+            continue
+        tf, idx, how = resolve_test_marker(mk)
+        marker_res[how if tf else "unresolved: " + how] += 1
+        if tf is None:
+            continue
+        class_files[tf].add(mk["rs"])
+        if idx is None:
+            continue
+        fn = fn_of_marker.get((mk["rs"], mk["line"]))
+        hits[(tf, idx)].append((mk, fn, how))
+        if fn is not None:
+            claimed[(fn["rs"], fn["line"])] = (tf, idx)
+
+    rust_by_file = collections.defaultdict(list)
+    for fn in fns:
+        if fn["test"] and not fn["name"].startswith("$"):
+            rust_by_file[fn["rs"]].append(fn)
+    rust_tests_by_name = collections.defaultdict(list)
+    for fn in fns:
+        if fn["test"]:
+            rust_tests_by_name[fn["name"]].append(fn)
+    crate_files = collections.defaultdict(list)
+    for rs in rust_by_file:
+        crate_files[rs.split("/")[1]].append(rs)
+    # The first paragraph of a file's `//!` header that names a Java test class (by path, or by
+    # its simple name in backquotes when that name is one test file) maps the file to it.
+    header_files = collections.defaultdict(set)     # tf -> rust files
+    for rs in rust_by_file:
+        try:
+            flines = open(os.path.join(os.path.dirname(CRATES), rs), encoding="utf-8", errors="replace").read().split("\n")
+        except OSError:
+            continue
+        para = []
+        for l in flines:
+            st = l.strip()
+            if st.startswith("//!"):
+                body = st[3:].strip()
+                if not body and para:
+                    break
+                if body:
+                    para.append(body)
+            elif st and not st.startswith("#!["):
+                break
+        head = " ".join(para)
+        named = set()
+        for pm in re.finditer(r"([\w/]+/)?([A-Z][\w$]*Test)\.java", head):
+            cands = [t for t in test_classes.get(pm.group(2), ())
+                     if not pm.group(1) or t.endswith(re.sub(r"^.*?src/test/java/", "", pm.group(1)) + pm.group(2) + ".java")]
+            if len(cands) == 1:
+                named.add(cands[0])
+        for nm in re.finditer(r"`([A-Z][\w$]*Test)`", head):
+            if len(test_classes.get(nm.group(1), ())) == 1:
+                named.add(test_classes[nm.group(1)][0])
+        for tf in named:
+            header_files[tf].add(rs)
+
+    np_entries, np_stated, np_notes, np_meta = np_parse(M, test_classes)
+    np_by_method = collections.defaultdict(list)
+    np_by_class = collections.defaultdict(list)
+    for e in np_entries:
+        (np_by_method[(e["tf"], e["method"])] if e["method"] else np_by_class[e["tf"]]).append(e)
+
+    # scope
+    scope = {}
+    for tf in M.test_files:
+        if not test_methods(tf):
+            continue
+        if tf.endswith("Test.java"):
+            prod = tf[:-len("Test.java")] + ".java"
+            if prod in M.rows and M.rows[prod]["status"] in ("PORTED", "PARTIAL"):
+                scope[tf] = "production class ported"
+                continue
+        if class_files.get(tf):
+            scope[tf] = "named by a marker"
+        elif tf in np_by_class or any(k[0] == tf for k in np_by_method):
+            scope[tf] = "named by docs/not-ported.md"
+
+    def crate_for(tf):
+        prod = tf[:-len("Test.java")] + ".java" if tf.endswith("Test.java") else None
+        if prod in M.rows and M.rows[prod]["crate_basis"] in ("markers", "package", "ancestor"):
+            return M.rows[prod]["crate"], "production class"
+        c = collections.Counter(rs.split("/")[1] for rs in class_files.get(tf, ()))
+        if c:
+            return sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[0][0], "markers"
+        if prod in M.rows and M.rows[prod]["crate"] != "-":
+            return M.rows[prod]["crate"], "production class"
+        for pat, cr in PLAN_CRATES:
+            if re.search(pat, tf):
+                return cr, "plan"
+        return "-", "none"
+
+    def mapped_files(tf, crate):
+        """Rust files the class maps to: a marker into it (or a subclass); in any crate a file or
+        module dir named after the class (or a subclass); in the class's crate one named after the
+        production class (its #[cfg(test)] module) or `tests_<production>`/`<production>_tests`."""
+        exact, own = set(), set()
+        for t in {tf} | all_subs(tf):
+            cls = os.path.basename(t)[:-5]
+            exact.add(snake(cls))
+            if cls.endswith("Test"):
+                base = snake(cls[:-4])
+                exact.update({"tests_" + base, base + "_tests"})
+                own.add(base)
+        out = {rs: "file with a marker into the class" for rs in class_files.get(tf, ())}
+        for t in all_subs(tf):
+            for rs in class_files.get(t, set()):
+                out.setdefault(rs, "file with a marker into the class")
+        for t in {tf} | all_subs(tf):
+            for rs in header_files.get(t, set()):
+                out.setdefault(rs, "file whose header names the class")
+        for rs in rust_by_file:
+            parts = rs[:-3].split("/")[2:]
+            if any(p in exact for p in parts) or rs.split("/")[1] == crate and any(p in own for p in parts):
+                out.setdefault(rs, "file named after the class")
+            elif parts and parts[-1] not in all_class_files and any(
+                    parts[-1].endswith("_" + e) or parts[-1].startswith(o + "_") and parts[-1].endswith("_test")
+                    for e in exact for o in own | {e[:-5] for e in exact if e.endswith("_test")}):
+                out.setdefault(rs, "file whose name contains the class name")
+        for e in sorted(exact):
+            for rs in sorted(mod_files.get(e, ())):
+                out.setdefault(rs, "module named after the class")
+        mod_exact[tf] = exact
+        return out
+
+    all_class_files = {snake(c) for c in test_classes}
+    mod_files = collections.defaultdict(set)     # inline module name -> rust files
+    for rs, fl in rust_by_file.items():
+        for fn in fl:
+            for md in fn["mods"]:
+                mod_files[md].add(rs)
+    mod_exact = {}
+    rs_classes = collections.defaultdict(set)    # rust file -> test classes a marker or header ties it to
+    for t, fs in list(class_files.items()) + list(header_files.items()):
+        for rs in fs:
+            rs_classes[rs].add(t)
+
+    def helper_state(fn):
+        """For a non-test fn carrying a test marker: ported / ignored / unreferenced."""
+        n_all = refs[fn["crate"]].get(fn["name"], 0)
+        ign = ign_refs[fn["crate"]].get(fn["name"], [])
+        if n_all <= 0:
+            return "unreferenced", None
+        if len(ign) >= n_all:
+            return "ignored", ign[0]
+        return "ported", None
+
+    rows = []
+    for tf in sorted(scope):
+        crate, crate_basis = crate_for(tf)
+        files = mapped_files(tf, crate)
+        P = M.test_parsed[tf]
+        src_lines = None
+        cls_rows = []
+        for idx, m in test_methods(tf):
+            cp, nm, a, b, k, _ = m
+            state, rule, rust, reason = None, "", "-", ""
+            # (category, position in docs/not-ported.md or None, source kind) of the method's ruling,
+            # whatever its state: a ruled test that has since been ported keeps it
+            np_src = None
+            notes = []
+            h = hits.get((tf, idx), [])
+            ported, ign_hits, pointers, undec = [], [], [], []
+            for mk, fn, how in h:
+                if fn is None:
+                    pointers.append(mk)
+                elif fn["test"]:
+                    (ign_hits if fn["ignored"] else ported).append((fn, how))
+                else:
+                    hs, why = helper_state(fn)
+                    if hs == "ported":
+                        ported.append((fn, how + ", helper fn"))
+                    elif hs == "ignored":
+                        ign_hits.append((dict(fn, ignored=True, reason=why), how + ", helper fn"))
+                    else:
+                        undec.append(f"marker on helper fn {fn['name']} that no code names ({fn['rs']}:{fn['line']})")
+            # name rule
+            name_hits = []
+            elsewhere = []
+            others = []
+            if not ported:
+                sn = snake(nm)
+                if src_lines is None:
+                    src_lines = open(os.path.join(TEST, tf), encoding="utf-8", errors="replace").read().split("\n")
+                header = " ".join(src_lines[a - 1:min(b, a + 12)])
+                param = "@TestParameter" in header.split("{")[0]
+                for rs in sorted(files):
+                    for fn in rust_by_file.get(rs, ()):
+                        if (fn["rs"], fn["line"]) in claimed and claimed[(fn["rs"], fn["line"])] != (tf, idx):
+                            continue
+                        if files[rs] == "module named after the class" and not set(fn["mods"]) & mod_exact[tf]:
+                            continue
+                        if fn["name"] == sn or param and fn["name"].startswith(sn + "_"):
+                            name_hits.append(fn)
+                if not name_hits and not h:
+                    for fn in rust_tests_by_name.get(sn, ()):
+                        if (fn["rs"], fn["line"]) in claimed:
+                            continue
+                        # a test in a file that maps only to other classes, or whose ignore reason
+                        # names another test class, is that class's
+                        owners = rs_classes.get(fn["rs"], set())
+                        named = set(re.findall(r"\b([A-Z][\w$]*Test)\.", fn.get("reason") or ""))
+                        if owners and tf not in owners or named and os.path.basename(tf)[:-5] not in named:
+                            others.append(fn)
+                            continue
+                        elsewhere.append(fn)
+            docs = np_by_method.get((tf, nm), [])
+            doc_cat = [e for e in docs if e["cat"]]
+            doc_owed = [e for e in docs if e["owed"]]
+            doc_multi = [e for e in docs if not e["cat"] and not e["owed"]]
+            if doc_cat:
+                doc_cat = [doc_cat[-1]]    # a later paragraph changes an earlier one
+            na = [(fn, NA_IGNORE_RE.search(fn.get("reason") or "")) for fn, _ in ign_hits] + \
+                 [(fn, NA_IGNORE_RE.search(fn.get("reason") or "")) for fn in name_hits if fn["ignored"]]
+            na = [(fn, mm) for fn, mm in na if mm]
+            name_ok = [fn for fn in name_hits if not fn["ignored"]]
+            name_ign = [fn for fn in name_hits if fn["ignored"]]
+            if doc_cat:
+                np_src = (doc_cat[0]["cat"], doc_cat[0]["pos"], "audit rows"
+                          if doc_cat[0]["where"] != f"docs/not-ported.md:{doc_cat[0]['line']}" else "document text")
+            elif na:
+                np_src = (na[0][1].group(2).strip(), np_meta["table_line"]
+                          if na[0][1].group(1) == np_meta["table_date"] else None, "ignore reason only")
+            if ported:
+                fn, how = ported[0]
+                state, rule, rust = "ported-marker", "marker (" + how + ")", f"{fn['rs']}:{fn['line']}"
+                if doc_cat:
+                    notes.append(f"{doc_cat[0]['where']} lists it as {doc_cat[0]['cat']}")
+            elif name_ok:
+                fn = name_ok[0]
+                state, rule, rust = "ported-name", "name in a " + files[fn["rs"]] + (
+                    " (parameterized case)" if fn["name"] != snake(nm) else ""), f"{fn['rs']}:{fn['line']}"
+                if doc_cat:
+                    notes.append(f"{doc_cat[0]['where']} lists it as {doc_cat[0]['cat']}")
+            elif doc_cat:
+                state, rule = "not-ported-row", f"{doc_cat[0]['where']} ({doc_cat[0]['rule']})"
+                reason = doc_cat[0]["cat"]
+                if ign_hits or name_ign:     # the ignored Rust test that stands for the ruled method
+                    fn = ign_hits[0][0] if ign_hits else name_ign[0]
+                    rust = f"{fn['rs']}:{fn['line']}"
+            elif na:
+                fn, mm = na[0]
+                state, rule, rust = "not-ported-row", "ignore reason names the category", f"{fn['rs']}:{fn['line']}"
+                reason = mm.group(2).strip()
+            elif ign_hits or name_ign:
+                fn = ign_hits[0][0] if ign_hits else name_ign[0]
+                state = "ignored-owed"
+                rule = ("marker (" + ign_hits[0][1] + ")") if ign_hits else "name in a " + files[fn["rs"]]
+                rust, reason = f"{fn['rs']}:{fn['line']}", norm_reason(fn.get("reason"))
+            elif doc_multi:
+                state, rule = "undecided", f"{doc_multi[0]['where']}: {doc_multi[0]['rule']}"
+            elif undec:
+                state, rule = "undecided", undec[0]
+            elif pointers:
+                mk = pointers[0]
+                state, rule, rust = "comment-pointer", "marker on no fn", f"{mk['rs']}:{mk['line']}"
+            elif elsewhere:
+                fn = elsewhere[0]
+                state, rule, rust = "undecided", f"a test of that name outside the mapped files ({len(elsewhere)})", f"{fn['rs']}:{fn['line']}"
+            else:
+                state, rule = "unmatched", "-"
+            if others and state in ("unmatched", "undecided", "not-ported-row"):
+                notes.append(f"{len(others)} test(s) of that name belong to other classes "
+                             f"(first {others[0]['rs']}:{others[0]['line']})")
+            if doc_owed:
+                notes.append(f"{doc_owed[0]['where']} " + ("also " if state == "not-ported-row" else "") +
+                             "says owed or ported")
+            cls_rows.append(dict(test=tf, cls=cp, method=nm, line=a, state=state, rule=rule, rust=rust,
+                                 reason=reason, notes="; ".join(notes), crate=crate, scope=scope[tf],
+                                 doc_owed=bool(doc_owed), np_src=np_src))
+        # class-level doc entries with a count
+        for e in np_by_class.get(tf, []):
+            open_rows = [r for r in cls_rows if r["state"] in ("ignored-owed", "comment-pointer", "undecided", "unmatched")
+                         and not r["doc_owed"]]
+            if not e["cat"]:
+                if not e["owed"]:
+                    for r in open_rows:
+                        if r["state"] == "unmatched":
+                            r["state"] = "undecided"
+                            r["rule"] = f"{e['where']}: class named in a {e['rule']}"
+                continue
+            whole = e["count"] is None and e["rule"] == "row of the rows table"   # a row ruling the whole class
+            if (whole or e["count"] is not None and e["count"] == len(open_rows)) and open_rows:
+                for r in open_rows:
+                    # the earlier answer moves into the notes, so no stale Rust site stays in `rust`
+                    was = f"before the class count: {r['state']} [{r['rule']}]" + (
+                        f" {r['rust']}" if r["rust"] != "-" else "")
+                    r["notes"] = "; ".join(x for x in (r["notes"], was) if x)
+                    r["state"], r["rule"], r["reason"], r["rust"] = ("not-ported-row",
+                        f"{e['where']} (class with count {e['count']})", e["cat"], "-")
+                    r["np_src"] = (e["cat"], e["pos"], "document text")
+            elif open_rows:
+                for r in open_rows:
+                    if r["state"] == "unmatched":
+                        r["state"] = "undecided"
+                        r["rule"] = (f"{e['where']} names the class under {e['cat']} with count "
+                                     f"{e['count']}, {len(open_rows)} methods open")
+        rows.extend(cls_rows)
+    rows.sort(key=lambda r: (r["test"], r["line"], r["method"]))
+    return dict(rows=rows, scope=scope, np_entries=np_entries, np_stated=np_stated, np_notes=np_notes,
+                np_meta=np_meta,
+                marker_res=marker_res, fns=fns)
 
 
 def norm_reason(r):
@@ -1100,6 +2042,170 @@ def norm_reason(r):
         return "(no reason)"
     r = re.sub(r"\s+", " ", re.sub(r"\\\s*", " ", r)).strip()
     return r[:110]
+
+
+def gen_tests(M):
+    T = test_map(M)
+    rows = T["rows"]
+    st = collections.Counter(r["state"] for r in rows)
+    classes = sorted(T["scope"])
+    s = (f"Java test classes in scope: {len(classes)} (production class PORTED or PARTIAL: "
+         f"{sum(1 for v in T['scope'].values() if v == 'production class ported')}; named by a marker: "
+         f"{sum(1 for v in T['scope'].values() if v == 'named by a marker')}; named by docs/not-ported.md: "
+         f"{sum(1 for v in T['scope'].values() if v == 'named by docs/not-ported.md')}), with {len(rows)} @Test "
+         f"methods. Each method has one state (rules at `# Tests (part 4)` in the tool; per method: "
+         f"java-test-methods.tsv; per crate: owed/<crate>.md).\n\n")
+    s += md_table(["state", "methods", "meaning"], [(k, st[k], TEST_STATE_DOC[k]) for k in TEST_STATES])
+    s += ("\n\nAlso written: tests-summary.md (by crate and state, and how the markers resolved), "
+          "not-ported-parse.tsv (every entry read from docs/not-ported.md and the audit it cites), "
+          "not-ported-differences.md (the document's stated counts against the parse, and ignored Rust "
+          "tests no row uses).")
+    by_crate = collections.defaultdict(collections.Counter)
+    for r in rows:
+        by_crate[r["crate"]][r["state"]] += 1
+    s += "\n\nBy crate (the crate the class maps to):\n\n"
+    s += md_table(["crate"] + TEST_STATES + ["all"],
+                  [(c,) + tuple(by_crate[c][k] for k in TEST_STATES) + (sum(by_crate[c].values()),)
+                   for c in sorted(by_crate)])
+    reasons = collections.Counter(r["reason"] for r in rows if r["state"] == "ignored-owed")
+    s += "\n\nTop 30 `#[ignore]` reasons of the ignored-owed methods:\n\n"
+    s += md_table(["reason (first 110 chars)", "tests"],
+                  [(k.replace("|", "\\|"), v) for k, v in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:30]])
+    return s, T
+
+
+def write_test_outputs(T, out):
+    rows = T["rows"]
+    with open(f"{out}/java-test-methods.tsv", "w") as fh:
+        fh.write("test_class\tclass\tmethod\tjava_line\tstate\trule\tvia\trust\treason\tcrate\tscope\tnotes\n")
+        for r in rows:
+            # matches made through a helper fn or a parameter case, for spot checks
+            via = ("helper fn reached from a test or macro" if "helper fn" in r["rule"] else
+                   "parameterized case" if "parameterized case" in r["rule"] else "-")
+            fh.write("\t".join(str(r.get(k, via)).replace("\t", " ") or "-" for k in
+                               ("test", "cls", "method", "line", "state", "rule", "via", "rust", "reason", "crate",
+                                "scope", "notes")) + "\n")
+    per_class = collections.OrderedDict()
+    for r in rows:
+        per_class.setdefault(r["test"], []).append(r)
+    with open(f"{out}/java-tests.tsv", "w") as fh:
+        fh.write("test_class\tcrate\tscope\ttest_methods\t" + "\t".join(TEST_STATES) + "\n")
+        for tf, rs in per_class.items():
+            c = collections.Counter(r["state"] for r in rs)
+            fh.write(f"{tf}\t{rs[0]['crate']}\t{rs[0]['scope']}\t{len(rs)}\t" +
+                     "\t".join(str(c[k]) for k in TEST_STATES) + "\n")
+    os.makedirs(f"{out}/owed", exist_ok=True)
+    open_states = ("ignored-owed", "comment-pointer", "undecided", "unmatched")
+    by_crate = collections.defaultdict(list)
+    for r in rows:
+        if r["state"] in open_states:
+            by_crate[r["crate"]].append(r)
+    for f in sorted(os.listdir(f"{out}/owed")):
+        if f.endswith(".md"):
+            os.remove(os.path.join(f"{out}/owed", f))
+    for cr, rs in sorted(by_crate.items()):
+        c = collections.Counter(r["state"] for r in rs)
+        with open(f"{out}/owed/{cr}.md", "w") as fh:
+            fh.write(f"# Java test methods open for {cr}\n\n")
+            fh.write("Generated by `scripts/coverage/java-map build`; states and rules at `# Tests (part 4)` "
+                     "in the tool. " + ", ".join(f"{k}: {c[k]}" for k in open_states) + ".\n\n")
+            fh.write("| class | method | Java line | state | rule | Rust | reason |\n| --- | --- | ---: | --- | --- | --- | --- |\n")
+            for r in rs:
+                fh.write("| `{}` | `{}` | {} | {} | {} | {} | {} |\n".format(
+                    r["test"], r["method"], r["line"], r["state"], r["rule"].replace("|", "\\|"),
+                    r["rust"], r["reason"].replace("|", "\\|")))
+    # summary
+    st = collections.Counter(r["state"] for r in rows)
+    by_crate_all = collections.defaultdict(collections.Counter)
+    for r in rows:
+        by_crate_all[r["crate"]][r["state"]] += 1
+    with open(f"{out}/tests-summary.md", "w") as fh:
+        fh.write("# Java test methods by crate and state\n\n")
+        fh.write(md_table(["state", "methods"], [(k, st[k]) for k in TEST_STATES] + [("all", len(rows))]))
+        fh.write("\n\n")
+        fh.write(md_table(["crate"] + TEST_STATES + ["all"],
+                          [(c,) + tuple(by_crate_all[c][k] for k in TEST_STATES) + (sum(by_crate_all[c].values()),)
+                           for c in sorted(by_crate_all)]))
+        fh.write("\n\nTest markers in crates/, by how they resolved:\n\n")
+        fh.write(md_table(["resolution", "markers"], sorted(T["marker_res"].items())))
+        fh.write("\n")
+    # not-ported parse and the differences with the document's counts
+    with open(f"{out}/not-ported-parse.tsv", "w") as fh:
+        fh.write("where\ttest_class\tmethod\tcount\tcategory\towed_or_ported\trule\n")
+        for e in sorted(T["np_entries"], key=lambda e: (e["where"].split(":")[0], e["line"], e["tf"], e["method"] or "")):
+            fh.write(f'{e["where"]}\t{e["tf"]}\t{e["method"] or "-"}\t{e["count"] if e["count"] is not None else "-"}\t'
+                     f'{e["cat"] or "-"}\t{"yes" if e["owed"] else "no"}\t{e["rule"]}\n')
+    np_rows = [r for r in rows if r["state"] == "not-ported-row"]
+    ruled = [r for r in rows if r["np_src"]]
+    cat_rows = collections.Counter(r["reason"] for r in np_rows)
+    cat_src = collections.defaultdict(collections.Counter)
+    for r in np_rows:
+        cat_src[r["reason"]][r["np_src"][2] if r["np_src"] else "-"] += 1
+    meta = T["np_meta"]
+    with open(f"{out}/not-ported-differences.md", "w") as fh:
+        fh.write("# docs/not-ported.md: stated counts against the parse\n\n")
+        fh.write("A method's ruling comes from the rows of the audit the category table cites (section 4 "
+                 "of docs/reviews/2026-12-04-audit-ignored-tests.md, sections the table took whole), "
+                 "from the document's own text, or only from a Rust ignore reason `not applicable (root, "
+                 "<date>, <category>)` (reasons dated " + str(meta["table_date"]) + ", the ruling's "
+                 "date, count at the table, line " + str(meta["table_line"]) + "). The document is not "
+                 "changed by the tool.\n\n")
+        fh.write("Methods in state not-ported-row, by category and source:\n\n")
+        cats = sorted(set(cat_rows) | set(T["np_stated"]) | {r["np_src"][0] for r in ruled})
+        fh.write(md_table(["category", "not-ported-row", "audit rows", "document text", "ignore reason only"],
+                          [(c, cat_rows[c], cat_src[c]["audit rows"], cat_src[c]["document text"],
+                            cat_src[c]["ignore reason only"]) for c in cats]))
+        fh.write("\n\nEach count the document states, against the methods the parse finds ruled into that "
+                 "category at or before the count's line. A count of the category (the table, `N are in "
+                 "that category`) takes every ruled method; one of what is left of the table's rows (`N "
+                 "are not applicable today`) takes only those ruled at the table. `now ported` are ruled "
+                 "methods with a running Rust test (the document lets such a port stand). Methods whose "
+                 "only source is an ignore reason of another date have no place in the document and are "
+                 "given apart.\n\n")
+        t = []
+        for c in cats:
+            unplaced = sum(1 for r in ruled if r["np_src"][0] == c and r["np_src"][1] is None)
+            for l, n, k in T["np_stated"].get(c, []):
+                if k == "left of the table":
+                    sel = [r for r in ruled if r["np_src"][0] == c and r["np_src"][1] == meta["table_line"]]
+                    sel_open = [r for r in sel if not r["state"].startswith("ported")]
+                    t.append((c, l, k, n, len(sel), len(sel) - len(sel_open), len(sel_open), len(sel_open) - n, unplaced))
+                else:
+                    sel = [r for r in ruled if r["np_src"][0] == c and r["np_src"][1] is not None and r["np_src"][1] <= l]
+                    sel_p = [r for r in sel if r["state"].startswith("ported")]
+                    t.append((c, l, k, n, len(sel), len(sel_p), len(sel) - len(sel_p), len(sel) - n, unplaced))
+        fh.write(md_table(["category", "doc line", "kind", "stated", "ruled up to that line", "now ported",
+                           "not ported", "difference (compared column minus stated)", "not placed"], t))
+        fh.write("\n\nThe compared column is `ruled up to that line` for a count of the category and `not "
+                 "ported` for what is left of the table's rows.\n")
+        # Rust tests whose ignore reason rules them not applicable but which no Java method's row uses
+        used = set()
+        for r in rows:
+            for site in re.findall(r"crates/[\w/.-]+\.rs:\d+", r["rust"] + " " + r["notes"]):
+                used.add(site)
+        loose = []
+        for fn in T["fns"]:
+            mm = NA_IGNORE_RE.search(fn.get("reason") or "") if fn["ignored"] else None
+            if mm and f"{fn['rs']}:{fn['line']}" not in used:
+                loose.append((f"{fn['rs']}:{fn['line']}", f"`{fn['name']}`", mm.group(1), mm.group(2).strip()))
+        fh.write("\n\nRust tests with a `not applicable` ignore reason that no Java test method's row uses "
+                 "(no marker into a test class, and no name match in a file the class maps to):\n\n")
+        fh.write(md_table(["Rust test", "fn", "date", "category"], sorted(loose)))
+        fh.write("\n\nClass entries whose count differs from the methods the parse gave the class:\n\n")
+        ct = []
+        rows_by_tf = collections.defaultdict(list)
+        for r in rows:
+            rows_by_tf[r["test"]].append(r)
+        for e in T["np_entries"]:
+            if e["method"] is None and e["count"] is not None and e["cat"]:
+                got = sum(1 for r in rows_by_tf.get(e["tf"], []) if r["state"] == "not-ported-row" and r["reason"] == e["cat"])
+                if got != e["count"]:
+                    ct.append((e["where"], f"`{e['tf']}`", e["cat"], e["count"], got,
+                               sum(1 for r in rows_by_tf.get(e["tf"], []))))
+        fh.write(md_table(["where", "class", "category", "doc count", "methods in that category", "@Test methods"], ct))
+        fh.write("\n\nParse notes (names the parser could not place):\n\n")
+        fh.write(md_table(["doc line", "note"], [(l, n.replace("|", "\\|")) for l, n in T["np_notes"]]))
+        fh.write("\n")
 
 
 # --------------------------------------------------------------------------------------------
@@ -1290,35 +2396,6 @@ def gen_markers(M):
     return s
 
 
-def gen_tests(M):
-    rows, reasons = test_map(M)
-    tot = collections.Counter()
-    for r in rows:
-        for k in ("tests", "matched", "matched_any", "ignored"):
-            tot[k] += r[k]
-    rust_total = len(M.rust.tests)
-    rust_ign = sum(1 for t in M.rust.tests if t[4])
-    s = (f"Java test classes `src/test/java/.../FooTest.java` whose production class `Foo` is PORTED or "
-         f"PARTIAL: {len(rows)} (of {sum(1 for t in M.test_files if t.endswith('Test.java'))} `*Test.java` files in "
-         f"the pinned source tree).\n\n")
-    s += md_table(["", "count"], [
-        ("@Test methods in those classes", tot["tests"]),
-        ("with a Rust #[test] of the snake_case name in a file named after the class", tot["matched"]),
-        ("with a Rust #[test] of that name anywhere in crates/", tot["matched_any"]),
-        ("of the matched, every matching Rust test is #[ignore]", tot["ignored"]),
-        ("Rust #[test] functions in crates/ (all)", rust_total),
-        ("Rust #[test] functions marked #[ignore] (all)", rust_ign),
-    ])
-    s += "\n\nTop 30 `#[ignore]` reasons among the matched tests:\n\n"
-    s += md_table(["reason (first 110 chars)", "tests"],
-                  [(k.replace("|", "\\|"), v) for k, v in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:30]])
-    allr = collections.Counter(norm_reason(t[5]) for t in M.rust.tests if t[4])
-    s += "\n\nTop 30 `#[ignore]` reasons over all Rust tests in crates/:\n\n"
-    s += md_table(["reason (first 110 chars)", "tests"],
-                  [(k.replace("|", "\\|"), v) for k, v in sorted(allr.items(), key=lambda kv: (-kv[1], kv[0]))[:30]])
-    return s, rows
-
-
 def gen_cpp(M):
     rows = cpp_map(M)
     lin = [r for r in rows if not r[3]]
@@ -1358,11 +2435,8 @@ def write_outputs(M, out, label):
     with open(f"{out}/java-methods.tsv.gz", "wb") as fh:
         with gzip.GzipFile(filename="java-methods.tsv", mode="wb", fileobj=fh, mtime=0) as gz:
             gz.write(buf.getvalue().encode())
-    tests_md, trows = gen_tests(M)
-    with open(f"{out}/java-tests.tsv", "w") as fh:
-        fh.write("test_class\tproduction_class\tproduction_status\tcrate\ttest_methods\tmatched_in_named_file\tmatched_anywhere\tmatched_all_ignored\n")
-        for r in trows:
-            fh.write(f'{r["test"]}\t{r["prod"]}\t{r["prod_status"]}\t{r["crate"]}\t{r["tests"]}\t{r["matched"]}\t{r["matched_any"]}\t{r["ignored"]}\n')
+    tests_md, T = gen_tests(M)
+    write_test_outputs(T, out)
     with open(f"{out}/markers-unresolved.tsv", "w") as fh:
         fh.write("category\trust_file\trust_line\tmarker\n")
         for mk, cat in sorted(M.unresolved, key=lambda x: (x[1], x[0]["rs"], x[0]["line"])):
