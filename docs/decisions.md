@@ -6868,3 +6868,54 @@ Each entry: date, decision, why, who decided.
   with no fuzz and fail if a hunk does not fit; the log shows where each hunk went. A yes is
   on the added and removed lines.
   (8) Disk: the clean of 09:11 ended at 09:23 with 129 GB free.
+- 2026-12-23, 10:08. **Rulings 09:25 to 10:08: survey rows 34 to 37, the provider exported by another file, the timeout-scaling warning, the engine's follow-up, the ignore survey, the coverage map.**
+  (1) Survey row 34 (the profiler's lanes of virtual threads): ported. The oracle's profile
+  of a fetch holds 80 lanes named "(Virtual)" (66 of repository fetches, 14 of module
+  extensions); Blaze's holds none. Four sites with profiled tasks get the mark (repository
+  fetch, module extension, downloads, the remote execution's background work). The mark is a
+  thread-local set for the worker's body with Java's virtual thread name; the lane's record
+  is written when the lane is taken. The profiler's owner does step 1; each site's owner
+  gets its hunk.
+  (2) Row 35 (a provider exported by a .bzl file other than its owner's): ported as Java's
+  crash (StarlarkProvider.java:476-486, an IllegalArgumentException that ends the server
+  with exit 37; the oracle shows it). Blaze printed a cleaner error and exit 1 before. The
+  user was told and may prefer the cleaner error; until then the port follows Java.
+  (3) Row 36 (comments that say "no caller at the pin" where a caller exists): to each owner
+  as a comment fix. Row 37 (`CredentialHelperCredentials.getAuthenticationType`): a skip
+  line, the method has no caller in the port's range.
+  (4) `--http_timeout_scaling` with a value that is not positive: the oracle prints no
+  warning (the reporter has no handler yet at CommandEnvironment.java:253 and :303). Root
+  had approved a test that expected one warning, from a reading of the Java; the step
+  failed, the test now expects none. Expectations of text come from the oracle, also when
+  the Java reads clearly.
+  (5) The logger census missed log calls made through a local helper closure; the tool was
+  fixed and 30 rows turned from not ported to ported (211 ported, 184 not ported).
+  (6) The engine's follow-up to the woken frame (A-4b, `depend_on_future` after a stop):
+  root gave the landing word after reading the staged files and the two measured runs (the
+  new tests fail at three places without the change: 3 passed, 3 failed; with it the crate
+  shows 765 passed, 0 failed, 19 ignored). Erratum 15 is updated in the same step.
+  (7) Config's S2-5 lands as one step with the packages part under server-5's yes, and
+  with the change to the test's comment that root required.
+  (8) The test of the same user transition in two commands of one server (the reviewer's
+  N-1) lands without a red run: it guards a memo that is already removed, so no tree exists
+  in which it fails.
+  (9) The recovery step of the synthetic attribute hash landed with a test that needs a
+  `config_setting` and a switch of the device, because Java evaluates computed defaults at
+  load (AttributeProvider.java:434) and simplifies a select with one branch.
+  (10) The ignore survey (250 rows): 7 stale, 57 owed, 174 stubs of tests that do not apply
+  where they stand, 7 that need a resource, 5 unclear. A stub of the third class is removed
+  with a comment that names where the Java method runs, under its crate owner's yes and
+  only after the owner named the running port; an owed one keeps its stub. This goes crate
+  by crate at low priority. The test-port owner started three read-only sub-workers for the
+  survey, against the rule for implementers; it was told not to do so again without root's
+  word.
+  (11) Coverage map at 10:03: 11065 Java test methods, 51 open (48 ignored and owed, 3 not
+  matched, of which two are a limit of the tool on nested classes). Production: 2584 files
+  ported, 95 partial, 358 untouched; 26895 of 33579 methods marked. The next assignments
+  come from the untouched and partial files not ruled out.
+  (12) A background launch is a tracked job. A session whose permission check refuses
+  `nohup` or `disown` uses the tracked form; a refused tracked launch goes to root.
+  (13) The reviewer's two untraced items (`MapEachAdaptors`, `GlobalsCache`) were traced by
+  the patch owner, both with the result YES (its `traces-58c.md`).
+  (14) B-4 is still with the user: no answer, the step is not run.
+  (15) Disk: 85 GB free at 10:07; a clean started at 10:08.
