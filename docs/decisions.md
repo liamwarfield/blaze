@@ -5426,3 +5426,20 @@ Each entry: date, decision, why, who decided.
   17:49:42 (`java_class` 5/0/0; no test compares against a hash number), one ignore text 17:57:23
   (`build_language_options` 7/0/2). Its `java_process.rs` copy landed with the patch owner's cm1; its
   `loading_tests.rs` line went to server-5 through root.
+- 2026-12-22, 18:04. **A ported test found a real memory fault in remote upload; two execution flags to be ported.**
+  (1) remote-9 ported `GrpcCacheClientTest.testVirtualActionInputSupport` in full (it had been ignored for its JVM
+  heap measurement; the reading now comes from a counting allocator in the test binary). Run alone it failed
+  only on the heap check, at +134,411,120 bytes: Blaze held the whole virtual input in memory for the upload.
+  Fixed by porting `VirtualActionInputBlob` (RemoteExecutionCache.java:246, :252): each read writes the input
+  into a pipe on its own thread (an OS pipe where Java's `PipedInputStream` buffers one chunk; a PORT note says
+  so). Landed 18:01:54; `--lib` 170/0/0, `grpc_cache_client_test` 38/0/0, `merkle_tree_computer_test` 9/0/0,
+  `remote_execution_cache_test` 8/0/0, `remote_execution_service_test` 79/0/0. The 2026-12-04 row of
+  `docs/not-ported.md` now counts five tests. Left ignored in `blaze_remote`: 7 (2 RxUtils, 5 stack-frame
+  texts), all with a row; `blaze_bes`: 0. Its `setActionExecutionSalt` marker (ExecutorBuilder.java:88) is in.
+  (2) exec-6's reads of the two flags, ruled: `--experimental_throttle_action_cache_check` is ported (the
+  semaphore of SkyframeActionExecutor.java:368-371, :773-780, :856-860; without it the wait-time metric is always
+  0 and one profile task is missing). `--directory_creation_cache`: `maximumSize` is honoured with a bounded map,
+  the other keys stay accepted (only syscall counts and memory differ; row when it lands). Three keys that by
+  Caffeine's bytecode make Bazel throw an IllegalStateException when the helper is built (`maximumWeight=`,
+  `refreshAfterWrite=`, `initialCapacity=`) are recorded on the oracle first, on root's word for that probe, and
+  ported as the oracle shows. Neither flag has a Java test at the pin.
