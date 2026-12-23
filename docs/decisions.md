@@ -7062,3 +7062,85 @@ Each entry: date, decision, why, who decided.
   some owners arrive only after root's turn ends; root does not take a turn summary for
   them.
   (7) B-4 is with the user, unanswered.
+- 2026-12-23, 11:25. **Checkpoint 58d (`678f764d`), the coverage tool's one-overload skip,
+  three missing branches found by the surveys, and the plan for "in a test".**
+  (1) Checkpoint 58d is `678f764d`, pushed at 11:21 (snapshot taken at 11:16:35; check of the
+  workspace with all targets from a clean checkout, then the binary
+  `~/.cache/blaze/work/root-runs/blaze-678f764`, sha256 `6c1a9efd257f359d…`; the incremental
+  reuse check: ok). In it since 58c (`5ddb36c9`), each landed through `try-swap-test` and
+  checked by root against the owner's sums and log: the engine's `dependOnFuture` after a
+  stop (A-4b) and the A-15 fix (11:01:34; whole skyframe lib 769 passed, 0 failed, 18
+  ignored); the two-commands test of the kept transition object (N-1); the output-service
+  header from the oracle's record (D4); the profiler's lanes of virtual threads (step 1) and
+  the marker step on `profiler.rs`; remote progress events and download progress (E), the
+  comment step N2 and the "fetching:" task of the download helper (J2); the owner check of a
+  provider exported by another file (pe1) and the workspace log step (lg-ws); the
+  build-event transport error order (fo); the glob test's interrupt (s32) and the
+  file-function step (ffs); the test command marking a target that failed to build (r11);
+  the harness seams for `SequencedSkyframeExecutorTest`'s four sync tests (sse v2, 11:15:56;
+  whole sky_top lib 2785 passed, 0 failed, 12 ignored); two stub removals. Not in it (landed
+  after the copy): the fetch lane mark (11:17:25), the execution thread's log1 (11:18).
+  Correction of a number: the first surveyor's two stub-removal steps ran the lib tests of
+  all 43 crates, not one crate's; the "421 passed" recorded for the transitions step was a
+  sum of six result lines. From the full logs: 7750 passed, 0 failed, 81 ignored at 10:50
+  and 7754 passed, 0 failed, 80 ignored at 11:10 (43 lib binaries; root summed the second).
+  (2) On the checkpoint binary: the guard (brotli, re2, workerd, both modes) and the
+  upstream suite in server mode started at 11:23:54 (`root-runs/chain-ckpt.sh 678f764`); the
+  engine and execution reviewer's re-check of 58c's five conditions was started at the same
+  time (a new task of the same role, read-only). Root told the reviewer as fact that B-4's
+  second half has not landed and that no decision of the user is recorded.
+  (3) Coverage tool, commit `f810fdd0` (query-6's two diffs, read and applied by root with
+  no fuzz; 13 of 13 skip-reference cases): a file under `net/starlark/java` takes the path
+  rule (the interpreter is starlark-rust by the user's decision) and its unmarked methods
+  are not owed; a skip line may name one overload by its Java line, `Class.method@321`. Rule
+  from now on: a ported overload carries its marker by line, an unported one a skip with
+  `@line`; a marker is never put on a function for an overload it does not port.
+  (4) The second surveyor's eighteen comment-only diffs (the 113 unmarked methods of 11
+  lines and more in its crates) were each hashed and read by root and answered by the
+  crate's owner on its own message. Thirteen were accepted as cut or after a marker line;
+  five were re-cut on the owner's wording. Its table now reads MARKER 33, IDIOM 50, DEAD 18,
+  OUT 8, PART 3, MISSING 1. Three findings came out of the owners' reading, each now a port
+  item and none papered over with a skip line:
+  (a) `AbstractParallelEvaluator.getOrRecreateDepEntry` (:1044, :1077-1091): Bazel drops
+  nodes during an evaluation (`--heuristically_drop_nodes`, and under Skymeld) and finds a
+  dropped dep missing when it registers deps; Blaze ports the dropping but registers on the
+  node it fetched earlier. The engine owner ports the recreate path after its hook step.
+  (b) `CcToolchainFeatures.ActionConfig.equals` compares its tools by identity in Java
+  (`Tool` defines no `equals`), by content in Blaze. The patch owner listed every reader at
+  the pin: no production result changes (not S1); it is ported all the same (`ToolRef`, a
+  pointer-compared holder made where Java makes the `Tool`), with tests shown to fail first.
+  (c) `BazelLockFileModule.java:221`: Java writes the two lockfiles on two threads and logs
+  an interrupted wait; Blaze writes one after the other. server-5 ports it as Java has it.
+  Two further rulings from the same reading: the assignability check of
+  `FieldOptionDefinition.getDeclaringClass` has nothing to catch in the port (sweep showed it
+  from the types; the row closes with that evidence in the comment), and a line that says a
+  path "is not ported" is a MISSING row until the owner shows no shipped Bazel reaches it.
+  The first group of rows of 4 to 10 lines is done (blaze_exec, 156 rows: MARKER 67, IDIOM
+  59, DEAD 23, MISSING 6, OUT 1); its diffs are cut after the first diffs have landed.
+  (5) Logger census: root's split per owner of 08:23 came from an earlier census; against
+  sweep's file of 09:42, 77 not-ported rows were in no owner's list. Supplement files
+  (`root-runs/logger-census-1223/supp-*.tsv`) went to the three owners. remote-9: all 15
+  ported by its uploader step (U), which landed after the census. server-5: 8 ported, 1 to
+  port, 1 is the lockfile branch of (4c). exec-6: 51 are in its log groups 1 to 9 (log1
+  landed), 1 goes into its worker-lifecycle step; no missing branch among them.
+  (6) "In a test" (`TestType.isInTest`, TEST_TMPDIR). The engine owner ports the check of
+  `InMemoryMemoizingEvaluator.java:191` on its graph-listener hook (the hook is compiled into
+  every build). Bazel's runner sets TEST_TMPDIR for every Java test, so the port's tests
+  should run with it set too; today `scripts/cargo-capped` only passes it on. Root's plan:
+  `cargo-capped` sets it for test runs when the caller has not, adopted only after a trial
+  on a checkpoint commit, because it flips every reader of the check in every test at once.
+  Until that commit is named, a step whose tests need the variable is staged, not landed.
+  (7) Markers: `scripts/java-marker-check` over every crate (11:04) reports OK 24333, BAD
+  8179, NOFILE 8642. NOFILE is mostly markers into `src/test/java`, which the default root
+  does not cover. BAD counts a cite of a statement inside the right method the same as a
+  cite of a wrong method (sweep read the tool), so the number is not a count of errors. A
+  fix pass needs a third class (a cite inside the named member's body, left alone) before it
+  is used; it comes after the unported code and the survey, and root assigns it then.
+  (8) Other approvals on the owners' own messages or root's reading: remote-9's guard on the
+  one costly uploader log record (U2) and its profile test for the background-upload lane
+  (after sweep's mark, with the evidence of the lane name's form named in the report); the
+  engine owner's hook step (a worker-start failure injectable from the engine's tests); the
+  config thread's re-cut of the tools-repository step after its check failed on one literal
+  (root's yes; server-5's is asked); Analysis 2's replacement of four placeholders in
+  blaze_runtime by a comment (server-5's yes).
+  (9) B-4 is with the user, unanswered.
