@@ -122,6 +122,11 @@ repeated by root), so `--test_output` and worker logs never pass through them:
 carry `PORT: skipped (dead-at-pin)` lines in `crates/blaze_util/src/java_idioms.rs`.
 `LineFlushingOutputStream` has no test class at the pin.
 
+Added to the same category on 2026-12-22 (root): the 12 tests of `EvictableSupplierTest`
+(`lib/supplier/EvictableSupplier.java`). The class is named only in its own file and its test in
+all of `src/` (bare-name grep by the sweep thread, repeated by root over main, test and tools); it
+carries skip lines in `crates/blaze_util/src/concurrent.rs`.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
