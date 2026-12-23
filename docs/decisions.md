@@ -5839,3 +5839,21 @@ Each entry: date, decision, why, who decided.
   of a never-passing judge that builds a product binary was refused.
   (5) The rule sets as objects with `requires()` (for the ten consistency tests): about 350 lines in three
   ordered steps by server-5's sizing; Analysis 2 leads, after B.3.
+- 2026-12-22, 21:26. **JDK-wording re-check 5: STOP at `e7fac18c` on short comments; ruling on their length; routed.**
+  The reviewer (Fable 5.2, read-only; `docs/reviews/2026-12-22-jdk-version-skew-recheck5.md`) returned STOP
+  bound to `e7fac18c`: S1 0, S2 1 (the two cgroup helpers, carried over, the fix staged), S3 0, S4 3. Closed:
+  N4c, N4d, the four reworded rows, F4 (`java_formatter.rs` follows 25.0.1; all 47 cites checked), F9.3,
+  F9.5, F9.10, F9.12; no copied wording in the code added in the range. Blocking, both older than this
+  checkpoint and missed by every earlier round and by the owners' tools, which compare runs of five or six
+  words: N4e, eleven comments of `java_formatter.rs` that are word for word inline comments of
+  `java/util/Formatter.java`; N4f, about 80 comments of two to five words in other files that equal a JDK
+  comment (57 in `blaze_util/src/java_regex/engine/`, the rest in eight files), found by the reviewer's own
+  whole-line comparison (`~/.cache/blaze/work/review-skew5/wholeline.txt`, 119 rows, about 30 of them noise).
+  Not blocking: N4g, three words in `evaluator.rs:7068`. The reviewer left the question of a least length to
+  root or the user. Root's ruling: no least length. In a file that follows the JDK class the row names, a
+  comment that is a whole JDK comment is reworded in the owner's words or reduced to its line cite, at any
+  length from two words up. A row that matches a JDK class the file does not follow is a coincidence of a
+  common phrase and stays; the owner says so per row. Each owner reads its rows and lands one comment-only
+  step; the sweep owner adds a whole-comment comparison for short comments to its tool and runs it over
+  every file that cites a JDK or Guava path; the same role re-checks at the next checkpoint. The licence and
+  history question on wording already pushed stays open for the user.
