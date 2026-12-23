@@ -42,6 +42,9 @@ take_tree_lock() {
   for pair in "${pairs[@]}"; do
     t="$(realpath -m --relative-to="$root" -- "${pair#*=}")"
     case "$t" in
+      # A test file is compiled only by its own crate's test build, so a step that only adds
+      # or changes test files of a crate under most of the tree is not wide.
+      crates/*/tests/*) c="${t#crates/}"; c="${c%%/*}"; [[ -n "$first" ]] || first="$c"; [[ "$c" == "$first" ]] || wide=1 ;;
       crates/blaze_util/*|crates/blaze_vfs/*|crates/blaze_starlark/*|crates/blaze_collect/*|crates/blaze_protos/*|crates/blaze_skyframe/*) wide=1 ;;
       crates/*/*) c="${t#crates/}"; c="${c%%/*}"; [[ -n "$first" ]] || first="$c"; [[ "$c" == "$first" ]] || wide=1 ;;
       *) wide=1 ;;
