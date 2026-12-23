@@ -6147,3 +6147,63 @@ Each entry: date, decision, why, who decided.
   identity-token step (the helper builds a token by hand and must follow the new owner type).
   (5) Disk: 118 GB free at 00:13 with builds running, 109 GB at 00:14; root's clean brought it to 133 GB at
   00:20. Cleans go on by hand about every twenty minutes while landings run.
+
+- 2026-12-23, 01:23. **Landings to 01:22; four changes to the landing tools; findings and rulings.**
+  All owner-reported unless marked; focused runs, not a full run; code not committed yet (next checkpoint).
+  (1) Landed, one step each. Execution owner: the per-key memo of `SkyframeInputMetadataProvider` with
+  the two ported Java tests (00:29), 5b-3 (cquery and aquery run the module registrations, 00:48), two
+  `ActionInputMapTest` methods (01:19). Analysis owner: 165 markers moved to declarations (00:23), B.3 b
+  (eight files over three crates, 01:10). Server owner: info-item handlers (00:21), commands from
+  modules (00:28), `BugReport.halt` interception (00:31), `BlazeRuntimeTest.crashTest` (00:41), two empty
+  stubs removed (00:47), three comments reworded (00:56), Skymeld step 1 (01:21). Query owner: harness
+  step hcb, `RepoFileFunctionTest.defaultVisibility`, `SkymeldUiStateTrackerTest`, one
+  `FilesystemValueCheckerTest` method, `GraphTraversingHelperTest` (`blaze_skyframe` whole 733 / 0 / 19),
+  the shared `ArtifactsToBuild` port (01:03) and `TopLevelArtifactHelperTest` (01:16). Patch owner: the
+  identity-token fix (00:46). Sweep owner: comments, five completed traceback tests, `MethodLibraryTest`
+  (53 tests, 01:21). Remote owner: a helper split by the class of the cause, `test_override`, the
+  multiplexer `success` test. Test-port thread: `StarlarkTransitionTest` (13 pass, 11 owed),
+  `AnalysisUtilsTest` with `isStampingEnabled`, `BazelJavaSemanticsTest`,
+  `TransitiveDependencyStateTest`. Config owner: `PrepareDepsOfTargetsUnderDirectoryFunctionTest` (01:11).
+  (2) The identity-token finding is closed with oracle evidence: before the fix, unexported providers of
+  two targets and their instances compared equal; after it Blaze and the oracle print the same four
+  values and the same error lines for the patch owner's two targets
+  (`~/.cache/blaze/work/debugger-fix/sym1o/`). Seven keyed-owner follow-up sites are with their owners.
+  (3) Landing tools, by root (`5dc1d353`, `95585c0f`, `ee8cc5cb`, `44cf8ff3`): `try-swap-test` runs
+  `--prepare` after the Cargo slot and holds a lock per target file through its tests (a prepared
+  `mod.rs` was refused as stale three times); one one-crate step per crate at a time (a whole run of
+  `blaze_sky_top`'s tests had counted another step's held-back probe); a step in `blaze_skyframe` takes
+  the tree lock alone; a step of test files only is never wide. Only syntax-checked by root; shown
+  working by the steps that ran on them since.
+  (4) 0b-4. Mapping today's quiescence check to the plan's activity account showed the check unsound
+  in the test-only restartable mode (two hangs, one false quiescence); the engine owner dropped it and
+  keeps the plan's account, in `docs/skyframe-restart-r13.md` with three named deviations (K-4 the
+  wait's answer, K-5 work goes on after a release, K-6 the evaluating thread counts while it hands on
+  roots) for the engine reviewer. By its reading no product evaluation reaches the removed site today
+  (root has not traced that). Held-back run: 745 passed, 1 failed on a wrong expectation, corrected
+  after root read `SimpleCycleDetector.java:155` and `:402-404`. Because the account is now kept in
+  every evaluation, the landing needs section 9's time and memory lines against `blaze-d371a83` first.
+  (5) The harness seam failed its first held-back run (17 tests): a change of the Starlark semantics
+  discards the whole graph (`incremental.rs`, a marked Blaze-only rule), so the baseline values were
+  gone. Version 3 saves and reinjects them through two test-only executor methods, with the end
+  condition written at both places; the analysis owner sized the removal of the discard (about 19
+  capture sites, medium). Its first landing run then showed a product text difference,
+  `dict<string, any>` where Java prints `dict<string, unknown>` (`Dict.java:671-677`,
+  `Starlark.java:385-391`); the one-word fix lands with the seam.
+  (6) Ported on a ruling, staged: the two `starlarkTransitionCache.clear()` calls of
+  `SkyframeBuildView.java:1419` and `:1444`, skipped as "per command", which is false in the harness
+  (two owed transition cases). Fixed on root's word after reading the Java: `blaze_bep`'s
+  aggregation of spawn-metric limits added and maxed a literal zero (`SpawnMetrics.java:360-376`,
+  `:594-628`); at the pin only the test sets a limit.
+  (7) Rows: `SymbolGeneratorTest.localSymbol_equalityAndHashCode` is `java-ignored` (29): the suite
+  `EvalTests` does not list the class, and on the oracle's JDK the two symbols are equal. A four-word
+  overlap of `call_stack.rs:239` with an unrelated JDK file is a coincidence (the words come from
+  `CallStack.java:37`); no rewording.
+  (8) Parser depth: Java's overflow depth has no fixed value (the call shape: 143 cold, 1,201 warm at
+  1 MiB). The bound for Blaze's 32 MiB budget: Java's own test input fails with Java's text and no
+  crash; nothing Java parses warm fails for depth; the rest is listed by shape. Figures are for the
+  dev profile, which is the binary every check judges; to be measured again if the shipped binary
+  becomes a release build.
+  (9) Known failing test, unchanged: `skymeld_parallelism_test::many_top_level_targets_keep_the_jobs_parallel_at_overlap_0`
+  (3.13 s for 1 target, 24.3 s for 30, with and without Skymeld step 1); the cause is on the execution
+  owner's list. The query owner now repairs `scripts/coverage/java-map`, whose test table (1,351 of
+  7,720 methods unmatched at 57r) neither reads `docs/not-ported.md` nor matches generated tests.
