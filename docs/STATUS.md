@@ -58,6 +58,19 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 17:27 (root).** The user answered three questions (deletions: go ahead;
+`scripts/try-swap-test` in the sweep thread's session: go ahead; cross-crate grants: root's
+call). The review of erratum 11 (restart plan) is running, bound to `43a0924c` and the file's
+sha256 `22d7c808…bb3e0`; no stage 0b code before its verdict. The work list is the Java map at
+checkpoint 57o (`~/.cache/blaze/work/root-runs/map-57o-needed.tsv`): the owners classify their
+rows and land marker steps and the small ports approved in the decisions entries of 16:59 to
+17:27. Open traces and ports: the third-build re-analysis in `trim_test_configuration_test`
+(engine owner), the Starlark-semantics reads through the graph (Analysis 2 leads, two stages),
+`ModuleActionContextRegistry` (exec-6), the interruptible action-dump shutdown (server-5).
+The working tree had 351 `#[ignore]` at 17:12 and no `unported!(`. No guard and no suite has
+run on 57o or on anything landed since; the next checkpoint (57p) and its guard and suite come
+when the owners' queues are through.
+
 **State on 2026-12-22, 16:52 (root).** Engine re-check 4 returned PASS at `3634468a` (the code
 of checkpoint 57o, `b02f625e`); the STOP of 15:36 is lifted. Its four S4 findings: R-2 corrected
 in `PORTING.md` by root; R-1, R-4 and the `lib.rs` half of R-2 are with the engine owner; R-3
@@ -684,21 +697,14 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
 
 ## Waiting on the user
 
-- **Disk (2026-12-13 00:15)**: /home has about 90 GB free, below the 150 GB line of AGENTS.md.
-  The shared `target/` is at about 106 GB (50 GB of it incremental caches, which regrow within
-  15 minutes of a clean). Root deleted its own old runs. Not root's to delete:
-  `~/.cache/blaze/work/blaze-lite-workerd` (20 GB) and `~/.cache/blaze/work/lattice-perf`
-  (14 GB), not made by this port's threads; the November binary stores `bin-copies`, `int-bin`,
-  `bin-config` (18 GB, earlier waves); and about 13.5 GB of the config thread's own old probe
-  outputs under `~/.cache/blaze/work/config-cluster`, whose deletion that session's permission
-  check refused (root does not delete them in its place; the list is in that thread's report of
-  00:14). The same for about 7.3 GB of the patch owner's own old binaries and output roots
-  under `~/.cache/blaze/work/debugger-fix` (its report of 00:2x), and about 5.2 GB of the
-  execution thread's under `~/.cache/blaze/work/exec-6` (bin, o1, f11, dv, r41, i3, ur-bazel,
-  sg, ur-blaze, r5, r21 and five small workspaces).
-  Also refused, to root itself (00:25): removing the 27 stored suite binaries of runs up to
-  12-04 under `~/.cache/blaze/work/server/tools/ut-bin` (about 11 GB of its 12 GB) with
-  `scripts/server/ut-wrapper remove`; root deletes nothing further until the user says.
+- **Disk**: answered by the user on 2026-12-22 ("go ahead"). Root removed the 27 stored suite
+  binaries of runs up to 12-04 and the three November binary stores (`int-bin`, `bin-copies`,
+  `bin-config`) at 17:24 to 17:26; the owners' old probe outputs under `work/config-cluster`,
+  `work/debugger-fix` and `work/exec-6` are deleted by root from the lists the owners write
+  today. Still not root's to delete and not asked: `~/.cache/blaze/work/blaze-lite-workerd`
+  (about 21 GB) and `~/.cache/blaze/work/lattice-perf` (about 14 GB), not made by this port's
+  threads. /home had 102 GB free at 17:27 with builds running; the 150 GB line of AGENTS.md is
+  not met. Details: `docs/decisions.md`, entry of 2026-12-22, 17:27.
 - Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
 - Whether the vendored starlark-rust crates' own unit tests may be run (the command was
   refused by the permission check; AGENTS.md forbids bare Cargo and a separate target
