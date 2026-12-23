@@ -2155,3 +2155,56 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   stays an operation); blaze_starlark `syntax_test.rs` `test_glob_pattern_extractor`
   (PackageFactoryTest), `folded_name_is_a_generator_name`,
   `folded_docstring_before_load_is_allowed`, `scl_non_ascii_in_a_folded_literal`.
+
+## 0104 — the repr of a builtin method with a Java receiver
+
+- Gap: Java's `BuiltinFunction.repr` (net/starlark/java/eval/BuiltinFunction.java:191-202) prints
+  `<built-in method NAME of TYPE value>` when the method's receiver object is a `StarlarkValue`
+  (or a String), TYPE being `Starlark.type` of the object, and `<built-in function NAME>`
+  otherwise. Patch 0009 gave every `NativeFunction` the second form, so a function of a Java
+  `@StarlarkBuiltin` class reached as a plain value (patch 0101's `java_receiver`, a namespace)
+  printed as a global: `print(native.glob)` gave `<built-in function glob>` where Java prints
+  `<built-in method glob of native value>` (PackageFunctionTest.testPreludeCanAccessBzlDialectFeatures).
+- Fix: `values/types/function.rs`: `NativeFunction`'s `Display` (its repr and str) is written by
+  hand: the method form with the Java receiver class name when `java_receiver` is set, the
+  function form otherwise. Bound methods (`BoundMethodGen`, patch 0009) are unchanged.
+- Test: `patch_0104_native_method_repr` (a global, a `java_receiver` function reached directly and
+  through a struct field, a namespace function, `str`, `len`; live and after freezing).
+
+## 0105 — named arguments in Java's order, duplicates kept
+
+- Gap: Java's `Eval.evalCall` (net/starlark/java/eval/Eval.java:724-757) hands each explicit named
+  argument and then each `**kwargs` entry to the callee's `ArgumentProcessor.addNamedArg`, with
+  no duplicate check of its own; the callee's processor chooses the message for a name given
+  twice (a provider: `got multiple values for parameter b in call to instantiate provider p`,
+  StarlarkInfoNoSchema.java:133, StarlarkInfoWithSchema.java:95). starlark-rust's only public
+  view of the named arguments, `Arguments::names_map`, fails on that name itself (patch 0056's
+  `got multiple values for keyword argument` text), before the callee sees it.
+- Fix: `eval/runtime/arguments.rs` `pub fn java_named_args(&self) -> Vec<crate::Result<(StringValue,
+  Value)>>`: the explicit names in call order, then the `**kwargs` entries in the dict's order,
+  repeats kept; an `Err` item where Java raises its error (a `**` value that is not a dict after
+  the explicit names, Eval.java:747; a key that is not a string at its entry, Eval.java:752).
+  Additive: `names_map` and every caller are unchanged.
+- Test: `patch_0105_java_named_args` (no arguments; a name repeated through `**`; `**` alone; a
+  non-string key after earlier entries; `**` of a list after a named argument).
+
+## 0106 — the names of `*` and `**` parameters (a fix of 0065)
+
+- Gap: patch 0065's `DefModule::def_parameters` took the names of a `def`'s `*` and `**`
+  parameters from its `ParametersSpec`, which names them `*args` and `**kwargs` whatever the
+  source says, and stripped the stars. Java binds them by their own identifiers, after the
+  keyword-only parameters (net/starlark/java/syntax/Resolver.java:1106-1117), and
+  `getParameterNames` lists those: for `def h(x, y, *a, k = 1, **kw)`, `StarlarkFunction.toString`
+  (StarlarkFunction.java:238) prints `h(x, y, k, a, kw)` where Blaze printed
+  `h(x, y, k, args, kwargs)` (found by the config owner through blaze_build_config
+  `JavaObject::java_to_string`, where the string becomes an option value).
+- Fix: `eval/runtime/params/spec.rs` `blaze_java_parameters` takes the source identifier of the
+  star parameters from its caller; `eval/compiler/def.rs` `def_parameters` gives it from the
+  def's local slot names (`DefInfo::used`: parameter `i` lives in slot `i`). A bare `*` binds no
+  name, in Java (Resolver.java:1108) and here.
+- Users whose output changes, each toward Java's `getParameterNames`: blaze_build_config
+  `JavaObject::java_to_string`, blaze_repo_rules `debug_print.rs` `starlark_function_to_string`
+  (StarlarkFunction.java:238), blaze_starlarkdocextract `parameter_infos`
+  (StarlarkFunctionInfoExtractor.java:160, the `*name`/`**name` param infos).
+- Test: `patch_0106_def_parameters_star_names` (`h` above, a bare `*`, `*args`/`**kwargs`, a
+  lambda's `*xs`; live and after freezing).
