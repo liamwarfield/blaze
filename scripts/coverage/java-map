@@ -1499,6 +1499,9 @@ def np_parse(M, test_classes):
                         count = int(bm2.group(1))
                     cm = re.fullmatch(r"([A-Z][\w$]*)", name)
                     mm = re.fullmatch(r"([A-Z][\w$]*)\.([\w$]+\*?)", name)
+                    # `Outer.Inner.method`: a method of a nested class, matched to that class's
+                    # rows only (the outer class may have methods of the same name)
+                    nm3 = re.fullmatch(r"([A-Z][\w$]*)((?:\.[A-Z][\w$]*)+)\.([a-z_][\w$]*)", name)
                     if cm and cm.group(1) in test_classes and re.search(r"\bread of\s*$", before) and count is None:
                         continue    # provenance ("the owner's read of `X`"), not a ruling
                     if cm and cm.group(1) in test_classes:
@@ -1527,6 +1530,16 @@ def np_parse(M, test_classes):
                             last_full = meth
                         else:
                             notes.append((bstart, f"`{name}` is no @Test method of {tf}"))
+                    elif nm3 and nm3.group(1) in test_classes:
+                        cls, meth = nm3.group(1) + nm3.group(2), nm3.group(3)
+                        tf = resolve_class(nm3.group(1), method=meth)
+                        if tf is None:
+                            notes.append((bstart, f"class `{nm3.group(1)}` not unique among test files"))
+                            continue
+                        if any(m[0] == cls and m[1] == meth for m in M.test_parsed[tf].methods if m[5]):
+                            items.append((tf, meth, None, cls))
+                        else:
+                            notes.append((bstart, f"`{name}` is no @Test method of class {cls} in {tf}"))
                     elif re.fullmatch(r"_?[a-z][\w$]*", name) and cur_tf:
                         meth = name
                         if name.startswith("_") and last_full and "_" in last_full:
@@ -1535,20 +1548,25 @@ def np_parse(M, test_classes):
                             items.append((cur_tf, meth, None))
                             if not name.startswith("_"):
                                 last_full = meth
-                listed = {tf for tf, meth, count in items if meth}
+                    elif re.fullmatch(r"[A-Z][\w$]*\.[\w$.#()]+", name) and name.split(".")[0] in test_classes:
+                        # names a test class but in no form read above: said, not skipped
+                        notes.append((bstart, f"`{name}` not taken: no form of the parse reads it"))
+                listed = {it[0] for it in items if it[1]}
                 items = [it for it in items if it[1] or it[0] not in listed]
-                for tf, meth, count in items:
+                for it in items:
+                    tf, meth, count = it[:3]
+                    cls = it[3] if len(it) > 3 else None
                     if neg or neg_sentence and not cats:
-                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=None,
+                        entries.append(dict(line=bstart, tf=tf, method=meth, cls=cls, count=count, cat=None,
                                             owed=True, rule="doc says owed or ported"))
                     elif len(cats) == 1:
-                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=cats[0],
+                        entries.append(dict(line=bstart, tf=tf, method=meth, cls=cls, count=count, cat=cats[0],
                                             owed=False, rule="clause naming one category"))
                     elif len(cats) > 1:
-                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=None,
+                        entries.append(dict(line=bstart, tf=tf, method=meth, cls=cls, count=count, cat=None,
                                             owed=False, rule="clause naming several categories: " + ", ".join(cats)))
                     else:
-                        entries.append(dict(line=bstart, tf=tf, method=meth, count=count, cat=None,
+                        entries.append(dict(line=bstart, tf=tf, method=meth, cls=cls, count=count, cat=None,
                                             owed=False, rule="clause naming no category"))
     # The rows table at the top (`## Rows`): a row whose subject names a test class (with its
     # `(N tests)`) or test methods rules them not applicable.
@@ -1941,7 +1959,8 @@ def test_map(M):
                             others.append(fn)
                             continue
                         elsewhere.append(fn)
-            docs = np_by_method.get((tf, nm), [])
+            # an entry that names a nested class (`Outer.Inner.method`) is that class's only
+            docs = [e for e in np_by_method.get((tf, nm), []) if not e.get("cls") or e["cls"] == cp]
             doc_cat = [e for e in docs if e["cat"]]
             doc_owed = [e for e in docs if e["owed"]]
             doc_multi = [e for e in docs if not e["cat"] and not e["owed"]]
@@ -2147,7 +2166,9 @@ def write_test_outputs(T, out):
     with open(f"{out}/not-ported-parse.tsv", "w") as fh:
         fh.write("where\ttest_class\tmethod\tcount\tcategory\towed_or_ported\trule\n")
         for e in sorted(T["np_entries"], key=lambda e: (e["where"].split(":")[0], e["line"], e["tf"], e["method"] or "")):
-            fh.write(f'{e["where"]}\t{e["tf"]}\t{e["method"] or "-"}\t{e["count"] if e["count"] is not None else "-"}\t'
+            # a nested class's method is written with its class path below the file's class
+            meth = e["method"] and (e["cls"].split(".", 1)[1] + "." if e.get("cls") else "") + e["method"]
+            fh.write(f'{e["where"]}\t{e["tf"]}\t{meth or "-"}\t{e["count"] if e["count"] is not None else "-"}\t'
                      f'{e["cat"] or "-"}\t{"yes" if e["owed"] else "no"}\t{e["rule"]}\n')
     np_rows = [r for r in rows if r["state"] == "not-ported-row"]
     ruled = [r for r in rows if r["np_src"]]
