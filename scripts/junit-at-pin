@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Runs a JUnit test of the pinned Bazel source with the oracle binary, so that a question of the
+# form "what does Java's own test do" is settled by a run and not by reading.
+#
+# One shared output base, one server at a time (Bazel's own lock makes callers queue), the
+# server is shut down when the run ends. The pinned source is not written to: no convenience
+# symlinks, no lock file update.
+set -u
+
+SRC="$HOME/.cache/blaze/src/bazel-9.3.2"
+BAZEL="$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64"
+ROOT="$HOME/.cache/blaze/work/root-runs/junit-run"
+OB="$ROOT/ob"
+REPO_CACHE="$HOME/.cache/blaze/repo-cache"
+
+usage() {
+  cat <<'EOF'
+usage: scripts/junit-at-pin run <test target> [--filter <JUnit filter>] [--out <file>] [--online]
+       scripts/junit-at-pin help
+
+  <test target>   a java_test of the pinned source, for example
+                  //src/test/java/com/google/devtools/build/lib/analysis/test:TrimTestConfigurationTest
+  --filter TEXT   passed as --test_filter (a method name, or Class#method)
+  --out FILE      where the whole output goes (default: a new file under
+                  ~/.cache/blaze/work/root-runs/junit-run/runs/)
+  --online        allow repository downloads (root only; the default refuses to download and
+                  uses what the output base and the repository cache already hold)
+
+The run is capped (12 GiB, --jobs=4, one test at a time), goes into the agents' slice, and
+blocks until it ends. Its last lines are printed: the test's verdict and the exit code. The
+first build of a new part of Bazel takes a few minutes; later runs reuse the output base.
+Exit code: Bazel's (0 passed, 3 a test failed, 1 the build failed).
+
+The test's printed output is in the file; expected values for a ported test still come from
+the Java test's own literals, this tool only shows what Java does.
+EOF
+}
+
+cmd="${1:-help}"
+case "$cmd" in
+  help | -h | --help)
+    usage
+    exit 0
+    ;;
+  run) shift ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
+
+target=""
+filter=""
+out=""
+online=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --filter)
+      filter="${2:?--filter needs a value}"
+      shift 2
+      ;;
+    --out)
+      out="${2:?--out needs a value}"
+      shift 2
+      ;;
+    --online)
+      online=1
+      shift
+      ;;
+    //*)
+      target="$1"
+      shift
+      ;;
+    *)
+      echo "junit-at-pin: unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+if [ -z "$target" ]; then
+  echo "junit-at-pin: no test target given" >&2
+  exit 2
+fi
+if [ ! -x "$BAZEL" ] || [ ! -d "$SRC" ]; then
+  echo "junit-at-pin: oracle binary or pinned source missing" >&2
+  exit 2
+fi
+
+mkdir -p "$ROOT/runs"
+if [ -z "$out" ]; then
+  out="$ROOT/runs/$(date +%m%d-%H%M%S)-$$.out"
+fi
+
+args=(test --symlink_prefix=/ --lockfile_mode=off "--repository_cache=$REPO_CACHE" --jobs=4
+  --local_test_jobs=1 --color=no --curses=no --show_progress_rate_limit=30 --test_output=all
+  --cache_test_results=no)
+if [ "$online" -eq 0 ]; then
+  args+=(--repository_disable_download)
+fi
+if [ -n "$filter" ]; then
+  args+=("--test_filter=$filter")
+fi
+args+=("$target")
+
+{
+  echo "junit-at-pin: started $(date '+%Y-%m-%d %H:%M:%S')"
+  echo "junit-at-pin: $target filter=${filter:-none} online=$online"
+} >"$out"
+
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 \
+  --working-directory="$SRC" -- \
+  bash -c '
+    bazel="$1"; ob="$2"; out="$3"; shift 3
+    "$bazel" "--output_base=$ob" --max_idle_secs=60 "$@" >>"$out" 2>&1
+    code=$?
+    "$bazel" "--output_base=$ob" shutdown >/dev/null 2>&1
+    echo "junit-at-pin: exit=$code ended $(date "+%Y-%m-%d %H:%M:%S")" >>"$out"
+    exit $code
+  ' junit-at-pin "$BAZEL" "$OB" "$out" "${args[@]}"
+code=$?
+
+grep -a -E '^(OK \(|FAILURES!!!|Tests run:|//.* (PASSED|FAILED|NO STATUS|TIMEOUT)|Executed |ERROR:|junit-at-pin: exit=)' "$out" | tail -12
+echo "junit-at-pin: output in $out"
+exit "$code"

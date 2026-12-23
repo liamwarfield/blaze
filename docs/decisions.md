@@ -5586,3 +5586,54 @@ Each entry: date, decision, why, who decided.
   helper changes.
   (5) Working tree at 18:35: `unported!(`, `unimplemented!(`, `todo!(` 0; `#[ignore]` 345. Third clean of
   `target/` at 18:33:02: 93 GB to 134 GB free. No guard and no suite has run since checkpoint 57o.
+- 2026-12-22, 18:49. **JUnit tests of the pinned source can be run; the second trim test settled by such a run; the Java map on the working tree; landings of 18:30 to 18:46; the test table handed on.**
+  (1) New tool `scripts/junit-at-pin` (root's): builds and runs a `java_test` of the pinned Bazel source with
+  the oracle binary, in one shared output base under `~/.cache/blaze/work/root-runs/junit-run/`, capped, the
+  server shut down after, the source tree not written to. The first build of the analysis test stack took
+  235 s (3,587 actions; Bazel's own build dependencies were fetched once into the shared repository cache, by
+  root's decision: public files, nothing of this project in the requests); a rerun takes about 12 s and runs
+  offline, which is the tool's default. A target that needs a download is run by root. This replaces "cannot
+  be settled without a JUnit run" as a reason: a ported test that differs from Java, or a Java test not
+  understood by reading, is run. Expected values still come from the Java test's literals.
+  (2) First use: `TrimTestConfigurationTest.flagOnDifferentTestOptions_SharesCTsForNonTestRules` passes in
+  Java (run of 18:45), and its log shows three analyses for two `update` calls in the test body. The first is
+  the empty `update()` at the end of `setRulesAndAspectsAvailableInTests` (AnalysisTestCase.java:692-693,
+  reached from the test's setUp at :62). It evaluates the build-info key (BuildView.java:649) before the
+  test's own first update; with only test options differing under `--trim_test_configuration` the analysis
+  cache is kept, the key's version does not change, and it is not in the diff of BuildViewForTesting.java:158.
+  Three readings of the Java (root twice, server-5 once) had missed that call. The fault is in the Rust
+  test's own `set_up` in `blaze_runtime` (it does not make that update); Analysis 2's helper in
+  `blaze_sky_top` does. server-5 ports the update and un-ignores the test with the Java literals unchanged.
+  (3) Java map on the working tree at 18:42 (`~/.cache/blaze/work/root-runs/map-wt-1842/`): outside the
+  remote-analysis-caching and serialization cluster (out of scope, ruling of 2026-11-19; 133 files), two
+  needed files are without a full port: `ThreadSafety.java` (annotations, no method) and
+  `DummyCppIncludeScanningContext.java` (16 lines; exec-6's registry step 5b). Inside the cluster one class
+  of `blaze_bes` has two getters without a marker (remote-9). At checkpoint 57o the same count was 54 files.
+  (4) Landings, as their owners report them (focused runs; passed, failed, ignored):
+  I3 0b-1a, the pool's parked-deque state, 18:37:26 (`concurrent::` 65/0/0, `blaze_skyframe` lib 686/0/24; no
+  product path uses it yet, shown by grep); one slip reported by I3: a held-back debugging run passed its
+  filter and stayed in the tree for six minutes with a logging helper in a test file, replaced by the step.
+  exec-6: the wait-time test with `has_queued_threads` on the shared semaphore 18:30:08 (7/0/0, 4/0/0); the
+  output-directory helper bounded by `maximumSize` 18:39:56 (11/0/0, 4/0/0), with three oracle records: a
+  spec with `maximumWeight`, `refreshAfterWrite` or `initialCapacity` crashes Bazel with exit 37 after
+  analysis, and Blaze now does the same with the same messages. Its site step (one helper per command, shared
+  by the executor and the remote prefetcher, CommandEnvironment.java:1055; with the throttle flag's wiring) is
+  staged and waits for server-5's and remote-9's yes; GO from root.
+  server-5: the two stored copies of the Starlark semantics removed 18:42:47 (`blaze_bzlmod` whole 239/0/5;
+  trim 16/0/2); both injections had come from one variable.
+  Analysis 2: the exec-transition provider memo removed 18:45:45 (new test failed on the string-keyed memo at
+  18:38:43; 1/0/0, 2/0/0, 63/0/0, 8/0/0, 1/0/0, 53/0/0, 61/0/2, 16/0/2). The memo dated from 2026-11-18, when
+  builtins files were loaded outside the graph.
+  (5) `--heuristically_drop_nodes`: Analysis 2's plan accepted. Java drops nodes only on a graph without
+  edges (SequencedSkyframeExecutor.java:434-444), so the order is: the list of who uses edges outside the
+  engine; then `--notrack_incremental_state` wired to the edgeless graph as its own step (the entry is ported
+  with 48 tests, by the engine owner's read) with one probe on both sides; then the node dropping, one step
+  over three owners.
+  (6) The Java test table handed on: query-6 classified its own 8 classes (2 already ported under their own
+  names, 1 under the starlark-rust decision, 4 portable, 1 needs a product fix in `blaze_query` first) and, by
+  root's grant, the 30 classes of `blaze_runtime` and `blaze_packages`
+  (`~/.cache/blaze/work/query-6/tests-unmatched-part2.md`): most are tests of classes skipped as JVM-only,
+  dead at the pin or replaced by a Rust idiom; 6 portable now; 3 need an accessor from server-5; 5 need the
+  analysis harness (granted to query-6 as new files in `blaze_sky_top`). Two product items go to server-5:
+  `InstrumentationOutputFactory` is ported as a class (its 8 tests check observable path rules), and
+  `FileType`'s missing methods are read for callers at the pin. The Merkle tree step: option B, as ruled.
