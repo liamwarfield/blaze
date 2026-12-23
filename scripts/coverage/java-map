@@ -720,6 +720,10 @@ def build_model():
 
     # method marks: (file, idx) -> set of kinds ("name","line")
     M.marks = collections.defaultdict(set)
+    # (file, idx) that some marker cites by a line inside the method ("name and line agree", or a
+    # line-only resolution): an overload marked only through a marker whose line is elsewhere is
+    # not in this set.
+    M.line_cited = set()
     M.type_marked = set()
     M.file_markers = collections.Counter()
     M.file_marker_crates = collections.defaultdict(collections.Counter)
@@ -877,6 +881,8 @@ def build_model():
         M.file_marker_crates[target][mk["crate"]] += 1
         for i in idxs:
             M.marks[(target, i)].add("line" if "line only" in cat or "by line" in cat else "name")
+            if "name and line agree" in cat or "line only" in cat or "by line" in cat:
+                M.line_cited.add((target, i))
     M.unresolved = unresolved
     ov = collections.Counter((f, M.parsed[f].methods[i][0], M.parsed[f].methods[i][1]) for (f, i) in M.marks)
     allov = collections.Counter((f, m[0], m[1]) for f in M.files for m in M.parsed[f].methods)
@@ -2472,6 +2478,17 @@ def write_outputs(M, out, label):
             gz.write(buf.getvalue().encode())
     tests_md, T = gen_tests(M)
     write_test_outputs(T, out)
+    # Overloads marked by name only whose own lines no marker cites (see M.line_cited), per class.
+    allov2 = collections.Counter((f, m[0], m[1]) for f in M.files for m in M.parsed[f].methods)
+    with open(f"{out}/overloads-uncited.tsv", "w") as fh:
+        fh.write("path\tclass\tmethod\tstart_line\tend_line\tcited_siblings\n")
+        for f in M.files:
+            meths = M.parsed[f].methods
+            for i, (cp, nm, a, b, k, t) in enumerate(meths):
+                if M.marks.get((f, i)) != {"name"} or allov2[(f, cp, nm)] < 2 or (f, i) in M.line_cited:
+                    continue
+                sib = sum(1 for j, m in enumerate(meths) if m[0] == cp and m[1] == nm and (f, j) in M.line_cited)
+                fh.write(f"{f}\t{cp}\t{nm}\t{a}\t{b}\t{sib}\n")
     with open(f"{out}/markers-unresolved.tsv", "w") as fh:
         fh.write("category\trust_file\trust_line\tmarker\n")
         for mk, cat in sorted(M.unresolved, key=lambda x: (x[1], x[0]["rs"], x[0]["line"])):
