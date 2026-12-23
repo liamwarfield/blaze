@@ -518,6 +518,16 @@ than its own test (a grep of the bare class name over `src`, `third_party` and `
 product never builds one. `crates/blaze_util/src/concurrent.rs:75-80` carries its six
 `PORT: skipped` lines. No stub.
 
+Added on 2026-12-23, 06:50 (root; proposed by the test-port thread, both methods read by root).
+`serialization`, 1 more: `ConfiguredTargetKeyTest.testCodec`
+(`skyframe/ConfiguredTargetKeyTest.java:29`), which hands five keys to a `SerializationTester`
+and runs its round trips, with the value-sharing codec in one of its two parameter cases. And,
+`serialization` too, `UnresolvedSymlinkActionTest.testCodec`
+(`analysis/starlark/UnresolvedSymlinkActionTest.java:165`), which writes the action through a
+`SerializationTester` and compares four fields of the copy read back. Neither asserts anything
+outside the round trip. No stub; a comment in each ported test file names the method in its
+place.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
