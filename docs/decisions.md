@@ -5712,3 +5712,20 @@ Each entry: date, decision, why, who decided.
   `blaze_actions` `action_lookup.rs` and `GENQUERY_SCOPE` to `blaze_sky_loading`, all owners' yes given.
   (5) The count of ignored tests is from now on a count of tests owed: a test ruled not applicable gets a row
   in `docs/not-ported.md` and no ignored stub (told to the sweep and config owners).
+- 2026-12-22, 19:13. **Review of analysis, config, server and the Starlark patches at 57p: STOP at `d8173047`; its findings routed.**
+  The reviewer (Fable 5.2, read-only, nothing run; `docs/reviews/2026-12-22-analysis-config-57p.md`) returned
+  STOP bound to `d8173047`: S1 0, S2 3, S3 0, S4 2. Blocking, by its choice: S2-1, ten tests of
+  `platform_mapping_function_test.rs` ignored at that commit with a reason that had become untrue in the same
+  range (the harness method they waited for went public at 18:52:17). The config owner's step of 18:56:24,
+  after the copy, is the fix (17 passed, 0 failed, 0 ignored, by its report); the same role re-checks at the
+  next checkpoint. Not blocking, each to be fixed: S2-2, `set_baseline_configuration` computes the exec
+  baseline before it injects the baseline, where Java injects first (SkyframeExecutor.java:1537-1541), which
+  differs when the exec transition fails to load (Analysis 2; a test of that case first); S2-3, the changed
+  files are drained only at command end, where Java also drains before execution (ExecutionTool.java:314,
+  :452) (exec-6 brings those two calls forward as their own step, with a test); S4-1, markers on lines
+  without the member's name and test paths without their prefix (server-5, query-6, config, patch owner,
+  Analysis 2); S4-2, a bug-report text formatted with Rust's debug form (config). Holding by its reading: the
+  removed memo and semantics copies, the `ignoreInvalidations` window, the build monitor, patches 0104 to
+  0106. Not read by it: `third_party/starlark-rust/patches/blaze.diff` against the tree, the tail of the trim
+  test's diff, and nine small test ports literal by literal. Rule added from S2-1: an ignore reason is
+  re-read the moment the thing it waits for lands.
