@@ -409,16 +409,6 @@ impl TestRunnerAction {
         self.unrunnable_reason.as_deref()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:347 TestRunnerAction.mayModifySpawnOutputsAfterExecution
-    pub fn may_modify_spawn_outputs_after_execution(&self) -> bool {
-        // Test actions modify test spawn outputs after execution:
-        // - if there are multiple attempts (unavoidable);
-        // - in all cases due to appending any stray stderr output to the test log in
-        //   StandaloneTestStrategy.
-        // TODO: Get rid of the second case and only return true if there are multiple attempts.
-        true
-    }
-
     // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:356 TestRunnerAction.getRunfilesTree
     pub fn get_runfiles_tree(&self) -> &Artifact {
         &self.runfiles_tree
@@ -1634,6 +1624,16 @@ impl Action for TestRunnerAction {
     // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:1106 TestRunnerAction.getMnemonic
     fn get_mnemonic(&self) -> String {
         MNEMONIC.to_string()
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:347 TestRunnerAction.mayModifySpawnOutputsAfterExecution
+    fn may_modify_spawn_outputs_after_execution(&self) -> bool {
+        // Test actions modify test spawn outputs after execution:
+        // - if there are multiple attempts (unavoidable);
+        // - in all cases due to appending any stray stderr output to the test log in
+        //   StandaloneTestStrategy.
+        // TODO: Get rid of the second case and only return true if there are multiple attempts.
+        true
     }
 
     // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:526 TestRunnerAction.computeKey

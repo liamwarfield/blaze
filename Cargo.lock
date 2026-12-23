@@ -469,8 +469,11 @@ dependencies = [
  "blaze_vfs",
  "indexmap",
  "parking_lot",
+ "prost",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]

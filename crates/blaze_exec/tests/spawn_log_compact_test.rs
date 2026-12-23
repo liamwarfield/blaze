@@ -50,6 +50,8 @@ impl SpawnLogContextTest for CompactSpawnLogContextTest {
                 f.sibling_repository_layout,
                 Some(Arc::new(remote_options)),
                 DigestHashFunction::Sha256,
+                // SyscallCache.NO_CACHE
+                Arc::new(blaze_vfs::syscall_cache::NoCache),
                 "00000000-0000-0000-0000-000000000000".to_string(),
                 reporter,
             )

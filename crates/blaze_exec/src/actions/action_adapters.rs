@@ -254,24 +254,10 @@ impl ActionMetadataSnapshot {
             platform: convert_platform(action),
             pretty_print: action.pretty_print(),
             describe: action.describe(),
-            may_modify_spawn_outputs_after_execution: may_modify_spawn_outputs_after_execution(
-                action,
-            ),
+            // Java: com/google/devtools/build/lib/actions/ActionExecutionMetadata.java:125 ActionExecutionMetadata.mayModifySpawnOutputsAfterExecution
+            may_modify_spawn_outputs_after_execution: action
+                .may_modify_spawn_outputs_after_execution(),
         })
-    }
-}
-
-/// `action.mayModifySpawnOutputsAfterExecution()`: `ActionExecutionMetadata`'s default (false),
-/// overridden by `TestRunnerAction` (true). `JavaCompileAction` and `JavaHeaderCompileAction`
-/// also override it in Java; they are not ported.
-// Java: com/google/devtools/build/lib/actions/ActionExecutionMetadata.java:125 ActionExecutionMetadata.mayModifySpawnOutputsAfterExecution
-fn may_modify_spawn_outputs_after_execution(action: &dyn Action) -> bool {
-    match action
-        .as_any()
-        .downcast_ref::<crate::analysis::test::test_runner_action::TestRunnerAction>()
-    {
-        Some(test_action) => test_action.may_modify_spawn_outputs_after_execution(),
-        None => false,
     }
 }
 

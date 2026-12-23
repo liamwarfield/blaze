@@ -41,8 +41,8 @@
 //! no fixture is alive and no lease is held. Other test binaries call neither, except this
 //! module's own unit tests, which call [`release_if_unused`] directly. Between two releases a
 //! per-command slot lives across the fixtures that share it, so a memo keyed by an address must
-//! also check that a hit was taken on the same heap (blaze_analysis `ConvertedTransitions`
-//! compares heap stamps). Concurrent executors in one process (cargo tests) are safe by rule 1.
+//! also check that a hit was taken on the same heap. Concurrent executors in one process (cargo
+//! tests) are safe by rule 1.
 //!
 //! Release order: the graph is gone first (rule 1 and 2); then the slots in the order of
 //! [`ReleaseOrder`]: per-command state, then memo tables, then the heaps.

@@ -38,6 +38,8 @@ impl SpawnLogContextTest for ExpandedSpawnLogContextTest {
                 f.exec_root.as_fragment().clone(),
                 Some(Arc::new(remote_options)),
                 DigestHashFunction::Sha256,
+                // SyscallCache.NO_CACHE
+                Arc::new(blaze_vfs::syscall_cache::NoCache),
             )
             .unwrap(),
         )

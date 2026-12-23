@@ -76,7 +76,10 @@ impl TimestampGranularityMonitor {
     /// Record that the output of this Blaze command depended on the contents of a build file or
     /// source file with the specified time stamp.
     ///
-    /// PORT: the "Will have to wait ..." log lines (logger.atInfo) are not ported.
+    /// PORT: the two "Will have to wait ..." info lines (TimestampGranularityMonitor.java:130,
+    /// :137) name the file's path, which Java's caller (`FileStateValue`) passes in; this method
+    /// takes no path (its callers are in blaze_sky_loading and blaze_sky_exec), so they are not
+    /// logged.
     // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:118 TimestampGranularityMonitor.notifyDependenceOnFileTime
     pub fn notify_dependence_on_file_time(&self, ctime_millis: i64) {
         if !self.wait_a_millisecond.load(Ordering::SeqCst)
@@ -110,12 +113,13 @@ impl TimestampGranularityMonitor {
     /// foo/BUILD changed.
     ///
     /// PORT: a Rust sleep is not interrupted, so the "INFO: Hang on a second..." and "Hang on a
-    /// millisecond..." lines Java prints when the sleeping thread is interrupted cannot occur;
-    /// the profiler task and the log line are not ported.
+    /// millisecond..." lines Java prints when the sleeping thread is interrupted cannot occur.
     // Java: com/google/devtools/build/lib/util/io/TimestampGranularityMonitor.java:149 TimestampGranularityMonitor.waitForTimestampGranularity
     pub fn wait_for_timestamp_granularity(&self) {
         let wait_a_second = self.wait_a_second.load(Ordering::SeqCst);
         if wait_a_second || self.wait_a_millisecond.load(Ordering::SeqCst) {
+            let before = self.clock.current_time_millis();
+            let started_waiting = crate::profiler::Profiler::nano_time_maybe();
             if wait_a_second {
                 let rounded = self
                     .command_start_time_millis_rounded
@@ -130,6 +134,20 @@ impl TimestampGranularityMonitor {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             }
+            crate::profiler::Profiler::instance().log_simple_task(
+                started_waiting,
+                crate::profiler::ProfilerTask::WAIT,
+                "Timestamp granularity",
+            );
+            // logger.atInfo() of TimestampGranularityMonitor.java:194.
+            crate::server_logger::info(
+                "com.google.devtools.build.lib.util.io.TimestampGranularityMonitor",
+                "waitForTimestampGranularity",
+                &format!(
+                    "Waited for {}ms for file system to catch up",
+                    self.clock.current_time_millis() - before
+                ),
+            );
         }
     }
 

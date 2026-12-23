@@ -132,7 +132,18 @@ impl OutputConsumer {
     // Java: com/google/devtools/build/lib/shell/Consumers.java:133 Consumers.StreamingConsumer.logConsumptionStrategy
     // Java: com/google/devtools/build/lib/shell/Consumers.java:157 Consumers.AccumulatingConsumer.logConsumptionStrategy
     fn log_consumption_strategy(&self) {
-        // PORT: skipped, FINER-level java.log logging.
+        match &self.kind {
+            ConsumerKind::Streaming(_) => blaze_util::server_logger::finer(
+                "com.google.devtools.build.lib.shell.Consumers$StreamingConsumer",
+                "logConsumptionStrategy",
+                "Output will be sent to streams provided by client",
+            ),
+            ConsumerKind::Accumulating(_) => blaze_util::server_logger::finer(
+                "com.google.devtools.build.lib.shell.Consumers$AccumulatingConsumer",
+                "logConsumptionStrategy",
+                "Output will be accumulated (promptly read off) and returned",
+            ),
+        }
     }
 
     // Java: com/google/devtools/build/lib/shell/Consumers.java:177 FutureConsumption.registerInput
@@ -208,8 +219,16 @@ fn closing_sink(input: InputStream, out: OutputStream, close: bool) -> RunnableS
         let result = sink();
         if close {
             // PORT: a shared Rust writer cannot be closed; it is flushed, and closed when its last
-            // owner drops it. Errors are ignored as in Java's silentClose.
-            let _ = out.lock().flush();
+            // owner drops it. A failure is logged as Java's silentClose logs one. The input
+            // stream is closed by dropping it, which reports no error.
+            if let Err(e) = out.lock().flush() {
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.shell.Consumers",
+                    "silentClose",
+                    "Unexpected exception while closing input stream",
+                    Some(&format!("java.io.IOException: {e}")),
+                );
+            }
         }
         result
     })

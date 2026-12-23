@@ -7,7 +7,6 @@ use std::any::Any;
 
 use blaze_exec::actions::{ActionInput, ActionInputRef, Artifact, FileArtifactValue};
 use blaze_exec::actions::{FileStateType, TreeArtifactValue};
-use blaze_exec::exec::action_execution_context::RemoteOutputTree;
 use blaze_vfs::PathFragment;
 
 #[derive(Debug)]
@@ -381,33 +380,6 @@ fn multi_builder_injects_empty_tree_artifact_with_archived_representation() {}
 #[test]
 #[ignore = "not applicable (root, 2026-12-04, dead at the pin): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_tree_artifacts_with_and_without_archived_representation() {}
-
-/// The remote half of `RemoteActionFileSystem.readdir` for a tree artifact whose files were not
-/// downloaded: the injected files below the directory, relative to it, sorted.
-#[test]
-fn remote_output_tree_lists_the_files_under_a_directory() {
-    let tree = RemoteOutputTree::new();
-    let root = PathFragment::create("/execroot/bin/tree");
-    tree.inject_file(root.get_relative_str("sub/b.txt"), metadata_with_id(2));
-    tree.inject_file(root.get_relative_str("a.txt"), metadata_with_id(1));
-    tree.inject_file(
-        PathFragment::create("/execroot/bin/tree2/c.txt"),
-        metadata_with_id(3),
-    );
-    tree.inject_file(PathFragment::create("/execroot/bin/x"), metadata_with_id(4));
-
-    assert_eq!(
-        tree.get_files_under(&root),
-        vec![
-            (PathFragment::create("a.txt"), metadata_with_id(1)),
-            (PathFragment::create("sub/b.txt"), metadata_with_id(2)),
-        ]
-    );
-    assert!(
-        tree.get_files_under(&PathFragment::create("/execroot/bin/none"))
-            .is_empty()
-    );
-}
 
 /// The test's exec root (`/execroot` on a file system of its own), under which its artifacts'
 /// roots stand, as Java's test artifacts' roots stand under the test's exec root.

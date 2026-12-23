@@ -22,6 +22,9 @@ use super::JavaOptions;
 use super::ast::*;
 use super::lexer::OffsetError;
 use super::lexer::TokenKind;
+use super::node_visitor::NodeVisitor;
+use super::node_visitor::walk_expr;
+use super::node_visitor::walk_stmt;
 
 /// Java `Resolver.Scope`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,9 +213,8 @@ fn run(
     }
     r.push_block(BlockKind::File);
     r.create_bindings_for_block(stmts);
-    for s in stmts {
-        r.visit_stmt(s);
-    }
+    // Java: r.visitAll(stmts) (Resolver.java:1329).
+    r.visit_block(stmts);
     r.blocks.pop();
     (
         r.errors,
@@ -505,13 +507,13 @@ impl<'t> Resolver<'_, 't> {
     fn assign(&mut self, lhs: &'t Expr) {
         match lhs {
             Expr::Ident(_) => {}
-            Expr::Index { .. } => self.visit_expr(lhs),
+            Expr::Index { .. } => self.visit_expr_node(lhs),
             Expr::List { elems, .. } => {
                 for e in elems {
                     self.assign(e);
                 }
             }
-            Expr::Dot { obj, .. } => self.visit_expr(obj),
+            Expr::Dot { obj, .. } => self.visit_expr_node(obj),
             _ => self.errorf(
                 lhs.start(),
                 format!("cannot assign to '{}'", expr_to_string(lhs)),
@@ -592,131 +594,6 @@ impl<'t> Resolver<'_, 't> {
         java_hash_set_order(words)
     }
 
-    fn visit_block(&mut self, stmts: &'t [Stmt]) {
-        for s in stmts {
-            self.visit_stmt(s);
-        }
-    }
-
-    fn visit_stmt(&mut self, s: &'t Stmt) {
-        match s {
-            // Java: Resolver.visit(AssignmentStatement)
-            Stmt::Assign {
-                lhs,
-                ty,
-                op,
-                op_offset,
-                rhs,
-                ..
-            } => {
-                self.visit_expr(rhs);
-                if op.is_some() && matches!(lhs, Expr::List { .. }) {
-                    self.errorf(
-                        *op_offset,
-                        "cannot perform augmented assignment on a list or tuple expression"
-                            .to_owned(),
-                    );
-                }
-                // Java: Resolver.java:874
-                if let Some(ty) = ty
-                    && self.options.resolve_type_syntax
-                {
-                    self.visit_expr(ty);
-                }
-                self.assign(lhs);
-            }
-            Stmt::Expr(e) => self.visit_expr(e),
-            // Java: Resolver.visit(IfStatement)
-            Stmt::If {
-                start,
-                cond,
-                then,
-                els,
-                ..
-            } => {
-                if self.at_file() {
-                    self.errorf(
-                        *start,
-                        "if statements are not allowed at the top level. You may move it inside a function or use an if expression (x if condition else y).".to_owned(),
-                    );
-                }
-                self.visit_expr(cond);
-                self.visit_block(then);
-                if let Some(e) = els {
-                    self.visit_block(e);
-                }
-            }
-            // Java: Resolver.visit(ForStatement)
-            Stmt::For {
-                start,
-                vars,
-                collection,
-                body,
-            } => {
-                if self.at_file() {
-                    self.errorf(
-                        *start,
-                        "for loops are not allowed at the top level. You may move it inside a function or use a comprehension, [f(x) for x in sequence]".to_owned(),
-                    );
-                }
-                self.loop_count += 1;
-                self.visit_expr(collection);
-                self.assign(vars);
-                self.visit_block(body);
-                self.loop_count -= 1;
-            }
-            // Java: Resolver.visit(DefStatement)
-            Stmt::Def {
-                params, ret, body, ..
-            } => {
-                self.resolve_function(params, ret.as_ref(), body, None);
-            }
-            // Java: Resolver.visit(ReturnStatement)
-            Stmt::Return { start, result } => {
-                if self.at_file() {
-                    self.errorf(
-                        *start,
-                        "return statements must be inside a function".to_owned(),
-                    );
-                }
-                if let Some(r) = result {
-                    self.visit_expr(r);
-                }
-            }
-            // Java: Resolver.visit(LoadStatement)
-            Stmt::Load { start, .. } => {
-                if !self.at_file() {
-                    self.errorf(*start, "load statement not at top level".to_owned());
-                }
-            }
-            // Java: Resolver.visit(FlowStatement)
-            Stmt::Flow { kind, start } => {
-                if *kind != TokenKind::Pass && self.loop_count == 0 {
-                    self.errorf(
-                        *start,
-                        format!("{kind} statement must be inside a for loop"),
-                    );
-                }
-            }
-            // Java: Resolver.visit(TypeAliasStatement)
-            Stmt::TypeAlias { start, def, .. } => {
-                if !self.at_file() {
-                    self.errorf(*start, "type alias statement not at top level".to_owned());
-                }
-                // Java: Resolver.java:911
-                if self.options.resolve_type_syntax {
-                    self.visit_expr(def);
-                }
-            }
-            // Java: Resolver.java:881 Resolver.visit(VarStatement)
-            Stmt::Var { ty, .. } => {
-                if self.options.resolve_type_syntax {
-                    self.visit_expr(ty);
-                }
-            }
-        }
-    }
-
     // Java: net/starlark/java/syntax/Resolver.java:1016 Resolver.resolveFunction
     fn resolve_function(
         &mut self,
@@ -728,19 +605,19 @@ impl<'t> Resolver<'_, 't> {
         // Resolve parameter types and default initializer exprs in enclosing environment.
         for p in params {
             if let Parameter::Optional(_, _, d) = p {
-                self.visit_expr(d);
+                self.visit_expr_node(d);
             }
             if let Some(ty) = p.ty()
                 && self.options.resolve_type_syntax
             {
-                self.visit_expr(ty);
+                self.visit_expr_node(ty);
             }
         }
         // Resolve return type in enclosing environment.
         if let Some(ty) = return_type
             && self.options.resolve_type_syntax
         {
-            self.visit_expr(ty);
+            self.visit_expr_node(ty);
         }
         self.push_block(BlockKind::Function);
         let mut star: Option<&Parameter> = None;
@@ -826,7 +703,7 @@ impl<'t> Resolver<'_, 't> {
         match lambda_body {
             Some(e) => {
                 // Java: a lambda's body is `return <expr>` (ReturnStatement.make).
-                self.visit_expr(e);
+                self.visit_expr_node(e);
             }
             None => {
                 self.create_bindings_for_block(body);
@@ -843,28 +720,137 @@ impl<'t> Resolver<'_, 't> {
             self.errorf(p.start(), format!("duplicate parameter: {}", id.name));
         }
     }
+}
+
+// The visitor: Java's overrides of NodeVisitor; every other node takes NodeVisitor's traversal.
+impl<'t> NodeVisitor<'t> for Resolver<'_, 't> {
+    // Java: net/starlark/java/syntax/Resolver.java:517 Resolver.<init> (skipNonSymbolIdentifiers)
+    fn skip_non_symbol_identifiers(&self) -> bool {
+        true
+    }
+
+    // Java: net/starlark/java/syntax/Resolver.java:687 Resolver.visit(Identifier)
+    fn visit_ident(&mut self, id: &'t Ident) {
+        self.use_ident(id);
+    }
+
+    fn visit_stmt(&mut self, s: &'t Stmt) {
+        match s {
+            // Java: net/starlark/java/syntax/Resolver.java:863 Resolver.visit(AssignmentStatement)
+            Stmt::Assign {
+                lhs,
+                ty,
+                op,
+                op_offset,
+                rhs,
+                ..
+            } => {
+                self.visit_expr_node(rhs);
+                if op.is_some() && matches!(lhs, Expr::List { .. }) {
+                    self.errorf(
+                        *op_offset,
+                        "cannot perform augmented assignment on a list or tuple expression"
+                            .to_owned(),
+                    );
+                }
+                // Java: Resolver.java:874
+                if let Some(ty) = ty
+                    && self.options.resolve_type_syntax
+                {
+                    self.visit_expr_node(ty);
+                }
+                self.assign(lhs);
+            }
+            // No override: NodeVisitor.visit(ExpressionStatement).
+            Stmt::Expr(_) => walk_stmt(self, s),
+            // Java: net/starlark/java/syntax/Resolver.java:852 Resolver.visit(IfStatement)
+            Stmt::If { start, .. } => {
+                if self.at_file() {
+                    self.errorf(
+                        *start,
+                        "if statements are not allowed at the top level. You may move it inside a function or use an if expression (x if condition else y).".to_owned(),
+                    );
+                }
+                walk_stmt(self, s);
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:757 Resolver.visit(ForStatement)
+            Stmt::For {
+                start,
+                vars,
+                collection,
+                body,
+            } => {
+                if self.at_file() {
+                    self.errorf(
+                        *start,
+                        "for loops are not allowed at the top level. You may move it inside a function or use a comprehension, [f(x) for x in sequence]".to_owned(),
+                    );
+                }
+                self.loop_count += 1;
+                self.visit_expr_node(collection);
+                self.assign(vars);
+                self.visit_block(body);
+                self.loop_count -= 1;
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:825 Resolver.visit(DefStatement)
+            Stmt::Def {
+                params, ret, body, ..
+            } => {
+                self.resolve_function(params, ret.as_ref(), body, None);
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:700 Resolver.visit(ReturnStatement)
+            Stmt::Return { start, .. } => {
+                if self.at_file() {
+                    self.errorf(
+                        *start,
+                        "return statements must be inside a function".to_owned(),
+                    );
+                }
+                walk_stmt(self, s);
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:773 Resolver.visit(LoadStatement)
+            Stmt::Load { start, .. } => {
+                if !self.at_file() {
+                    self.errorf(*start, "load statement not at top level".to_owned());
+                }
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:781 Resolver.visit(FlowStatement)
+            Stmt::Flow { kind, start } => {
+                if *kind != TokenKind::Pass && self.loop_count == 0 {
+                    self.errorf(
+                        *start,
+                        format!("{kind} statement must be inside a for loop"),
+                    );
+                }
+                walk_stmt(self, s);
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:906 Resolver.visit(TypeAliasStatement)
+            Stmt::TypeAlias { start, def, .. } => {
+                if !self.at_file() {
+                    self.errorf(*start, "type alias statement not at top level".to_owned());
+                }
+                // Java: Resolver.java:911
+                if self.options.resolve_type_syntax {
+                    self.visit_expr_node(def);
+                }
+            }
+            // Java: net/starlark/java/syntax/Resolver.java:881 Resolver.visit(VarStatement)
+            Stmt::Var { ty, .. } => {
+                if self.options.resolve_type_syntax {
+                    self.visit_expr_node(ty);
+                }
+            }
+        }
+    }
 
     fn visit_expr(&mut self, e: &'t Expr) {
         match e {
-            Expr::Ident(id) => self.use_ident(id),
-            Expr::Int { .. } | Expr::Float { .. } | Expr::Str { .. } | Expr::Ellipsis { .. } => {}
-            Expr::List { elems, .. } => {
-                for x in elems {
-                    self.visit_expr(x);
-                }
-            }
-            Expr::Dict { entries, .. } => {
-                for (k, v) in entries {
-                    self.visit_expr(k);
-                    self.visit_expr(v);
-                }
-            }
-            // Java: Resolver.visit(Comprehension)
+            // Java: net/starlark/java/syntax/Resolver.java:789 Resolver.visit(Comprehension)
             Expr::Comprehension { body, clauses, .. } => {
                 let Some(Clause::For { iterable, .. }) = clauses.first() else {
                     return;
                 };
-                self.visit_expr(iterable);
+                self.visit_expr_node(iterable);
                 self.push_block(BlockKind::Comprehension);
                 for c in clauses {
                     if let Clause::For { vars, .. } = c {
@@ -875,24 +861,24 @@ impl<'t> Resolver<'_, 't> {
                     match c {
                         Clause::For { vars, iterable } => {
                             if i > 0 {
-                                self.visit_expr(iterable);
+                                self.visit_expr_node(iterable);
                             }
                             self.assign(vars);
                         }
-                        Clause::If { cond } => self.visit_expr(cond),
+                        Clause::If { cond } => self.visit_expr_node(cond),
                     }
                 }
                 match &**body {
-                    CompBody::Expr(x) => self.visit_expr(x),
+                    CompBody::Expr(x) => self.visit_expr_node(x),
                     CompBody::Entry(k, v) => {
-                        self.visit_expr(k);
-                        self.visit_expr(v);
+                        self.visit_expr_node(k);
+                        self.visit_expr_node(v);
                     }
                 }
                 self.blocks.pop();
             }
-            // Java: Resolver.visit(CallExpression)
-            Expr::Call { func, args, .. } => {
+            // Java: net/starlark/java/syntax/Resolver.java:708 Resolver.visit(CallExpression)
+            Expr::Call { args, .. } => {
                 let mut seen_varargs = false;
                 let mut seen_kwargs = false;
                 let mut keywords: Option<HashSet<&str>> = None;
@@ -955,61 +941,25 @@ impl<'t> Resolver<'_, 't> {
                         }
                     }
                 }
-                self.visit_expr(func);
-                for a in args {
-                    self.visit_expr(a.value());
-                }
+                walk_expr(self, e);
             }
-            Expr::Dot { obj, .. } => self.visit_expr(obj),
-            Expr::Index { obj, key, .. } => {
-                self.visit_expr(obj);
-                self.visit_expr(key);
-            }
-            Expr::Slice {
-                obj,
-                start,
-                stop,
-                step,
-                ..
-            } => {
-                self.visit_expr(obj);
-                for x in [start, stop, step].into_iter().flatten() {
-                    self.visit_expr(x);
-                }
-            }
-            Expr::Binary { x, y, .. } => {
-                self.visit_expr(x);
-                self.visit_expr(y);
-            }
-            Expr::Unary { x, .. } => self.visit_expr(x),
-            Expr::Conditional { then, cond, els } => {
-                self.visit_expr(then);
-                self.visit_expr(cond);
-                self.visit_expr(els);
-            }
-            // Java: Resolver.visit(LambdaExpression)
+            // Java: net/starlark/java/syntax/Resolver.java:839 Resolver.visit(LambdaExpression)
             Expr::Lambda { params, body, .. } => {
                 self.resolve_function(params, None, &[], Some(body));
             }
-            // Java: Resolver.java:888 Resolver.visit(CastExpression)
+            // Java: net/starlark/java/syntax/Resolver.java:889 Resolver.visit(CastExpression)
             Expr::Cast { ty, value, .. } => {
                 if self.options.resolve_type_syntax {
-                    self.visit_expr(ty);
+                    self.visit_expr_node(ty);
                 }
-                self.visit_expr(value);
+                self.visit_expr_node(value);
             }
-            // Java: Resolver.visit(IsInstanceExpression)
+            // Java: net/starlark/java/syntax/Resolver.java:897 Resolver.visit(IsInstanceExpression)
             Expr::IsInstance { start, .. } => {
                 self.errorf(*start, "isinstance() is not yet supported".to_owned());
             }
-            Expr::TypeApplication {
-                constructor, args, ..
-            } => {
-                self.use_ident(constructor);
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
+            // No override: NodeVisitor's traversal.
+            _ => walk_expr(self, e),
         }
     }
 }

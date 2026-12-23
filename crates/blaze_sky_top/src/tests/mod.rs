@@ -73,6 +73,7 @@ mod registered_execution_platforms_function_test;
 mod registered_toolchains_function_test;
 mod repo_file_function_default_visibility_test;
 mod repo_file_function_test;
+mod repository_mapping_function_test;
 mod required_config_fragments_test;
 mod resolved_toolchain_context_test;
 mod rule_configured_target_test;

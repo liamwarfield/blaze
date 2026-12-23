@@ -2435,6 +2435,7 @@ impl MemoizingTester {
     }
 }
 
+mod abort_wake_test;
 mod build_reusing_test;
 mod deferring_lookup_test;
 mod eager_invalidator_test;

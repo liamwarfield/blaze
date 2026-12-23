@@ -473,3 +473,486 @@ fn value_lookup_lock_is_taken_only_by_the_legacy_entry_points() {
             .expect("getPackage proceeds once valueLookupLock is released");
     });
 }
+
+/// Java `invalidatePackages()` (`invalidateFilesUnderPathForTesting(EVERYTHING_MODIFIED)`).
+///
+/// PORT: the crate's tests have no file invalidation on a kept evaluator; every value is
+/// recomputed by a new evaluator over the same files and options (as
+/// `PackageLoadingTestCase::evaluate_package` does for the same Java call).
+fn invalidate_packages(t: &PackageLoadingTestCase) -> Arc<Evaluator> {
+    Arc::new(t.setup.evaluator())
+}
+
+/// Java `checkGetPackageFails(packageName, expectedMessage)`.
+// Java: com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:211 (test) PackageLoadingTest.checkGetPackageFails
+fn check_get_package_fails(
+    evaluator: &Evaluator,
+    events: &Arc<StoredEventHandler>,
+    package_name: &str,
+    expected_message: &str,
+) {
+    let e = get_package(evaluator, package_name, events).expect_err("NoSuchPackageException");
+    assert!(
+        e.get_message().contains(expected_message),
+        "{:?} does not contain {expected_message:?}",
+        e.get_message()
+    );
+}
+
+/// Java `getTarget(label)`: `getPackageManager().getTarget(reporter, label)`, the target of the
+/// label's package.
+// Java: com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:193 (test) PackageLoadingTest.getTarget
+fn get_target(
+    evaluator: &Evaluator,
+    events: &Arc<StoredEventHandler>,
+    label: &Label,
+) -> Result<Target, String> {
+    let pkg = get_package(evaluator, &label.get_package_name().to_string(), events)
+        .map_err(|e| e.get_message())?;
+    pkg.get_target(label.get_name())
+        .cloned()
+        .map_err(|e| e.get_message().to_string())
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:217 PackageLoadingTest.testGetPackage
+#[test]
+fn test_get_package() {
+    let t = PackageLoadingTestCase::new();
+    create_pkg1(&t);
+    let evaluator = Arc::new(t.setup.evaluator());
+    let events = Arc::new(StoredEventHandler::new());
+    let pkg1 = get_package(&evaluator, "pkg1", &events).expect("pkg1");
+    assert_eq!(pkg1.get_name(), "pkg1");
+    assert_eq!(
+        pkg1.get_filename().as_path().get_path_string(),
+        t.workspace_path("pkg1/BUILD")
+    );
+    let again = package_manager(&t, &evaluator)
+        .get_package(
+            events.clone(),
+            &PackageIdentifier::create_in_main_repo_str("pkg1"),
+        )
+        .expect("pkg1");
+    assert!(Arc::ptr_eq(&again, &pkg1));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:234 PackageLoadingTest.testGetNonexistentPackage
+#[test]
+fn test_get_nonexistent_package() {
+    let t = PackageLoadingTestCase::new();
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    check_get_package_fails(
+        &evaluator,
+        &events,
+        "not-there",
+        "no such package 'not-there': BUILD file not found",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:239 PackageLoadingTest.testGetPackageWithInvalidName
+#[test]
+fn test_get_package_with_invalid_name() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "invalidpackagename:42/BUILD",
+        &[
+            "load('//test_defs:foo_library.bzl', 'foo_library')",
+            "foo_library(name = 'foo') # a BUILD file",
+        ],
+    );
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    check_get_package_fails(
+        &evaluator,
+        &events,
+        "invalidpackagename:42",
+        "no such package 'invalidpackagename:42': Invalid package name 'invalidpackagename:42'",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:313 PackageLoadingTest.testGetTarget
+#[test]
+fn test_get_target() {
+    let t = PackageLoadingTestCase::new();
+    create_pkg1(&t);
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let label = Label::parse_canonical("//pkg1:foo").unwrap();
+    let target = get_target(&evaluator, &events, &label).expect("//pkg1:foo");
+    assert_eq!(target.get_label(), &label);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:321 PackageLoadingTest.testGetNonexistentTarget
+#[test]
+fn test_get_nonexistent_target() {
+    let t = PackageLoadingTestCase::new();
+    create_pkg1(&t);
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let e = get_target(
+        &evaluator,
+        &events,
+        &Label::parse_canonical("//pkg1:not-there").unwrap(),
+    )
+    .expect_err("NoSuchTargetException");
+    // TestUtils.createMissingTargetAssertionString("not-there", "pkg1", "/workspace", ""), used
+    // as a regular expression (`matches`).
+    let expected = format!(
+        "no such target '//pkg1:not-there': target 'not-there' not declared in package 'pkg1' \
+         defined by {}",
+        t.workspace_path("pkg1/BUILD")
+    );
+    assert!(
+        blaze_util::java_regex::Pattern::compile(&expected, 0)
+            .unwrap()
+            .matches(&e),
+        "{e:?} does not match {expected:?}"
+    );
+}
+
+/// A missing package is one for which no BUILD file can be found. The PackageCache caches
+/// failures of this kind until the next sync.
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:336 PackageLoadingTest.testRepeatedAttemptsToParseMissingPackage
+#[test]
+fn test_repeated_attempts_to_parse_missing_package() {
+    let t = PackageLoadingTestCase::new();
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    check_get_package_fails(
+        &evaluator,
+        &events,
+        "missing",
+        "no such package 'missing': BUILD file not found",
+    );
+
+    // Still missing:
+    check_get_package_fails(
+        &evaluator,
+        &events,
+        "missing",
+        "no such package 'missing': BUILD file not found",
+    );
+
+    // Update the BUILD file on disk so "missing" is no longer missing:
+    t.scratch_file("missing/BUILD", &["# an ok build file"]);
+
+    // Still missing:
+    check_get_package_fails(
+        &evaluator,
+        &events,
+        "missing",
+        "no such package 'missing': BUILD file not found",
+    );
+
+    let evaluator = invalidate_packages(&t);
+
+    // Found:
+    let missing = get_package(&evaluator, "missing", &events).expect("missing");
+
+    assert_eq!(missing.get_name(), "missing");
+}
+
+/// A broken package is one that exists but contains lexer/parser/evaluator errors. The
+/// PackageCache only makes one attempt to parse each package once found. (Java's comment: an
+/// unreadable BUILD file makes the IOException that breaks the package.)
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:370 PackageLoadingTest.testParseBrokenPackage
+#[test]
+fn test_parse_broken_package() {
+    let t = PackageLoadingTestCase::new();
+    // reporter.removeHandler(failFastHandler): the crate's test reporter has no fail-fast
+    // handler.
+
+    t.scratch_file("broken/BUILD", &[]);
+    let broken_build_file = t.setup.scratch.path("workspace/broken/BUILD");
+    broken_build_file.set_readable(false).unwrap();
+
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let e =
+        get_package(&evaluator, "broken", &events).expect_err("BuildFileContainsErrorsException");
+    assert_eq!(
+        e.kind(),
+        blaze_packages::exceptions::NoSuchPackageKind::BuildFileContainsErrors,
+        "{e:?}"
+    );
+    let expected = format!("{} (Permission denied)", t.workspace_path("broken/BUILD"));
+    assert!(e.get_message().contains(&expected), "{:?}", e.get_message());
+    // eventCollector.clear(): a new reporter for the rest of the test.
+    let events = Arc::new(StoredEventHandler::new());
+
+    // Update the BUILD file on disk so "broken" is no longer broken:
+    broken_build_file.set_readable(true).unwrap();
+    t.scratch_file("broken/BUILD", &["# an ok build file"]);
+
+    let evaluator = invalidate_packages(&t); //  resets cache of failures
+
+    let broken = get_package(&evaluator, "broken", &events).expect("broken");
+    assert_eq!(broken.get_name(), "broken");
+    assert!(events.get_events().is_empty(), "{:?}", events.get_events());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:392 PackageLoadingTest.testMovedBuildFileCausesReloadAfterSync
+#[test]
+fn test_moved_build_file_causes_reload_after_sync() {
+    let mut t = PackageLoadingTestCase::new();
+    // initializeSkyframeExecutor(doPackageLoadingChecks = false): the crate's tests make no
+    // PackageLoader comparison.
+
+    let build_file1 = t.setup.scratch.file(
+        "workspace/pkg/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')\nfoo_library(name = 'foo')",
+    );
+    let build_file2 = t.setup.scratch.file(
+        "otherroot/pkg/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')\nfoo_library(name = 'bar')",
+    );
+    // setOptions("--package_path=/workspace:/otherroot")
+    let options = package_options(&t, &[]);
+    t.setup.set_package_options(options);
+
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let old_pkg = get_package(&evaluator, "pkg", &events).expect("pkg");
+    assert!(Arc::ptr_eq(
+        &get_package(&evaluator, "pkg", &events).expect("pkg"),
+        &old_pkg
+    )); // change not yet visible
+    assert_eq!(old_pkg.get_filename().as_path(), build_file1);
+    assert_eq!(
+        old_pkg.get_source_root(),
+        &blaze_vfs::Root::from_path(t.setup.scratch.path("workspace"))
+    );
+
+    build_file1.delete().unwrap();
+    let evaluator = invalidate_packages(&t);
+
+    let new_pkg = get_package(&evaluator, "pkg", &events).expect("pkg");
+    assert!(!Arc::ptr_eq(&new_pkg, &old_pkg));
+    assert_eq!(new_pkg.get_filename().as_path(), build_file2);
+    assert_eq!(
+        new_pkg.get_source_root(),
+        &blaze_vfs::Root::from_path(t.setup.scratch.dir("otherroot"))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:504 PackageLoadingTest.testLocationForLabelCrossingSubpackage
+#[test]
+fn test_location_for_label_crossing_subpackage() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file("e/f/BUILD", &[]);
+    t.scratch_file(
+        "e/BUILD",
+        &[r#"# Whatever
+filegroup(
+    name = "fg",
+    srcs = ["f/g"],
+)
+"#],
+    );
+
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let _ = get_package(&evaluator, "e", &events);
+
+    let collected = events.get_events();
+    assert_eq!(collected.len(), 1, "{collected:?}");
+    assert_eq!(collected[0].get_location().expect("a location").line(), 2);
+}
+
+/// Static tests (i.e. no changes to filesystem, nor calls to sync).
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:525 PackageLoadingTest.testLabelValidity
+#[test]
+fn test_label_validity() {
+    let mut t = PackageLoadingTestCase::new();
+    // initializeSkyframeExecutor(doPackageLoadingChecks = false); removeHandler(failFastHandler).
+    set_up_cache_with_two_root_locator(&mut t);
+
+    t.setup.scratch.file("otherroot/c/d/foo.txt", "");
+
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let check =
+        |expected: bool, label: &str| assert_label_validity(&evaluator, &events, expected, label);
+
+    check(true, "//a:foo.txt");
+    check(true, "//a:bar/foo.txt");
+    check(false, "//a/bar:foo.txt"); //  no such package a/bar
+
+    check(true, "//b:foo.txt");
+    check(true, "//b:bar/foo.txt");
+    check(false, "//b/bar:foo.txt"); // no such package b/bar
+
+    check(true, "//c:foo.txt");
+    check(true, "//c:bar/foo.txt");
+    check(false, "//c/bar:foo.txt"); // no such package c/bar
+
+    check(true, "//c:foo.txt");
+
+    check(false, "//c:d/foo.txt"); // crosses boundary of c/d
+    check(true, "//c/d:foo.txt");
+
+    check(true, "//c:foo.txt");
+    check(true, "//c:e");
+    check(true, "//c:e/foo.txt");
+    check(false, "//c/e:foo.txt"); // no such package c/e
+
+    check(true, "//f:foo.txt");
+    check(true, "//f:g/foo.txt");
+    check(false, "//f/g:foo.txt"); // no such package f/g
+    check(false, "//f:g/h/foo.txt"); // crosses boundary of f/g/h
+    check(false, "//f/g:h/foo.txt"); // no such package f/g
+    check(true, "//f/g/h:foo.txt");
+}
+
+/// Dynamic tests of label validity.
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:566 PackageLoadingTest.testAddedBuildFileCausesLabelToBecomeInvalid
+#[test]
+fn test_added_build_file_causes_label_to_become_invalid() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "pkg/BUILD",
+        &[
+            "load('//test_defs:foo_library.bzl', 'foo_library')",
+            "foo_library(name = 'foo', srcs = ['x/y.cc'])",
+        ],
+    );
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+
+    assert_label_validity(&evaluator, &events, true, "//pkg:x/y.cc");
+
+    // The existence of this file makes 'x/y.cc' an invalid reference.
+    t.scratch_file("pkg/x/BUILD", &[]);
+
+    // but not yet...
+    assert_label_validity(&evaluator, &events, true, "//pkg:x/y.cc");
+
+    let evaluator = invalidate_packages(&t);
+
+    // now:
+    assert_package_loading_fails(
+        &evaluator,
+        &events,
+        "pkg",
+        "Label '//pkg:x/y.cc' is invalid because 'pkg/x' is a subpackage",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:656 PackageLoadingTest.testPackageFeatures
+#[test]
+fn test_package_features() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "peach/BUILD",
+        &[r#"load('//test_defs:foo_library.bzl', 'foo_library')
+package(features = ["crosstool_default_false"])
+
+foo_library(
+    name = "cc",
+    srcs = ["cc.cc"],
+)
+"#],
+    );
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    assert_eq!(
+        get_package(&evaluator, "peach", &events)
+            .expect("peach")
+            .get_package_args()
+            .features(),
+        &blaze_packages::package::package_args::FeatureSet::parse(&[
+            "crosstool_default_false".to_owned()
+        ])
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:673 PackageLoadingTest.testBrokenPackageOnMultiplePackagePathEntries
+#[test]
+fn test_broken_package_on_multiple_package_path_entries() {
+    let mut t = PackageLoadingTestCase::new();
+    // setOptions("--package_path=.:.")
+    t.set_package_options(|o| o.package_path = vec![".".to_owned(), ".".to_owned()]);
+    t.scratch_file("x/y/BUILD", &[]);
+    t.scratch_file(
+        "x/BUILD",
+        &[r#"genrule(
+    name = "x",
+    srcs = [],
+    outs = ["y/z.h"],
+    cmd = "",
+)
+"#],
+    );
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let p = get_package(&evaluator, "x", &events).expect("x");
+    assert!(p.contains_errors());
+}
+
+/// Regression test for b/230791645: non-deterministic location of input file targets.
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:693 PackageLoadingTest.testDeterminismOfInputFileLocation
+#[test]
+fn test_determinism_of_input_file_location() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "p/BUILD",
+        &[r#"load('//test_defs:foo_library.bzl', 'foo_library')
+
+foo_library(
+    name = "t1",
+    srcs = ["f.sh"],
+)
+
+foo_library(
+    name = "t2",
+    srcs = ["f.sh"],
+)
+"#],
+    );
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let p = get_package(&evaluator, "p", &events).expect("p");
+    let f = p.get_target("f.sh").expect("f.sh");
+    assert!(
+        matches!(f, Target::InputFile(_)),
+        "ClassCastException: {f:?} is not an InputFile"
+    );
+    assert_eq!(f.get_location().line, 3);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/pkgcache/PackageLoadingTest.java:715 PackageLoadingTest.testDeterminismOfFailureDetailOnMultipleLabelCrossingSubpackageBoundaryErrors
+#[test]
+fn test_determinism_of_failure_detail_on_multiple_label_crossing_subpackage_boundary_errors() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file("p/sub/BUILD", &[]);
+    t.scratch_file(
+        "p/BUILD",
+        &[r#"load('//test_defs:foo_library.bzl', 'foo_library')
+
+foo_library(name = "sub/a")
+
+foo_library(name = "sub/b")
+"#],
+    );
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    let p = get_package(&evaluator, "p", &events).expect("p");
+    let detail = p.get_failure_detail().expect("a failure detail").clone();
+    assert_eq!(
+        detail.code,
+        blaze_packages::exceptions::FailureCode::PackageLoading(
+            blaze_packages::exceptions::PackageLoadingCode::LabelCrossesPackageBoundary
+        )
+    );
+    // We used to non-deterministically pick a target whose label crossed a subpackage boundary,
+    // but now we deterministically pick the first one (alphabetically by target name).
+    assert!(
+        detail.message.starts_with("Label '//p:sub/a' is invalid"),
+        "{}",
+        detail.message
+    );
+}
+
+// PackageLoadingTest.testASTIsNotRetained (PackageLoadingTest.java:228) is not ported: it is jvm (a
+// reflection walk of the object graph), docs/not-ported.md paragraph "Added on 2026-12-23, 06:00".

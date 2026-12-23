@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
+use crate::log_util::LogUtil;
 use crate::termination_status::TerminationStatus;
 
 /// Port of the `java.io.ByteArrayOutputStream` values a [`CommandResult`] carries, including the
@@ -158,7 +159,30 @@ impl CommandResult {
 
     // Java: com/google/devtools/build/lib/shell/CommandResult.java:101 CommandResult.logThis
     pub(crate) fn log_this(&self) {
-        // PORT: skipped, FINER-level java.log logging.
+        // PORT: Java formats the texts lazily (LazyArgs), only when a record is logged; here they
+        // are made before the sink's level filter sees the records.
+        const CLASS: &str = "com.google.devtools.build.lib.shell.CommandResult";
+        blaze_util::server_logger::finer(CLASS, "logThis", &self.termination_status().to_string());
+
+        if self.stdout_stream().is_no_output_collected() {
+            return;
+        }
+        blaze_util::server_logger::finer(
+            CLASS,
+            "logThis",
+            &format!(
+                "Stdout: {}",
+                LogUtil::to_truncated_string(Some(&self.get_stdout()))
+            ),
+        );
+        blaze_util::server_logger::finer(
+            CLASS,
+            "logThis",
+            &format!(
+                "Stderr: {}",
+                LogUtil::to_truncated_string(Some(&self.get_stderr()))
+            ),
+        );
     }
 
     /// Returns a new builder.

@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use blaze_bzlmod::skyframe::{
-    BuiltinPackageLookup, BuiltinRepositoryDirectoryLookup, BzlmodConfig,
-    register_bzlmod_functions, register_lockfile_only_extension_functions,
+    BuiltinPackageLookup, BuiltinRepositoryDirectoryLookup, BzlmodConfig, register_bzlmod_functions,
 };
 use blaze_bzlmod_model::gson::JsonWriter;
 use blaze_bzlmod_model::{
@@ -457,7 +456,6 @@ impl Harness {
         // (SkyframeExecutor.java:1525). The lockfile and values-equal tests have no Java class.
         let builder = blaze_bzlmod::skyframe::precomputed::STARLARK_SEMANTICS
             .set(builder, self.starlark_semantics.clone());
-        let builder = register_lockfile_only_extension_functions(builder);
         f(builder).build()
     }
 

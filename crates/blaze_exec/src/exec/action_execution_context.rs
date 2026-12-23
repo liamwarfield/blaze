@@ -15,10 +15,9 @@ use blaze_events::{Clock, ExtendedEventHandler, Postable};
 use blaze_vfs::{FileSystemRef, Path};
 use indexmap::IndexMap;
 
-use crate::actions::action_execution::ActionContextRef;
 use crate::actions::{
-    ActionExecutionMetadata, ActionInputRef, ActionOwner, ExecException, FileArtifactValue,
-    InputMetadataProvider, Spawn, SpawnResult,
+    ActionExecutionMetadata, ActionInputRef, ActionOwner, ExecException, InputMetadataProvider,
+    Spawn, SpawnResult,
 };
 use crate::exec::spawn_log_context::SpawnLogContext;
 use crate::exec::spawn_runner::{ProgressStatus, SpawnExecutionContext};
@@ -580,153 +579,23 @@ pub trait ActionFinalizer: Send + Sync {
     ) -> Result<(), SpawnCacheError>;
 }
 
-/// The remote output tree of a [`RemoteActionFileSystem`]: the outputs of one action that exist
-/// only remotely (build without the bytes), what `RemoteExecutionService.downloadOutputs`
-/// injects instead of writing a file (`RemoteActionFileSystem.injectRemoteFile`), keyed by
-/// absolute path. The action's output metadata store stats its outputs through the action file
-/// system, which consults this tree before the local file system.
+/// The context `RemoteOutputTree`: registered when the command's output service is the remote
+/// module's `RemoteOutputService` with an input fetcher, whose action file system type is then
+/// the in-memory one (`REMOTE_FILE_SYSTEM`); the executor gives every action a
+/// [`RemoteActionFileSystem`], which holds that action's remote output tree
+/// (`RemoteInMemoryFileSystem`).
 ///
-/// One tree per action (Java's `RemoteInMemoryFileSystem` of the action's
-/// `RemoteActionFileSystem`), so an action result can only describe that action's outputs.
-/// A tree registered as the context `RemoteOutputTree` marks a build whose output service is
-/// the remote one (the executor then gives every action a [`RemoteActionFileSystem`]); it is
-/// also the injector of a spawn context without an action file system (tests, replay).
+/// PORT: Java asks the output service for its `actionFileSystemType()`; here whether this
+/// context is registered answers it, so the type holds nothing.
 ///
 /// [`RemoteActionFileSystem`]: crate::exec::remote_action_file_system::RemoteActionFileSystem
-// Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:927 RemoteActionFileSystem.RemoteInMemoryFileSystem
+// Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:86 RemoteOutputService.actionFileSystemType
 #[derive(Debug, Default)]
-pub struct RemoteOutputTree {
-    files:
-        parking_lot::Mutex<std::collections::HashMap<blaze_vfs::PathFragment, FileArtifactValue>>,
-    /// Whether an output metadata store took the tree ([`RemoteOutputTree::from_context`]): an
-    /// output injected into a tree that no store consults would be reported as not created.
-    attached: std::sync::atomic::AtomicBool,
-}
+pub struct RemoteOutputTree;
 
 impl RemoteOutputTree {
     pub fn new() -> RemoteOutputTree {
-        RemoteOutputTree::default()
-    }
-
-    /// `remoteOutputTree.injectFile(path, metadata)`.
-    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:943 RemoteInMemoryFileSystem.injectFile
-    pub fn inject_file(&self, path: blaze_vfs::PathFragment, metadata: FileArtifactValue) {
-        blaze_util::check_argument!(
-            metadata.is_remote(),
-            "metadata is not remote: {:?}",
-            metadata
-        );
-        self.files.lock().insert(path, metadata);
-    }
-
-    /// The injected metadata of the output at the absolute `path`, if any
-    /// (`remoteOutputTree.statIfFound(path, NOFOLLOW)` as a `FileStatusWithMetadata`).
-    pub fn get_metadata(&self, path: &blaze_vfs::PathFragment) -> Option<FileArtifactValue> {
-        self.files.lock().get(path).cloned()
-    }
-
-    /// Whether `path` is a directory of the tree: an ancestor of an injected file
-    /// (`injectFile` creates the parent directories).
-    pub fn is_directory(&self, path: &blaze_vfs::PathFragment) -> bool {
-        self.files
-            .lock()
-            .keys()
-            .any(|p| p != path && p.starts_with(path))
-    }
-
-    /// `remoteOutputTree.getPath(path).readdir(NOFOLLOW)`: `None` when `path` is not a
-    /// directory of the tree.
-    pub fn readdir(&self, path: &blaze_vfs::PathFragment) -> Option<Vec<blaze_vfs::Dirent>> {
-        let files = self.files.lock();
-        let mut entries: std::collections::BTreeMap<String, blaze_vfs::DirentType> =
-            std::collections::BTreeMap::new();
-        for file in files.keys() {
-            if file == path || !file.starts_with(path) {
-                continue;
-            }
-            let relative = file.relative_to(path);
-            let mut segments = relative.segments();
-            let Some(first) = segments.next() else {
-                continue;
-            };
-            let type_ = if segments.next().is_some() {
-                blaze_vfs::DirentType::Directory
-            } else {
-                blaze_vfs::DirentType::File
-            };
-            entries.insert(first.to_string(), type_);
-        }
-        if entries.is_empty() {
-            return None;
-        }
-        Some(
-            entries
-                .into_iter()
-                .map(|(name, type_)| blaze_vfs::Dirent::new(name, type_))
-                .collect(),
-        )
-    }
-
-    /// `remoteOutputTree.renameTo(src, dst)` for a file; false (Java's `FileNotFoundException`)
-    /// when the tree has no file at `src`.
-    pub fn rename(&self, src: &blaze_vfs::PathFragment, dst: &blaze_vfs::PathFragment) -> bool {
-        let mut files = self.files.lock();
-        match files.remove(src) {
-            Some(metadata) => {
-                files.insert(dst.clone(), metadata);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// The injected files below the directory `dir` (absolute), with their paths relative to
-    /// `dir`, sorted by path: the remote part of a directory listing of the action file system
-    /// (`RemoteActionFileSystem.readdir` merges the remote output tree's entries with the local
-    /// ones), as `TreeArtifactValue.visitTree` sees it for a tree artifact whose files were not
-    /// downloaded.
-    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:831 RemoteActionFileSystem.readdir
-    pub fn get_files_under(
-        &self,
-        dir: &blaze_vfs::PathFragment,
-    ) -> Vec<(blaze_vfs::PathFragment, FileArtifactValue)> {
-        let mut files: Vec<(blaze_vfs::PathFragment, FileArtifactValue)> = self
-            .files
-            .lock()
-            .iter()
-            .filter(|(path, _)| path != &dir && path.starts_with(dir))
-            .map(|(path, metadata)| (path.relative_to(dir), metadata.clone()))
-            .collect();
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        files
-    }
-
-    /// Forgets the output at `path` (`remoteOutputTree.getPath(path).delete()`); true iff it
-    /// was there.
-    pub fn remove(&self, path: &blaze_vfs::PathFragment) -> bool {
-        self.files.lock().remove(path).is_some()
-    }
-
-    /// The tree registered as the context `RemoteOutputTree` (`context` is the registry's
-    /// entry for that type), if any.
-    pub fn from_context(context: Option<ActionContextRef>) -> Option<Arc<RemoteOutputTree>> {
-        context.and_then(|c| c.downcast::<RemoteOutputTree>().ok())
-    }
-
-    /// [`RemoteOutputTree::from_context`] for an output metadata store, which consults the tree
-    /// from then on (see [`RemoteOutputTree::is_attached`]).
-    pub fn for_output_metadata_store(
-        context: Option<ActionContextRef>,
-    ) -> Option<Arc<RemoteOutputTree>> {
-        let tree = RemoteOutputTree::from_context(context)?;
-        tree.attached
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        Some(tree)
-    }
-
-    /// Whether an output metadata store consults this tree.
-    pub fn is_attached(&self) -> bool {
-        self.attached.load(std::sync::atomic::Ordering::SeqCst)
+        RemoteOutputTree
     }
 }
 

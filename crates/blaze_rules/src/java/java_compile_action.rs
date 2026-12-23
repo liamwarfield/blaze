@@ -27,7 +27,6 @@ use blaze_actions::analysis::actions::path_mappers;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_exec::actions::action_adapters::{ActionMetadataSnapshot, artifact_input};
-use blaze_exec::actions::action_execution_metadata::ActionExecutionMetadata;
 use blaze_exec::actions::execution_requirements::REMOTE_EXECUTION_INLINE_OUTPUTS;
 use blaze_exec::actions::{
     ActionExecutionException, ActionInputRef, ActionResult, EnvironmentalExecException,
@@ -610,7 +609,7 @@ impl JavaCompileAction {
         let mandatory_outputs: Option<HashSet<ActionInputRef>> =
             only_mandatory_output.map(|o| std::iter::once(artifact_input(o)).collect());
         Ok(SimpleSpawn::new(
-            Arc::new(JavaActionMetadata(ActionMetadataSnapshot::of(self))),
+            ActionMetadataSnapshot::of(self),
             expanded.arguments().to_vec(),
             environment,
             self.get_execution_info(),
@@ -799,43 +798,6 @@ impl JavaCompileAction {
     }
 }
 
-/// `ActionExecutionMetadata` of a Java compile spawn: the action's metadata, with
-/// `mayModifySpawnOutputsAfterExecution()` true.
-// Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:726 JavaCompileAction.mayModifySpawnOutputsAfterExecution
-// Java: com/google/devtools/build/lib/rules/java/JavaHeaderCompileAction.java:161 JavaHeaderCompileAction.mayModifySpawnOutputsAfterExecution
-#[derive(Debug)]
-pub(crate) struct JavaActionMetadata(pub Arc<ActionMetadataSnapshot>);
-
-impl ActionExecutionMetadata for JavaActionMetadata {
-    fn get_mnemonic(&self) -> String {
-        self.0.get_mnemonic()
-    }
-    fn get_progress_message(&self) -> Option<String> {
-        self.0.get_progress_message()
-    }
-    fn get_owner(&self) -> &blaze_exec::actions::ActionOwner {
-        self.0.get_owner()
-    }
-    fn get_primary_output(&self) -> Option<ActionInputRef> {
-        self.0.get_primary_output()
-    }
-    fn get_execution_platform(&self) -> Option<&blaze_exec::actions::PlatformInfo> {
-        self.0.get_execution_platform()
-    }
-    fn pretty_print(&self) -> String {
-        self.0.pretty_print()
-    }
-    fn describe(&self) -> String {
-        self.0.describe()
-    }
-    fn may_modify_spawn_outputs_after_execution(&self) -> bool {
-        // Causes of spawn output modification after execution:
-        // - Fallback to the full classpath with --experimental_java_classpath=bazel.
-        // - In-place rewriting of .jdeps files with --experimental_output_paths=strip.
-        true
-    }
-}
-
 // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:887 JavaCompileAction.createFailureDetail
 pub(crate) fn create_failure_detail(
     message: &str,
@@ -980,6 +942,14 @@ fn read_executor_jdeps(
 impl Action for JavaCompileAction {
     fn java_class_name(&self) -> &'static str {
         "com.google.devtools.build.lib.rules.java.JavaCompileAction"
+    }
+
+    // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:726 JavaCompileAction.mayModifySpawnOutputsAfterExecution
+    fn may_modify_spawn_outputs_after_execution(&self) -> bool {
+        // Causes of spawn output modification after execution:
+        // - Fallback to the full classpath with --experimental_java_classpath=bazel.
+        // - In-place rewriting of .jdeps files with --experimental_output_paths=strip.
+        true
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:590 JavaCompileAction.getExtraActionInfo

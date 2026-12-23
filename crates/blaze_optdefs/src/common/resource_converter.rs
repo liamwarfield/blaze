@@ -1009,7 +1009,7 @@ mod tests {
         });
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/util/CpuResourceConverterTest.java:25 CpuResourceConverterTest.testConstructor_correctMinAndMaxValues
+    // Java: src/test/java/com/google/devtools/build/lib/util/CpuResourceConverterTest.java:26 CpuResourceConverterTest.testConstructor_correctMinAndMaxValues
     #[test]
     fn test_constructor_correct_min_and_max_values() {
         let c = CpuResourceConverter::inner();

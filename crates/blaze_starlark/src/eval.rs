@@ -812,6 +812,20 @@ pub fn exec_module(
     ctx: &ThreadContext,
     opts: &EvalOptions,
 ) -> Result<FrozenModule, EvalError> {
+    exec_module_then(compiled, globals, loads, ctx, opts, |_| {})
+}
+
+/// [`exec_module`], first calling `before_eval` with the module (the debugger branch of
+/// [`exec_build_module`] marks the module's heap there).
+// PORT: no Java counterpart (see exec_build_module).
+fn exec_module_then(
+    compiled: CompiledFile,
+    globals: &Globals,
+    loads: &LoadMap,
+    ctx: &ThreadContext,
+    opts: &EvalOptions,
+    before_eval: impl for<'v> FnOnce(&Module<'v>),
+) -> Result<FrozenModule, EvalError> {
     let java_function_types = compiled.java_function_types();
     let ast = compiled.ast;
     let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
@@ -827,6 +841,7 @@ pub fn exec_module(
     }
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
+            before_eval(&module);
             {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
@@ -903,13 +918,21 @@ pub fn exec_module_discard(
 }
 
 /// [`exec_module_discard`] for a BUILD file, keeping the module when its thread handed model
-/// objects cells for its values. `testing.analysis_test` builds a rule class in a BUILD thread,
-/// and the rule class's attributes (their transitions, computed defaults) and implementation can
-/// be values the thread made, not frozen yet ([`register_pending_freeze`]). When the evaluation
-/// handed out such a cell (also an evaluation that failed: the package keeps the targets made
-/// before the error), the module is frozen at its end, which fills the cells, and its frozen heap
-/// is returned for the package to keep for its targets, as it keeps the heaps of the .bzl files it
-/// loaded. A BUILD file that handed out no cell is discarded, as before.
+/// objects cells for its values or any handle (`heap_stamp::current_for_handle`, also one for a
+/// value frozen elsewhere, such as a function of a loaded .bzl file). `testing.analysis_test`
+/// builds a rule class in a BUILD thread, and the rule class's attributes (their transitions,
+/// computed defaults) and implementation can be values the thread made, not frozen yet
+/// ([`register_pending_freeze`]). When the evaluation handed out a cell or a handle (also an
+/// evaluation that failed: the package keeps the targets made before the error), the module is
+/// frozen at its end, which fills the cells, and its frozen heap is returned for the package to
+/// keep for its targets, as it keeps the heaps of the .bzl files it loaded. A BUILD file that
+/// handed out neither is discarded, as before. The cost: a BUILD file whose thread takes a handle
+/// (today `testing.analysis_test` and the like) is frozen and kept with its package, in every
+/// build.
+///
+/// Stamps are debug-only, the keep is not: in a debug build the module's frozen heap also gets a
+/// liveness sentinel, as a .bzl module's does (crates/blaze_sky_loading `bzl_load.rs`
+/// exec_module_with_context), and a kept heap is registered under it (`heap_stamp::register_owner`).
 ///
 /// PORT: Blaze-only (decision D7). Java's model objects hold the live objects, which the
 /// package's targets keep (Packageoid.targets, Rule.ruleClass, RuleClass.attributeProvider).
@@ -921,11 +944,22 @@ pub fn exec_build_module(
     ctx: &ThreadContext,
     opts: &EvalOptions,
 ) -> (Result<(), EvalError>, Option<FrozenHeapRef>) {
+    // Each evaluation starts and ends its own record (heap_stamp::begin_module, end_module), also
+    // on a reused thread context, and puts back the stamp that was current before it.
+    let previous_stamp = crate::heap_stamp::current(ctx);
     if crate::debug::debugger().is_some() {
-        return match exec_module(compiled, globals, loads, ctx, opts) {
+        let stamp = std::cell::Cell::new(crate::heap_stamp::HeapStamp::UNKNOWN);
+        let outcome = exec_module_then(compiled, globals, loads, ctx, opts, |module| {
+            stamp.set(crate::heap_stamp::begin_module(ctx, module.frozen_heap()));
+        });
+        let handle_taken = crate::heap_stamp::end_module(ctx, previous_stamp);
+        return match outcome {
             Ok(frozen) => {
-                let kept =
-                    has_frozen_pending_freezes(&frozen).then(|| frozen.frozen_heap().clone());
+                let kept = (has_frozen_pending_freezes(&frozen) || handle_taken)
+                    .then(|| frozen.frozen_heap().clone());
+                if let Some(heap) = &kept {
+                    crate::heap_stamp::register_owner(heap, stamp.get());
+                }
                 (Ok(()), kept)
             }
             // PORT: under the debugger `exec_module` freezes only a module that evaluated
@@ -939,6 +973,7 @@ pub fn exec_build_module(
     let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
+            let stamp = crate::heap_stamp::begin_module(ctx, module.frozen_heap());
             let result = {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
@@ -952,21 +987,29 @@ pub fn exec_build_module(
                 record_computation_steps(&eval, opts);
                 result.map(|_| ()).map_err(|e| EvalError::from_starlark(&e))
             };
-            if first_pending_site(&module).is_none() {
+            let handle_taken = crate::heap_stamp::end_module(ctx, previous_stamp);
+            if first_pending_site(&module).is_none() && !handle_taken {
                 return (result, None);
             }
             match module.freeze() {
-                Ok(frozen) => (result, Some(frozen.frozen_heap().clone())),
+                Ok(frozen) => {
+                    crate::heap_stamp::register_owner(frozen.frozen_heap(), stamp);
+                    (result, Some(frozen.frozen_heap().clone()))
+                }
                 Err(e) => panic!(
                     "IllegalStateException: the BUILD module, whose thread handed model objects \
-                     cells for its values, cannot be frozen: {e:?}"
+                     cells for its values or handles, cannot be frozen: {e:?}"
                 ),
             }
         })
     });
     match std::panic::catch_unwind(run) {
         Ok(outcome) => outcome,
-        Err(p) => (Err(panic_error(p)), None),
+        Err(p) => {
+            // The evaluation unwound before end_module: reset the thread's record.
+            crate::heap_stamp::end_module(ctx, previous_stamp);
+            (Err(panic_error(p)), None)
+        }
     }
 }
 

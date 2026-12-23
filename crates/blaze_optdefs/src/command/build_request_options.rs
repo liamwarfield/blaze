@@ -465,8 +465,17 @@ fn jobs_check_and_limit(
         )));
     }
     if (value as f64) > c.max_value as f64 {
-        // PORT: Java logs a warning through GoogleLogger (Flag remoteWorker "jobs" ... was set too
-        // high); logging is not ported.
+        // logger.atWarning() of BuildRequestOptions.java:545.
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.buildtool.BuildRequestOptions$JobsConverter",
+            "checkAndLimit",
+            &format!(
+                "Flag remoteWorker \"jobs\" ('{}') was set too high. This is a result of passing \
+                 large values to --local_resources or --jobs. Using '{}' jobs",
+                value, c.max_value
+            ),
+            None,
+        );
         return Ok(c.max_value);
     }
     Ok(value)

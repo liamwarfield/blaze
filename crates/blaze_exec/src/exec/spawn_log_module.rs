@@ -9,10 +9,12 @@ use blaze_events::{Event, EventHandler};
 use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
+use blaze_vfs::syscall_cache::XattrProvider;
 use blaze_vfs::{FileSystemExt, FileSystemRef, Path, PathFragment};
 
 use super::compact_spawn_log_context::CompactSpawnLogContext;
 use super::expanded_spawn_log_context::{Encoding, ExpandedSpawnLogContext};
+use super::module_output_service::ModuleOutputService;
 use super::spawn_log_context::SpawnLogContext;
 
 // Java: com/google/devtools/build/lib/bazel/SpawnLogModule.java:49 SpawnLogModule.EXEC_LOG_FILENAME
@@ -43,6 +45,11 @@ pub struct SpawnLogModuleEnv<'a> {
     pub command_id: &'a str,
     /// `getReporter()`.
     pub reporter: Arc<dyn EventHandler>,
+    /// `getXattrProvider()`: the command's syscall cache.
+    pub xattr_provider: Arc<dyn XattrProvider>,
+    /// `getOutputService()` when it is a module's ([`ModuleOutputService`]). `None` is the
+    /// other output services, whose `getXattrProvider(delegate)` is the default (the delegate).
+    pub output_service: Option<Arc<dyn ModuleOutputService>>,
 }
 
 /// An `AbruptExitException` carrying `DetailedExitCode.of(failureDetail)`, as handed to
@@ -124,8 +131,7 @@ impl SpawnLogModule {
         }
 
         let output_base = env.output_base;
-        // PORT: `getOutputServiceAwareXattrProvider` is the file system's fast digest (see
-        // `compute_digest`).
+        let xattr_provider = Self::get_output_service_aware_xattr_provider(env);
 
         if let Some(compact_file) = &execution_options.execution_log_compact_file {
             let output_path = Self::get_absolute_path(compact_file.get(), env);
@@ -141,6 +147,7 @@ impl SpawnLogModule {
                     env.sibling_repository_layout,
                     env.remote_options.clone(),
                     env.file_system.get_digest_function(),
+                    Arc::clone(&xattr_provider),
                     env.command_id.to_string(),
                     Arc::clone(&env.reporter),
                 )
@@ -173,11 +180,23 @@ impl SpawnLogModule {
                     env.exec_root.as_fragment().clone(),
                     env.remote_options.clone(),
                     env.file_system.get_digest_function(),
+                    xattr_provider,
                 )
                 .map_err(InitError::Io)?,
             ));
         }
         Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/bazel/SpawnLogModule.java:152 SpawnLogModule.getOutputServiceAwareXattrProvider
+    fn get_output_service_aware_xattr_provider(
+        env: &SpawnLogModuleEnv<'_>,
+    ) -> Arc<dyn XattrProvider> {
+        let xattr_provider = Arc::clone(&env.xattr_provider);
+        match &env.output_service {
+            None => xattr_provider,
+            Some(output_service) => Arc::clone(output_service).get_xattr_provider(xattr_provider),
+        }
     }
 
     /// If the given path is absolute path, leave it as it is. If the given path is a relative

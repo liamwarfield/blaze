@@ -940,3 +940,28 @@ fn process_wrapper_options_come_from_local_execution_options() {
     );
     assert!(functions.services.process_wrapper_graceful_sigterm);
 }
+
+/// Not a Java test: `Scratch::file` refuses an absolute name and a name that leaves the
+/// workspace with `..`, and creates nothing for them; a `..` that stays inside is accepted.
+#[test]
+fn blaze_only_scratch_refuses_names_outside_its_directory() {
+    let s = Scratch::new();
+    let root = s.workspace.parent().unwrap().to_path_buf();
+    let absolute = root.join("scratch-escape-absolute");
+    let names = [
+        absolute.to_str().unwrap().to_owned(),
+        "../scratch-escape".to_owned(),
+        "a/../../scratch-escape".to_owned(),
+    ];
+    for name in &names {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.file(name, "x");
+        }));
+        assert!(refused.is_err(), "{name} was accepted");
+    }
+    assert!(!absolute.exists());
+    assert!(!root.join("scratch-escape").exists());
+    assert!(!s.workspace.join("a").exists());
+    s.file("a/./../b", "y");
+    assert_eq!(std::fs::read_to_string(s.workspace.join("b")).unwrap(), "y");
+}

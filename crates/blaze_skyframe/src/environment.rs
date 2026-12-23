@@ -490,6 +490,34 @@ impl<'a> Environment<'a> {
         Ok(())
     }
 
+    /// Whether a restarted evaluation of this node would not start now: the evaluator's
+    /// interrupt flag is set, the evaluation is aborting (Java's `preventNewEvaluations`, which
+    /// `run.aborting` ports), or the evaluation's visitor blocks new actions (an interrupt, or an
+    /// unhandled throwable under FAIL_FAST, the mode of the product's analysis visitor with a
+    /// CPU-heavy pool and of its merged analysis-and-execution visitor).
+    ///
+    /// For a function that waits outside the environment's requests (the shared action's wait,
+    /// crates/blaze_sky_exec): where Java's function returns with values missing and its re-run
+    /// would be enqueued later, that re-run never starts in these states, so the waiting function
+    /// stops waiting instead.
+    ///
+    /// It reads the evaluation's state only, not the error-bubbling state that
+    /// `check_interrupted` reads; it is meant for code that does not run during bubbling.
+    ///
+    /// PORT: Java has no such method. Its functions do not block for a re-run; the checks are
+    /// made where the re-run is enqueued and where its task starts (cites below).
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:234 NodeEntryVisitor.innerEnqueueEvaluation
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:179 NodeEntryVisitor.shouldPreventNewEvaluations
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:429 AbstractQueueVisitor.WrappedRunnable.run
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:489 AbstractQueueVisitor.blockNewActions
+    // Java: com/google/devtools/build/lib/runtime/QuiescingExecutorsImpl.java:132 QuiescingExecutorsImpl.getAnalysisExecutor
+    // Java: com/google/devtools/build/lib/runtime/QuiescingExecutorsImpl.java:148 QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor
+    pub fn new_evaluations_prevented(&self) -> bool {
+        self.run.ev.interrupt_flag().load(Ordering::SeqCst)
+            || self.run.aborting.load(Ordering::SeqCst)
+            || self.run.visitor_blocks_new_actions()
+    }
+
     /// Java: `SkyFunctionEnvironment.getExceptionLatchForTesting()` is released (it stays
     /// released during error bubbling).
     #[cfg(test)]
@@ -612,6 +640,34 @@ impl<'a> Environment<'a> {
         });
         if interrupted {
             future.cancel(/* may_interrupt_if_running= */ true);
+            return Err(Interrupted);
+        }
+        // The future completed after the evaluation was interrupted or failed (the loop reads
+        // the future first): Java's run returned with the future pending and its re-run, enqueued
+        // when the future completes (NodeEntryVisitor.java:161-169), never starts
+        // (NodeEntryVisitor.java:234-238; AbstractQueueVisitor.java:429-433). The run does not
+        // go on as that re-run: the wait ends with `Interrupted`, as when the loop sees the stop
+        // first.
+        // PORT: Java's run goes on to its end with `valuesMissing()` true and returns null; its
+        // node, registered with the deps the run requested (AbstractParallelEvaluator.java:696,
+        // :762-771) and with an external dep (:722-724, :777), stays in flight and is a
+        // candidate of error bubbling. Here the function's code after the call sees
+        // `Interrupted`, and the node ends `undone(Aborted)` without `awaits_deps`
+        // (`Ret::Abandoned`; after an interrupt `undone(Interrupted)`), so bubbling does not count
+        // it, and the deps requested since the last blocking request are not registered. No
+        // product function calls this (the shared action's wait is its own,
+        // crates/blaze_sky_exec); step A-4b of the restart plan (erratum 15, section 3) brings
+        // Java's form.
+        // The same when the visitor blocks new actions (an unhandled throwable with FAIL_FAST,
+        // which the product's analysis visitor with a CPU-heavy pool and its merged
+        // analysis-and-execution visitor use, lib/runtime/QuiescingExecutorsImpl.java:132-140,
+        // :147-165): the re-run is a task of that visitor and returns unrun
+        // (AbstractQueueVisitor.java:429-433, :489-491); `resolve` then ends the node as
+        // abandoned, not interrupted (`Ret::Abandoned`).
+        // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:234 NodeEntryVisitor.innerEnqueueEvaluation
+        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:429 AbstractQueueVisitor.WrappedRunnable.run
+        self.check_interrupted()?;
+        if self.run.visitor_blocks_new_actions() {
             return Err(Interrupted);
         }
         Ok(())

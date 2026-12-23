@@ -8,8 +8,6 @@
 //! ```ignore
 //! let config = Arc::new(BzlmodConfig::from_repository_options(&repo_options, ...)?);
 //! let builder = register_bzlmod_functions(EvaluatorBuilder::new(), config.clone());
-//! // Until SingleExtensionEvalFunction is ported:
-//! let builder = register_lockfile_only_extension_functions(builder);
 //! let evaluator = builder.build();
 //! ```
 //!
@@ -22,15 +20,14 @@
 //! as `ModCommand` does). After the command, [`after_command`] writes the workspace and hidden
 //! lockfiles from the evaluator's values.
 //!
-//! # The module extension seam
+//! # The module extension functions
 //!
-//! SINGLE_EXTENSION_EVAL (`SingleExtensionEvalFunction`, which runs Starlark) is not ported here.
-//! [`register_lockfile_only_extension_functions`] registers a placeholder that answers
-//! [`SingleExtensionEvalKey`] from the lockfiles only (and fails with EXTENSION_EVAL_ERROR
-//! otherwise), plus `SingleExtensionFunction` for [`SingleExtensionKey`]. The lead that ports
-//! extension evaluation registers its functions for these same keys instead of calling it; the
-//! values must be [`SingleExtensionValue`]s (`lock_file_info` set in UPDATE/REFRESH mode, as
-//! [`after_command`] requires).
+//! SINGLE_EXTENSION_EVAL (`SingleExtensionEvalFunction`, which runs Starlark) and
+//! SINGLE_EXTENSION (`SingleExtensionFunction`) for [`SingleExtensionEvalKey`] and
+//! [`SingleExtensionKey`] are registered by crates/blaze_repo_rules (`registration.rs`), which
+//! is above this crate; [`check_single_extension`] is the part of `SingleExtensionFunction` held
+//! here. Their values are [`SingleExtensionValue`]s (`lock_file_info` set in UPDATE/REFRESH mode,
+//! as [`after_command`] requires).
 //!
 //! # Other seams
 //!
@@ -46,13 +43,13 @@
 pub mod config;
 pub mod debug_print;
 pub mod dep_graph_function;
-pub mod extension_placeholder;
 pub mod keys;
 pub mod lock_file;
 pub mod module_file_function;
 pub mod precomputed;
 pub mod registry_functions;
 pub mod resolution_function;
+pub mod single_extension_function;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,9 +64,6 @@ pub use config::BuiltinRepositoryDirectoryLookup;
 pub use config::{
     BAZEL_VERSION, BzlmodConfig, BzlmodConfigError, RepositoryDirectoryLookup, builtin_modules,
 };
-pub use extension_placeholder::{
-    check_single_extension, compute_single_extension, register_lockfile_only_extension_functions,
-};
 pub use keys::{
     BazelDepGraphKey, BazelLockFileKey, BazelModuleInspectorKey, BazelModuleResolutionKey,
     ModuleFileKey, ModuleFileValue, RegistryKey, RepoSpecKey, RepoSpecValue,
@@ -82,6 +76,7 @@ pub use module_file_function::{PackageLookup, PackageLookupResult};
 pub use precomputed::{
     ClientEnvironmentKey, EnvironmentVariableValue, Precomputed, PrecomputedKey, PrecomputedValue,
 };
+pub use single_extension_function::check_single_extension;
 
 /// `throw new XFunctionException(cause, transience)`.
 pub(crate) fn throw(cause: ExternalDepsException, transience: Transience) -> ComputeError {
@@ -117,8 +112,8 @@ pub(crate) fn java_io_message(path: &Path, e: &std::io::Error) -> String {
 ///
 /// The functions: MODULE_FILE, BAZEL_MODULE_RESOLUTION, BAZEL_DEP_GRAPH,
 /// BAZEL_MODULE_INSPECTION, BAZEL_LOCK_FILE, REGISTRY, REPO_SPEC, YANKED_VERSIONS and
-/// CLIENT_ENVIRONMENT_VARIABLE. SINGLE_EXTENSION_EVAL and SINGLE_EXTENSION are not registered;
-/// see [`register_lockfile_only_extension_functions`].
+/// CLIENT_ENVIRONMENT_VARIABLE. SINGLE_EXTENSION_EVAL and SINGLE_EXTENSION are registered by
+/// crates/blaze_repo_rules (`registration.rs`).
 // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:745 BazelRepositoryModule.getPrecomputedValues
 pub fn register_bzlmod_functions(
     builder: EvaluatorBuilder,

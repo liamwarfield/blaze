@@ -386,11 +386,20 @@ impl AnsiTerminalPrinter {
             }
             Ok(())
         })();
-        if result.is_err() {
+        if let Err(e) = result {
             // AnsiTerminal state is now considered to be inconsistent - coloring
             // should be disabled to prevent future use of AnsiTerminal instance.
-            // PORT: Java logs "Disabling coloring due to exception" at WARNING; logging is not
-            // ported.
+            // logger.atWarning().withCause(e) of AnsiTerminalPrinter.java:151; the cause is the
+            // `toString()` of the `IOException`.
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.util.io.AnsiTerminalPrinter",
+                "setupTerminal",
+                "Disabling coloring due to exception",
+                Some(&format!(
+                    "java.io.IOException: {}",
+                    blaze_util::io::io_exception_message(&e)
+                )),
+            );
             st.use_color = false;
         }
     }

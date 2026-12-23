@@ -2847,6 +2847,7 @@ mod tests {
 
     use super::*;
 
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContextTest.java:29 StarlarkBaseExternalContextTest.docSupportedFormats
     #[test]
     fn doc_supported_formats() {
         let expected = decompressor::readable_supported_formats("\"", "\"", "or");

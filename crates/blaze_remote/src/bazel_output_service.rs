@@ -262,13 +262,6 @@ impl BazelOutputService {
         "BazelOutputService".to_string()
     }
 
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:722 BazelOutputService.canCreateSymlinkTree
-    pub fn can_create_symlink_tree(&self) -> bool {
-        false
-    }
-
-    // PORT: skipped, never called (canCreateSymlinkTree is false; Java throws UnsupportedOperationException): BazelOutputService.createSymlinkTree
-
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:272 BazelOutputService.startBuild
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:355 BazelOutputService.stageArtifacts
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:395 BazelOutputService.finalizeBuild
@@ -873,6 +866,23 @@ impl RequestSizeLimitingActionFinalizer<'_> {
     }
 }
 
+/// The symlink-tree part of `OutputService`, which `SymlinkTreeStrategy` reads.
+impl blaze_exec::exec::symlink_tree_strategy::OutputService for BazelOutputService {
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:722 BazelOutputService.canCreateSymlinkTree
+    fn can_create_symlink_tree(&self) -> bool {
+        false
+    }
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:727 BazelOutputService.createSymlinkTree
+    fn create_symlink_tree(
+        &self,
+        _symlinks: &std::collections::BTreeMap<PathFragment, Option<PathFragment>>,
+        _symlink_tree_root: &PathFragment,
+    ) -> Result<(), blaze_exec::actions::ExecException> {
+        panic!("UnsupportedOperationException")
+    }
+}
+
 impl blaze_exec::exec::module_output_service::ModuleOutputService for BazelOutputService {
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:132 BazelOutputService.getFileSystemName
     fn get_file_system_name(&self, output_base_file_system_name: &str) -> String {
@@ -926,12 +936,50 @@ impl blaze_exec::exec::module_output_service::ModuleOutputService for BazelOutpu
     }
 
     // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:770 BazelOutputService.getXattrProvider
+    fn get_xattr_provider(
+        self: Arc<Self>,
+        delegate: Arc<dyn blaze_vfs::syscall_cache::XattrProvider>,
+    ) -> Arc<dyn blaze_vfs::syscall_cache::XattrProvider> {
+        Arc::new(BazelOutputServiceXattrProvider {
+            service: self,
+            delegate,
+        })
+    }
+}
+
+/// The `DelegatingXattrProvider` that `getXattrProvider(delegate)` returns: the fast digest of a
+/// path under the output path (or its target) is the server's; any other path, and every
+/// extended attribute, is the delegate's.
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:771 BazelOutputService.getXattrProvider
+struct BazelOutputServiceXattrProvider {
+    service: Arc<BazelOutputService>,
+    delegate: Arc<dyn blaze_vfs::syscall_cache::XattrProvider>,
+}
+
+impl blaze_vfs::syscall_cache::XattrProvider for BazelOutputServiceXattrProvider {
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:774 BazelOutputService.getXattrProvider
     fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        match BazelOutputService::get_fast_digest(self, path)? {
-            // super.getFastDigest(path): the delegate, the syscall cache (the path's own).
-            FastDigest::Delegate => path.get_fast_digest(),
+        match self.service.get_fast_digest(path)? {
+            // super.getFastDigest(path): the delegate's.
+            FastDigest::Delegate => self.delegate.get_fast_digest(path),
             FastDigest::Answer(digest) => Ok(digest),
         }
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:56 XattrProvider.DelegatingXattrProvider.getxattr
+    fn getxattr(&self, path: &Path, xattr_name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, xattr_name)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:61 XattrProvider.DelegatingXattrProvider.getxattr
+    fn getxattr_with(
+        &self,
+        path: &Path,
+        xattr_name: &str,
+        follow_symlinks: blaze_vfs::Symlinks,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate
+            .getxattr_with(path, xattr_name, follow_symlinks)
     }
 }
 

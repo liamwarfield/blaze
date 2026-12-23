@@ -15,10 +15,11 @@ use std::io;
 use std::sync::Arc;
 
 use blaze_vfs::syscall_cache::XattrProvider;
-use blaze_vfs::{ModifiedFileSet, Path, PathFragment};
+use blaze_vfs::{ModifiedFileSet, PathFragment};
 
 use crate::actions::ExecException;
 use crate::exec::spawn_strategy_registry::AbruptExitException;
+use crate::exec::symlink_tree_strategy::OutputService;
 
 /// A `FileStatusWithDigest` of the output service's `BatchStat`: what the service says about one
 /// path. Only `isFile`, `isDirectory`, `isSymbolicLink`, `getSize`, `getLastModifiedTime` and
@@ -70,9 +71,10 @@ impl OutputServiceFileStatus {
 }
 
 /// The `OutputService` operations of a module's output service that Bazel calls outside the
-/// remote module (see the module documentation).
+/// remote module (see the module documentation). The symlink-tree operations are the
+/// supertrait's, so the service is also the one `SymlinkTreeStrategy` gets.
 // Java: com/google/devtools/build/lib/vfs/OutputService.java:56 OutputService
-pub trait ModuleOutputService: Send + Sync {
+pub trait ModuleOutputService: OutputService + Send + Sync {
     /// `getFileSystemName(outputBaseFileSystemName)`.
     // Java: com/google/devtools/build/lib/vfs/OutputService.java:120 OutputService.getFileSystemName
     fn get_file_system_name(&self, output_base_file_system_name: &str) -> String;
@@ -104,19 +106,12 @@ pub trait ModuleOutputService: Send + Sync {
         exec_paths: &[PathFragment],
     ) -> io::Result<Vec<Option<OutputServiceFileStatus>>>;
 
-    /// `getXattrProvider(delegate).getFastDigest(path)` with the syscall cache as the delegate,
-    /// whose `getFastDigest` is the path's own (see [`XattrProvider`]).
+    /// `getXattrProvider(delegate)`: the default is the delegate itself.
     // Java: com/google/devtools/build/lib/vfs/OutputService.java:262 OutputService.getXattrProvider
-    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
-}
-
-/// `outputService.getXattrProvider(syscallCache)` of a module's output service, as an
-/// [`XattrProvider`].
-// Java: com/google/devtools/build/lib/vfs/OutputService.java:262 OutputService.getXattrProvider
-pub struct ModuleOutputServiceXattrProvider(pub Arc<dyn ModuleOutputService>);
-
-impl XattrProvider for ModuleOutputServiceXattrProvider {
-    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        self.0.get_fast_digest(path)
+    fn get_xattr_provider(
+        self: Arc<Self>,
+        delegate: Arc<dyn XattrProvider>,
+    ) -> Arc<dyn XattrProvider> {
+        delegate
     }
 }

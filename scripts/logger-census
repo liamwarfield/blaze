@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Census of the logger calls of Bazel's Java at the pin and their ports in Blaze.
+
+Usage:
+  scripts/logger-census run [--out FILE] [--staged NAME=DIR]...
+        Scan every `logger.at...` call under src/main/java of the pinned Bazel source, match
+        each to a `server_logger::` call in crates/*/src (and in the staged copies named with
+        --staged), and write a TSV table (default
+        ~/.cache/blaze/work/sweep-2/logger-census.tsv) plus a summary next to it (same name,
+        `.summary.md`). Prints the summary.
+  scripts/logger-census help
+
+Each Java call gets one outcome:
+  ported         a Rust call matches (tree file:line, or `staged:<NAME>` and its file:line);
+  not-ported     no Rust call matches, and the enclosing method has a `// Java:` marker; the
+                 marker's file:line is where the call belongs;
+  not-ported-class  no Rust call matches, the method has no marker but the file has one (the
+                 first marker of the file is given);
+  no-port        neither the method nor the file has a marker; the `docs/not-ported.md` rows
+                 and `PORT: skipped` lines that name the class are listed, if any.
+
+How a Rust call is matched to a Java call (first rule that fires; each Rust call is used once):
+  1. a comment within four lines above the Rust call cites `<File>.java:<n>` with n inside the
+     Java statement's lines (the form `// logger.atInfo() of X.java:67.`);
+  2. the Rust call's class string (outer class, before `$`) is the Java file's top-level class,
+     and the fixed words of the format text agree (share of the Java words found in the Rust
+     text >= 0.6 when the methods agree, >= 0.85 when they do not; a Java call whose text has
+     fewer than two words matches on class, method and level alone).
+
+Limits (read such cases by hand):
+  - Only `logger.at...` statements are found (the GoogleLogger field named `logger`); loggers
+    under another name, `java.util.logging` calls and `System.err` prints are not counted.
+  - The Rust side is `server_logger::<level>(...)` calls only; a Rust helper that wraps
+    server_logger with its own name hides its callers (the helper's own call is counted once).
+    Calls made through a helper are not seen: their Java rows show as not ported (example:
+    blaze_events ui.rs `log_io_warning`, six UiEventHandler rows ported through it).
+  - Text matching uses words of two letters or more; a call whose text is built at run time
+    (no literal) matches only on class, method and level, so two such calls in one method can
+    swap. Rust texts in a variable are not followed.
+  - Method ranges come from scripts/coverage/java-map's parser; a call inside a lambda or an
+    anonymous class is given the enclosing named method.
+  - Markers are the `// Java: <path>:<line> <member>` lines java-map reads; a marker that cites
+    a line outside the method and a member of another name is not found.
+  - Staged copies are scanned whole; a call they share with the tree counts as the tree's. A
+    staged file whose base name is not unique in crates/ is given the crate whose markers cite
+    the Java file most often.
+  - A Java call ported twice (one Java class, two Rust ports, e.g. query and cquery) is matched
+    once; the other Rust call shows in the summary's list of Rust calls that matched nothing.
+  - Owners: only the sweep owner's crates are named (root's assignment); every other crate is
+    listed by crate for root to hand out.
+
+Inputs (read-only): ~/.cache/blaze/src/bazel-9.3.2/src/main/java, crates/, docs/not-ported.md.
+No network, no Cargo.
+"""
+import collections
+import importlib.machinery
+import importlib.util
+import os
+import re
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_loader = importlib.machinery.SourceFileLoader("java_map", os.path.join(REPO, "scripts/coverage/java-map"))
+_spec = importlib.util.spec_from_loader("java_map", _loader)
+JM = importlib.util.module_from_spec(_spec)
+_loader.exec_module(JM)
+
+MAIN = JM.MAIN
+CRATES = JM.CRATES
+DEFAULT_OUT = os.path.expanduser("~/.cache/blaze/work/sweep-2/logger-census.tsv")
+
+# The sweep owner's crates (root's assignment); blaze_util/src/concurrent belongs to I3.
+SWEEP_CRATES = {"blaze_util", "blaze_vfs", "blaze_bep", "blaze_events", "blaze_options",
+                "blaze_optdefs", "blaze_protos"}
+
+LEVELS = {"atinfo": "INFO", "atwarning": "WARNING", "atsevere": "SEVERE", "atfine": "FINE",
+          "atfiner": "FINER", "atfinest": "FINEST", "atconfig": "CONFIG"}
+RUST_LEVELS = {"info": "INFO", "info_with_cause": "INFO", "warning": "WARNING", "severe": "SEVERE",
+               "fine": "FINE", "finer": "FINER", "finest": "FINEST"}
+JAVA_SPEC = re.compile(r"%[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z%]")
+RUST_SPEC = re.compile(r"\{[^{}]*\}")
+WORD = re.compile(r"[A-Za-z]{2,}")
+
+
+def owner_of(crate, rs_path):
+    if crate == "blaze_util" and "/concurrent" in rs_path:
+        return "I3 (engine)"
+    return "sweep-2" if crate in SWEEP_CRATES else "root to assign"
+
+
+# ---------------------------------------------------------------- Java side
+
+def matching_paren(blank, i):
+    """Index after the parenthesis group opening at blank[i] == '('."""
+    depth = 0
+    n = len(blank)
+    while i < n:
+        c = blank[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def literal_text(src, blank, a, b):
+    """Concatenated string literals of src[a:b] and whether non-literal parts exist."""
+    parts = []
+    other = False
+    i = a
+    depth = 0
+    while i < b:
+        c = src[i]
+        if c == '"':
+            if src.startswith('"""', i):
+                j = src.find('"""', i + 3)
+                parts.append(src[i + 3:j])
+                i = j + 3
+                continue
+            j = i + 1
+            while j < b and src[j] != '"':
+                j += 2 if src[j] == "\\" else 1
+            if depth == 0:
+                parts.append(src[i + 1:j])
+            i = j + 1
+            continue
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif depth == 0 and c == ",":
+            break
+        elif not c.isspace() and c != "+":
+            other = True
+        i += 1
+    return "".join(parts), other
+
+
+def java_calls():
+    calls = []
+    for f in JM.java_files(MAIN):
+        path = os.path.join(MAIN, f)
+        src = open(path, encoding="utf-8", errors="replace").read()
+        if "logger.at" not in src:
+            continue
+        nocomment, blank = JM.strip_java(src)
+        P = JM.parse_java(src)
+        line_of = lambda off: src.count("\n", 0, off) + 1
+        top = P.types[0][0] if P.types else os.path.basename(f)[:-5]
+        for m in re.finditer(r"\blogger\s*\.\s*at", blank):
+            start = m.start()
+            # statement end: the ';' at depth 0
+            depth = 0
+            j = start
+            while j < len(blank):
+                c = blank[j]
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    depth -= 1
+                    if depth < 0:
+                        break
+                elif c == ";" and depth == 0:
+                    break
+                j += 1
+            stmt_b = blank[start:j]
+            stmt_s = src[start:j]
+            lm = re.match(r"logger\s*\.\s*(at[A-Za-z]*)\s*\(([^)]*)\)", stmt_s)
+            level = "?"
+            if lm:
+                if lm.group(1).lower() == "at":
+                    lv = re.match(r"\s*(?:java\.util\.logging\.)?Level\s*\.\s*(\w+)\s*$", lm.group(2))
+                    # a level held in a variable is given as `at(<expression>)`
+                    level = lv.group(1) if lv else "at(" + lm.group(2).strip() + ")"
+                else:
+                    level = LEVELS.get(lm.group(1).lower(), lm.group(1))
+            with_cause = ".withCause(" in re.sub(r"\s+", "", stmt_b) or "withCause(" in stmt_b
+            lg = re.search(r"\.\s*(log|logVarargs)\s*\(", stmt_b)
+            text, other = "", True
+            if lg:
+                a = start + lg.end()
+                b = matching_paren(blank, start + lg.end() - 1) - 1
+                text, other = literal_text(src, blank, a, b)
+            l1, l2 = line_of(start), line_of(j)
+            # enclosing method (innermost range)
+            cands = [(b - a, i) for i, (cp, nm, a, b, k, t) in enumerate(P.methods) if a <= l1 <= b]
+            if cands:
+                cp, nm, a, b, k, t = P.methods[min(cands)[1]]
+                method = "<init>" if k == "ctor" else nm
+                classpath = cp
+            else:
+                method, classpath = "<clinit or field>", top
+            calls.append(dict(file=f, line=l1, end=l2, level=level, cause=with_cause,
+                              text=text, dynamic=other or not text, cls=classpath,
+                              method=method, package=P.package, top=top.split(".")[0]))
+    return calls
+
+
+# ---------------------------------------------------------------- Rust side
+
+def rust_calls(roots):
+    """[(origin, rel_path, line, level, class, method, text, comments)]."""
+    out = []
+    for origin, files in roots:
+        for f in files:
+            try:
+                text = open(f, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            consts = dict(re.findall(r'const\s+(\w+)\s*:\s*&(?:\'static\s+)?str\s*=\s*"([^"]*)"', text))
+            lines = text.split("\n")
+            rel = os.path.relpath(f, REPO) if origin == "tree" else f
+            for m in re.finditer(r"server_logger::(info_with_cause|info|warning|severe|finest|finer|fine|log)\s*\(", text):
+                ls = text.rfind("\n", 0, m.start()) + 1
+                prefix = text[ls:m.start()]
+                if "//" in prefix:
+                    continue
+                k = m.end() - 1
+                depth = 0
+                e = k
+                while e < len(text):
+                    if text[e] == "(":
+                        depth += 1
+                    elif text[e] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    e += 1
+                args_s = text[k + 1:e]
+                # split top-level args
+                args, cur, d, i = [], [], 0, 0
+                while i < len(args_s):
+                    c = args_s[i]
+                    if c == '"':
+                        j = i + 1
+                        while j < len(args_s) and args_s[j] != '"':
+                            j += 2 if args_s[j] == "\\" else 1
+                        cur.append(args_s[i:j + 1])
+                        i = j + 1
+                        continue
+                    if c in "([{":
+                        d += 1
+                    elif c in ")]}":
+                        d -= 1
+                    if c == "," and d == 0:
+                        args.append("".join(cur).strip())
+                        cur = []
+                    else:
+                        cur.append(c)
+                    i += 1
+                if "".join(cur).strip():
+                    args.append("".join(cur).strip())
+                fn = m.group(1)
+                if fn == "log":
+                    lv = re.search(r"Level::(\w+)", args[0]) if args else None
+                    level = lv.group(1).upper() if lv else "?"
+                    args = args[1:]
+                else:
+                    level = RUST_LEVELS[fn]
+
+                def lit(a):
+                    sm = re.match(r'^"((?:[^"\\]|\\.)*)"$', a)
+                    if sm:
+                        return sm.group(1)
+                    return consts.get(a.strip(), "")
+                cls = lit(args[0]) if args else ""
+                meth = lit(args[1]) if len(args) > 1 else ""
+                msg = " ".join(re.findall(r'"((?:[^"\\]|\\.)*)"', args[2])) if len(args) > 2 else ""
+                no = text.count("\n", 0, m.start()) + 1
+                comments = " ".join(l for l in lines[max(0, no - 5):no] if "//" in l)
+                out.append(dict(origin=origin, rs=rel, line=no, level=level, cls=cls, method=meth,
+                                text=msg, comments=comments, used=False))
+    return out
+
+
+def words(s, spec):
+    return [w.lower() for w in WORD.findall(spec.sub(" ", s.replace("\\n", " ")))]
+
+
+def share(jw, rw):
+    if not jw:
+        return 0.0
+    pool = collections.Counter(rw)
+    hit = 0
+    for w in jw:
+        if pool[w] > 0:
+            pool[w] -= 1
+            hit += 1
+    return hit / len(jw)
+
+
+def match(jcalls, rcalls):
+    by_outer = collections.defaultdict(list)
+    for r in rcalls:
+        by_outer[r["cls"].split("$")[0]].append(r)
+    # rule 1: explicit line citations
+    for j in jcalls:
+        base = os.path.basename(j["file"])
+        pat = re.compile(re.escape(base) + r":(\d+)")
+        for r in rcalls:
+            if r["used"]:
+                continue
+            for n in pat.findall(r["comments"]):
+                if j["line"] <= int(n) <= j["end"]:
+                    j["match"], r["used"] = r, True
+                    break
+            if "match" in j:
+                break
+    # rule 2: class + text
+    pairs = []
+    for ji, j in enumerate(jcalls):
+        if "match" in j:
+            continue
+        fqn = (j["package"] + "." if j["package"] else "") + j["top"]
+        jw = words(j["text"], JAVA_SPEC)
+        for r in by_outer.get(fqn, []):
+            if r["used"]:
+                continue
+            rw = words(r["text"], RUST_SPEC)
+            same_m = r["method"] == j["method"] or (j["method"] == "<init>" and r["method"] in ("<init>", j["top"]))
+            s = share(jw, rw)
+            if len(jw) < 2 or not rw:
+                # no words on one side (a text built at run time): class, method and level only
+                ok = same_m and (r["level"] == j["level"] or j["level"].startswith("at("))
+                s = 0.5 if ok else 0.0
+            else:
+                ok = s >= (0.6 if same_m else 0.85)
+            if ok:
+                pairs.append((s + (0.1 if same_m else 0) + (0.05 if r["level"] == j["level"] else 0), ji, id(r), r))
+    pairs.sort(key=lambda p: -p[0])
+    for s, ji, _, r in pairs:
+        j = jcalls[ji]
+        if "match" in j or r["used"]:
+            continue
+        j["match"], r["used"] = r, True
+
+
+# ---------------------------------------------------------------- placement of unported calls
+
+def placement(jcalls, rscan, not_ported_lines):
+    markers = collections.defaultdict(list)
+    for mk in rscan.markers:
+        if mk["path"]:
+            p = mk["path"]
+            if "com/google/" in p:
+                p = p[p.index("com/google/"):]
+            elif "net/starlark/" in p:
+                p = p[p.index("net/starlark/"):]
+            markers[p].append(mk)
+    skips = rscan.skipped
+    for j in jcalls:
+        if "match" in j:
+            continue
+        mks = markers.get(j["file"], [])
+        here = None
+        for mk in mks:
+            mem = (mk["member"] or "").split("(")[0]
+            last = mem.split(".")[-1] if mem else ""
+            if j["method"] == "<init>":
+                hit = last in ("<init>", j["cls"].split(".")[-1]) and (not mem or j["cls"].split(".")[-1] in mem)
+            else:
+                hit = last == j["method"]
+            if hit:
+                here = mk
+                break
+        if here:
+            j["outcome"] = "not-ported"
+            j["where"] = f"{here['rs']}:{here['line']}"
+        elif mks:
+            j["outcome"] = "not-ported-class"
+            j["where"] = f"{mks[0]['rs']}:{mks[0]['line']}"
+        else:
+            j["outcome"] = "no-port"
+            simple = j["top"]
+            rows = [f"not-ported.md:{n}" for n, l in not_ported_lines if re.search(r"\b%s\b" % re.escape(simple), l)]
+            sk = [f"{s[0]}:{s[1]}" for s in skips if re.search(r"\b%s\." % re.escape(simple), s[3])]
+            j["where"] = ";".join(rows[:3] + sk[:3]) or "-"
+        j["crate"] = j["where"].split("/")[1] if j["where"].startswith("crates/") else "-"
+
+
+def staged_crate(path, tree_files):
+    """Crate of a staged copy: from a `crates__<crate>__src__...` name, else the tree file of the
+    same base name when there is exactly one."""
+    base = os.path.basename(path)
+    if base.startswith("crates__"):
+        return base.split("__")[1]
+    same = {JM.crate_of(f) for f in tree_files if os.path.basename(f) == base}
+    return same.pop() if len(same) == 1 else "-"
+
+
+def staged_roots(specs):
+    roots = []
+    for spec in specs:
+        name, _, d = spec.partition("=")
+        files = []
+        for dp, dns, fns in os.walk(os.path.expanduser(d)):
+            for fn in sorted(fns):
+                if fn.endswith(".rs"):
+                    files.append(os.path.join(dp, fn))
+        roots.append(("staged:" + name, files))
+    return roots
+
+
+def run(argv):
+    out = DEFAULT_OUT
+    staged = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--out":
+            out = argv[i + 1]
+            i += 2
+        elif argv[i] == "--staged":
+            staged.append(argv[i + 1])
+            i += 2
+        else:
+            print(f"logger-census: bad argument: {argv[i]}", file=sys.stderr)
+            return 2
+    jcalls = java_calls()
+    tree_files = [f for f in JM.rust_files() if "/src/" in f]
+    rcalls = rust_calls([("tree", tree_files)] + staged_roots(staged))
+    # a staged call the tree already has counts as the tree's
+    tree_keys = {(r["cls"], r["method"], r["text"]) for r in rcalls if r["origin"] == "tree"}
+    rcalls = [r for r in rcalls if r["origin"] == "tree" or (r["cls"], r["method"], r["text"]) not in tree_keys]
+    match(jcalls, rcalls)
+    rscan = JM.scan_rust()
+    npl = list(enumerate(open(os.path.join(REPO, "docs/not-ported.md"), encoding="utf-8").read().split("\n"), 1))
+    placement(jcalls, rscan, npl)
+    for j in jcalls:
+        if "match" in j:
+            r = j["match"]
+            j["outcome"] = "ported" if r["origin"] == "tree" else "ported-staged"
+            j["where"] = (r["origin"] + " " if r["origin"] != "tree" else "") + f"{r['rs']}:{r['line']}"
+            j["crate"] = r["rs"].split("/")[1] if r["rs"].startswith("crates/") else "-"
+            if r["origin"] != "tree":
+                j["crate"] = staged_crate(r["rs"], tree_files)
+                if j["crate"] == "-":
+                    # base name not unique: the crate whose markers cite the Java file
+                    cites = [mk["crate"] for mk in rscan.markers if mk["path"] and mk["path"].endswith(j["file"])]
+                    j["crate"] = collections.Counter(cites).most_common(1)[0][0] if cites else "-"
+    jcalls.sort(key=lambda j: (j["file"], j["line"]))
+    with open(out + ".tmp", "w") as fh:
+        fh.write("java_file\tline\tlevel\twith_cause\tclass\tmethod\tformat_text\toutcome\twhere\tcrate\towner\n")
+        for j in jcalls:
+            txt = j["text"].replace("\t", " ").replace("\n", " ") + (" [+expr]" if j["dynamic"] and j["text"] else ("[expr]" if not j["text"] else ""))
+            fh.write("\t".join([j["file"], str(j["line"]), j["level"], "yes" if j["cause"] else "no",
+                                j["cls"], j["method"], txt, j["outcome"], j["where"], j["crate"],
+                                owner_of(j["crate"], j["where"]) if j["crate"] != "-" else "root to assign"]) + "\n")
+    os.replace(out + ".tmp", out)
+    # summary
+    oc = collections.Counter(j["outcome"] for j in jcalls)
+    by_crate = collections.defaultdict(collections.Counter)
+    by_owner = collections.defaultdict(collections.Counter)
+    for j in jcalls:
+        cr = j["crate"]
+        by_crate[cr][j["outcome"]] += 1
+        by_owner[owner_of(cr, j["where"]) if cr != "-" else "root to assign"][j["outcome"]] += 1
+    files = len({j["file"] for j in jcalls})
+    unused = [r for r in rcalls if not r["used"] and r["origin"] == "tree"]
+    cols = ["ported", "ported-staged", "not-ported", "not-ported-class", "no-port"]
+    lines = [f"# Logger census", "",
+             f"Java: {len(jcalls)} `logger.at` calls in {files} files under src/main/java (pin).",
+             f"Rust: {sum(1 for r in rcalls if r['origin'] == 'tree')} `server_logger::` level calls in crates/*/src; "
+             f"{sum(1 for r in rcalls if r['origin'] != 'tree')} more in staged copies; "
+             f"{len(unused)} tree calls matched no Java call (listed at the end).", "",
+             "| outcome | calls |", "| --- | --- |"]
+    lines += [f"| {c} | {oc[c]} |" for c in cols]
+    lines += ["", "## By owner", "", "| owner | " + " | ".join(cols) + " |", "|" + " --- |" * (len(cols) + 1)]
+    for o in sorted(by_owner):
+        lines.append(f"| {o} | " + " | ".join(str(by_owner[o][c]) for c in cols) + " |")
+    lines += ["", "## By crate (crate of the Rust site; `-` when no Rust file ports the class)", "",
+              "| crate | " + " | ".join(cols) + " |", "|" + " --- |" * (len(cols) + 1)]
+    for cr in sorted(by_crate):
+        lines.append(f"| {cr} | " + " | ".join(str(by_crate[cr][c]) for c in cols) + " |")
+    lines += ["", "## Rust calls that matched no Java call", ""]
+    lines += [f"- {r['rs']}:{r['line']} {r['level']} {r['cls']} {r['method']} \"{r['text'][:80]}\"" for r in unused]
+    summ = os.path.splitext(out)[0] + ".summary.md"
+    with open(summ + ".tmp", "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.replace(summ + ".tmp", summ)
+    print("\n".join(lines[:40]))
+    print(f"\ntable: {out}\nsummary: {summ}")
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    if argv[1] == "run":
+        return run(argv[2:])
+    print(f"logger-census: unknown command {argv[1]}; see `scripts/logger-census help`", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

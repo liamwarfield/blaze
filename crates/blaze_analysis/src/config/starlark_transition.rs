@@ -643,9 +643,9 @@ fn unalias(options: BuildOptions, alias_to_actual: &IndexMap<Label, Label>) -> B
 /// decision D7): Java's instance belongs to the `SkyframeBuildView` and is cleared at every
 /// `clearLegacyData` (each command that resets the evaluator, as the first Blaze server does),
 /// at `clearAnalysisCache` and at `clearInvalidatedActionLookupKeys`. The instance is per
-/// command (`ArenaSlot::PER_COMMAND`: emptied at `end_command`), since its keys are addresses
-/// of the per-command `ConvertedTransitions`. Java's soft-valued Caffeine caches become plain
-/// maps.
+/// command (`ArenaSlot::PER_COMMAND`: emptied at `end_command`), since its entries keep
+/// converted transitions whose handles point into module heaps a later command may free. Java's
+/// soft-valued Caffeine caches become plain maps.
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:49 StarlarkTransitionCache
 #[derive(Default)]
 pub struct StarlarkTransitionCache {

@@ -81,7 +81,15 @@ fn check_and_limit(
     // performance.
     if in_test {
         value = value.min(20);
-        // PORT: Java logs "Running under a test; loading_phase_threads capped at %d".
+        // logger.atInfo() of LoadingPhaseThreadsOption.java:67.
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.LoadingPhaseThreadsOption$LoadingPhaseThreadCountConverter",
+            "checkAndLimit",
+            &format!(
+                "Running under a test; loading_phase_threads capped at {}",
+                value
+            ),
+        );
     }
     c.default_check_and_limit(value)
 }

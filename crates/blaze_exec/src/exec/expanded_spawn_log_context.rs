@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_protos::tools::protos::{File, SpawnExec};
+use blaze_vfs::syscall_cache::XattrProvider;
 use blaze_vfs::{DigestHashFunction, DirentType, FileSystemRef, Path, PathFragment, Symlinks};
 use indexmap::IndexSet;
 
@@ -44,13 +45,13 @@ pub struct ExpandedSpawnLogContext {
     exec_root: PathFragment,
     remote_options: Option<Arc<RemoteOptions>>,
     digest_hash_function: DigestHashFunction,
+    xattr_provider: Arc<dyn XattrProvider>,
 
     /// Output stream to write directly into during execution.
     raw_output_stream: AsynchronousMessageOutputStream<SpawnExec>,
 }
 
 impl ExpandedSpawnLogContext {
-    /// PORT: the `XattrProvider` parameter is dropped (see `compute_digest`).
     // Java: com/google/devtools/build/lib/exec/ExpandedSpawnLogContext.java:94 ExpandedSpawnLogContext.<init>
     pub fn new(
         output_path: Path,
@@ -60,6 +61,7 @@ impl ExpandedSpawnLogContext {
         exec_root: PathFragment,
         remote_options: Option<Arc<RemoteOptions>>,
         digest_hash_function: DigestHashFunction,
+        xattr_provider: Arc<dyn XattrProvider>,
     ) -> io::Result<ExpandedSpawnLogContext> {
         let raw_output_stream = if Self::needs_conversion_for(encoding, sorted) {
             // Write the unsorted binary format into a temporary path first, then convert into the
@@ -80,6 +82,7 @@ impl ExpandedSpawnLogContext {
             exec_root,
             remote_options,
             digest_hash_function,
+            xattr_provider,
             raw_output_stream,
         })
     }
@@ -221,6 +224,7 @@ impl ExpandedSpawnLogContext {
                     Some(input),
                     &content_path,
                     Some(input_metadata_provider),
+                    &*self.xattr_provider,
                     self.digest_hash_function,
                     /* include_hash_function_name= */ true,
                 )?;
@@ -255,6 +259,7 @@ impl ExpandedSpawnLogContext {
                             Some(output),
                             &path,
                             Some(input_metadata_provider),
+                            &*self.xattr_provider,
                             self.digest_hash_function,
                             /* include_hash_function_name= */ true,
                         )?),
@@ -358,6 +363,7 @@ impl ExpandedSpawnLogContext {
                     None,
                     &child_content_path,
                     input_metadata_provider,
+                    &*self.xattr_provider,
                     self.digest_hash_function,
                     /* include_hash_function_name= */ true,
                 )?),

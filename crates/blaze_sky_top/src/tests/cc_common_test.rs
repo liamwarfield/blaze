@@ -1,7 +1,5 @@
-//! Port of `src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java`, in steps:
-//! the methods from `testSameCcFileTwice` to
-//! `testConfigureFeaturesDoesntCrashOnCollidingFeaturesExceptionButReportsRuleErrorCleanly` (:95 to
-//! :1371).
+//! Port of `src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java`: every
+//! `@Test` method the pin runs.
 // Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:56 CcCommonTest
 
 use std::collections::HashSet;
@@ -17,6 +15,7 @@ use blaze_analysis::providers::file_provider::RunfilesProvider;
 use blaze_analysis::providers::output_group_info::{FILES_TO_COMPILE, TEMP_FILES};
 use blaze_analysis::providers::run_environment_info::RunEnvironmentInfo;
 use blaze_analysis::rule::analysis_utils;
+use blaze_cc_features::cpp_action_names::CppActionNames;
 use blaze_cc_features::cpp_rule_classes;
 use blaze_cmdline::PackageIdentifier;
 use blaze_cmdline::repository_name::MAIN;
@@ -1767,4 +1766,489 @@ fn test_configure_features_doesnt_crash_on_colliding_features_exception_but_repo
 
     t.get_configured_target("//x:foo");
     t.assert_contains_event("Symbol a is provided by all of the following features: a1 a2");
+}
+
+/// `((RuleConfiguredTarget) getConfiguredTarget(label)).getActions()`, mapped to the file names of
+/// their primary outputs (the body the PIC tests share).
+fn primary_output_names_of_actions(t: &mut BuildViewTestCase, label: &str) -> Vec<String> {
+    let target = configured_target(t, label);
+    let ConfiguredTarget::Rule(cc_library) = &target else {
+        panic!("ClassCastException: not a RuleConfiguredTarget");
+    };
+    cc_library
+        .get_actions()
+        .iter()
+        .map(|action| action.get_primary_output().get_filename().to_string())
+        .collect()
+}
+
+/// The toolchain the PIC tests configure: `withFeatures(features).withActionConfigs(
+/// CPP_LINK_STATIC_LIBRARY, CPP_COMPILE, CPP_LINK_NODEPS_DYNAMIC_LIBRARY)`.
+fn setup_pic_toolchain(t: &BuildViewTestCase, features: &[&str], action_configs: &[&str]) {
+    BazelMockCcSupport.setup_cc_toolchain_config_with(
+        &t.mock_tools_config,
+        CcToolchainConfig::builder()
+            .with_features(features)
+            .with_action_configs(action_configs),
+    );
+}
+
+/// `x/BUILD` with `cc_library(name = 'foo', srcs = ['a.cc'])`, and `x/a.cc`.
+fn write_x_foo(t: &BuildViewTestCase) {
+    t.scratch.file(
+        "x/BUILD",
+        &[
+            "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+            "cc_library(name = 'foo', srcs = ['a.cc'])",
+        ],
+    );
+    t.scratch.file("x/a.cc", &[]);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1393 CcCommonTest.testSupportsPicFeatureResultsInPICObjectGenerated
+#[test]
+fn test_supports_pic_feature_results_in_pic_object_generated() {
+    let mut t = set_up();
+    setup_pic_toolchain(
+        &t,
+        &[
+            cpp_rule_classes::NO_LEGACY_FEATURES,
+            cpp_rule_classes::SUPPORTS_PIC,
+        ],
+        &[
+            CppActionNames::CPP_LINK_STATIC_LIBRARY,
+            CppActionNames::CPP_COMPILE,
+            CppActionNames::CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+        ],
+    );
+    t.use_configuration(&[&format!("--platforms={PLATFORM_LABEL}")]);
+    write_x_foo(&t);
+
+    let outputs = primary_output_names_of_actions(&mut t, "//x:foo");
+    assert!(outputs.iter().any(|o| o == "a.pic.o"), "{outputs:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1423 CcCommonTest.testWhenSupportsPicDisabledPICObjectAreNotGenerated
+#[test]
+fn test_when_supports_pic_disabled_pic_object_are_not_generated() {
+    let mut t = set_up();
+    setup_pic_toolchain(
+        &t,
+        &[cpp_rule_classes::NO_LEGACY_FEATURES],
+        &[
+            CppActionNames::CPP_LINK_STATIC_LIBRARY,
+            CppActionNames::CPP_COMPILE,
+            CppActionNames::CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+        ],
+    );
+    t.use_configuration(&["--features=-supports_pic"]);
+    write_x_foo(&t);
+
+    let outputs = primary_output_names_of_actions(&mut t, "//x:foo");
+    assert!(!outputs.iter().any(|o| o == "a.pic.o"), "{outputs:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1453 CcCommonTest.testWhenSupportsPicDisabledButForcePicSetPICAreGenerated
+#[test]
+fn test_when_supports_pic_disabled_but_force_pic_set_pic_are_generated() {
+    let mut t = set_up();
+    setup_pic_toolchain(
+        &t,
+        &[
+            cpp_rule_classes::NO_LEGACY_FEATURES,
+            cpp_rule_classes::SUPPORTS_PIC,
+        ],
+        &[
+            CppActionNames::CPP_LINK_STATIC_LIBRARY,
+            CppActionNames::CPP_COMPILE,
+            CppActionNames::CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+        ],
+    );
+    t.use_configuration(&["--force_pic", &format!("--platforms={PLATFORM_LABEL}")]);
+    write_x_foo(&t);
+
+    let outputs = primary_output_names_of_actions(&mut t, "//x:foo");
+    assert!(outputs.iter().any(|o| o == "a.pic.o"), "{outputs:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1483 CcCommonTest.testPreferPicForOptBinaryFeature
+#[test]
+fn test_prefer_pic_for_opt_binary_feature() {
+    let mut t = set_up();
+    setup_pic_toolchain(
+        &t,
+        &[
+            cpp_rule_classes::NO_LEGACY_FEATURES,
+            cpp_rule_classes::SUPPORTS_PIC,
+            cpp_rule_classes::PREFER_PIC_FOR_OPT_BINARIES,
+        ],
+        &[
+            CppActionNames::CPP_LINK_STATIC_LIBRARY,
+            CppActionNames::CPP_COMPILE,
+            CppActionNames::CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+        ],
+    );
+    t.use_configuration(&[
+        &format!("--platforms={PLATFORM_LABEL}"),
+        "--compilation_mode=opt",
+    ]);
+    write_x_foo(&t);
+
+    let outputs = primary_output_names_of_actions(&mut t, "//x:foo");
+    assert!(!outputs.iter().any(|o| o == "a.o"), "{outputs:?}");
+    assert!(outputs.iter().any(|o| o == "a.pic.o"), "{outputs:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1517 CcCommonTest.testPreferPicForOptBinaryFeatureNeedsPicSupport
+#[test]
+fn test_prefer_pic_for_opt_binary_feature_needs_pic_support() {
+    let mut t = set_up();
+    setup_pic_toolchain(
+        &t,
+        &[
+            cpp_rule_classes::NO_LEGACY_FEATURES,
+            cpp_rule_classes::PREFER_PIC_FOR_OPT_BINARIES,
+        ],
+        &[
+            CppActionNames::CPP_LINK_STATIC_LIBRARY,
+            CppActionNames::CPP_COMPILE,
+            CppActionNames::CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+        ],
+    );
+    t.use_configuration(&[
+        &format!("--platforms={PLATFORM_LABEL}"),
+        "--compilation_mode=opt",
+    ]);
+    write_x_foo(&t);
+
+    let outputs = primary_output_names_of_actions(&mut t, "//x:foo");
+    assert!(!outputs.iter().any(|o| o == "a.pic.o"), "{outputs:?}");
+    assert!(outputs.iter().any(|o| o == "a.o"), "{outputs:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1549 CcCommonTest.testWhenSupportsPicNotPresentAndForcePicPassedIsError
+#[test]
+fn test_when_supports_pic_not_present_and_force_pic_passed_is_error() {
+    let mut t = set_up();
+    t.remove_fail_fast_handler();
+    setup_pic_toolchain(
+        &t,
+        &[cpp_rule_classes::NO_LEGACY_FEATURES],
+        &[
+            CppActionNames::CPP_LINK_STATIC_LIBRARY,
+            CppActionNames::CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+            CppActionNames::CPP_COMPILE,
+        ],
+    );
+    t.use_configuration(&["--force_pic", "--features=-supports_pic"]);
+    write_x_foo(&t);
+
+    t.get_configured_target("//x:foo");
+    t.assert_contains_event(
+        "PIC compilation is requested but the toolchain does not support it (feature named \
+         'supports_pic' is not enabled",
+    );
+}
+
+/// The compile action of `//a:foo` (`cc_library(name='foo', srcs=['foo.cc'])`) with the
+/// `compiler_param_file` feature, the platform and its output directory name `k8` (the setup
+/// `testCompilationParameterFile` and `testCppCompileActionArgvIgnoreParamFile` share).
+fn compile_action_with_param_file(t: &mut BuildViewTestCase) -> ActionRef {
+    BazelMockCcSupport.setup_cc_toolchain_config_with(
+        &t.mock_tools_config,
+        CcToolchainConfig::builder().with_features(&[cpp_rule_classes::COMPILER_PARAM_FILE]),
+    );
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+            "cc_library(name='foo', srcs=['foo.cc'])",
+        ],
+    );
+    t.use_configuration(&[
+        &format!("--platforms={PLATFORM_LABEL}"),
+        "--experimental_platform_in_output_dir",
+        &format!("--experimental_override_name_platform_in_output_dir={PLATFORM_LABEL}=k8"),
+    ]);
+    get_cpp_compile_action(t, "//a:foo")
+}
+
+/// `(CppCompileAction) action`.
+fn as_cpp_compile_action(action: &ActionRef) -> &CppCompileAction {
+    action
+        .as_any()
+        .downcast_ref::<CppCompileAction>()
+        .expect("ClassCastException: CppCompileAction")
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1576 CcCommonTest.testCompilationParameterFile
+#[test]
+fn test_compilation_parameter_file() {
+    let mut t = set_up();
+    let action = compile_action_with_param_file(&mut t);
+    let arguments: Vec<String> = as_cpp_compile_action(&action)
+        .get_arguments()
+        .unwrap_or_else(|e| panic!("CommandLineExpansionException: {e:?}"))
+        .iter()
+        .map(|x| remove_out_directory(x))
+        .collect();
+    assert_contains_exactly(
+        &arguments,
+        &[
+            "/usr/bin/mock-gcc",
+            "@/k8-fastbuild/bin/a/_objs/foo/foo.o.params",
+        ],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1601 CcCommonTest.testCppCompileActionArgvIgnoreParamFile
+#[test]
+fn test_cpp_compile_action_argv_ignore_param_file() {
+    let mut t = set_up();
+    let action = compile_action_with_param_file(&mut t);
+    let argv: Vec<String> = as_cpp_compile_action(&action)
+        .get_starlark_argv()
+        .unwrap_or_else(|e| panic!("CommandLineExpansionException: {e:?}"))
+        .iter()
+        .map(|x| remove_out_directory(x))
+        .collect();
+    assert!(argv.iter().any(|a| a == "/usr/bin/mock-gcc"), "{argv:?}");
+    assert!(argv.iter().any(|a| a == "-o"), "{argv:?}");
+    assert!(
+        argv.iter()
+            .any(|a| a == "/k8-fastbuild/bin/a/_objs/foo/foo.o"),
+        "{argv:?}"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1628 CcCommonTest.testClangClParameters
+#[test]
+fn test_clang_cl_parameters() {
+    if !IS_THIS_BAZEL {
+        return;
+    }
+    let mut t = set_up();
+    BazelMockCcSupport.setup_cc_toolchain_config_with(
+        &t.mock_tools_config,
+        CcToolchainConfig::builder().with_features(&[
+            cpp_rule_classes::TARGETS_WINDOWS,
+            cpp_rule_classes::COPY_DYNAMIC_LIBRARIES_TO_BINARY,
+        ]),
+    );
+    t.scratch.file(
+        "a/BUILD",
+        &[r#"load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(
+    name = "foo",
+    srcs = ["foo.cc"],
+    copts = [
+        "/imsvc",
+        "SYSTEM_INCLUDE_1",
+        "-imsvcSYSTEM_INCLUDE_2",
+        "/ISTANDARD_INCLUDE",
+        "/FI",
+        "forced_include_1",
+        "-FIforced_include_2",
+    ],
+)
+"#],
+    );
+    let action = get_cpp_compile_action(&mut t, "//a:foo");
+    let cpp_compile_action = as_cpp_compile_action(&action);
+
+    let system_include_1 = PathFragment::create("SYSTEM_INCLUDE_1");
+    let system_include_2 = PathFragment::create("SYSTEM_INCLUDE_2");
+    let standard_include = PathFragment::create("STANDARD_INCLUDE");
+
+    let system_include_dirs = cpp_compile_action
+        .get_system_include_dirs()
+        .unwrap_or_else(|e| panic!("CommandLineExpansionException: {e:?}"));
+    assert!(
+        system_include_dirs.contains(&system_include_1),
+        "{system_include_dirs:?}"
+    );
+    assert!(
+        system_include_dirs.contains(&system_include_2),
+        "{system_include_dirs:?}"
+    );
+    assert!(
+        !system_include_dirs.contains(&standard_include),
+        "{system_include_dirs:?}"
+    );
+
+    let include_dirs = cpp_compile_action.get_include_dirs();
+    assert!(
+        !include_dirs.contains(&system_include_1),
+        "{include_dirs:?}"
+    );
+    assert!(
+        !include_dirs.contains(&system_include_2),
+        "{include_dirs:?}"
+    );
+    assert!(include_dirs.contains(&standard_include), "{include_dirs:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1674 CcCommonTest.testCcLibraryLoadedThroughMacro
+#[test]
+fn test_cc_library_loaded_through_macro() {
+    let mut t = set_up();
+    setup_test_cc_library_loaded_through_macro(&t, /* load_macro= */ true);
+    assert!(t.get_configured_target("//a:a").is_some());
+    t.assert_no_events();
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1680 CcCommonTest.setupTestCcLibraryLoadedThroughMacro
+fn setup_test_cc_library_loaded_through_macro(t: &BuildViewTestCase, load_macro: bool) {
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            &BazelMockCcSupport.get_macro_load_statement(load_macro, &["cc_library"]),
+            "cc_library(name='a', srcs=['a.cc'])",
+        ],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1688 CcCommonTest.testFdoProfileLoadedThroughMacro
+#[test]
+fn test_fdo_profile_loaded_through_macro() {
+    let mut t = set_up();
+    setuptest_fdo_profile_loaded_through_macro(&t, /* load_macro= */ true);
+    assert!(t.get_configured_target("//a:a").is_some());
+    t.assert_no_events();
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1694 CcCommonTest.setuptestFdoProfileLoadedThroughMacro
+fn setuptest_fdo_profile_loaded_through_macro(t: &BuildViewTestCase, load_macro: bool) {
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            &BazelMockCcSupport.get_macro_load_statement(load_macro, &["fdo_profile"]),
+            "fdo_profile(name='a', profile='profile.xfdo')",
+        ],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1702 CcCommonTest.testFdoPrefetchHintsLoadedThroughMacro
+#[test]
+fn test_fdo_prefetch_hints_loaded_through_macro() {
+    let mut t = set_up();
+    setup_test_fdo_prefetch_hints_loaded_through_macro(&t, /* load_macro= */ true);
+    assert!(t.get_configured_target("//a:a").is_some());
+    t.assert_no_events();
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1708 CcCommonTest.setupTestFdoPrefetchHintsLoadedThroughMacro
+fn setup_test_fdo_prefetch_hints_loaded_through_macro(t: &BuildViewTestCase, load_macro: bool) {
+    t.scratch.file(
+        "a/BUILD",
+        &[
+            &BazelMockCcSupport.get_macro_load_statement(load_macro, &["fdo_prefetch_hints"]),
+            "fdo_prefetch_hints(",
+            "    name = 'a',",
+            "    profile = 'profile.afdo',",
+            ")",
+        ],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1718 CcCommonTest.removeOutDirectory
+fn remove_out_directory(s: &str) -> String {
+    s.replace("blaze-out", "").replace("bazel-out", "")
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1723 CcCommonTest.testNoCoptsDisabled
+#[test]
+fn test_no_copts_disabled() {
+    if IS_THIS_BAZEL {
+        return;
+    }
+    let mut t = set_up();
+    t.remove_fail_fast_handler();
+    t.scratch.file(
+        "x/BUILD",
+        &[
+            "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+            "cc_library(name = 'foo', srcs = ['a.cc'], nocopts = 'abc')",
+        ],
+    );
+    t.use_configuration(&["--incompatible_disable_nocopts"]);
+    t.get_configured_target("//x:foo");
+    t.assert_contains_event(
+        "This attribute was removed. See https://github.com/bazelbuild/bazel/issues/8706 for \
+         details.",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1740 CcCommonTest.testLinkExtra
+#[test]
+fn test_link_extra() {
+    let mut t = set_up();
+    let target = scratch_configured_target(
+        &mut t,
+        "mypackage",
+        "mybinary",
+        &[
+            "load('@rules_cc//cc:cc_binary.bzl', 'cc_binary')",
+            "cc_binary(name = 'mybinary',",
+            "          srcs = ['mybinary.cc'])",
+        ],
+    );
+    let artifact_names = base_artifact_names(get_linker_inputs(&mut t, &target).iter());
+    assert!(
+        artifact_names.iter().any(|n| n == "liblink_extra_lib.a"),
+        "{artifact_names:?}"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1753 CcCommonTest.testNoLinkExtra
+#[test]
+fn test_no_link_extra() {
+    let mut t = set_up();
+    let target = scratch_configured_target(
+        &mut t,
+        "mypackage",
+        "mybinary",
+        &[
+            "load('@rules_cc//cc:cc_binary.bzl', 'cc_binary')",
+            "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+            "cc_library(name = 'empty_lib')",
+            "cc_binary(name = 'mybinary',",
+            "          srcs = ['mybinary.cc'],",
+            "          link_extra_lib = ':empty_lib')",
+        ],
+    );
+    let artifact_names = base_artifact_names(get_linker_inputs(&mut t, &target).iter());
+    assert!(
+        !artifact_names.iter().any(|n| n == "liblink_extra_lib.a"),
+        "{artifact_names:?}"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/cpp/CcCommonTest.java:1769 CcCommonTest.testGenerateLinkMap
+#[test]
+fn test_generate_link_map() {
+    let mut t = set_up();
+    BazelMockCcSupport.setup_cc_toolchain_config_with(
+        &t.mock_tools_config,
+        CcToolchainConfig::builder()
+            .with_features(&[cpp_rule_classes::GENERATE_LINKMAP_FEATURE_NAME]),
+    );
+    let generate_link_map_test = scratch_configured_target(
+        &mut t,
+        "generate_linkmap",
+        "generate_linkmap_test",
+        &[
+            "load('@rules_cc//cc:cc_binary.bzl', 'cc_binary')",
+            "cc_binary(name = 'generate_linkmap_test',",
+            "          features = ['generate_linkmap'],",
+            "          srcs = ['generate_linkmap_test.cc'],",
+            "          )",
+        ],
+    );
+    let temps = base_artifact_names(
+        get_output_group(&generate_link_map_test, "linkmap")
+            .to_list()
+            .iter(),
+    );
+    assert_contains_exactly(&temps, &["generate_linkmap_test.map"]);
 }

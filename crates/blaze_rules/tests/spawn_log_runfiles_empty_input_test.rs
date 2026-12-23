@@ -58,6 +58,8 @@ mod compact {
                     f.sibling_repository_layout,
                     Some(remote_options(platform_properties)),
                     DigestHashFunction::Sha256,
+                    // SyscallCache.NO_CACHE
+                    Arc::new(blaze_vfs::syscall_cache::NoCache),
                     "00000000-0000-0000-0000-000000000000".to_string(),
                     reporter,
                 )
@@ -124,6 +126,8 @@ mod expanded {
                     f.exec_root.as_fragment().clone(),
                     Some(remote_options(platform_properties)),
                     DigestHashFunction::Sha256,
+                    // SyscallCache.NO_CACHE
+                    Arc::new(blaze_vfs::syscall_cache::NoCache),
                 )
                 .unwrap(),
             )

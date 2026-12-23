@@ -3,23 +3,25 @@
 //! starlark-rust's parser rejects. The glob/generator-name extraction stays in
 //! [`crate::syntax::dot_bazel`].
 //!
-//! Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java, NodeVisitor.java
-//! (traversal order).
+//! Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java; the traversal is
+//! [`super::node_visitor`] (NodeVisitor.java), which the checker extends.
 
 use super::ast::*;
 use super::lexer::OffsetError;
+use super::node_visitor::NodeVisitor;
+use super::node_visitor::walk_expr;
+use super::node_visitor::walk_stmt;
 use crate::syntax::dot_bazel::Checker;
 
 /// Java `DotBazelFileSyntaxChecker.check`: the errors, in Java's order.
-// Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java
+// Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java:72 DotBazelFileSyntaxChecker.check
 pub fn check(c: &Checker<'_>, stmts: &[Stmt]) -> Vec<OffsetError> {
     let mut r = Run {
         c,
         errors: Vec::new(),
     };
-    for s in stmts {
-        r.stmt(s);
-    }
+    // Java's visit(StarlarkFile): the file's statements as a block.
+    r.visit_block(stmts);
     r.errors
 }
 
@@ -44,8 +46,12 @@ impl Run<'_, '_> {
             }
         )
     }
+}
 
-    fn stmt(&mut self, s: &Stmt) {
+impl<'t> NodeVisitor<'t> for Run<'_, '_> {
+    // Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java:110 DotBazelFileSyntaxChecker.visit(LoadStatement)
+    // and the Def (:120), For (:138) and If (:149) overrides, which prune the traversal.
+    fn visit_stmt(&mut self, s: &'t Stmt) {
         match s {
             Stmt::Load { start, .. } => {
                 if !self.c.can_load_bzl {
@@ -81,32 +87,20 @@ impl Run<'_, '_> {
                 );
                 self.error(*start, m);
             }
-            Stmt::Assign { lhs, ty, rhs, .. } => {
-                self.expr(lhs);
-                if let Some(t) = ty {
-                    self.expr(t);
-                }
-                self.expr(rhs);
-            }
-            Stmt::Expr(e) => self.expr(e),
-            Stmt::Return { result, .. } => {
-                if let Some(r) = result {
-                    self.expr(r);
-                }
-            }
-            Stmt::Flow { .. } => {}
-            Stmt::TypeAlias { def, .. } => self.expr(def),
-            Stmt::Var { ty, .. } => self.expr(ty),
+            // Java's other statement visits: NodeVisitor's.
+            _ => walk_stmt(self, s),
         }
     }
 
-    fn expr(&mut self, e: &Expr) {
+    // Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java:129 DotBazelFileSyntaxChecker.visit(LambdaExpression)
+    // and :162 visit(CallExpression) (rejectStarArgs :86, then the traversal).
+    fn visit_expr(&mut self, e: &'t Expr) {
         match e {
             Expr::Lambda { start, .. } => {
                 let m = self.fn_msg();
                 self.error(*start, m);
             }
-            Expr::Call { func, args, .. } => {
+            Expr::Call { args, .. } => {
                 for a in args {
                     match a {
                         Argument::StarStar(o, v) => {
@@ -135,77 +129,11 @@ impl Run<'_, '_> {
                         _ => {}
                     }
                 }
-                self.expr(func);
-                for a in args {
-                    self.expr(a.value());
-                }
+                // Continue the traversal (Java's super.visit(node)).
+                walk_expr(self, e);
             }
-            Expr::Ident(_)
-            | Expr::Int { .. }
-            | Expr::Float { .. }
-            | Expr::Str { .. }
-            | Expr::Ellipsis { .. } => {}
-            Expr::List { elems, .. } => elems.iter().for_each(|x| self.expr(x)),
-            Expr::Dict { entries, .. } => {
-                for (k, v) in entries {
-                    self.expr(k);
-                    self.expr(v);
-                }
-            }
-            Expr::Comprehension { body, clauses, .. } => {
-                match &**body {
-                    CompBody::Expr(x) => self.expr(x),
-                    CompBody::Entry(k, v) => {
-                        self.expr(k);
-                        self.expr(v);
-                    }
-                }
-                for c in clauses {
-                    match c {
-                        Clause::For { vars, iterable } => {
-                            self.expr(vars);
-                            self.expr(iterable);
-                        }
-                        Clause::If { cond } => self.expr(cond),
-                    }
-                }
-            }
-            Expr::Dot { obj, .. } => self.expr(obj),
-            Expr::Index { obj, key, .. } => {
-                self.expr(obj);
-                self.expr(key);
-            }
-            Expr::Slice {
-                obj,
-                start,
-                stop,
-                step,
-                ..
-            } => {
-                self.expr(obj);
-                for x in [start, stop, step].into_iter().flatten() {
-                    self.expr(x);
-                }
-            }
-            Expr::Binary { x, y, .. } => {
-                self.expr(x);
-                self.expr(y);
-            }
-            Expr::Unary { x, .. } => self.expr(x),
-            Expr::Conditional { then, cond, els } => {
-                self.expr(then);
-                self.expr(cond);
-                self.expr(els);
-            }
-            Expr::Cast { ty, value, .. } => {
-                self.expr(ty);
-                self.expr(value);
-            }
-            Expr::IsInstance { value, ty, .. } => {
-                self.expr(value);
-                self.expr(ty);
-            }
-            Expr::TypeApplication { args, .. } => args.iter().for_each(|x| self.expr(x)),
+            // Java's other expression visits: NodeVisitor's.
+            _ => walk_expr(self, e),
         }
     }
 }

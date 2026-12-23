@@ -9,6 +9,7 @@
 
 use super::ast::{Expr, Parameter, Stmt, expr_to_string};
 use super::lexer::{OffsetError, TokenKind};
+use super::node_visitor::{NodeVisitor, walk_expr, walk_parameter, walk_stmt};
 use super::resolver::ResolvedBindings;
 use crate::types::{CallableType, StarlarkType, TypeOrConstructor, callable, type_universe, union};
 use std::collections::HashMap;
@@ -238,19 +239,14 @@ impl TypeResolver<'_> {
             return_type,
         )
     }
+}
 
-    // ---- The visitor (Java's overrides of NodeVisitor, and NodeVisitor's traversal) ----
-
-    fn visit_block(&mut self, stmts: &[Stmt]) {
-        for stmt in stmts {
-            self.visit_stmt(stmt);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+// The visitor: Java's overrides of NodeVisitor; every other node takes NodeVisitor's traversal.
+impl<'t> NodeVisitor<'t> for TypeResolver<'_> {
+    fn visit_stmt(&mut self, stmt: &'t Stmt) {
         match stmt {
-            // Java: net/starlark/java/syntax/TypeResolver.java:248 TypeResolver.visit(AssignmentStatement)
-            Stmt::Assign { lhs, ty, rhs, .. } => {
+            // Java: net/starlark/java/syntax/TypeResolver.java:249 TypeResolver.visit(AssignmentStatement)
+            Stmt::Assign { lhs, ty, .. } => {
                 if let Some(ty) = ty {
                     let t = self.eval_type(ty);
                     if let Expr::Ident(id) = lhs {
@@ -258,36 +254,11 @@ impl TypeResolver<'_> {
                     }
                 }
                 // Traverse children; RHS could contain a lambda.
-                self.visit_expr(lhs);
-                self.visit_expr(rhs);
+                walk_stmt(self, stmt);
             }
-            Stmt::Expr(e) => self.visit_expr(e),
-            Stmt::If {
-                cond, then, els, ..
-            } => {
-                self.visit_expr(cond);
-                self.visit_block(then);
-                if let Some(els) = els {
-                    self.visit_block(els);
-                }
-            }
-            Stmt::For {
-                vars,
-                collection,
-                body,
-                ..
-            } => {
-                self.visit_expr(vars);
-                self.visit_expr(collection);
-                self.visit_block(body);
-            }
-            // Java: net/starlark/java/syntax/TypeResolver.java:258 TypeResolver.visit(DefStatement)
+            // Java: net/starlark/java/syntax/TypeResolver.java:260 TypeResolver.visit(DefStatement)
             Stmt::Def {
-                name,
-                params,
-                ret,
-                body,
-                ..
+                name, params, ret, ..
             } => {
                 let t = self.create_function_type(params, ret.as_ref());
                 self.annotations
@@ -298,32 +269,20 @@ impl TypeResolver<'_> {
                     &name.name,
                     StarlarkType::Callable(std::sync::Arc::new(t)),
                 );
-                // super.visit(def): the parameters (visit(Parameter)), the return type (no
-                // override), the body.
-                for param in params {
-                    self.visit_parameter(param);
-                }
-                self.visit_block(body);
+                walk_stmt(self, stmt);
             }
-            Stmt::Return { result, .. } => {
-                if let Some(r) = result {
-                    self.visit_expr(r);
-                }
-            }
-            // Java: net/starlark/java/syntax/TypeResolver.java:281 TypeResolver.visit(VarStatement)
+            // Java: net/starlark/java/syntax/TypeResolver.java:284 TypeResolver.visit(VarStatement)
             Stmt::Var { name, ty, .. } => {
                 let t = self.eval_type(ty);
                 self.set_type(name.start, &name.name, t);
                 // No need to descend into type expression child.
             }
-            // No override: NodeVisitor visits the identifier, the parameters and the definition,
-            // none of which the pass evaluates.
-            Stmt::TypeAlias { .. } | Stmt::Load { .. } | Stmt::Flow { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
     }
 
-    // Java: net/starlark/java/syntax/TypeResolver.java:267 TypeResolver.visit(Parameter)
-    fn visit_parameter(&mut self, param: &Parameter) {
+    // Java: net/starlark/java/syntax/TypeResolver.java:269 TypeResolver.visit(Parameter)
+    fn visit_parameter(&mut self, param: &'t Parameter) {
         if let Some(id) = param.ident() {
             // Default to ANY for unannotated params.
             // This matches the behavior for the Resolver.Function's type.
@@ -333,110 +292,18 @@ impl TypeResolver<'_> {
             };
             self.set_type(id.start, &id.name, t);
         }
-        // super.visit(param): the identifier, the type (no override), the default value.
-        if let Parameter::Optional(_, _, default) = param {
-            self.visit_expr(default);
-        }
+        walk_parameter(self, param);
     }
 
-    fn visit_expr(&mut self, e: &Expr) {
+    fn visit_expr(&mut self, e: &'t Expr) {
         match e {
-            Expr::Ident(_)
-            | Expr::Int { .. }
-            | Expr::Float { .. }
-            | Expr::Str { .. }
-            | Expr::Ellipsis { .. } => {}
-            Expr::List { elems, .. } => {
-                for x in elems {
-                    self.visit_expr(x);
-                }
-            }
-            Expr::Dict { entries, .. } => {
-                for (k, v) in entries {
-                    self.visit_expr(k);
-                    self.visit_expr(v);
-                }
-            }
-            Expr::Comprehension { body, clauses, .. } => {
-                match &**body {
-                    super::ast::CompBody::Expr(x) => self.visit_expr(x),
-                    super::ast::CompBody::Entry(k, v) => {
-                        self.visit_expr(k);
-                        self.visit_expr(v);
-                    }
-                }
-                for clause in clauses {
-                    match clause {
-                        super::ast::Clause::For { vars, iterable } => {
-                            self.visit_expr(vars);
-                            self.visit_expr(iterable);
-                        }
-                        super::ast::Clause::If { cond } => self.visit_expr(cond),
-                    }
-                }
-            }
-            Expr::Call { func, args, .. } => {
-                self.visit_expr(func);
-                for a in args {
-                    match a {
-                        super::ast::Argument::Positional(x)
-                        | super::ast::Argument::Keyword(_, x)
-                        | super::ast::Argument::Star(_, x)
-                        | super::ast::Argument::StarStar(_, x) => self.visit_expr(x),
-                    }
-                }
-            }
-            Expr::Dot { obj, .. } => self.visit_expr(obj),
-            Expr::Index { obj, key, .. } => {
-                self.visit_expr(obj);
-                self.visit_expr(key);
-            }
-            Expr::Slice {
-                obj,
-                start,
-                stop,
-                step,
-                ..
-            } => {
-                self.visit_expr(obj);
-                for x in [start, stop, step].into_iter().flatten() {
-                    self.visit_expr(x);
-                }
-            }
-            Expr::Binary { x, y, .. } => {
-                self.visit_expr(x);
-                self.visit_expr(y);
-            }
-            Expr::Unary { x, .. } => self.visit_expr(x),
-            Expr::Conditional { then, cond, els } => {
-                self.visit_expr(then);
-                self.visit_expr(cond);
-                self.visit_expr(els);
-            }
-            // Java: net/starlark/java/syntax/TypeResolver.java:288 TypeResolver.visit(LambdaExpression)
-            Expr::Lambda {
-                start,
-                params,
-                body,
-            } => {
+            // Java: net/starlark/java/syntax/TypeResolver.java:292 TypeResolver.visit(LambdaExpression)
+            Expr::Lambda { start, params, .. } => {
                 let t = self.create_function_type(params, None);
                 self.annotations.function_types.push((*start, t));
-                for param in params {
-                    self.visit_parameter(param);
-                }
-                self.visit_expr(body);
+                walk_expr(self, e);
             }
-            // NodeVisitor: the type (no override), then the value.
-            Expr::Cast { value, .. } => self.visit_expr(value),
-            Expr::IsInstance { value, ty, .. } => {
-                self.visit_expr(value);
-                self.visit_expr(ty);
-            }
-            Expr::TypeApplication { args, .. } => {
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
+            _ => walk_expr(self, e),
         }
     }
 }

@@ -341,6 +341,13 @@ pub trait Action: Send + Sync + fmt::Debug + Any {
         true
     }
 
+    /// Whether the action may change its spawns' outputs after the spawn ran; spawn output
+    /// caching or reuse then has to happen synchronously right after the spawn.
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionMetadata.java:125 ActionExecutionMetadata.mayModifySpawnOutputsAfterExecution
+    fn may_modify_spawn_outputs_after_execution(&self) -> bool {
+        false
+    }
+
     /// Returns true if inputs are known for this action.
     // Java: com/google/devtools/build/lib/actions/AbstractAction.java:123 AbstractAction.inputsKnown
     // Java: com/google/devtools/build/lib/actions/ActionExecutionMetadata.java:95 ActionExecutionMetadata.inputsKnown

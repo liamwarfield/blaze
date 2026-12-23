@@ -1637,7 +1637,7 @@ mod tests {
     // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.buildComplete_emptyBuffer_outputsBuildFailedOnStderr
     // Moved to blaze_buildtool/tests/ui_event_handler_test.rs (needs the state tracker).
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:186 StdoutAndStderrTest.handleOutputEvent_buffersWithoutNewline
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:187 StdoutAndStderrTest.handleOutputEvent_buffersWithoutNewline
     fn handle_output_event_buffers_without_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello"));
@@ -1648,7 +1648,7 @@ mod tests {
     // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java StdoutAndStderrTest.handleOutputEvent_concatenatesInBuffer
     // Moved to blaze_buildtool/tests/ui_event_handler_test.rs (needs the state tracker).
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:206 StdoutAndStderrTest.handleOutputEvent_flushesOnNewline
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:207 StdoutAndStderrTest.handleOutputEvent_flushesOnNewline
     fn handle_output_event_flushes_on_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\n"));
@@ -1656,7 +1656,7 @@ mod tests {
     }
     stdout_and_stderr_test!(handle_output_event_flushes_on_newline);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:212 StdoutAndStderrTest.handleOutputEvent_flushesOnlyUntilNewline
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:213 StdoutAndStderrTest.handleOutputEvent_flushesOnlyUntilNewline
     fn handle_output_event_flushes_only_until_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\nworld"));
@@ -1664,7 +1664,7 @@ mod tests {
     }
     stdout_and_stderr_test!(handle_output_event_flushes_only_until_newline);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:218 StdoutAndStderrTest.handleOutputEvent_flushesUntilLastNewline
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:219 StdoutAndStderrTest.handleOutputEvent_flushesUntilLastNewline
     fn handle_output_event_flushes_until_last_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\nto\neveryone"));
@@ -1672,7 +1672,7 @@ mod tests {
     }
     stdout_and_stderr_test!(handle_output_event_flushes_until_last_newline);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:224 StdoutAndStderrTest.handleOutputEvent_flushesMultiLineMessageAtOnce
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:225 StdoutAndStderrTest.handleOutputEvent_flushesMultiLineMessageAtOnce
     fn handle_output_event_flushes_multi_line_message_at_once(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello\neveryone\n"));
@@ -1680,7 +1680,7 @@ mod tests {
     }
     stdout_and_stderr_test!(handle_output_event_flushes_multi_line_message_at_once);
 
-    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:230 StdoutAndStderrTest.handleOutputEvent_concatenatesBufferBeforeFlushingOnNewline
+    // Java: src/test/java/com/google/devtools/build/lib/runtime/UiEventHandlerTest.java:231 StdoutAndStderrTest.handleOutputEvent_concatenatesBufferBeforeFlushingOnNewline
     fn handle_output_event_concatenates_buffer_before_flushing_on_newline(kind: EventKind) {
         let (output, h) = create_ui_event_handler(kind, &UiEventHandlerOptions::default());
         h.handle(&Event::of(kind, "hello"));

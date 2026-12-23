@@ -184,12 +184,12 @@ const JAVA_COMMON_PORTED_METHODS: &[&str] = &[
 /// The `@StarlarkMethod(structField = true)` names of Java `JavaCommonApi` (implemented by
 /// `JavaStarlarkCommon`).
 // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:602 JavaCommonApi.getJavaToolchainProvider
-const JAVA_COMMON_STRUCT_FIELDS: &[&str] =
+pub const JAVA_COMMON_STRUCT_FIELDS: &[&str] =
     &["BootClassPathInfo", "JavaRuntimeInfo", "JavaToolchainInfo"];
 
 /// The other `@StarlarkMethod` names of Java `JavaCommonApi` (none is flag-guarded).
 // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:47 JavaCommonApi
-const JAVA_COMMON_METHODS: &[&str] = &[
+pub const JAVA_COMMON_METHODS: &[&str] = &[
     "_check_java_toolchain_is_declared_on_rule",
     "_google_legacy_api_enabled",
     "_incompatible_java_info_merge_runtime_module_flags",

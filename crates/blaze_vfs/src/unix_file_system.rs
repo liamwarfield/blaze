@@ -344,14 +344,14 @@ impl std::error::Error for NioFileSystemException {}
 /// (`sun.nio.ch.FileChannelImpl`). Closed when dropped.
 ///
 /// PORT: the errors of its reads, writes, seeks and size queries are `IOException`s with the
-/// `strerror` text as the message (`FileDispatcherImpl`'s native calls).
+/// `strerror` text as the message (`UnixFileDispatcherImpl`'s native calls).
 // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java FileChannelImpl
 struct FileChannel {
     file: fs::File,
 }
 
 /// `IOException(strerror)` of a failed system call of a channel.
-// Java (JDK): java.base/unix/native/libnio/ch/FileDispatcherImpl.c (JNU_ThrowIOExceptionWithLastError)
+// Java (JDK): java.base/unix/native/libnio/ch/UnixFileDispatcherImpl.c (JNU_ThrowIOExceptionWithLastError)
 fn channel_error(e: io::Error) -> io::Error {
     io::Error::new(e.kind(), strerror(&e))
 }

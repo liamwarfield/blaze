@@ -813,6 +813,7 @@ fn test_module_file_execute_compatibility_level_warning() {
     h.assert_contains_event("The attribute 'max_compatibility_level' in bazel_dep() is a no-op");
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunctionTest.java:1501 ModuleFileFunctionTest.validateModuleName
 #[test]
 fn validate_module_name_test() {
     validate_module_name("abc").unwrap();

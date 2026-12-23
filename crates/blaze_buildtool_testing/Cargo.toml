@@ -40,3 +40,8 @@ serde_json.workspace = true
 blaze_packages = { path = "../blaze_packages" }
 blaze_optdefs = { path = "../blaze_optdefs" }
 blaze_options = { path = "../blaze_options" }
+# tests/bazel_output_service_integration_test.rs: the fake Bazel output service on 127.0.0.1
+# (its gRPC server, protos and stop signal).
+prost.workspace = true
+tokio.workspace = true
+tonic.workspace = true

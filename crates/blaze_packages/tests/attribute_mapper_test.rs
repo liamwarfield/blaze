@@ -479,3 +479,15 @@ fn test_computed_default_without_configurable_deps() {
         debug([Some(AttrValue::String("swim up".to_owned()))])
     );
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/select/RawAttributeMapperTest.java:86 RawAttributeMapperTest.testGetAttributeType
+#[test]
+fn test_get_attribute_type() {
+    let mut t = BuildViewTestCase::new();
+    let rule = write_sample_rule(&mut t);
+    let raw_mapper = RawAttributeMapper::of(rule.as_ref());
+    // not configurable
+    assert_eq!(raw_mapper.get_attribute_type("data"), Some(Type::LabelList));
+    // configurable
+    assert_eq!(raw_mapper.get_attribute_type("srcs"), Some(Type::LabelList));
+}

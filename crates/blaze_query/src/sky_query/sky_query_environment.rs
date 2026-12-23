@@ -1646,6 +1646,43 @@ impl AbstractBlazeQueryEnvironment for SkyQueryEnvironment {
         // PORT: Java shuts the query thread pool down; Blaze has none.
     }
 
+    // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:416 SkyQueryEnvironment.evalTopLevelInternal
+    fn eval_top_level_internal(
+        &self,
+        expr: &QueryExpression,
+        callback: &dyn OutputFormatterCallback<Target>,
+    ) -> Result<(), QueryError> {
+        // super.evalTopLevelInternal(expr, callback)
+        let result = self
+            .as_query_environment()
+            .eval(expr, &self.base().create_empty_context(), callback)
+            .get_checked();
+        if let Err(throwable) = &result {
+            // PORT: Java's catch also takes RuntimeException and Error; in Blaze those are panics,
+            // which pass through.
+            // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:422 SkyQueryEnvironment.evalTopLevelInternal
+            let cause = match throwable {
+                QueryError::Query(e) => format!(
+                    "com.google.devtools.build.lib.query2.engine.QueryException: {}",
+                    e.get_message()
+                ),
+                // Throwable.toString()
+                QueryError::Interrupted(e) => e.to_string(),
+                // `new CancellationException()` of SomeFunction (no message).
+                QueryError::Cancellation => "java.util.concurrent.CancellationException".to_owned(),
+            };
+            blaze_util::server_logger::info_with_cause(
+                "com.google.devtools.build.lib.query2.SkyQueryEnvironment",
+                "evalTopLevelInternal",
+                "About to shutdown query threadpool because of throwable",
+                &cause,
+            );
+            // PORT: Java then shuts the query thread pool down and waits for it; Blaze has none
+            // (see the module documentation).
+        }
+        result
+    }
+
     // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:462 SkyQueryEnvironment.evaluateQuery
     fn evaluate_query(
         &self,

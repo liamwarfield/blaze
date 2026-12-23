@@ -289,12 +289,20 @@ impl Command {
 
     // Java: com/google/devtools/build/lib/shell/Command.java:433 Command.logCommand
     fn log_command(&self) {
-        // PORT: skipped, FINE-level java.log logging.
+        // PORT: Java formats the text lazily (LazyArgs), only when the record is logged; here it
+        // is made before the sink's level filter sees the record.
+        blaze_util::server_logger::fine(
+            "com.google.devtools.build.lib.shell.Command",
+            "logCommand",
+            &self.to_debug_string(),
+        );
     }
 }
 
 // Java: com/google/devtools/build/lib/shell/Command.java:417 Command.processInput
 fn process_input(stdin_input: &mut dyn Read, process: &dyn Subprocess) {
+    // PORT: skipped, Command.processInput's FINER log (Command.java:418): its text is the input
+    // stream's Object.toString (class name and identity hash), which a `&mut dyn Read` lacks.
     if let Some(mut out) = process.get_output_stream() {
         // Note: an error is not an error! Perhaps the command just isn't hungry for our input and
         // exited with success. Process.waitFor (later) will tell us.

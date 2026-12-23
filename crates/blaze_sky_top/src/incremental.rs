@@ -1575,7 +1575,10 @@ impl SkyframeIncrementalState {
         options: &OptionsParser,
         modified_output_files: &ModifiedFileSet,
         output_checker: Option<&dyn blaze_exec::actions::action_cache_checker::OutputChecker>,
-        output_service: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
+        output_service: Option<
+            &Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
+        >,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     ) {
         {
             let mut inner = self.inner.lock();
@@ -1591,6 +1594,7 @@ impl SkyframeIncrementalState {
             modified_output_files,
             output_checker,
             output_service,
+            syscall_cache,
         );
     }
 
@@ -1601,7 +1605,10 @@ impl SkyframeIncrementalState {
         options: &OptionsParser,
         modified_output_files: &ModifiedFileSet,
         output_checker: Option<&dyn blaze_exec::actions::action_cache_checker::OutputChecker>,
-        output_service: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
+        output_service: Option<
+            &Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
+        >,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     ) {
         // The end of ExecutionTool.startBuildAndDetermineModifiedOutputFiles: what the output
         // service's startBuild returned, or NOTHING_MODIFIED without
@@ -1637,6 +1644,7 @@ impl SkyframeIncrementalState {
         let dirty = blaze_sky_exec::output_checker::get_dirty_action_values_with_output_service(
             &evaluator.get_values_or_null(),
             output_service,
+            syscall_cache,
             &modified_output_files,
             output_checker.unwrap_or(&blaze_exec::actions::action_cache_checker::TrustLocalOnly),
             &Receiver,

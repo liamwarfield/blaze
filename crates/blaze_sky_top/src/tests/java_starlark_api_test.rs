@@ -30,6 +30,7 @@ use starlark::values::{FrozenValue, Heap, OwnedFrozenValue, Value};
 use blaze_analysis::configuredtargets::get_legacy;
 use blaze_analysis::info::downcast_info;
 use blaze_analysis::test::instrumented_files_info::InstrumentedFilesInfo;
+use blaze_packages::builtins::java_common::{JAVA_COMMON_METHODS, JAVA_COMMON_STRUCT_FIELDS};
 use blaze_packages::starlark_defs::builtin_providers::INSTRUMENTED_FILES_INFO;
 
 use crate::testing::cpp::{CcInfo, LibraryToLink};
@@ -599,6 +600,184 @@ java_custom_library(name = "custom")
     t.remove_fail_fast_handler();
     t.get_configured_target("//foo:custom");
     t.assert_contains_event("got unexpected keyword argument: output");
+}
+
+/// The body of `testNoArgsPrivateAPIsAreIndeedPrivate(module, api)`: calling `module.api()` from a
+/// rule outside the builtins fails with the private-API error.
+fn check_no_args_private_apis_are_indeed_private(module: &str, api: &str) {
+    let mut t = new_test();
+    t.set_build_language_options(&["--experimental_builtins_injection_override=+java_import"]);
+    write_build_file_for_java_toolchain(&t.scratch);
+    let toolchain_line = format!("  java_toolchain = ctx.toolchains['{JAVA_TOOLCHAIN_TYPE}'].java");
+    let call_line = format!("  {module}.{api}()");
+    let toolchains_line = format!("  toolchains = ['{JAVA_TOOLCHAIN_TYPE}'],");
+    t.scratch.file(
+        "foo/custom_rule.bzl",
+        &[
+            "def _impl(ctx):",
+            "  java_config = ctx.fragments.java",
+            &toolchain_line,
+            &call_line,
+            "  return []",
+            "java_custom_library = rule(",
+            "  implementation = _impl,",
+            &toolchains_line,
+            "  fragments = ['java']",
+            ")",
+        ],
+    );
+    t.scratch.file(
+        "foo/BUILD",
+        &[r#"load(":custom_rule.bzl", "java_custom_library")
+
+java_custom_library(name = "custom")
+"#],
+    );
+    t.remove_fail_fast_handler();
+
+    t.get_configured_target("//foo:custom");
+
+    t.assert_contains_event(&format!(
+        "Error in {api}: file '//foo:custom_rule.bzl' cannot use private API"
+    ));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1817 JavaStarlarkApiTest.testNoArgsPrivateAPIsAreIndeedPrivate
+#[test]
+fn test_no_args_private_apis_are_indeed_private_use_ijars() {
+    check_no_args_private_apis_are_indeed_private("java_config", "use_ijars");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1817 JavaStarlarkApiTest.testNoArgsPrivateAPIsAreIndeedPrivate
+#[test]
+fn test_no_args_private_apis_are_indeed_private_disallow_java_import_exports() {
+    check_no_args_private_apis_are_indeed_private("java_config", "disallow_java_import_exports");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1817 JavaStarlarkApiTest.testNoArgsPrivateAPIsAreIndeedPrivate
+#[test]
+fn test_no_args_private_apis_are_indeed_private_enforce_explicit_java_test_deps() {
+    check_no_args_private_apis_are_indeed_private("java_config", "enforce_explicit_java_test_deps");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1817 JavaStarlarkApiTest.testNoArgsPrivateAPIsAreIndeedPrivate
+#[test]
+fn test_no_args_private_apis_are_indeed_private_use_header_compilation() {
+    check_no_args_private_apis_are_indeed_private("java_config", "use_header_compilation");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1817 JavaStarlarkApiTest.testNoArgsPrivateAPIsAreIndeedPrivate
+#[test]
+fn test_no_args_private_apis_are_indeed_private_generate_java_deps() {
+    check_no_args_private_apis_are_indeed_private("java_config", "generate_java_deps");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1817 JavaStarlarkApiTest.testNoArgsPrivateAPIsAreIndeedPrivate
+#[test]
+fn test_no_args_private_apis_are_indeed_private_reduce_java_classpath() {
+    check_no_args_private_apis_are_indeed_private("java_config", "reduce_java_classpath");
+}
+
+/// The body of `testJavaCommonPrivateApis_areNotVisibleToPublicStarlark(api)`: the api is declared
+/// on `java_common` (so the test fails when it is deleted), and a rule outside the builtins does not
+/// see it.
+fn check_java_common_private_apis_are_not_visible_to_public_starlark(api: &str) {
+    // The api is one of the `@StarlarkMethod` names of `JavaCommonApi`.
+    let declared = JAVA_COMMON_STRUCT_FIELDS
+        .iter()
+        .chain(JAVA_COMMON_METHODS.iter())
+        .any(|name| *name == api);
+    assert!(
+        declared,
+        "IllegalArgumentException: API not declared on java_common: {api}"
+    );
+    let mut t = new_test();
+    let call_line = format!("  java_common.{api}()");
+    t.scratch.file(
+        "foo/custom_rule.bzl",
+        &[
+            "load('@rules_java//java:defs.bzl', 'java_common')",
+            "def _impl(ctx):",
+            &call_line,
+            "  return []",
+            "custom_rule = rule(implementation = _impl)",
+        ],
+    );
+    t.scratch.file(
+        "foo/BUILD",
+        &[r#"load(":custom_rule.bzl", "custom_rule")
+
+custom_rule(name = "custom")
+"#],
+    );
+    t.remove_fail_fast_handler();
+
+    t.get_configured_target("//foo:custom");
+
+    t.assert_contains_event(&format!("no field or method '{api}'"));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_create_header_compilation_action()
+ {
+    check_java_common_private_apis_are_not_visible_to_public_starlark(
+        "create_header_compilation_action",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_create_compilation_action() {
+    check_java_common_private_apis_are_not_visible_to_public_starlark("create_compilation_action");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_target_kind() {
+    check_java_common_private_apis_are_not_visible_to_public_starlark("target_kind");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_collect_native_deps_dirs() {
+    check_java_common_private_apis_are_not_visible_to_public_starlark("collect_native_deps_dirs");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_get_runtime_classpath_for_archive()
+ {
+    check_java_common_private_apis_are_not_visible_to_public_starlark(
+        "get_runtime_classpath_for_archive",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_check_provider_instances() {
+    check_java_common_private_apis_are_not_visible_to_public_starlark("check_provider_instances");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_google_legacy_api_enabled() {
+    check_java_common_private_apis_are_not_visible_to_public_starlark("_google_legacy_api_enabled");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_check_java_toolchain_is_declared_on_rule()
+ {
+    check_java_common_private_apis_are_not_visible_to_public_starlark(
+        "_check_java_toolchain_is_declared_on_rule",
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/rules/java/JavaStarlarkApiTest.java:1859 JavaStarlarkApiTest.testJavaCommonPrivateApis_areNotVisibleToPublicStarlark
+#[test]
+fn test_java_common_private_apis_are_not_visible_to_public_starlark_tokenize_javacopts() {
+    check_java_common_private_apis_are_not_visible_to_public_starlark("tokenize_javacopts");
 }
 
 // Java: JavaStarlarkApiTest.testProviderValidationPrintsProviderName

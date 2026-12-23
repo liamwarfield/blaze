@@ -306,6 +306,10 @@ pub fn target_key_extractor() -> Arc<dyn KeyExtractor<Target, Label>> {
     Arc::new(|element: &Target| element.get_label().clone())
 }
 
+/// `logger.atWarning().atMostEvery(1, MINUTES)` of `createErrorEvent`.
+static CREATE_ERROR_EVENT_LOG_RATE: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(1, blaze_util::rate_limit::TimeUnit::MINUTES);
+
 // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:584 AbstractBlazeQueryEnvironment.createErrorEvent
 fn create_error_event(
     expr: &QueryExpression,
@@ -328,8 +332,20 @@ fn create_error_event(
             detailed_exit_code.get_exit_code_value(),
             failure_detail,
         )));
+    } else {
+        // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:608 AbstractBlazeQueryEnvironment.createErrorEvent
+        if let Some(skipped) = CREATE_ERROR_EVENT_LOG_RATE.check(std::time::Instant::now()) {
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.query2.common.AbstractBlazeQueryEnvironment",
+                "createErrorEvent",
+                &format!(
+                    "Null detailed exit code for {message} {expr}{}",
+                    CREATE_ERROR_EVENT_LOG_RATE.log_context(skipped)
+                ),
+                None,
+            );
+        }
     }
-    // else: PORT: the rate-limited logger warning is skipped (logging).
     event
 }
 
@@ -396,6 +412,10 @@ pub trait AbstractBlazeQueryEnvironment: QueryEnvironment<Target> {
     }
 }
 
+/// `logger.atInfo().withCause(e).atMostEvery(1, SECONDS)` of `getTargets`.
+static GET_TARGETS_FAILURE_LOG_RATE: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(1, blaze_util::rate_limit::TimeUnit::SECONDS);
+
 /// Batch version of `getTarget(Label)`. Missing targets are absent in the returned map (in the
 /// order of `labels`).
 // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:442 AbstractBlazeQueryEnvironment.getTargets
@@ -407,8 +427,25 @@ pub fn get_targets(
     for label in labels {
         let target = match env.get_target(label) {
             Ok(target) => target,
-            // PORT: the rate-limited info log of the failure is skipped (logging).
-            Err(GetTargetForQueryError::TargetNotFound(_)) => continue,
+            Err(GetTargetForQueryError::TargetNotFound(e)) => {
+                // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:459 AbstractBlazeQueryEnvironment.getTargets
+                if let Some(skipped) = GET_TARGETS_FAILURE_LOG_RATE.check(std::time::Instant::now())
+                {
+                    blaze_util::server_logger::info_with_cause(
+                        "com.google.devtools.build.lib.query2.common.AbstractBlazeQueryEnvironment",
+                        "getTargets",
+                        &format!(
+                            "Failure to load {label}{}",
+                            GET_TARGETS_FAILURE_LOG_RATE.log_context(skipped)
+                        ),
+                        &format!(
+                            "com.google.devtools.build.lib.query2.engine.QueryEnvironment$TargetNotFoundException: {}",
+                            e.get_message()
+                        ),
+                    );
+                }
+                continue;
+            }
             Err(GetTargetForQueryError::Query(e)) => return Err(e.into()),
             Err(GetTargetForQueryError::Interrupted(e)) => return Err(e.into()),
         };

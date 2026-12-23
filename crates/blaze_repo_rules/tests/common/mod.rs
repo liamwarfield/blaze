@@ -97,9 +97,9 @@ impl Scratch {
         }
     }
 
-    /// Writes a workspace file.
+    /// Writes a workspace file. `rel` must name a path inside the workspace ([`path_inside`]).
     pub fn file(&self, rel: &str, content: &str) {
-        let p = self.workspace.join(rel);
+        let p = path_inside(&self.workspace, rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, content).unwrap();
     }
@@ -238,4 +238,34 @@ impl Scratch {
 /// Runs `f` on a thread with the evaluator's stack size.
 pub fn run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     blaze_starlark::eval::run_on_evaluation_thread(f)
+}
+
+/// `root` joined with `rel`, compared lexically: `.` is dropped and `..` removes the name before
+/// it; nothing is canonicalized and no symbolic link is followed. Panics, naming `rel` and `root`,
+/// when `rel` is absolute or leaves `root`.
+///
+/// PORT: Blaze-only. Java's scratch files are written into an in-memory file system; these are
+/// written into a temporary directory on the real one, which a test must not leave.
+pub fn path_inside(root: &Path, rel: &str) -> PathBuf {
+    use std::path::Component;
+    let mut out = root.to_path_buf();
+    let mut depth = 0usize;
+    for component in Path::new(rel).components() {
+        match component {
+            Component::Normal(name) => {
+                out.push(name);
+                depth += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => {
+                out.pop();
+                depth -= 1;
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => panic!(
+                "Scratch: {rel} names a path outside the test's directory {}",
+                root.display()
+            ),
+        }
+    }
+    out
 }

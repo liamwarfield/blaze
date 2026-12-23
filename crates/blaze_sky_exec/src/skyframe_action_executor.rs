@@ -1768,9 +1768,9 @@ impl SkyframeActionExecutor {
         store
     }
 
-    /// `getXattrProvider()`: `outputService.getXattrProvider(syscallCache)`, the module's output
+    /// `getXattrProvider()`: `outputService.getXattrProvider(syscallCache)` of the module's output
     /// service (registered as the context `Arc<dyn ModuleOutputService>`) when the command has
-    /// one; `None` is the syscall cache (the path's own fast digest).
+    /// one; `None` is the syscall cache (the other output services answer the delegate).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:458 SkyframeActionExecutor.getXattrProvider
     pub fn get_xattr_provider(&self) -> Option<Arc<dyn blaze_vfs::syscall_cache::XattrProvider>> {
         type Service = Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>;
@@ -1779,11 +1779,9 @@ impl SkyframeActionExecutor {
             .get_any(TypeId::of::<Service>())
             .and_then(|c| c.downcast::<Service>().ok())
             .map(|service| {
-                Arc::new(
-                    blaze_exec::exec::module_output_service::ModuleOutputServiceXattrProvider(
-                        (*service).clone(),
-                    ),
-                ) as Arc<dyn blaze_vfs::syscall_cache::XattrProvider>
+                (*service)
+                    .clone()
+                    .get_xattr_provider(self.get_syscall_cache())
             })
     }
 

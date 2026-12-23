@@ -137,10 +137,11 @@ impl<'v> PendingValue<'v> {
     /// (a BUILD file's, where `testing.analysis_test` builds a rule class) fills it when it is
     /// frozen, and a module that is discarded reports it.
     pub fn new(value: Value<'v>, eval: &Evaluator<'v, '_, '_>) -> PendingValue<'v> {
-        // The module's heap (marked by BZL_LOAD) keeps the cell, and the heaps of the modules it
-        // loaded, which hold an already frozen value.
+        // The module's heap (marked by BZL_LOAD, or by exec_build_module for a BUILD file, which
+        // then keeps it: heap_stamp::current_for_handle) keeps the cell, and the heaps of the
+        // modules it loaded, which hold an already frozen value.
         let stamp = ThreadContext::get(eval)
-            .map(blaze_starlark::heap_stamp::current)
+            .map(blaze_starlark::heap_stamp::current_for_handle)
             .unwrap_or(blaze_starlark::heap_stamp::HeapStamp::UNKNOWN);
         let handle = match value.unpack_frozen() {
             Some(fv) => StarlarkCallable::with_heap_stamp(fv, stamp),
@@ -396,6 +397,132 @@ mod live_value_tests {
                 assert_eq!(read(plain), None);
                 assert_eq!(read(filled), None);
             });
+        });
+    }
+}
+
+/// Not Java tests: a BUILD module's heap and the handles its thread makes (decision D7; root's
+/// conditions of 2026-12-23 on the BUILD-heap counterpart of BZL_LOAD's heap stamp).
+#[cfg(test)]
+mod build_heap_tests {
+    use std::sync::Arc;
+
+    use blaze_starlark::FileKind;
+    use blaze_starlark::Phase;
+    use blaze_starlark::StarlarkSemantics;
+    use blaze_starlark::ThreadContext;
+    use blaze_starlark::env::NativeRegistry;
+    use blaze_starlark::eval;
+    use blaze_starlark::heap_stamp;
+    use blaze_starlark::loader::LoadMap;
+    use blaze_starlark::thread::CollectingEvents;
+    use starlark::environment::GlobalsBuilder;
+    use starlark::starlark_module;
+    use starlark::values::FrozenHeapRef;
+    use starlark::values::none::NoneType;
+
+    use super::*;
+
+    thread_local! {
+        static HANDLES: RefCell<Vec<StarlarkCallable>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[starlark_module]
+    fn keep_function(builder: &mut GlobalsBuilder) {
+        /// Makes a handle for `value` as a rule class does (`PendingValue::new`) and keeps it.
+        fn keep<'v>(
+            value: Value<'v>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<NoneType> {
+            let handle = PendingValue::new(value, eval).handle;
+            HANDLES.with(|h| h.borrow_mut().push(handle));
+            Ok(NoneType)
+        }
+    }
+
+    fn thread_context(phase: Phase) -> ThreadContext {
+        ThreadContext::new(
+            phase,
+            Arc::new(StarlarkSemantics::default()),
+            Arc::new(CollectingEvents::default()),
+        )
+    }
+
+    /// Runs `build` as a BUILD file whose environment has `keep` and which may load `:a.bzl`
+    /// (`def f(): pass`). Returns the heap exec_build_module kept, the handles `keep` made, and
+    /// the loads (they hold a.bzl's heap).
+    fn run_build(build: &str) -> (Option<FrozenHeapRef>, Vec<StarlarkCallable>, LoadMap) {
+        HANDLES.with(|h| h.borrow_mut().clear());
+        let semantics = StarlarkSemantics::default();
+        let bzl = eval::compile(FileKind::Bzl, "a.bzl", "def f():\n    pass\n".to_owned())
+            .expect("a.bzl compiles");
+        let bzl_globals =
+            NativeRegistry::with_blaze_starlark_builtins().build(FileKind::Bzl, &semantics);
+        let a = eval::exec_module(
+            bzl,
+            &bzl_globals,
+            &LoadMap::new(),
+            &thread_context(Phase::BzlLoad),
+            &Default::default(),
+        )
+        .expect("a.bzl runs");
+        let mut loads = LoadMap::new();
+        loads.insert(":a.bzl", a);
+        let mut registry = NativeRegistry::with_blaze_starlark_builtins();
+        registry.register(&[FileKind::Build], keep_function);
+        let globals = registry.build(FileKind::Build, &semantics);
+        let compiled =
+            eval::compile(FileKind::Build, "BUILD", build.to_owned()).expect("BUILD compiles");
+        let (result, heap) = eval::exec_build_module(
+            compiled,
+            &globals,
+            &loads,
+            &thread_context(Phase::Loading),
+            &Default::default(),
+        );
+        result.expect("BUILD runs");
+        let handles = HANDLES.with(|h| h.borrow_mut().drain(..).collect());
+        (heap, handles, loads)
+    }
+
+    /// A BUILD module whose thread handed out a cell (for a list it made: BUILD files may not
+    /// define functions) is kept, and its heap is registered under the stamp the handle carries
+    /// (debug builds: a real stamp; release builds: both unknown).
+    #[test]
+    fn blaze_only_a_kept_build_module_carries_the_stamp_of_its_handles() {
+        eval::run_on_evaluation_thread(|| {
+            let (heap, handles, _loads) = run_build("keep([1])\n");
+            let heap = heap.expect("the module whose thread handed out a cell is kept");
+            assert_eq!(handles.len(), 1);
+            let stamp = handles[0].heap_stamp();
+            #[cfg(debug_assertions)]
+            assert_ne!(stamp, heap_stamp::HeapStamp::UNKNOWN);
+            assert_eq!(heap_stamp::of_owner(&heap), stamp);
+            stamp.check("the handle of a kept BUILD module");
+            assert!(stamp.is_alive());
+        });
+    }
+
+    /// A value frozen on a loaded module's heap, given a handle from the BUILD thread: the BUILD
+    /// module is kept in every build, and the handle's check passes while the returned heap is
+    /// held (debug builds: the handle carries the BUILD module's stamp, which dies with that heap).
+    #[test]
+    fn blaze_only_a_handle_to_a_loaded_frozen_value_keeps_the_build_heap() {
+        eval::run_on_evaluation_thread(|| {
+            let (heap, handles, loads) = run_build("load(':a.bzl', 'f')\nkeep(f)\n");
+            let heap = heap.expect("a BUILD module whose thread took a handle is kept");
+            assert_eq!(handles.len(), 1);
+            let stamp = handles[0].heap_stamp();
+            #[cfg(debug_assertions)]
+            assert_ne!(stamp, heap_stamp::HeapStamp::UNKNOWN);
+            assert_eq!(heap_stamp::of_owner(&heap), stamp);
+            stamp.check("a handle to a loaded function");
+            assert!(stamp.is_alive());
+            assert_eq!(handles[0].get_name(), "f");
+            drop(heap);
+            #[cfg(debug_assertions)]
+            assert!(!stamp.is_alive());
+            drop(loads);
         });
     }
 }

@@ -1533,7 +1533,16 @@ impl SpawnLogSetup {
     /// until it is thrown (before a merged analysis, or when the command completes).
     // Java: com/google/devtools/build/lib/bazel/SpawnLogModule.java:188 SpawnLogModule.executorInit
     // Java: com/google/devtools/build/lib/bazel/SpawnLogModule.java:178 SpawnLogModule.registerActionContexts
-    fn executor_init(&self) {
+    ///
+    /// `xattr_provider` is `env.getXattrProvider()` (the command's syscall cache) and
+    /// `output_service` the module's output service of `env.getOutputService()`, if any.
+    fn executor_init(
+        &self,
+        xattr_provider: Arc<dyn blaze_vfs::syscall_cache::XattrProvider>,
+        output_service: Option<
+            Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
+        >,
+    ) {
         if self.initialized.replace(true) {
             return;
         }
@@ -1549,6 +1558,8 @@ impl SpawnLogSetup {
             workspace_name: &self.workspace_name,
             command_id: &self.command_id,
             reporter: self.reporter.clone(),
+            xattr_provider,
+            output_service,
         };
         let created = blaze_exec::exec::spawn_log_module::create_spawn_log_context(
             &mut self.module.borrow_mut(),
@@ -1700,7 +1711,10 @@ impl ExecutionToolConstruction<'_> {
             .get_execution()
             .expect("IllegalStateException: the executor was created without execution");
         // SpawnLogModule.executorInit (already run before a merged analysis).
-        self.spawn_log.executor_init();
+        self.spawn_log.executor_init(
+            skyframe_executor.get_syscall_cache(),
+            state.config.remote.output_service.clone(),
+        );
         // CacheFileDigestsModule.executorInit, next in the module order (already run before a
         // merged analysis).
         self.cache_file_digests_executor_init();

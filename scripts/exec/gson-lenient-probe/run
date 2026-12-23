@@ -1,0 +1,30 @@
+#!/bin/bash
+# usage: run CASES OUT [JAVA]
+#   Compiles GsonProbe.java (system JDK 11 javac, release 11, against the oracle's A-server.jar)
+#   into OUT.classes/ and runs it on the oracle's embedded JDK (or JAVA) with CASES on stdin;
+#   writes OUT. A case line is
+#     <name> <op>[,<op>...] <hex bytes of the worker's stdout>
+#   with ops beginObject endObject beginArray endArray hasNext nextName nextString nextInt
+#   skipValue getPath outputBytes (nextString, then its UTF-8 bytes as hex: what
+#   WorkerSpawnRunner.java:216 writes). The reader is built as JsonWorkerProtocol.java:45-46
+#   builds it (lenient Gson over a UTF-8 InputStreamReader). Each result line is the case name,
+#   then " | <op> -> <result>" per op; the first exception (class: message) ends the case.
+#   Strings print with every UTF-16 unit outside printable ASCII as \uXXXX. '#' lines are comments.
+#   Gson in that jar: 2.11.0 (its META-INF/maven/com.google.code.gson/gson/pom.properties; the
+#   tool prints the version it finds there before the results). OUT goes under
+#   ~/.cache/blaze/work/<task>/; nothing taken from the jar enters the repository.
+#   Runs under systemd-run --user --collect --wait -p MemoryMax=1G -p MemorySwapMax=0 (one JVM,
+#   about a second, no Bazel server).
+set -eu
+if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,17p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+D=$(cd "$(dirname "$0")" && pwd)
+IN=$(realpath "$1"); OUT=$(realpath -m "$2")
+BASE=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
+JAVA=${3:-$BASE/embedded_tools/jdk/bin/java}
+JAR=$BASE/A-server.jar
+mkdir -p "$OUT.classes"
+/usr/lib/jvm/java-11-temurin-jdk/bin/javac --release 11 -cp "$JAR" -d "$OUT.classes" "$D/GsonProbe.java"
+echo "gson $(unzip -p "$JAR" META-INF/maven/com.google.code.gson/gson/pom.properties | sed -n 's/^version=//p')" >&2
+systemd-run --user --collect --wait -q -P --same-dir -p MemoryMax=1G -p MemorySwapMax=0 \
+  "$JAVA" -Xmx64m -cp "$OUT.classes:$JAR" GsonProbe < "$IN" > "$OUT"
+cat "$OUT"

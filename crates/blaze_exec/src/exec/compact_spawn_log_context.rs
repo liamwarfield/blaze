@@ -11,6 +11,7 @@ use blaze_collect::{NestedSet, NestedSetNode};
 use blaze_events::{Event, EventHandler};
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_protos::tools::protos::{ExecLogEntry, exec_log_entry};
+use blaze_vfs::syscall_cache::XattrProvider;
 use blaze_vfs::{DigestHashFunction, DirentType, FileSystemRef, Path, PathFragment, Symlinks};
 use parking_lot::ReentrantMutex;
 
@@ -53,6 +54,7 @@ pub struct CompactSpawnLogContext {
     sibling_repository_layout: bool,
     remote_options: Option<Arc<RemoteOptions>>,
     digest_hash_function: DigestHashFunction,
+    xattr_provider: Arc<dyn XattrProvider>,
     invocation_id: String,
     reporter: Arc<dyn EventHandler>,
     output_logging_failed: AtomicBool,
@@ -88,8 +90,7 @@ fn is_param_file_action_input(input: &ActionInputRef) -> bool {
 }
 
 impl CompactSpawnLogContext {
-    /// PORT: the `XattrProvider` parameter is dropped (see `compute_digest`); `invocation_id` is
-    /// the `UUID.toString()` form.
+    /// PORT: `invocation_id` is the `UUID.toString()` form.
     // Java: com/google/devtools/build/lib/exec/CompactSpawnLogContext.java:177 CompactSpawnLogContext.<init>
     pub fn new(
         output_path: &Path,
@@ -98,6 +99,7 @@ impl CompactSpawnLogContext {
         sibling_repository_layout: bool,
         remote_options: Option<Arc<RemoteOptions>>,
         digest_hash_function: DigestHashFunction,
+        xattr_provider: Arc<dyn XattrProvider>,
         invocation_id: String,
         reporter: Arc<dyn EventHandler>,
     ) -> io::Result<CompactSpawnLogContext> {
@@ -108,6 +110,7 @@ impl CompactSpawnLogContext {
             sibling_repository_layout,
             remote_options,
             digest_hash_function,
+            xattr_provider,
             invocation_id,
             reporter,
             output_logging_failed: AtomicBool::new(false),
@@ -517,6 +520,7 @@ impl CompactSpawnLogContext {
                     Some(input),
                     path,
                     input_metadata_provider,
+                    &*self.xattr_provider,
                     self.digest_hash_function,
                     /* include_hash_function_name= */ false,
                 )?;
@@ -631,6 +635,7 @@ impl CompactSpawnLogContext {
                             Some(&repo_mapping_manifest),
                             &manifest_path,
                             Some(input_metadata_provider),
+                            &*self.xattr_provider,
                             self.digest_hash_function,
                             /* include_hash_function_name= */ false,
                         )?),
@@ -685,6 +690,7 @@ impl CompactSpawnLogContext {
                 Some(child),
                 &root.get_relative(&parent_relative_path),
                 Some(input_metadata_provider),
+                &*self.xattr_provider,
                 self.digest_hash_function,
                 /* include_hash_function_name= */ false,
             )?;
@@ -710,6 +716,7 @@ impl CompactSpawnLogContext {
                 /* input= */ None,
                 child,
                 input_metadata_provider,
+                &*self.xattr_provider,
                 self.digest_hash_function,
                 /* include_hash_function_name= */ false,
             )?;

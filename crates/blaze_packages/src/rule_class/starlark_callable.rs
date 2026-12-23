@@ -30,8 +30,8 @@ use crate::starlark_defs::value_cell::StarlarkValueCell;
 ///   and actions made from it keep them; a repository rule's `RepoDefinition::owned_heaps`; a
 ///   top-level `--aspects` aspect, `KeptBzlHeaps` of the build arena; a handle made during an
 ///   evaluation, the `BzlLoadValue` or package that evaluation holds;
-/// - a memo that copies a handle out of those holders (`ConvertedTransitions`, the exec
-///   transition's `Loaded` memo, `StarlarkTransitionCache`) is per command
+/// - a memo that copies a handle out of those holders (the exec transition's `Loaded` memo,
+///   `StarlarkTransitionCache`) is per command
 ///   (`ArenaSlot::PER_COMMAND`): emptied after each command, while the command's holders are
 ///   still alive. A memo kept across commands would outlive a module reloaded in a later
 ///   command (the crash of checkpoints 49-50, 2026-12-03). // PORT: keep-alive
@@ -113,8 +113,9 @@ impl StarlarkCallable {
         // SAFETY: the value lives on a frozen heap kept alive by the holder of this handle (the
         // builtins keep-alive of BZL_LOAD, a package's `module_heaps`, a repository definition's
         // `owned_heaps`, `KeptBzlHeaps`: see the type docs; PORT: keep-alive), and the result is
-        // used no longer than that holder (a call during the evaluation that holds it, or a
-        // per-command memo), so an empty owner reference is sufficient.
+        // used no longer than that holder (a call during the evaluation that holds it, a
+        // per-command memo, or the converted form a transition object keeps, which dies with the
+        // object), so an empty owner reference is sufficient.
         unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), self.value()) }
     }
 

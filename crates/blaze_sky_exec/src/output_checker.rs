@@ -12,8 +12,8 @@
 //! the outputs by `batchStatJob`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use blaze_actions::Artifact;
 use blaze_exec::actions::FileArtifactValue;
@@ -40,11 +40,13 @@ pub trait ModifiedOutputsReceiver: Sync {
 /// Returns the action values which have output files that are not in-sync with the on-disk file
 /// value (were modified externally).
 ///
-/// PORT: no `xattrProviderOverrider.getXattrProvider(syscallCache)` (FilesystemValueChecker.java:398,
-/// 533): the `XattrProvider` is Java's syscall cache, whose `getFastDigest` is `XattrProvider`'s default, the path's own fast digest (`DefaultSyscallCache` and `SingleFileSystemSyscallCache` do not override it; see `blaze_vfs::syscall_cache`), which is what the file system gives here.
+/// `syscall_cache` is the checker's (`new FilesystemValueChecker(tsgm, syscallCache, ...)`);
+/// without a module output service its `XattrProvider` is the syscall cache itself
+/// (`XattrProviderOverrider.NO_OVERRIDE`, FilesystemValueChecker.java:92).
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:210 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values(
     values_map: &HashMap<SkyKey, Option<SkyValue>>,
+    syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     modified_output_files: &ModifiedFileSet,
     output_checker: &dyn OutputChecker,
     modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
@@ -54,6 +56,7 @@ pub fn get_dirty_action_values(
     get_dirty_action_values_with_output_service(
         values_map,
         None,
+        syscall_cache,
         modified_output_files,
         output_checker,
         modified_outputs_receiver,
@@ -64,8 +67,9 @@ pub fn get_dirty_action_values(
 
 /// [`get_dirty_action_values`] of a command whose output service is a module's:
 /// `batch_statter` is its `getBatchStatter()` and its `getXattrProvider(syscallCache)` is the
-/// `XattrProvider` of the checks (`xattrProviderOverrider`). `None` is the local and remote
-/// output services (no `BatchStat`, the syscall cache).
+/// `XattrProvider` of the checks (`xattrProviderOverrider`, SequencedSkyframeExecutor.java:492).
+/// `None` is the local and remote output services (no `BatchStat`; their `getXattrProvider`
+/// is the syscall cache itself).
 ///
 /// PORT: Java groups the action values into `availableProcessors() * 4` shards at random
 /// (`ThreadLocalRandom`) and runs one job per shard; with a `BatchStat`, each shard is one
@@ -74,7 +78,8 @@ pub fn get_dirty_action_values(
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:213 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values_with_output_service(
     values_map: &HashMap<SkyKey, Option<SkyValue>>,
-    batch_statter: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
+    batch_statter: Option<&Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>>,
+    syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     modified_output_files: &ModifiedFileSet,
     output_checker: &dyn OutputChecker,
     modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
@@ -126,14 +131,16 @@ pub fn get_dirty_action_values_with_output_service(
         });
 
     let dirty_keys: Mutex<HashSet<SkyKey>> = Mutex::new(HashSet::new());
-    // `xattrProviderOverrider.getXattrProvider(syscallCache)`: the output service's.
-    let service_xattr_provider = batch_statter.map(ServiceXattrProvider);
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:398 FilesystemValueChecker.outputStatJob
+    // `xattrProviderOverrider.getXattrProvider(syscallCache)`.
+    let xattr_provider: Arc<dyn blaze_vfs::syscall_cache::XattrProvider> = match batch_statter {
+        Some(service) => Arc::clone(service).get_xattr_provider(syscall_cache),
+        None => syscall_cache,
+    };
     let context = OutputStatContext {
         tsgm,
         output_checker,
-        xattr_provider: service_xattr_provider
-            .as_ref()
-            .map(|p| p as &dyn blaze_vfs::syscall_cache::XattrProvider),
+        xattr_provider: Some(&*xattr_provider),
         known_modified_output_files,
         sorted_known_modified_output_files: sorted_known_modified_output_files.as_deref(),
         modified_outputs_receiver,
@@ -153,7 +160,9 @@ pub fn get_dirty_action_values_with_output_service(
                 for shard in shards.iter().filter(|s| !s.is_empty()) {
                     let context = &context;
                     let dirty_keys = &dirty_keys;
-                    scope.spawn(move || batch_stat_job(dirty_keys, shard, batch_statter, context));
+                    scope.spawn(move || {
+                        batch_stat_job(dirty_keys, shard, &**batch_statter, context)
+                    });
                 }
             });
         }
@@ -203,18 +212,6 @@ struct OutputStatContext<'a> {
     known_modified_output_files: Option<&'a IndexSet<PathFragment>>,
     sorted_known_modified_output_files: Option<&'a [PathFragment]>,
     modified_outputs_receiver: &'a dyn ModifiedOutputsReceiver,
-}
-
-/// `outputService.getXattrProvider(delegate)` of the output service whose `BatchStat` is used.
-// Java: com/google/devtools/build/lib/vfs/OutputService.java:262 OutputService.getXattrProvider
-struct ServiceXattrProvider<'a>(
-    &'a dyn blaze_exec::exec::module_output_service::ModuleOutputService,
-);
-
-impl blaze_vfs::syscall_cache::XattrProvider for ServiceXattrProvider<'_> {
-    fn get_fast_digest(&self, path: &blaze_vfs::Path) -> std::io::Result<Option<Vec<u8>>> {
-        self.0.get_fast_digest(path)
-    }
 }
 
 /// The `outputStatJob`s of the action values, as a pool of at most `num_threads` threads that
@@ -819,6 +816,8 @@ mod tests {
     ) -> Vec<SkyKey> {
         get_dirty_action_values(
             &with_values(values),
+            // SyscallCache.NO_CACHE
+            blaze_vfs::syscall_cache::no_cache(),
             modified,
             output_checker,
             &NoReceiver,
@@ -944,6 +943,18 @@ mod tests {
         use std::sync::Mutex;
 
         struct RecordingService(Mutex<Vec<Vec<PathFragment>>>);
+        impl blaze_exec::exec::symlink_tree_strategy::OutputService for RecordingService {
+            fn can_create_symlink_tree(&self) -> bool {
+                unreachable!("only batch_stat is called by getDirtyActionValues")
+            }
+            fn create_symlink_tree(
+                &self,
+                _symlinks: &std::collections::BTreeMap<PathFragment, Option<PathFragment>>,
+                _symlink_tree_root: &PathFragment,
+            ) -> Result<(), blaze_exec::actions::ExecException> {
+                unreachable!("only batch_stat is called by getDirtyActionValues")
+            }
+        }
         impl ModuleOutputService for RecordingService {
             fn get_file_system_name(&self, _output_base_file_system_name: &str) -> String {
                 unreachable!("only batch_stat is called by getDirtyActionValues")
@@ -976,9 +987,6 @@ mod tests {
                 self.0.lock().unwrap().push(exec_paths.to_vec());
                 Ok(vec![None; exec_paths.len()])
             }
-            fn get_fast_digest(&self, _path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-                Ok(None)
-            }
         }
 
         let t = Fixture::new();
@@ -987,6 +995,7 @@ mod tests {
         assert_eq!(
             get_dirty_action_values(
                 &values,
+                blaze_vfs::syscall_cache::no_cache(),
                 &ModifiedFileSet::EVERYTHING_MODIFIED,
                 &TrustLocalOnly,
                 &NoReceiver,
@@ -995,11 +1004,14 @@ mod tests {
             ),
             vec![key.clone()]
         );
-        let service = RecordingService(Mutex::new(Vec::new()));
+        let service = Arc::new(RecordingService(Mutex::new(Vec::new())));
+        let module_service: Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService> =
+            service.clone();
         assert_eq!(
             get_dirty_action_values_with_output_service(
                 &values,
-                Some(&service),
+                Some(&module_service),
+                blaze_vfs::syscall_cache::no_cache(),
                 &ModifiedFileSet::EVERYTHING_MODIFIED,
                 &TrustLocalOnly,
                 &NoReceiver,
@@ -1821,6 +1833,8 @@ mod tests {
     ) -> Vec<SkyKey> {
         get_dirty_action_values(
             &with_values(values),
+            // SyscallCache.NO_CACHE
+            blaze_vfs::syscall_cache::no_cache(),
             modified,
             &TrustLocalOnly,
             receiver,

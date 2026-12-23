@@ -908,12 +908,18 @@ impl PreparedExecution {
         }
         // actionContextRegistryBuilder.register(SymlinkTreeActionContext.class, new
         // SymlinkTreeStrategy(env.getOutputService(), env.getWorkspaceName())).
-        // PORT: the output service is LocalOutputService (as the contexts had it before this
-        // registry). The workspace name is the exec root's base name: the exec root is
-        // `<exec root base>/<workspace name>` (BlazeDirectories.java:186-187).
+        // The output service is the module's when the command has one, else LocalOutputService
+        // (the remote module's RemoteOutputService answers the same for symlink trees, see
+        // `LocalOutputService`). The workspace name is the exec root's base name: the exec root
+        // is `<exec root base>/<workspace name>` (BlazeDirectories.java:186-187).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:184 ExecutionTool.<init>
+        let output_service: Arc<dyn blaze_exec::exec::symlink_tree_strategy::OutputService> =
+            match &config.remote.output_service {
+                Some(output_service) => output_service.clone(),
+                None => Arc::new(blaze_exec::exec::symlink_tree_strategy::LocalOutputService),
+            };
         let symlink_tree: Arc<dyn SymlinkTreeActionContext> = Arc::new(SymlinkTreeStrategy::new(
-            Arc::new(blaze_exec::exec::symlink_tree_strategy::LocalOutputService),
+            output_service,
             config.exec_root.get_base_name().to_owned(),
         ));
         let symlink_tree_type = symlink_tree_context_type();

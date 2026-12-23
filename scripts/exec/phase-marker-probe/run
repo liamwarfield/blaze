@@ -1,0 +1,52 @@
+#!/bin/bash
+# Oracle probe for survey row 27: the "build phase marker" events of a JSON profile
+# (Profiler.markPhase) in a build with and without merged analysis and execution (Skymeld).
+# usage: scripts/exec/phase-marker-probe/run OUTDIR
+#        scripts/exec/phase-marker-probe/run help
+# Writes a workspace under OUTDIR/ws with one genrule //:g. Runs the oracle
+# (~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64) once per case:
+#   skymeld    build --experimental_merged_skyframe_analysis_execution=true  --profile=<case>.json
+#   noskymeld  build --experimental_merged_skyframe_analysis_execution=false --profile=<case>.json
+# each with --jobs=4 and the shared repository cache, in one output user root (OUTDIR/ur) with
+# --max_idle_secs=60, after a `clean` so each build executes its action; then shuts the server
+# down. Each case writes OUTDIR/<case>.json, .out, .err, .exit and OUTDIR/<case>.phases (the
+# phase marker events in timestamp order: ts, name). Run it under
+#   systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0 ...
+# May fetch registry files into the repository cache (allowed for oracle probes).
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 1 ]; then sed -n 2,16p "$0"; exit 0; fi
+out=$(readlink -f "$1")
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+ws=$out/ws
+mkdir -p "$ws"
+: > "$ws/MODULE.bazel"
+cat > "$ws/BUILD" <<'BLD'
+genrule(
+    name = "g",
+    outs = ["g.txt"],
+    cmd = "echo hi > $@",
+)
+BLD
+cd "$ws"
+for case in skymeld noskymeld; do
+  case $case in
+    skymeld) sky=true ;;
+    *) sky=false ;;
+  esac
+  "$oracle" --output_user_root="$out/ur" --max_idle_secs=60 clean > /dev/null 2>&1
+  "$oracle" --output_user_root="$out/ur" --max_idle_secs=60 build --jobs=4 \
+    --experimental_merged_skyframe_analysis_execution=$sky \
+    --profile="$out/$case.json" \
+    --repository_cache="$HOME/.cache/blaze/repo-cache" --color=no --curses=no \
+    //:g > "$out/$case.out" 2> "$out/$case.err"
+  echo $? > "$out/$case.exit"
+  python3 -I - "$out/$case.json" > "$out/$case.phases" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+events = data["traceEvents"] if isinstance(data, dict) else data
+for e in sorted((e for e in events if e.get("cat") == "build phase marker"),
+                key=lambda e: e.get("ts", 0)):
+    print(e.get("ts"), e.get("name"))
+PY
+done
+"$oracle" --output_user_root="$out/ur" --max_idle_secs=60 shutdown

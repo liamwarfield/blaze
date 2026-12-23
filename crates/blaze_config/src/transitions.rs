@@ -1,10 +1,12 @@
 //! Port of `analysis/config/StarlarkDefinedConfigTransition.java` (the loading-phase parts:
 //! construction, setting canonicalization, identity, repr). `evaluate` belongs to analysis (W4).
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use allocative::Allocative;
 use blaze_cmdline::Label;
@@ -14,6 +16,7 @@ use blaze_cmdline::label_constants::COMMAND_LINE_OPTION_PACKAGE_IDENTIFIER;
 use blaze_cmdline::label_constants::COMMAND_LINE_OPTION_PREFIX;
 use blaze_starlark::Location;
 use blaze_starlark::StarlarkSemantics;
+use blaze_starlark::heap_stamp::HeapStamp;
 use starlark::any::ProvidesStaticType;
 use starlark::coerce::Coerce;
 use starlark::collections::StarlarkHasher;
@@ -212,6 +215,25 @@ pub struct StarlarkDefinedConfigTransitionGen<V: ValueLifetimeless> {
     #[trace(unsafe_ignore)]
     #[allocative(skip)]
     data: Arc<TransitionData>,
+    /// The liveness stamp of the frozen heap this object is on (debug builds): that of the
+    /// module that was executing when `transition()` made it, wherever the function calling
+    /// `transition()` was defined (the object is allocated on the executing module's heap).
+    // PORT: no Java counterpart (decision D7, `blaze_starlark::heap_stamp`). The caller reads
+    // `heap_stamp::current`, which BZL_LOAD and a BUILD file's evaluation
+    // (`blaze_starlark::eval::exec_build_module`, `heap_stamp::begin_module`) set for the module
+    // they execute; an object made on a thread executing no module (an analysis thread, through
+    // a .bzl function that calls `transition()`) gets `HeapStamp::UNKNOWN`, which checks nothing.
+    #[trace(unsafe_ignore)]
+    #[allocative(skip)]
+    heap_stamp: HeapStamp,
+    /// The analysis form of this object (blaze_analysis
+    /// `config::transitions::starlark_defined_config_transition_of`), made once, dropped with
+    /// the object.
+    // PORT: no Java counterpart: Java's analysis uses this object itself. The analysis form's
+    // type is in a crate that depends on this one, hence `Any`.
+    #[trace(unsafe_ignore)]
+    #[allocative(skip)]
+    converted: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
 starlark_complex_value!(pub StarlarkDefinedConfigTransition);
@@ -236,6 +258,12 @@ impl<'v> Freeze for StarlarkDefinedConfigTransition<'v> {
                 .map(|(k, v)| Ok((k, v.freeze(freezer)?)))
                 .collect::<FreezeResult<Vec<_>>>()?,
             data: self.data,
+            heap_stamp: self.heap_stamp,
+            // Only the frozen form has the accessor, so the slot is still empty here.
+            converted: {
+                debug_assert!(self.converted.get().is_none(), "converted before freezing");
+                OnceLock::new()
+            },
         })
     }
 }
@@ -252,6 +280,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
         location: Location,
         repo_mapping: &RepositoryMapping,
         disallowed_options: &[String],
+        heap_stamp: HeapStamp,
     ) -> Result<Self, TransitionError> {
         Ok(StarlarkDefinedConfigTransitionGen {
             impl_: Some(impl_),
@@ -266,6 +295,8 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
                 disallowed_options,
                 Some(semantics),
             )?),
+            heap_stamp,
+            converted: OnceLock::new(),
         })
     }
 
@@ -280,6 +311,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
         location: Location,
         repo_mapping: &RepositoryMapping,
         disallowed_options: &[String],
+        heap_stamp: HeapStamp,
     ) -> Result<Self, TransitionError> {
         Ok(StarlarkDefinedConfigTransitionGen {
             impl_: Some(impl_),
@@ -294,6 +326,8 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
                 disallowed_options,
                 Some(semantics),
             )?),
+            heap_stamp,
+            converted: OnceLock::new(),
         })
     }
 
@@ -305,6 +339,7 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
         parent_label: Label,
         location: Location,
         disallowed_options: &[String],
+        heap_stamp: HeapStamp,
     ) -> Result<Self, TransitionError> {
         let outputs: Vec<String> = changed_settings.iter().map(|(k, _)| k.clone()).collect();
         Ok(StarlarkDefinedConfigTransitionGen {
@@ -320,6 +355,8 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
                 disallowed_options,
                 None,
             )?),
+            heap_stamp,
+            converted: OnceLock::new(),
         })
     }
 }
@@ -327,6 +364,12 @@ impl<'v> StarlarkDefinedConfigTransition<'v> {
 impl<'v, V: ValueLike<'v>> StarlarkDefinedConfigTransitionGen<V> {
     pub fn data(&self) -> &Arc<TransitionData> {
         &self.data
+    }
+
+    /// The liveness stamp of the heap this object is on (see the field).
+    // PORT: no Java counterpart (decision D7).
+    pub fn heap_stamp(&self) -> HeapStamp {
+        self.heap_stamp
     }
 
     /// Java `isForAnalysisTesting()`.
@@ -675,6 +718,20 @@ impl std::hash::Hasher for AddressOf {
     }
 }
 
+impl FrozenStarlarkDefinedConfigTransition {
+    /// The analysis form of this object: the value `init` returns for the first caller
+    /// (`OnceLock::get_or_init`: a caller on another thread meanwhile waits and gets the same
+    /// value). `init` must not call this method on the same object. Only the frozen form has
+    /// it: an object is converted after its module froze.
+    // PORT: no Java counterpart (see the field `converted`).
+    pub fn get_or_init_converted(
+        &self,
+        init: impl FnOnce() -> Arc<dyn Any + Send + Sync>,
+    ) -> Arc<dyn Any + Send + Sync> {
+        self.converted.get_or_init(init).clone()
+    }
+}
+
 impl<'v, V: ValueLike<'v>> fmt::Display for StarlarkDefinedConfigTransitionGen<V> {
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:355 AnalysisTestTransition.repr
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:733 RegularTransition.repr
@@ -776,6 +833,8 @@ mod java_to_string_tests {
             Label::parse_canonical_unchecked("//p1e:defs.bzl"),
             Location::builtin(),
             &[],
+            // A temporary heap, not marked.
+            HeapStamp::UNKNOWN,
         )
         .expect("a transition")
     }
@@ -995,6 +1054,8 @@ mod java_to_string_tests {
                         blaze_cmdline::repository_name::MAIN.clone(),
                     ),
                     &[],
+                    // A temporary heap, not marked.
+                    HeapStamp::UNKNOWN,
                 )
                 .expect("a transition")
             }

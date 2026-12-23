@@ -56,9 +56,8 @@ use indexmap::{IndexMap, IndexSet};
 
 use super::java_compilation_helper::register_action;
 use super::java_compile_action::{
-    CompilationType, JavaActionMetadata, JavaCompileAction, ProgressMessage,
-    create_full_output_deps, get_output_paths_mode, merge_maps, modified_execution_info,
-    to_action_execution_exception,
+    CompilationType, JavaCompileAction, ProgressMessage, create_full_output_deps,
+    get_output_paths_mode, merge_maps, modified_execution_info, to_action_execution_exception,
 };
 use super::java_compile_action_context::JavaCompileActionContext;
 use super::java_plugin_info::JavaPluginData;
@@ -148,6 +147,14 @@ impl JavaHeaderCompileAction {
 impl Action for JavaHeaderCompileAction {
     fn java_class_name(&self) -> &'static str {
         "com.google.devtools.build.lib.rules.java.JavaHeaderCompileAction"
+    }
+
+    // Java: com/google/devtools/build/lib/rules/java/JavaHeaderCompileAction.java:161 JavaHeaderCompileAction.mayModifySpawnOutputsAfterExecution
+    fn may_modify_spawn_outputs_after_execution(&self) -> bool {
+        // Causes of spawn output modification after execution:
+        // - In-place rewriting of .jdeps files with --experimental_output_paths=strip.
+        // TODO: Use separate files as action and spawn output to avoid in-place modification.
+        true
     }
 
     fn abstract_action(&self) -> &AbstractAction {
@@ -366,7 +373,7 @@ impl JavaHeaderCompileAction {
             resources.insert(k.clone(), *v);
         }
         Ok(SimpleSpawn::new(
-            Arc::new(JavaActionMetadata(ActionMetadataSnapshot::of(self))),
+            ActionMetadataSnapshot::of(self),
             expanded.arguments().to_vec(),
             environment,
             self.get_execution_info(),

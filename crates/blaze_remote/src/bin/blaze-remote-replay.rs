@@ -501,6 +501,8 @@ fn main() -> ExitCode {
         exec_root.as_fragment().clone(),
         None,
         DigestHashFunction::Sha256,
+        // No output service: the command's syscall cache, which asks the path.
+        Arc::new(blaze_vfs::syscall_cache::NoCache),
     )
     .unwrap();
     let log_context: Arc<dyn SpawnLogContext> = Arc::new(log_context);

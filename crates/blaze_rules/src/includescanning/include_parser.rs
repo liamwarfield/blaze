@@ -533,6 +533,28 @@ impl Hints {
                 continue;
             }
             let root = source_root.get_relative(&PathFragment::create(&relative_path));
+
+            // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:422 Hints.getHintedInclusionsLegacy
+            blaze_util::server_logger::fine(
+                CLASS,
+                METHOD,
+                &format!("hint for {} {path_string} root: {root}", rule.rule_type),
+            );
+            // The assumption is made here that all files specified by this hint are under the same
+            // package path as the original file -- this filesystem tree traversal is completely
+            // ignorant of package paths. This could be violated if there were a hint that resolved
+            // to foo/**/*.h, there was a package foo/bar, and the packages foo and foo/bar were in
+            // different package paths. In that case, this traversal would fail to pick up
+            // foo/bar/**/*.h. No examples of this currently exist in the INCLUDE_HINTS file.
+            // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:431 Hints.getHintedInclusionsLegacy
+            blaze_util::server_logger::fine(
+                CLASS,
+                METHOD,
+                &format!(
+                    "Globbing: {root} {}",
+                    rule.find_filter.as_deref().unwrap_or("null")
+                ),
+            );
             // new UnixGlob.Builder(root, syscallCache).addPattern(rule.findFilter).glob()
             let mut builder = blaze_packages::build::unix_glob::UnixGlobBuilder::new(
                 root,
@@ -584,14 +606,25 @@ impl Hints {
             if !rule.pattern.matches(path_string) {
                 continue;
             }
-            hints.insert(Inclusion::create(
+            let inclusion = Inclusion::create(
                 &rule.find_root,
                 if rule.rule_type == RuleType::IncludeQuote {
                     Kind::Quote
                 } else {
                     Kind::Angle
                 },
-            ));
+            );
+            let message = format!(
+                "hint for {} {path_string} root: {inclusion}",
+                rule.rule_type
+            );
+            hints.insert(inclusion);
+            // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:474 Hints.getHintedInclusions
+            blaze_util::server_logger::fine(
+                "com.google.devtools.build.lib.includescanning.IncludeParser$Hints",
+                "getHintedInclusions",
+                &message,
+            );
         }
         hints.into_iter().collect()
     }

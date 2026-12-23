@@ -1301,7 +1301,9 @@ impl SkyframeExecutor {
             &self.options,
             modified_output_files,
             output_checker.as_deref(),
-            output_service.as_deref(),
+            output_service.as_ref(),
+            // The executor's `syscallCache` (SequencedSkyframeExecutor.java:490).
+            self.get_syscall_cache(),
         );
     }
 
@@ -3189,9 +3191,8 @@ impl blaze_actions::actions::artifact_factory::PackageRootLookup for DonePackage
 /// The module's heap stays alive while the module's `BzlLoadValue` does (a root of the evaluation
 /// that loaded it, for the command), as `StarlarkCallable` requires. The handle carries that
 /// heap's stamp (debug builds), as the analysis-side converter's does (blaze_sky_analysis
-/// `EnvironmentBzlFileLoader::convert_transition`): the build arena's `ConvertedTransitions`
-/// memo is keyed by the object's address and that stamp, so an object of a later module at a
-/// freed module's address is converted again instead of taking the freed module's entry.
+/// `EnvironmentBzlFileLoader::convert_transition`), so a use of the handle after that heap is
+/// freed panics instead of reading freed memory.
 fn exec_transition_callable(
     frozen: starlark::values::FrozenValue,
     value: &starlark::values::OwnedFrozenValue,

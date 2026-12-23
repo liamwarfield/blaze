@@ -155,9 +155,10 @@ impl BlazeRuntime {
 
     /// Replaces the runtime's `BugReporter` for the commands that follow.
     ///
-    /// PORT: Java's tests build a new runtime with the reporter
-    /// (`BuildIntegrationTestCase.setCustomBugReporterAndReinitialize`); the fixture here keeps its
-    /// runtime, so the reporter is set on it.
+    /// PORT: Java's tests give the reporter to the runtime builder
+    /// (`BuildIntegrationTestCase.getRuntimeBuilder`); the runtime here is built with its default
+    /// reporter, and the test fixture sets a test's reporter on each new runtime before any
+    /// command runs.
     pub fn set_bug_reporter_for_testing(
         &self,
         bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,

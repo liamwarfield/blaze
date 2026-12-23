@@ -7,8 +7,9 @@
 //! alive, and a mistake in that ownership is a read of freed memory, found only by a crash
 //! (the server-mode crash of checkpoints 49-50, 2026-12-03).
 //!
-//! In a debug build, every module executed through BZL_LOAD gets a sentinel value on its frozen
-//! heap ([`mark`]); the sentinel's `Drop` runs when the heap is freed and clears a flag. A
+//! In a debug build, every module executed through BZL_LOAD, and every BUILD module
+//! (`eval::exec_build_module`, [`begin_module`]), gets a sentinel value on its frozen heap
+//! ([`mark`]); the sentinel's `Drop` runs when the heap is freed and clears a flag. A
 //! [`HeapStamp`] names that flag: a handle made with a stamp asserts on every use that the heap
 //! is still alive ([`HeapStamp::check`]), so a holder that outlived its heap panics with a
 //! message at the first use, before it reads freed memory. A stamp of a heap that was never
@@ -104,6 +105,38 @@ pub fn current(ctx: &ThreadContext) -> HeapStamp {
 pub fn set_current(ctx: &ThreadContext, stamp: HeapStamp) {
     ctx.set_thread_local(Some(stamp));
 }
+
+/// [`current`], for a handle made now: the thread also records that a handle was taken, for
+/// [`end_module`]. The record is a plain flag, kept in every build (the stamp is debug-only).
+pub fn current_for_handle(ctx: &ThreadContext) -> HeapStamp {
+    ctx.set_thread_local(Some(HandleTaken));
+    current(ctx)
+}
+
+/// Starts the execution of a module whose heap is kept only when something needs it (a BUILD
+/// module, `eval::exec_build_module`): marks `heap`, makes its stamp current and forgets an
+/// earlier record of [`current_for_handle`]. Returns the stamp (debug builds; release builds:
+/// [`HeapStamp::UNKNOWN`]).
+pub fn begin_module(ctx: &ThreadContext, heap: &FrozenHeap) -> HeapStamp {
+    let stamp = mark(heap);
+    set_current(ctx, stamp);
+    ctx.set_thread_local::<HandleTaken>(None);
+    stamp
+}
+
+/// Ends [`begin_module`]: whether a handle was taken ([`current_for_handle`]) since then, in
+/// every build. Forgets that record and makes `previous` (the stamp current before
+/// [`begin_module`]) current again, so the next module the thread executes inherits neither.
+pub fn end_module(ctx: &ThreadContext, previous: HeapStamp) -> bool {
+    let taken = ctx.get_thread_local::<HandleTaken>().is_some();
+    ctx.set_thread_local::<HandleTaken>(None);
+    set_current(ctx, previous);
+    taken
+}
+
+/// The record of [`current_for_handle`]: a handle was taken in the module being executed.
+#[derive(Clone, Copy, Debug)]
+struct HandleTaken;
 
 #[cfg(debug_assertions)]
 mod imp {
@@ -232,6 +265,37 @@ mod tests {
             let r = std::panic::catch_unwind(|| stamp.check("a test holder"));
             assert!(r.is_err());
         }
+    }
+
+    /// Not a Java test: the record that a handle was taken belongs to one module (begin_module
+    /// forgets an earlier record, end_module forgets it and puts back the stamp that was current
+    /// before), also on a thread context that executes several modules, in every build.
+    #[test]
+    fn blaze_only_a_handle_record_belongs_to_one_module() {
+        let ctx = ThreadContext::new(
+            crate::Phase::Loading,
+            std::sync::Arc::new(crate::StarlarkSemantics::default()),
+            std::sync::Arc::new(crate::thread::CollectingEvents::default()),
+        );
+        let (first, second, third) = (FrozenHeap::new(), FrozenHeap::new(), FrozenHeap::new());
+        let s1 = begin_module(&ctx, &first);
+        assert_eq!(current(&ctx), s1);
+        assert_eq!(current_for_handle(&ctx), s1);
+        assert!(end_module(&ctx, HeapStamp::UNKNOWN));
+        assert_eq!(current(&ctx), HeapStamp::UNKNOWN);
+        // The next module does not inherit the record.
+        begin_module(&ctx, &second);
+        assert!(!end_module(&ctx, HeapStamp::UNKNOWN));
+        // A record left outside a module (a module that unwound) is forgotten by begin_module.
+        current_for_handle(&ctx);
+        begin_module(&ctx, &third);
+        assert!(!end_module(&ctx, HeapStamp::UNKNOWN));
+        // end_module puts back the stamp that was current before begin_module.
+        let outer = begin_module(&ctx, &first);
+        begin_module(&ctx, &second);
+        assert!(!end_module(&ctx, outer));
+        assert_eq!(current(&ctx), outer);
+        assert!(!end_module(&ctx, HeapStamp::UNKNOWN));
     }
 
     #[test]

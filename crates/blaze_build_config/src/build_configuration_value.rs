@@ -1,10 +1,9 @@
 //! Port of `analysis/config/BuildConfigurationValue.java` (the data and methods configured
-//! targets and commands read; the Starlark API comes with the analysis wave) and
-//! `analysis/config/FeatureSet.java`.
+//! targets and commands read; the Starlark API comes with the analysis wave).
 
 // PORT: skipped (dead-at-pin): no module posts it at the pin (CommandEnvironment.additionalConfigurationChangeEvent has no caller): AdditionalConfigurationChangeEvent.<init>, AdditionalConfigurationChangeEvent.getChangeDescription
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -92,90 +91,11 @@ pub trait GlobalStateProvider: Send + Sync {
     fn get_runfiles_prefix(&self) -> &str;
 }
 
-// Java: com/google/devtools/build/lib/analysis/config/FeatureSet.java:35 FeatureSet
-/// Represents a set of "on" features and a set of "off" features. The two sets are guaranteed
-/// not to intersect.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct FeatureSet {
-    pub on: BTreeSet<String>,
-    pub off: BTreeSet<String>,
-}
-
-impl FeatureSet {
-    // Java: com/google/devtools/build/lib/analysis/config/FeatureSet.java:48 FeatureSet.parse
-    pub fn parse<'a>(features: impl IntoIterator<Item = &'a String>) -> FeatureSet {
-        let mut feature_to_state: HashMap<String, bool> = HashMap::new();
-        for feature in features {
-            if let Some(stripped) = feature.strip_prefix('-') {
-                feature_to_state.insert(stripped.to_string(), false);
-            } else if feature == "no_layering_check" {
-                // TODO(bazel-team): Remove once we do not have BUILD files left that contain
-                // 'no_layering_check'.
-                feature_to_state.insert("layering_check".to_string(), false);
-            } else {
-                // -X always trumps X.
-                feature_to_state.entry(feature.clone()).or_insert(true);
-            }
-        }
-        Self::from_map(&feature_to_state)
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/config/FeatureSet.java:65 FeatureSet.fromMap
-    fn from_map(feature_to_state: &HashMap<String, bool>) -> FeatureSet {
-        // PORT: ImmutableSortedSet.copyOf (natural String order; features are ASCII).
-        FeatureSet {
-            on: feature_to_state
-                .iter()
-                .filter(|(_, v)| **v)
-                .map(|(k, _)| k.clone())
-                .collect(),
-            off: feature_to_state
-                .iter()
-                .filter(|(_, v)| !**v)
-                .map(|(k, _)| k.clone())
-                .collect(),
-        }
-    }
-
-    fn merge_set_into_map(
-        features: &BTreeSet<String>,
-        state: bool,
-        feature_to_state: &mut HashMap<String, bool>,
-    ) {
-        for feature in features {
-            feature_to_state.insert(feature.clone(), state);
-        }
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/config/FeatureSet.java:83 FeatureSet.merge
-    pub fn merge(coarse: &FeatureSet, fine: &FeatureSet) -> FeatureSet {
-        let mut m = HashMap::new();
-        Self::merge_set_into_map(&coarse.on, true, &mut m);
-        Self::merge_set_into_map(&coarse.off, false, &mut m);
-        Self::merge_set_into_map(&fine.on, true, &mut m);
-        Self::merge_set_into_map(&fine.off, false, &mut m);
-        Self::from_map(&m)
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/config/FeatureSet.java:96 FeatureSet.mergeWithGlobalFeatures
-    pub fn merge_with_global_features(base: &FeatureSet, global: &FeatureSet) -> FeatureSet {
-        let mut m = HashMap::new();
-        Self::merge_set_into_map(&global.on, true, &mut m);
-        Self::merge_set_into_map(&base.on, true, &mut m);
-        Self::merge_set_into_map(&base.off, false, &mut m);
-        Self::merge_set_into_map(&global.off, false, &mut m);
-        Self::from_map(&m)
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/config/FeatureSet.java:105 FeatureSet.toStringList
-    pub fn to_string_list(&self) -> Vec<String> {
-        self.on
-            .iter()
-            .cloned()
-            .chain(self.off.iter().map(|s| format!("-{}", s)))
-            .collect()
-    }
-}
+// The one port of `analysis/config/FeatureSet.java` is blaze_packages'
+// (crates/blaze_packages/src/package/package_args.rs, `FeatureSet`), where
+// `package(features = ...)` needs it; it is re-exported here for the configuration's default
+// features.
+pub use blaze_packages::package::FeatureSet;
 
 // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:861 BuildConfigurationValue.RunfileSymlinksMode
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

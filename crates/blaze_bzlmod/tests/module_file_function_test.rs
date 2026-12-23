@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use blaze_bzlmod::skyframe::{
     BuiltinPackageLookup, ModuleFileKey, ModuleFileValue, PackageLookup, PackageLookupResult,
-    register_bzlmod_functions, register_lockfile_only_extension_functions,
+    register_bzlmod_functions,
 };
 use blaze_bzlmod_model::{
     ArchiveRepoSpecBuilder, DepSpec, ExternalDepsException, ModuleKey, ModuleOverride,
@@ -1480,7 +1480,6 @@ fn evaluate_with_fake_package_lookup(h: &Harness, keys: &[SkyKey]) -> Evaluation
     // ModuleFileFunctionTest.setUp injects the semantics (ModuleFileFunctionTest.java:183).
     let builder = blaze_bzlmod::skyframe::precomputed::STARLARK_SEMANTICS
         .set(builder, h.starlark_semantics.clone());
-    let builder = register_lockfile_only_extension_functions(builder);
     builder
         .build()
         .evaluate(keys, &h.evaluation_context())

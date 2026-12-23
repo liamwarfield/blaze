@@ -85,7 +85,7 @@ process per command, as Bazel), `BLAZE_SERVER_MODE=inprocess`, or a `--max_idle_
 `remote-http/authput-dist`, `repo-gaps/{compare,stress-rcc}`, `run/compare`,
 `server/{common.py,interop-server}`, `starlark-debug/e2e`, `starlark/interp-diff`,
 `tests/compare`, `textproto/compare`, `upstream-tests/run` (see below), `w1/compare-info`,
-`w2/run-mod`, `w3/{build-loop,deleted-packages-probe,oracle-repos,query-compare}`,
+`w3/{build-loop,deleted-packages-probe,oracle-repos,query-compare}`,
 `w4/{compare-config,interrupt-probe,oracle-probe,probe}`, `w4a/run`, `w5r/compare-repos`,
 `w6/replay-spawns`, `w6b/replay-build`, `w7/replay-tests`,
 `workerd/{bench,compare-repos,run,triage}`.

@@ -5,6 +5,8 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
+# until src/bin/blaze-mod-dev.rs is removed (next step)
+autobins = false
 
 [dependencies]
 blaze_util = { path = "../blaze_util" }
@@ -36,12 +38,6 @@ uuid.workspace = true
 # Test stand-ins (BuiltinRepositoryDirectoryLookup, BuiltinPackageLookup, and the model's
 # registry fetchers) for the tests of this crate.
 testing = ["blaze_bzlmod_model/testing"]
-
-[[bin]]
-name = "blaze-mod-dev"
-path = "src/bin/blaze-mod-dev.rs"
-# The stand-ins for REPOSITORY_DIRECTORY and PACKAGE_LOOKUP (BzlmodConfig::from_repository_options).
-required-features = ["testing"]
 
 [dev-dependencies]
 blaze_bzlmod = { path = ".", features = ["testing"] }

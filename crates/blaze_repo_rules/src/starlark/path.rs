@@ -267,6 +267,7 @@ mod tests {
         });
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkPathTest.java:49 StarlarkPathTest.testStarlarkPathGetChild
     #[test]
     fn test_starlark_path_get_child() {
         let wd = wd();
@@ -278,6 +279,7 @@ mod tests {
         );
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/bazel/repository/starlark/StarlarkPathTest.java:57 StarlarkPathTest.testStarlarkPathStringifications
     #[test]
     fn test_starlark_path_stringifications() {
         let wd = wd();

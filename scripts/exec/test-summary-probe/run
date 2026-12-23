@@ -1,0 +1,74 @@
+#!/bin/bash
+# Oracle probe for survey row 11: the test summary of test targets that fail analysis with an
+# action conflict (AggregatingTestListener.analysisFailure).
+# usage: scripts/exec/test-summary-probe/run OUTDIR
+#        scripts/exec/test-summary-probe/run help
+# Writes a workspace under OUTDIR/ws: foo/conflict.bzl (a test rule whose action also declares
+# `conflict_output`, as OutputArtifactConflictTest's my_rule does) and foo/BUILD with two such
+# tests, `first` and `second`, plus a plain passing test `ok`. Runs the oracle
+# (~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64) once per case:
+#   skymeld-keep-going   test --keep_going --experimental_merged_skyframe_analysis_execution=true
+#   noskymeld-keep-going test --keep_going --experimental_merged_skyframe_analysis_execution=false
+# each with --jobs=4 and the shared repository cache, in one output user root (OUTDIR/ur) with
+# --max_idle_secs=60, then shuts the server down. Each case writes OUTDIR/<case>.out,
+# OUTDIR/<case>.err and OUTDIR/<case>.exit. Run it under
+#   systemd-run --user --collect --wait -P --same-dir -p MemoryMax=12G -p MemorySwapMax=0 ...
+# May fetch registry files into the repository cache (allowed for oracle probes).
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 1 ]; then sed -n 2,16p "$0"; exit 0; fi
+out=$(readlink -f "$1")
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+ws=$out/ws
+mkdir -p "$ws/foo"
+: > "$ws/MODULE.bazel"
+cat > "$ws/foo/conflict.bzl" <<'BZL'
+def _conflict_test_impl(ctx):
+    conflict_output = ctx.actions.declare_file("conflict_output")
+    ctx.actions.run_shell(
+        outputs = [conflict_output],
+        command = "touch %s" % conflict_output.path,
+    )
+    executable = ctx.actions.declare_file(ctx.attr.name + ".sh")
+    ctx.actions.write(executable, "#!/bin/sh\nexit 0\n", is_executable = True)
+    return [DefaultInfo(
+        executable = executable,
+        files = depset([conflict_output, executable]),
+    )]
+
+conflict_test = rule(
+    implementation = _conflict_test_impl,
+    test = True,
+)
+
+def _ok_test_impl(ctx):
+    executable = ctx.actions.declare_file(ctx.attr.name + ".sh")
+    ctx.actions.write(executable, "#!/bin/sh\nexit 0\n", is_executable = True)
+    return [DefaultInfo(executable = executable)]
+
+ok_test = rule(
+    implementation = _ok_test_impl,
+    test = True,
+)
+BZL
+cat > "$ws/foo/BUILD" <<'BLD'
+load("//foo:conflict.bzl", "conflict_test", "ok_test")
+
+conflict_test(name = "first")
+
+conflict_test(name = "second")
+
+ok_test(name = "ok")
+BLD
+cd "$ws"
+for case in skymeld-keep-going noskymeld-keep-going; do
+  case $case in
+    skymeld-*) sky=true ;;
+    *) sky=false ;;
+  esac
+  "$oracle" --output_user_root="$out/ur" --max_idle_secs=60 test --keep_going --jobs=4 \
+    --experimental_merged_skyframe_analysis_execution=$sky \
+    --repository_cache="$HOME/.cache/blaze/repo-cache" --color=no --curses=no \
+    //foo:all > "$out/$case.out" 2> "$out/$case.err"
+  echo $? > "$out/$case.exit"
+done
+"$oracle" --output_user_root="$out/ur" --max_idle_secs=60 shutdown

@@ -319,6 +319,8 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
         validate_build_setting_keys(&outputs_list, Settings::Outputs, false, &module)?;
         let location = caller_location(eval);
         let disallowed = disallowed_options(eval)?;
+        // The object goes on the heap of the module executing (debug builds: its stamp).
+        let heap_stamp = blaze_starlark::heap_stamp::current(ThreadContext::get(eval)?);
         StarlarkDefinedConfigTransition::new_regular_transition(
             implementation,
             &inputs_list,
@@ -328,6 +330,7 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
             location,
             &module.repo_mapping,
             &disallowed,
+            heap_stamp,
         )
         .map_err(errorf)
     }
@@ -350,6 +353,8 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
         validate_build_setting_keys(&outputs_list, Settings::Outputs, true, &module)?;
         let location = caller_location(eval);
         let disallowed = disallowed_options(eval)?;
+        // The object goes on the heap of the module executing (debug builds: its stamp).
+        let heap_stamp = blaze_starlark::heap_stamp::current(ThreadContext::get(eval)?);
         StarlarkDefinedConfigTransition::new_exec_transition(
             implementation,
             &inputs_list,
@@ -359,6 +364,7 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
             location,
             &module.repo_mapping,
             &disallowed,
+            heap_stamp,
         )
         .map_err(errorf)
     }
@@ -385,12 +391,15 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
         validate_build_setting_keys(&keys, Settings::Outputs, true, &module)?;
         let location = caller_location(eval);
         let disallowed = disallowed_options(eval)?;
+        // The object goes on the heap of the module executing (debug builds: its stamp).
+        let heap_stamp = blaze_starlark::heap_stamp::current(ThreadContext::get(eval)?);
         StarlarkDefinedConfigTransition::new_analysis_test_transition(
             changed_settings,
             &module.repo_mapping,
             module.label().clone(),
             location,
             &disallowed,
+            heap_stamp,
         )
         .map_err(errorf)
     }

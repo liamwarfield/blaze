@@ -158,7 +158,7 @@ fn new_string_utf(bytes: &[u8]) -> Vec<u16> {
 
 /// `JNU_GetStringPlatformChars` with the ISO-8859-1 platform charset: one byte per UTF-16 unit,
 /// `?` for a unit above 0xFF. The C string ends at its first NUL.
-// Java: (JDK native) jnu_util.c getString8859_1Chars
+// Java: (JDK native) jni_util.c getString8859_1Chars
 fn platform_chars(name: &[u16]) -> Vec<u8> {
     name.iter()
         .map(|&u| if u <= 0xff { u as u8 } else { b'?' })

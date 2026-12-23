@@ -13,6 +13,7 @@ use blaze_protos::google::protobuf::{Duration as ProtoDuration, Timestamp};
 use blaze_protos::tools::protos::{self, Digest, EnvironmentVariable, Platform, platform};
 use blaze_util::java_hash_map::JavaHashMap;
 use blaze_util::string_encoding::{internal_to_unicode, unicode_to_internal};
+use blaze_vfs::syscall_cache::XattrProvider;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path};
 
 use crate::actions::{
@@ -348,14 +349,12 @@ pub(crate) fn compute_virtual_digest(
 ///
 /// Will try to obtain the digest from cached metadata first, falling back to digesting the
 /// contents manually.
-///
-/// PORT: the `XattrProvider` parameter is the file system's fast digest
-/// (`Path.getFastDigest`), which is what `SyscallCache`'s provider delegates to.
 // Java: com/google/devtools/build/lib/exec/SpawnLogContext.java:170 SpawnLogContext.computeDigest
 pub fn compute_digest(
     input: Option<&ActionInputRef>,
     path: &Path,
     input_metadata_provider: Option<&dyn InputMetadataProvider>,
+    xattr_provider: &dyn XattrProvider,
     digest_hash_function: DigestHashFunction,
     include_hash_function_name: bool,
 ) -> io::Result<Digest> {
@@ -390,7 +389,7 @@ pub fn compute_digest(
     // Obtain a digest from the filesystem.
     let status = path.stat()?;
     // Java: com/google/devtools/build/lib/vfs/DigestUtils.java:139 DigestUtils.getDigestWithManualFallback
-    let digest = match path.get_fast_digest()? {
+    let digest = match xattr_provider.get_fast_digest(path)? {
         Some(digest) => digest,
         None => crate::actions::cache::digest_utils::DigestUtils::manually_compute_digest(
             path,

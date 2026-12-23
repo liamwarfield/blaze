@@ -22,9 +22,12 @@ impl Scratch {
         Scratch { _tmp: tmp, root }
     }
 
-    /// `scratch.file("/root/<name>", lines...)`: each line followed by "\n".
+    /// `scratch.file("/root/<name>", lines...)`: each line followed by "\n". `name` must name a
+    /// path inside the root ([`name_inside`]).
     fn file(&self, name: &str, lines: &[&str]) -> Path {
-        let file = self.root.get_relative_str(name);
+        let file = self
+            .root
+            .get_relative_str(&name_inside(self.root.get_path_string(), name));
         assert!(
             !file.exists(),
             "Could not create scratch file (file exists) {}",
@@ -43,6 +46,34 @@ impl Scratch {
     fn msg(&self, s: &str) -> String {
         s.replace("/root", self.root.get_path_string())
     }
+}
+
+/// `name` relative to `root`, compared lexically: `.` and empty names are dropped and `..`
+/// removes the name before it; nothing is canonicalized and no symbolic link is followed. Panics,
+/// naming `name` and `root`, when `name` is absolute or leaves `root`.
+///
+/// PORT: Blaze-only. Java's scratch files are written into an in-memory file system; these are
+/// written into a temporary directory on the real one, which a test must not leave.
+fn name_inside(root: &str, name: &str) -> String {
+    let outside = || -> ! {
+        panic!("Scratch: {name} names a path outside the test's directory {root}");
+    };
+    if name.starts_with('/') {
+        outside();
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if names.pop().is_none() {
+                    outside();
+                }
+            }
+            part => names.push(part),
+        }
+    }
+    names.join("/")
 }
 
 fn read_lines(p: &Path) -> Vec<String> {
@@ -1022,4 +1053,30 @@ fn test_non_ascii_content_and_file_name() {
     let created = s.root.get_relative_str("\u{f1}.txt");
     assert_eq!(fs_utils::read_content(&created).unwrap(), "ñ\n".as_bytes());
     assert!(!s.root.get_relative_str("\u{c3}\u{b1}.txt").exists());
+}
+
+/// Not a Java test: `Scratch::file` refuses an absolute name and a name that leaves the root with
+/// `..`, and creates nothing for them; a `..` that stays inside is accepted.
+#[test]
+fn blaze_only_scratch_refuses_names_outside_its_root() {
+    let s = Scratch::new();
+    let parent = s.root.get_parent_directory().unwrap();
+    let absolute = parent.get_child("scratch-escape-absolute");
+    let names = [
+        absolute.get_path_string().to_owned(),
+        "../scratch-escape".to_owned(),
+        "a/../../scratch-escape".to_owned(),
+    ];
+    for name in &names {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.file(name, &["x"]);
+        }));
+        assert!(refused.is_err(), "{name} was accepted");
+    }
+    assert!(!absolute.exists());
+    assert!(!parent.get_child("scratch-escape").exists());
+    assert!(!s.root.get_child("a").exists());
+    let inside = s.file("a/./../b", &["y"]);
+    assert_eq!(inside, s.root.get_child("b"));
+    assert_eq!(read_lines(&inside), vec!["y".to_owned()]);
 }

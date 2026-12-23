@@ -2367,7 +2367,8 @@ enum Ret {
     Null,
     Threw(SkyFunctionException),
     /// The function stopped with `Interrupted` because the evaluation is aborting (Java
-    /// interrupts in-flight work once it fails fast).
+    /// interrupts in-flight work once it fails fast), or because its visitor blocks new actions
+    /// (`Environment::depend_on_future`).
     Abandoned,
 }
 
@@ -4942,7 +4943,7 @@ impl<'e> Run<'e> {
     ///
     /// PORT: the engine's inline computations (blocking engine, deleted in stage 7) do not pass
     /// through the visitor, so the computation of a claimed key reads it here.
-    fn visitor_blocks_new_actions(&self) -> bool {
+    pub(crate) fn visitor_blocks_new_actions(&self) -> bool {
         self.visitor
             .get()
             .is_some_and(|visitor| visitor.executor().block_new_actions())
@@ -5785,23 +5786,35 @@ impl<'e> Run<'e> {
 
     /// What a dependency request shows to a function in normal evaluation.
     ///
-    /// PORT: a dep that was not done when it was asked for, and is done now that the evaluation
-    /// has failed, looks not done. In Java the function got null for it and returned null; its
-    /// node waits to be restarted when the dep is done, and once the evaluation has failed the
-    /// visitor accepts no new work (`preventNewEvaluations`), so it never is: the node stays
-    /// unfinished whatever the dep became. Here the function was blocked in the request and
-    /// resumes its only run, so the result is withheld from that run. In particular the parents
-    /// that were waiting for the node whose exception stopped the evaluation do not see that
-    /// error in normal evaluation (with keep_going they otherwise would); they are re-run in
-    /// error bubbling.
+    /// PORT: a dep that was not done when it was asked for, and is done now that the node's
+    /// re-run could no longer start in Java, looks not done. In Java the function got null for it
+    /// and its run went on to its end with that null (AbstractSkyFunctionEnvironment.java:33
+    /// getValue, :101-103 valuesMissing); the node waits to be run again when the dep
+    /// signals it, and that run never starts once the visitor prevents new evaluations (the
+    /// enqueue is dropped, NodeEntryVisitor.java:234-238) or blocks new actions (the task returns
+    /// unrun, AbstractQueueVisitor.java:429-433; blockNewActions is an interrupt, or an unhandled
+    /// throwable with FAIL_FAST, :489-491): the node stays unfinished whatever the dep became.
+    /// Here the function was blocked in the request and resumes its only run, so the result is
+    /// withheld from that run, and what the run does after the request is what Java's run did
+    /// after the null (restart plan erratum 15). In particular the parents that were waiting for
+    /// the node whose exception stopped the evaluation do not see that error in normal
+    /// evaluation (with keep_going they otherwise would); they are re-run in error bubbling.
+    /// After an interrupt the dep reads interrupted, so that the node ends as an interrupted
+    /// node does (`resolve`), in the order `compute_claimed_now` reads these states.
     ///
     /// A dep that was done when asked for is shown as it is: Java's running function reads it
     /// the same way ("there is a race-like opportunity for the error to be used, either by an
     /// in-flight computation or by a future computation").
+    // Java: com/google/devtools/build/skyframe/NodeEntryVisitor.java:234 NodeEntryVisitor.innerEnqueueEvaluation
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:429 AbstractQueueVisitor.WrappedRunnable.run
     pub(crate) fn entry_seen_in_normal_evaluation(&self, requested: Requested) -> Arc<DoneEntry> {
-        if !requested.was_done && requested.entry.is_done() && self.aborting.load(Ordering::SeqCst)
-        {
-            return Arc::new(DoneEntry::undone(DoneKind::Aborted));
+        if !requested.was_done && requested.entry.is_done() {
+            if self.ev.interrupted.load(Ordering::SeqCst) {
+                return Arc::new(DoneEntry::undone(DoneKind::Interrupted));
+            }
+            if self.aborting.load(Ordering::SeqCst) || self.visitor_blocks_new_actions() {
+                return Arc::new(DoneEntry::undone(DoneKind::Aborted));
+            }
         }
         requested.entry
     }
@@ -6402,8 +6415,12 @@ impl<'e> Run<'e> {
             Ok(None) => Ret::Null,
             Err(ComputeError::Exception(e)) => Ret::Threw(e),
             Err(ComputeError::Interrupted(_)) => {
+                // Stopped because the evaluation stopped without an interrupt: it failed, or its
+                // visitor blocks new actions (an unhandled throwable with FAIL_FAST,
+                // AbstractQueueVisitor.java:489-491), where Java's evaluation ends with that
+                // throwable, not with an interruption (`Environment::depend_on_future`).
                 if self.ev.interrupted.load(Ordering::SeqCst)
-                    || !self.aborting.load(Ordering::SeqCst)
+                    || !(self.aborting.load(Ordering::SeqCst) || self.visitor_blocks_new_actions())
                 {
                     self.saw_interrupt.store(true, Ordering::SeqCst);
                     return Arc::new(DoneEntry::undone(DoneKind::Interrupted));
@@ -6592,7 +6609,8 @@ impl<'e> Run<'e> {
             return snapshot;
         }
 
-        // The function stopped with `Interrupted` because the evaluation is aborting. Java: the
+        // The function stopped with `Interrupted` because the evaluation is aborting (or its
+        // visitor blocks new actions, see `Ret::Abandoned`). Java: the
         // InterruptedException leaves the node as it was: nothing is committed, nothing is
         // registered with its deps (SchedulerException.ofInterruption).
         if matches!(ret, Ret::Abandoned) {
@@ -7281,12 +7299,18 @@ impl<'e> Run<'e> {
             // return by the wait for a slot as before 0b.
             _ => managed_block(false, wait),
         };
-        // PORT: the woken frame goes on with its function even when the evaluation aborted
-        // meanwhile (no keep_going, first error; also after a state-1 park,
-        // `Run::park_for_outcomes`), where Java's re-run of the parent returns unrun
-        // (AbstractQueueVisitor.java:429-433). Open, own item after 0b-2: the frame sees the
-        // dep as missing (`Run::entry_seen_in_normal_evaluation`) and computes no new dep, but
-        // its own code runs on, and its events and posts not stored for replay reach the reporter.
+        // PORT: the woken frame goes on with its function also when the evaluation stopped
+        // meanwhile (no keep_going, first error; a crash; an interrupt; also after a state-1
+        // park, `Run::park_for_outcomes`). What it runs then is Java's run that read the dep as
+        // null and went on to its end: the request shows the dep missing
+        // (`Run::entry_seen_in_normal_evaluation`), and the run's events and posts not stored
+        // for replay reach the reporter as that Java run's do. Java's re-run with the dep's value
+        // never starts then (NodeEntryVisitor.java:234-238, AbstractQueueVisitor.java:429-433)
+        // and has no counterpart here (restart plan erratum 15). Deviation of the blocking engine
+        // until stage 7: the rest of the run executes after the deps it waited for were
+        // evaluated, where Java's ran before, so a key it requests then that only those
+        // evaluations made done reads done here and not done in Java's run (erratum 15, section
+        // 4); a key not done then computes nothing (`compute_claimed_now`).
         self.unpark(token);
         if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
             v.pop();
