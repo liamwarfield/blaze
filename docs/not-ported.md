@@ -264,6 +264,15 @@ and not a reason for the ruling: the Java test's input has one repeated key at l
 in for the map that Java's callers pass (`StarlarkInfo.create` takes a `Map`). The other six
 methods of the class are owed, in `crates/blaze_packages/tests/starlark_info_test.rs`.
 
+Added on 2026-12-22, 23:05 (root; the sweep thread's read). Under the starlark-rust decision, 1 more
+test, changing the paragraph of 22:12 above, which called it owed: `StarlarkListTest.testCopyOfTakesCopy`.
+It checks that `StarlarkList.copyOf` with a live `Mutability` gives a list that does not share
+storage with the Java list it was made from. `crates/blaze_starlark/src/list.rs` ports only the
+immutable form (`list_immutable_copy_of`); a mutable list is starlark-rust's own allocation, made
+from an owned vector, and starlark-rust exposes no list mutation outside the evaluator. So 12 of
+`StarlarkListTest` are under the decision; `testMutatorsCheckMutability` is ported and runs
+(`crates/blaze_starlark/tests/starlark_list_test.rs`).
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
