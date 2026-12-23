@@ -106,6 +106,7 @@ by adding.
 | 0099 | applied | `repr`/`str` of a range as Java's `RangeList.repr`: `range(0, 3)` for `range(3)` (two arguments when the step is 1, else three) |
 | 0100 | applied | `values::function::java_builtin_key`: the `(receiver, name)` of a builtin function or bound method, the key of Java's `MethodDescriptor` whose `getStarlarkType` `BuiltinFunction.getStarlarkType` returns (BuiltinFunction.java:59), as `java_param_types.tsv` keys it |
 | 0101 | applied | `NativeFunction` carries its Java receiver class name (`GlobalsBuilder::java_receiver`, `GlobalsBuilder::namespace`); `java_builtin_key` gives `(Some(receiver), name)` for it, as Java's one `BuiltinFunction` for BUILD `glob` and `native.glob` (StarlarkNativeModule.java:88) |
+| 0107 | applied | a type application with three or more arguments inside a type expression (Java `parseTypeApplication`, Parser.java:1213): new node `ExprP::IndexN` and `TypeExprUnpackP::IndexN`; `Index`/`Index2` and patch 0080 unchanged |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -2208,3 +2209,33 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   (StarlarkFunctionInfoExtractor.java:160, the `*name`/`**name` param infos).
 - Test: `patch_0106_def_parameters_star_names` (`h` above, a bare `*`, `*args`/`**kwargs`, a
   lambda's `*xs`; live and after freezing).
+
+## 0107 — type applications of three or more arguments
+
+- Gap: Java's `parseTypeApplication` (net/starlark/java/syntax/Parser.java:1213-1222) takes any
+  number of type arguments, one after each comma, so `def f(a: tuple[int, str, bool])` parses and
+  `--experimental_starlark_type_checking` checks a tuple of three elements
+  (DynamicTypeCheckTest.java:152). starlark-rust's parser reads a type expression as an ordinary
+  expression (patch 0047), and its subscript stops at two arguments (`Index2`), so the third
+  argument was "syntax error at ',': expected ]" in Blaze's second parse, with type checking and
+  without it (Java tolerates the annotation then and Blaze did not).
+- Fix: `starlark_syntax` `parser_rd.rs`: inside a type expression, a third and further
+  arguments make a new node `ExprP::IndexN(Box<(AstExprP, Vec<AstExprP>)>)`; one and two keep
+  `Index` and `Index2`, and patch 0080's tuple key outside type expressions is unchanged. A type
+  argument must follow each comma (Parser.java:1218-1219). `type_expr.rs`:
+  `TypeExprUnpackP::IndexN(path, args)`. The node's arms in `ast.rs` (Display `a[b, c, d]`),
+  `payload_map.rs`, `uniplate.rs`, `typing/ctx.rs`, `typing/fill_types_for_lint.rs` (`tuple` gives
+  a tuple type, anything else an approximation) and `eval/compiler/expr.rs` (an internal error:
+  the node is never compiled as a value). `eval/compiler/types.rs` (only with
+  `DialectTypes::Enable`; Blaze uses `ParseOnly`, where annotations are not evaluated and Java's
+  checks run through patch 0098): `tuple[...]` of N arguments is the tuple type of N elements,
+  another constructor `TypeIndexOnNonDictOrTuple`.
+- Tests: `patch_0107_type_application_of_three_or_more` (the node kinds and Display for 3 and 4
+  arguments, nested, and the one- and two-argument forms; ParseOnly evaluation; the trailing
+  comma; 0080's tuple key), `patch_0107_enable_dialect_tuple_types` (Enable: 3 and 4 elements,
+  a wrong element, a wrong length, `dict` with three arguments); blaze_starlark
+  `dynamic_type_check_test.rs` `runtime_typecheck_tuple` (DynamicTypeCheckTest.java:149) and the
+  oracle-checked `blaze_only_runtime_typecheck_tuple_of_three_or_more`,
+  `blaze_only_type_application_trailing_comma_error` and
+  `blaze_only_type_application_of_three_without_type_checking`, and the Java-reading
+  `blaze_only_dict_of_three_type_arguments_java_reading` (TypeResolver.java:164, :275).
