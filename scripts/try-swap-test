@@ -42,7 +42,7 @@ take_tree_lock() {
   for pair in "${pairs[@]}"; do
     t="$(realpath -m --relative-to="$root" -- "${pair#*=}")"
     case "$t" in
-      crates/blaze_util/*|crates/blaze_vfs/*|crates/blaze_starlark/*|crates/blaze_collect/*|crates/blaze_protos/*) wide=1 ;;
+      crates/blaze_util/*|crates/blaze_vfs/*|crates/blaze_starlark/*|crates/blaze_collect/*|crates/blaze_protos/*|crates/blaze_skyframe/*) wide=1 ;;
       crates/*/*) c="${t#crates/}"; c="${c%%/*}"; [[ -n "$first" ]] || first="$c"; [[ "$c" == "$first" ]] || wide=1 ;;
       *) wide=1 ;;
     esac
