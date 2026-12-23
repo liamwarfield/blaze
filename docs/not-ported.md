@@ -323,6 +323,12 @@ the category. `serialization`, 1 more:
 runs the action through `SerializationTester` and checks the deserialized structure; 58 in that
 category. The other four unported methods of `LtoBackendActionTest` are owed.
 
+Added on 2026-12-22, 23:32 (root; the sweep thread's read of `blaze_packages`, the Java read by root).
+`serialization`, 1 more: `CallStackTest.serialization` (`CallStackTest.java:137`), which writes two
+call stacks through `ObjectCodecs`' memoizing serialization context and reads them back; 59 in that
+category. Its old ignored stub in `crates/blaze_packages/src/package/call_stack.rs` becomes a
+comment (the packages owner).
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
