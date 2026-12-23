@@ -5533,3 +5533,33 @@ Each entry: date, decision, why, who decided.
   `b02f625e`: 951 hits, 0 copied (631 Bazel's own wording, 320 common phrase); re-check 4 waits for 57p.
   (5) Standing deviation recorded from server-5's report: one `SkyframeExecutor` per command (Java: one per
   workspace), under D2 and D6; listed in `docs/missing-features.md`.
+- 2026-12-22, 18:30. **Landings of 18:14 to 18:30; the semantics stage-1 plan; a step stopped before staging.**
+  (1) Analysis 2: the `ignoreInvalidations` window landed 18:16:56. Blaze now makes Java's empty evaluation right
+  after the delete at both `dropConfiguredTargetsNow` sites (SequencedSkyframeExecutor.java:737-756), with the
+  flag checked in the receiver's dirtied, enqueueing and evaluated. PORT: the flag lives in server-wide state
+  shared by the receivers, because Blaze makes one receiver per executor. `--discard_analysis_cache` is closed
+  with it. The build monitor landed 18:26:40 with exec-6's yes on its file: `SkyframeIncrementalBuildMonitor`
+  and `ChangedFilesMessage` as real types, `drain_changed_files` no longer a no-op. Left: ExecutionTool's own
+  drain call (exec-6, with the test class), and a command without an executor posts nothing where Java's first
+  command of a server would post an empty message (only tests subscribe; left, with a PORT note). Focused runs
+  for both steps: `skyframe_progress_receiver` 2/0/0, `incremental` 8/0/0, `skyframe_incremental_build_monitor`
+  3/0/0, `analysis_caching_test` 53/0/0, `build_view` 61/0/2, `sequenced_skyframe_executor_test` 8/0/25,
+  `trim_test_configuration_test` 16/0/2, `skymeld_build_integration_test` 44/0/0.
+  (2) exec-6: the action-cache semaphore landed 18:21:43 (`blaze_sky_exec` and `blaze_buildtool_testing` whole:
+  617 passed, 0 failed, 23 ignored, the overlap-0 test filtered). Open on it: the flag is not wired through the
+  commands yet (server-5 has said yes to its two lines, with a marker correction), so the tree throttles always;
+  and the test that the wait time becomes non-zero needs `has_queued_threads` on the shared semaphore, granted
+  by root as one addition to `blaze_util` `semaphore.rs`.
+  (3) server-5: a comment step 18:14:19 (the `SequencedSkyframeExecutorFactory.create` marker with the
+  per-command PORT line; the corrected trim ignore text); the provider switch to `java_named_args` 18:24:14
+  (`provider_with_duplicate_fields_error` un-ignored, `starlark_defs::provider` 61/0/3; the sweep owner's
+  ignore text in `loading_tests.rs`); the duplicate process-wrapper stub replaced by a pointer 18:29:33.
+  (4) Semantics stage 1, Analysis 2's plan, accepted: in Java each Starlark transition carries the semantics of
+  the thread that made it, so the side reads go away. S1-a, one cross-crate step run by the config owner
+  (transitions carry their semantics; the parameter dropped), with Analysis 2's and server-5's yes; S1-c removes
+  the then-unread `AnalysisServices.starlark_semantics`. S1-b as first planned was stopped by Analysis 2 before
+  staging and root's GO withdrawn: the memo of exec-transition providers is per command on a server only; in a
+  test process it lives for the whole run, so a key cut to the flag string would hand one test's provider to
+  another with other builtins. Java has no memo (StarlarkExecTransitionLoader.java:93, :113). GO instead for a
+  key of (flag string, identity of the graph's transition value), with a test shown to fail on the cut key, and
+  a read of what compares these providers by identity; if nothing does, the memo goes.
