@@ -2030,6 +2030,17 @@ def test_map(M):
                         r["state"] = "undecided"
                         r["rule"] = (f"{e['where']} names the class under {e['cat']} with count "
                                      f"{e['count']}, {len(open_rows)} methods open")
+        # The class's crate is where most of its methods map (the `rust` column); crate_for (the
+        # production class first) decides only when no method maps or as the tie-break. A test port
+        # can live in another crate than its production class (AbstractPackageLoaderTest is in
+        # blaze_sky_loading/tests while AbstractPackageLoader is in blaze_sky_top).
+        at = collections.Counter(r["rust"].split("/")[1] for r in cls_rows if r["rust"].startswith("crates/"))
+        if at:
+            top = max(at.values())
+            lead = sorted(c for c, n in at.items() if n == top)
+            crate = crate if crate in lead else lead[0]
+            for r in cls_rows:
+                r["crate"] = crate
         rows.extend(cls_rows)
     rows.sort(key=lambda r: (r["test"], r["line"], r["method"]))
     return dict(rows=rows, scope=scope, np_entries=np_entries, np_stated=np_stated, np_notes=np_notes,
@@ -2063,7 +2074,8 @@ def gen_tests(M):
     by_crate = collections.defaultdict(collections.Counter)
     for r in rows:
         by_crate[r["crate"]][r["state"]] += 1
-    s += "\n\nBy crate (the crate the class maps to):\n\n"
+    s += ("\n\nBy crate (where most of the class's methods map, so where its port's tests are; the "
+          "production class's crate when no method maps):\n\n")
     s += md_table(["crate"] + TEST_STATES + ["all"],
                   [(c,) + tuple(by_crate[c][k] for k in TEST_STATES) + (sum(by_crate[c].values()),)
                    for c in sorted(by_crate)])
