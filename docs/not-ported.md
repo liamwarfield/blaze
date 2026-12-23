@@ -253,7 +253,7 @@ its present Rust test (`crates/blaze_rules/src/cpp/cpp_compile_action.rs:3873`) 
 parsing of the copts and does not stand for the Java method.
 
 Added on 2026-12-22, 22:54 (root; the sweep thread's read of `StarlarkInfoTest`). Not ported, 1
-test: `StarlarkInfoTest.testSortPairs` (`StarlarkInfoTest.java:166`). It checks the hand-written
+test: `StarlarkInfoTest.testSortPairs` (`StarlarkInfoTest.java:167`). It checks the hand-written
 in-place quicksort `StarlarkInfoNoSchema.sortPairs` (`StarlarkInfoNoSchema.java:154`; one caller,
 `toTable`, `:103`) against `Collections.sort` on random arrays. Blaze has no such function: the
 pairs are sorted by the library sort with Java's string order
