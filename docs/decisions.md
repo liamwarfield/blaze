@@ -6504,3 +6504,66 @@ Each entry: date, decision, why, who decided.
   output and freed nothing (root's own breach of the tracked-task rule).
   (12) Three clock times in the engine owner's messages were not read from `date`; the rule was
   restated and it now reads the clock as its own call.
+- 2026-12-23, 06:46. **Checkpoint 58b; no `unported!` site left in `crates/`; rulings since 05:08.**
+  (1) The stall step landed at 05:58:48 (the engine owner's end line: `blaze_skyframe --lib`
+  759/0/19; six new tests fail on the old tree and pass on the new). Root read the staged diff
+  and hashed its nine files first. With it `grep 'unported!(' crates` counts 0, and
+  `unimplemented!(` and `todo!(` count 0. This is a count of one spelling, not the end of the
+  port: gaps under other names are listed in (6), owed tests in the method map.
+  `skymeld_parallelism_test::many_top_level_targets_keep_the_jobs_parallel_at_overlap_0` still
+  fails after the step (30 targets, 24.4 s); its cause is restart stage 5a. Root had told two
+  owners its `--skip` lasts "until the stall step has landed"; that was wrong and is corrected
+  to "until stage 5a lands".
+  (2) Checkpoint 58b: `436a79e4` and `e7743b8a`, snapshot at 06:35:26, pushed. Two reviewers
+  read `e7743b8a`: engine and execution (`docs/reviews/2026-12-23-engine-exec-58b.md`) and the
+  comment-wording re-check 8 (`docs/reviews/2026-12-23-jdk-version-skew-recheck8.md`; re-check 7
+  was a STOP on N7a at `ef318436`, whose fixes landed at 03:35 and 03:48). The guard and suite
+  run on `e7743b8a` after the owners' steps in flight end; owners were told at 06:44 to start
+  no Cargo step until released.
+  (3) The stale transition handle (the SIGSEGV met in the BuiltinsInjectionTest port). Route
+  (b) landed earlier. Route (c): root's first condition allowed a debug-only keep of the BUILD
+  module; the server owner showed BUILD literals live on that module's frozen heap, so debug
+  and release would own differently. Replaced: the module is kept in both builds when a freeze
+  is pending or a handle was taken; stamps stay debug-only. That step waits for the patch
+  owner's yes. Route (d) landed at 06:44:42 (after the checkpoint): the per-command memo of
+  converted transitions matches on address and stamp, and is emptied before a discard of the
+  loading nodes. In release builds the stamp is empty, so the memo's safety there rests on heap
+  lifetimes alone; the memo's doc says so.
+  (4) `--rewind_lost_inputs` defaults to true (`BuildRequestOptions.java:372-378`), so the
+  rewinding graph-inconsistency receiver is installed on every command with build request
+  options (`SequencedSkyframeExecutor.java:344`); landed 06:07:55.
+  (5) A-4 (the engine review's condition 2) is its own step with these conditions: erratum 15
+  quotes the condition; the exact mapping of `depend_on_future` is sized as A-4b; one concrete
+  timing schedule; test 4 is a guard. No code lands before root has read the staged erratum.
+  (6) Gaps under other names, found by root's grep and the owners' reads: the "not ported yet"
+  hook in `blaze_remote/src/hooks.rs` (removed, landed 05:45); the bzlmod
+  `extension_placeholder.rs` with `blaze-mod-dev` and its two scripts (removal ruled: step 1
+  with `autobins = false` and the files removed by full path only on a pass, step 2 removes
+  the setting); the spawn-log xattr provider not wired under
+  `--experimental_remote_output_service`, where `ModuleOutputServiceXattrProvider` also drops
+  Java's delegate (`BazelOutputService.java:766-790`); `SymlinkTreeStrategy` always given the
+  local output service; the "Downloading" progress event never posted
+  (`RemoteExecutionService.java:1232-1244`). The last three are the remote owner's steps B, C,
+  E, with an end-to-end test on loopback fakes (D). The sweep owner now surveys all crates for
+  more of this kind, read-only, into `~/.cache/blaze/work/sweep-2/gaps-1223.md`.
+  (7) `FeatureSet` was ported twice (`blaze_packages` and `blaze_build_config`); one port stays
+  (`blaze_packages`), the other and its test file go. Listed deviation: its sets order by bytes
+  where Java orders strings by UTF-16 units.
+  (8) Method map (`2a435519`): a test class's crate is where most of its methods map. A
+  macro-binding rule was approved by root and then withdrawn before install: its first draft
+  matched a macro named `ignored!` to a Java method.
+  (9) Test ports: pure additions to `package_loading_test.rs` need root's yes only; helper
+  changes need the config owner's. CcCommonTest moved to the query owner. `not-ported` rows:
+  `PackageLoadingTest.testASTIsNotRetained` (`jvm`, `6d4d344b`), the `ThreadUtilsTest.smoke`
+  clause reworded so the map reads its category (`5ea430f6`), and
+  `FastHotKeyAtomicLongMapTest.simple` (`dead at the pin`, with this entry).
+  (10) Landed by owners between 05:08 and 06:45 (focused runs, the owners' end lines):
+  TargetCompleteEventTest; BuildConfigurationKeyProducerTest; 25 not-applicable stubs of
+  `blaze_sky_loading` turned into comments; ExtraActionTest; RuleConfiguredTargetTest batches 2
+  and 3 (39 of 40, `testCodec` not applicable); ConfigurableAttributesTest (72); CcCommonTest
+  batches 1 and 2; ParserTest complete, NodePrinterTest (34), node end offsets, the NodeVisitor
+  trait; BuiltinsInjectionTest (22; 5 sandwich tests owed); the remote connectivity port and
+  the `blaze_cmdline` test hunk; close-stream and execution-tool steps of the execution owner.
+  (11) Still with the user, unanswered, and not run: the execution owner's staged step for B-4,
+  which its session's permission check refused.
+  (12) Disk: cleans at 05:12 (78 to 130 GB free) and 06:19 (80 to 132 GB); 107 GB at 06:44.

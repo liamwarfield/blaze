@@ -510,6 +510,14 @@ graph to walk in Rust: what a `Package` holds is fixed by its type, and the synt
 consumed by compilation before the package is built. No stub; a comment in the ported test file
 names it in the method's place.
 
+Added on 2026-12-23, 06:46 (root; reported by the sweep thread, the pin read by root).
+`dead at the pin`, 1 more: `FastHotKeyAtomicLongMapTest.simple`
+(`concurrent/FastHotKeyAtomicLongMapTest.java:29`). The class under test,
+`concurrent/FastHotKeyAtomicLongMap.java`, is named by no other file under `src/` at the pin
+than its own test (a grep of the bare class name over `src`, `third_party` and `tools`), so the
+product never builds one. `crates/blaze_util/src/concurrent.rs:75-80` carries its six
+`PORT: skipped` lines. No stub.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
