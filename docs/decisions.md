@@ -6074,3 +6074,48 @@ Each entry: date, decision, why, who decided.
   rows), `blaze_cc_features` 85 (16 and 69), `blaze_skyframe` 49 (36 serialization, 5, 1, 7).
   A slip of the patch owner's is noted: one `rm -rf` with a variable path under `~/.cache/blaze`, on its
   own directory; it does not rerun the older scripts.
+- 2026-12-23, 00:04. **Guard and suite on 57r (`d371a833`) equal to 57p; the owners are released; findings made by reading while the chain ran.**
+  The chain ran from 23:04:58 to 00:02:28 (root's log) on binary `blaze-d371a83`. Guard, one process: 145,412
+  matching and 58 allowed of 145,505; server mode: 145,418 and 56 of 145,507; both outputs are equal line for
+  line to those of 57p (`d817304`), including `result: FAIL` on the known `re2/outputs` row. Suite, server mode:
+  220 of 237 targets pass, 17 fail; functions 2,871 pass, 3 skipped, 33 fail; "C2 ok, C3 ok, NA ok"; root
+  compared the two `results.json` files and the failing set is the same as at 57p. The one-process suite was
+  not run. "Chain done" went to the ten owners at 00:02:59; no owner ran Cargo, a probe or a server during
+  the chain, by their reports. Found by reading during the chain, none of it run yet:
+  (1) S1, the patch owner: every thread context without a file label mints identity tokens with owner "" and
+  a counter from 0, so two targets that each call `provider()` in their implementation get providers that
+  compare equal, where Java's symbols differ (`RuleContext.java:231`, `:981`; `SymbolGenerator.java:72-73`,
+  `:137-144`). Step sym1 ports `SymbolGenerator` into `blaze_starlark` with a per-context transient owner; the
+  server owner said yes to its hunk in `provider.rs`; a held-back probe measures the tree first. Eight sites
+  where Java keys the owner stay transient after sym1 and are owed follow-ups of their owners (Analysis 2 two,
+  the server owner three, config one, the rest routed when sym1 is in). `SymbolGeneratorTest.java:28` asserts
+  two symbols unequal that `LocalSymbol.equals` makes equal; root read both and agrees; a check on the oracle's
+  JDK inside the patch owner's approved local run decides its row.
+  (2) S1 until shown otherwise, the query owner's read, confirmed by the execution owner:
+  `SkyframeInputMetadataProvider` had no per-key memo (`SkyframeInputMetadataProvider.java:128`, `:182-183`);
+  fix staged with ports of the two Java tests, which use the engine's deferred lookup (the engine owner: that
+  path is finished for a caller outside its crate). A second difference is recorded as S2 with an end
+  condition: Java keeps the function's input-discovery state across ordinary restarts
+  (`ActionExecutionFunction.java:265`, `:318-326`), Rust rebuilds it per compute, equal today because the
+  blocking mode has no such restart; it moves into the compute state in the step that makes ACTION_EXECUTION
+  restartable (the engine owner's list).
+  (3) The Skymeld decision is made after the sync in Blaze and before it in Java (`SkymeldModule.java:30-31`,
+  `BlazeCommandDispatcher.java:651`). The server owner moves it in two steps; Analysis 2's receiver step B.3 b
+  lands with a second set-delegate whose PORT line names that step as its end.
+  (4) `BugReport.halt`'s interception in unit tests is main code in Java (`BugReport.java:349-357`) and was
+  missing; the server owner's staged step ports it. `BlazeService` is unported; root chose the Java shape (an
+  `OptionsSupplier` trait).
+  (5) Five traceback tests checked less than `MethodLibraryTest.java:55-170`; the sweep owner completes them
+  under a grant for those five bodies in the patch owner's test file.
+  (6) `ActionResult`'s cumulative readers: two have production callers (`MetricsCollector.java:255`, `:259`)
+  and five more are called by `ActionResultTest`; the seven are ported as methods and the class's six tests
+  are owed; eleven have no caller and stay skipped.
+  (7) Accepted by root after reading the diff against the Java: six `CcToolchainProvider` members for
+  `CcToolchainProviderTest` (the test-port thread, in root's `blaze_rules`). Accepted on the owners' yes:
+  B.3 b's three diffs, the harness seam, the shared `ArtifactsToBuild` port (an empty output group is now
+  skipped as in Java), the `SkymeldUiStateTrackerTest` accessors.
+  (8) The sweep owner's rewrite of `scripts/jdk-short-comments` finds the five N6a cases at `d371a833`
+  (the copied sentence of `platform_configuration.rs` is on `:141`, not `:140` as the review cites) and shows
+  four short part-matches on the tree, all four to be reworded. Owed-test splits read for ten crates; rows
+  added to `docs/not-ported.md` since the last entry: `FileSystemUtilsTest.testGetFileSystem` (dead at the
+  pin), three `java-ignored` (28 now), two `serialization` (59 now).
