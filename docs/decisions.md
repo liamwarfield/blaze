@@ -7280,3 +7280,53 @@ Each entry: date, decision, why, who decided.
   P runs red first. I3's mechanism for the catastrophe fix accepted: a refusal hook carried
   with the hand-off, one task taken off the count on refusal.
   (7) B-4 is with the user, unanswered.
+- 2026-12-23, 12:36. **Two oracle probes, the crash printer's names, the split of plc, blaze_skyframe on the TEST_TMPDIR list, landings verified, the read of aquery's pool step, disk.**
+  (1) Oracle probes, one side at a time, each server shut down after its series. Patch owner,
+  row 35 (`~/.cache/blaze/work/debugger-fix/probe35-oracle.txt`, `probe35-blaze-678f764.txt`):
+  both sides end with exit 37 and the same FATAL, RuntimeException and UncheckedEvalException
+  lines; they differ only in the last cause, where Blaze prints the Rust panic header and Rust
+  frames and the simple class name where Bazel prints `java.lang.<Name>`. Analysis 2
+  (`~/.cache/blaze/work/ea-8/probes/hash/RESULTS.md`, sha256 7bd7b1f1363e…; two runs, the
+  second is the record because cases of the first were wrong): a live `ctx.outputs`, a live
+  subrule ctx and an aspect's live `ctx.rule` are unhashable and refused as depset elements,
+  closed or locked ones are allowed, `ctx.attr` is a plain struct; an invalid execution
+  platform gives `analysis.code INVALID_EXECUTION_PLATFORM`, exit 1; a bad toolchain pattern
+  gives the cause's own code (`LABEL_SYNTAX_ERROR`, `BUILD_FILE_MISSING`) and message. The
+  texts become test expectations citing that file. The hashability item (HASH) is scoped to
+  the three types, in blaze_analysis only.
+  (2) Class names of the crash printer. The two tables from simple to qualified Java class
+  names (blaze_runtime `bugreport.rs`, blaze_build_config `fragment.rs`) become one in
+  blaze_util (item jex, sweep; four names added: OutOfMemoryError,
+  StringIndexOutOfBoundsException, PatternSyntaxException, UnknownFormatConversionException).
+  The printer (item cph, server-5) and `fragment.rs` (config) switch to it; `guard_unchecked`
+  keeps writing simple names (the mapping there is dropped); the patch owner's last step
+  changes only pe1's test to the oracle's whole line. The old expectation near
+  `bugreport.rs:1073` came from Blaze and goes with cph.
+  (3) plc is two steps. plc-a (server-5, approved, fb8b7dc1…): `PackageLoadingCode::from_number`
+  with a descriptor-pool test. plc-b (after sweep's rcm): `DetailedExitCode::from_util` beside
+  `to_util` in blaze_packages, replacing the private converter Analysis 2 had in tcc-b; its
+  panics for a Spawn or Crash detail are accepted with a doc line naming the callers.
+  (4) blaze_skyframe is the first crate on `scripts/test-tmpdir-crates.txt`. I3's trial on the
+  tree after its re-cut step: the whole lib with the variable and without, 769 passed, 0
+  failed, 18 ignored both times, the 787 outcome lines identical. Its in-test check
+  (InMemoryMemoizingEvaluator.java:191, K-2) can now be ported as a real read.
+  (5) Landed and verified by root (tree sums, totals from the logs): sweep's extensions lane
+  mark (41/0/0 and 2/0/0); query-6's comment step in blaze_query (23/0/0); config's ccfg
+  (56/0/2 and 2/0/0); the patch owner's gi1 (67/0/0); Analysis 2's rtph (8/0/21; four
+  placeholders gone); test-port's comment step in blaze_cmdline (7/0/0); I3's re-cut hook
+  step (70/0/0 and 769/0/18); exec-6's log2 (17/0/0; its second judge matched no test, and
+  its diff changed by two lines after the approval, `Io(Arc<io::Error>)`, reported after the
+  run: a changed diff's sum goes to root before the run, said to exec-6). None is in
+  checkpoint 58d.
+  (6) aquery, D step 1 (query-6; blaze_util `concurrent/`, I3's files): read by root against
+  ForkJoinPool.java and ForkJoinTask.java (25.0.2) and LinkedBlockingQueue.java (25.0.1). The
+  port follows the Java; three points went back (the guards refuse a worker of any pool, as
+  Java chooses the adapter by the thread's class, :3211; two marker lines). Its caller list
+  is `~/.cache/blaze/work/query-6/d1/callers.tsv`. A separate item for I3: `take`, the timed
+  `poll` and the unbounded `put` do not end at once when the interrupt flag is set on entry
+  (LinkedBlockingQueue.java:332, :432, :455); callers listed first, after step 1, before
+  step 3 runs. The red run of step 1 is dropped (its tests cannot compile without the API).
+  (7) Disk: 98 GB free at 12:35. The clean has waited since 11:46 behind the steps (nine
+  queued, one at a time). Root deleted twenty of its own old checkpoint binaries under
+  `~/.cache/blaze/work/root-runs/` (kept: 678f764, e7743b8, 5ddb36c, 7a01607, cc6c29a3ede8).
+  (8) B-4 is with the user, unanswered.
