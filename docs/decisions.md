@@ -7590,3 +7590,76 @@ Each entry: date, decision, why, who decided.
   two steps that could overlap must not be a prefix of one another.
   (7) Disk: cleans at 14:50 and 15:14 (97 and 101 to 129 GB), a third started at 15:29 at
   109 GB. B-4 is with the user, unanswered.
+
+- 2026-12-23, 16:18. **Since 15:30: landings; the D3 re-check (PASS); sweep's survey complete; rulings; probes.**
+  (1) Landed in the tree, each checked by root (tree sha256 and totals summed from the step's
+  log); none is in checkpoint 58d: server-5 jts2 (3 + lib 294/0/21); test-port's comment steps
+  packages (lib 550/0/7), options r3 (17), runtime (lib 294/0/21), vfs r2 (12), util (359);
+  the patch owner's rw-s (110/0/1) and F2 (45, the aquery template error as itself); exec-6
+  pfw (3) and wlm (27; six info lines and the rate-limited line are reached by no test); I3
+  item (4) (89) and MB (94; red 91 passed, 3 failed: `put`/`take` on a pool worker wait
+  through managed_block); remote-9 G4 (140) and G4c (161; the GDCH failure with the Java
+  class); config fsw (317/0/19); Analysis 2 tcc-b (32) and e2e (5 + 2813/0/12 on the whole
+  sky_top lib, peak RSS 3.3 GiB; its first attempt failed 0/5 on an assertion of the helper
+  that no record backed, was restored, and the helper now checks the oracle's ERROR line).
+  (2) Review: the D3 reviewer's STOP (`e1fb2a89`) was answered by query-6's re-cut, MB and
+  F2; the re-check by the same role is PASS, bound to step3r-cquery.diff `e28e4ecd`,
+  step3r-actions.diff `a7ceaf05` and mb.diff `00277147` (`a9eb649a`). The patch owner said
+  yes to the blaze_actions diff; D step 3 is released to run. The reviewer's notes N1, N2,
+  N5-N7 and P5 are query-6's follow-up step D3b; N3 is the patch owner's, N4 is I3's. N8
+  for the gate: proto, streamed_proto and textproto aquery output of two or more values now
+  depends on scheduling, as in Java; the gate's jsonproto surface does not.
+  (3) Sweep's survey of "not ported" comment lines and string literals is done for every
+  owner (tables under `~/.cache/blaze/work/sweep-2/survey-others/`, all read whole by root:
+  server-5 `221c4177`, server-5-b `1750ccb4`, exec-6 `36522829`, config `8e52c336`,
+  analysis-2 `c62d0892`, i3 `d404a67d`, patch-owner `58aa105a`, remote-9 `ef5fed93`, query-6
+  `0f72e748`, root `657034a0`, strings `bef7de23`). Each MISSING row went to its owner as
+  work. New owed items from it: the include-scanning pool, the non-fatal bug report in
+  CppCompileAction and eight panics with a detail Java lacks (root's crates, given to the
+  test-port thread with root's grant, steps rr1 and rr2); the executor's part in ending the
+  combined cache, a dirent printed in debug form, and seven JDK or library texts in the tree
+  with no record (remote-9); upload events to the UI and the ImportantOutputHandler's two
+  more methods with the coverage report's call (exec-6, steps upe and pto, with hunks said
+  yes to by remote-9 and Analysis 2); a parallel LabelVisitor (query-6); the server's and
+  config's lists as sent. Rows added to `docs/not-ported.md`: `CrashContext.withoutBugReport`,
+  the process reaper's effect on a dead worker's stdin, JavaBuilder's `JavacOptions`
+  (`4b6ad454`, `fda81699`), `QueryExpressionContext.extraGlobalDeps` (`64508ebe`),
+  `ResolvedTargets.concurrentBuilder` (`917af526`). `docs/missing-features.md` is marked out
+  of date and is not to be cited (`31c2c481`).
+  (4) Rulings. (a) "Speed only" is not a skip reason for what Bazel's own code runs (a cache,
+  a pool, a thread count); the inner structure of a JDK or library method with the same
+  results is not ported at all. (b) A "waits on <feature>" class needs a grep of the
+  feature's Java class name in `crates/` first. (c) A JDK or library message text is written
+  into the repository only from a record (a Java program on the oracle's embedded JDK, or a
+  Bazel run), never from its source; tables and messages do not quote such texts either; a
+  text in the tree without a record is listed as unchecked until its record exists. The
+  patch owner makes one JDK-run record for a parent-side pipe failure, a fork failure and a
+  NUL in a command, which serves blaze_shell, server-5 and remote-9. (d) The host JVM
+  arguments for a trust store or key store stay refused, with a not-ported row server-5
+  writes (a JVM mechanism); listed for the user, who may reverse it. (e) Tests of product
+  code already in the tree have no red run; a filter naming a module the step itself adds
+  needs no `--list` on the tree; `third_party/starlark-rust/patches/blaze.diff` is judged by
+  a compare with its header timestamps removed. (f) `scripts/try-swap-test` fails a step in
+  which a test run matches zero tests (`7263cdfb`). (g) A function-level `// Java:` marker
+  is not put on a `blaze_only_` test; a JDK cite takes the `Java (JDK)` form.
+  (5) Server-5's step se-c (the throwing checks of `BazelRepositoryModule.beforeCommand` in
+  the module, in Java's order; a server-lifetime RepositoryCache; `afterCommand` releases
+  whenever the repo contents cache is enabled) is approved at sec.diff `20600b6e` after a
+  re-cut root asked for: the per-command slot for the download manager's settings is keyed by
+  the server's output base. Oracle records under `~/.cache/blaze/work/server-5/probe-p1/`:
+  `oracle.txt` `2364ede3` (a regular file as `--repository_cache`: ERROR line, exit 37, the
+  server ends; Blaze will do the same, because the Java does; listed for the user),
+  `oracle-p1b.txt` `51feb024` (a bad downloader config: exit 2 for info, query and build),
+  `oracle-p2.txt` `e1411bf8` (a downloader config outside a workspace: a
+  NullPointerException, exit 37; an absolute credential helper that does not exist is not
+  checked at start), `oracle-p2b.txt` `836d5a17` (a helper name not on PATH: exit 2, two
+  ERROR lines). Server-5 found from the code that every shipped executor is created without
+  an output user root, so `--output_base=<dir>` without `--repository_cache` is refused
+  where Bazel uses `<output_user_root>/cache/repos/v1`: S1, its step se-c2 after se-c.
+  (6) I3's K-2 (the in-test check of `InMemoryMemoizingEvaluator.java:191`) is approved at
+  k2.diff `55cbd1b9` and held: after it the listener tests of blaze_sky_exec and
+  blaze_runtime need TEST_TMPDIR, so both crates enter `scripts/test-tmpdir-crates.txt`
+  first, after their owners' trial (the 11:49 rule); exec-6 and server-5 are asked.
+  (7) Disk: cleans done 15:37 (95 to 127 GB), 15:58 (98 to 129 GB), 16:17 (110 to 127 GB).
+  No checkpoint was made in this stretch; the next one is due when se-c, upe, pto, D step 3
+  and the patch owner's X3+X4 have landed. B-4 is with the user, unanswered.
