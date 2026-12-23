@@ -170,7 +170,8 @@ same option names, defaults, converters, tags and help text.
       pending set;
     - graph statistics (`Evaluator::post_logging_stats`, `evaluation_stats.rs`);
     - Skyfocus support (`Evaluator::skyfocus_supported`, `skyfocus_support.rs`).
-  - **In the blocking form** until stage 0b of `docs/skyframe-restart.md`.
+  - **In the blocking form** until stage 0b of the restart plan (`docs/skyframe-restart-r9.md`
+    as amended by `docs/skyframe-restart-r10.md` and `docs/skyframe-restart-r11.md`).
     `env.depend_on_future` makes the calling thread wait for the future in normal evaluation,
     and the function goes on in the same run. During error bubbling it is Java's: no wait, and
     `values_missing()` turns true. A caller goes on after the call, as after a request; it does

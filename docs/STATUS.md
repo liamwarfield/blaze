@@ -58,6 +58,17 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**State on 2026-12-22, 17:31 (root).** The review of erratum 11 returned PASS at `43a0924c`
+(sha256 of the erratum `22d7c808…bb3e0`; S1 0, S2 0, S3 5, S4 4; report
+`docs/reviews/2026-12-22-restart-plan-r11.md`). Stage 0b may start. The plan it starts on is
+now under `docs/`: revision 9 (`docs/skyframe-restart-r9.md`), erratum 10
+(`docs/skyframe-restart-r10.md`) and erratum 11 (`docs/skyframe-restart-r11.md`), copied
+unchanged from the engine owner's files; `docs/skyframe-restart.md` is revision 4 and is kept
+as history. The review's findings P-1 to P-9 are owed at the steps it names, none before
+0b's first landing. Disk: root deleted, with the user's word, the 27 old suite binaries, the
+three November stores and 156 old probe outputs from the three owners' lists; 111 GB free at
+17:28 with builds running.
+
 **State on 2026-12-22, 17:27 (root).** The user answered three questions (deletions: go ahead;
 `scripts/try-swap-test` in the sweep thread's session: go ahead; cross-crate grants: root's
 call). The review of erratum 11 (restart plan) is running, bound to `43a0924c` and the file's
@@ -143,8 +154,10 @@ decisions entry of this time.
 - The last site is `blaze_skyframe` `environment.rs` getState (engine step 5, staged); the 10
   `unimplemented!(` are stubs in `tests/not_ported.rs` (compute state 4, partial reevaluation 5,
   per-key keepGoing 1; engine steps 5 to 7).
-- The parallelism regression (30 top-level targets, `--jobs=8`) waits for restart stage 0b
-  (decisions, 14:32); its tests are ignored with that reason.
+- The parallelism regression (30 top-level targets, `--jobs=8`) waits for restart stage 5
+  (one engine test) and stage 7 (two engine tests, with the thread cap), as corrected in the
+  decisions entry of 15:36 and in the tests' own reasons; `skymeld_parallelism_test` at
+  overlap 0 is failing, not ignored.
 - Every owner now works its ignored tests, smallest first; tables are
   `~/.cache/blaze/work/<thread>/ignored-1222.tsv` (query's second one:
   `ignored-others-1222.tsv`). Config owes its landing times, whole-crate runs and table, and
