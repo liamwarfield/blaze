@@ -7481,3 +7481,65 @@ Each entry: date, decision, why, who decided.
   lands without command_environment.rs, which its owner had rewritten; the owner adds the one
   skip line itself.
   (7) Disk: cleans at 13:56 (125 GB), 14:19 (129 GB). B-4 is with the user, unanswered.
+- 2026-12-23, 14:50. **Landings since 14:26, the interpreter's unit counts approved, aquery's
+  pool tasks hold shared references, one time-dependent test, rulings.**
+  (1) Landed, each checked by root against the tree's sha256 and the summed log totals; none
+  is in checkpoint 58d.
+  config: orr (OracleRepos and `blaze-query-dev` removed; 1124/0/1 over 15 result lines); the
+  four tools of scripts/w3 that used them were deleted in 132beb2c.
+  sweep: batch 1 (test fixtures in blaze_vfs and blaze_bep; counts as the baseline).
+  Analysis 2: HASH (rule-context objects hashable as in Java; 16 new tests; 16/0/0 and the
+  whole sky_top lib 2802/0/12). Its red run reported 17 tests and the landing's first judge
+  16; the seventeenth is asked for.
+  I3: K-1, second cut (k1.diff e8489171…; blaze_skyframe lib 779/0/17). Two fixes: a dep that
+  left the graph between its read and the registration is looked up at registration as Java
+  does (AbstractParallelEvaluator.java:1022-1027, :1077-1091, :394-400, :745-746), and after
+  a null return an undone dep is not noted as BUILDING_PARENT_FOUND_UNDONE_CHILD (Java's
+  enqueueChild :172-215 notes nothing). The two crash texts are from the Java, not
+  oracle-checked. K-1 goes to the next checkpoint's review.
+  server-5: dsf (a failed stat in the check of changed files: `query` and
+  `canonicalize-flags` exit 36 where Blaze gave 7; `mod` and `info` 0; the test replays the
+  oracle record 3cabd732…; 3/0/0).
+  query-6: the anyhow step (the unused dependency out of blaze_query's manifest and
+  Cargo.lock; 53/0/0 over 5 result lines).
+  (2) X3 and X4 approved, not yet run (x3.diff 68daf5c6…, patch 0108 in place of 0088's loud
+  check; protected PATCHES.md and patches/blaze.diff with root's word). With
+  `--internal_starlark_utf_8_byte_strings=false`, `len`, index, slice, `elems`, `find`,
+  `rfind`, `index`, `rindex`, `count`, `startswith`, `endswith` and `strip` with characters
+  count UTF-16 code units on a string holding a character outside the BMP. Root read the
+  helpers against StringModule.java:111, :213-232, :322-336, :568, :906, :988, :1071 and the
+  test's 23 value rows and three error texts against the oracle record 5da09add… line by
+  line. One failure site stays: a result that holds an unpaired surrogate (option (A), a
+  string form with code units, is listed for the user). The record narrowed the reach: Bazel
+  reads files one char per byte in both modes, so such a character gets into a string only
+  through `json.decode` of `\u` escapes with the flag false. X4 removes the dead constant
+  `BLAZE_TYPE_SYNTAX_NOT_PORTED`. Follow-up X5, a survey after X3 lands: the operations 0088
+  never listed (`replace` with an empty `old`, order comparisons against U+E000..U+FFFF, the
+  `isupper` family on letters outside the BMP, printing), each shown equal or probed.
+  (3) Aquery's parallel output (query-6's D step 3,
+  ActionGraphProtoOutputFormatterCallback.java:152-187): Java's interrupt path returns while
+  pool tasks still run (invokeAll cancels without waiting, and the consumer stays parked), so
+  the tasks cannot borrow. Root agreed: `ActionGraphDump` holds `Arc`s of its handler and
+  filter and `AqueryOutputHandler::close` takes `&self` (about 30 lines in blaze_actions, cut
+  after the patch owner's rw-a lands, landed only after the patch owner's own yes on that
+  diff). Waiting for the cancelled tasks before returning was not taken (a timing deviation).
+  The profiler task of :156 and the two throws of :182-183 are carried in the cut.
+  (4) A time-dependent test: `jvm_signals::tests::full_thread_dump_names_blaze_and_lists_
+  every_thread` failed once under load in test-port's runtime comment step (293 passed, 1
+  failed, 21 ignored; the step did not land and the tree was restored). The test gave its
+  worker a 500 ms sleep and read the thread list once. server-5 cut jts (c34e6385…): the
+  worker signals from its body and waits for a release; no red run, since the old test cannot
+  be made to fail on demand. test-port reruns its step once, unchanged, and not a third time.
+  (5) Approved and queued: config's tic and fsw (fragment.rs through
+  `blaze_util::java_exception::throwable_to_string`: Java's makeFragment wraps every
+  throwable of the constructor, FragmentFactory.java:104-121, so a bare class name is
+  qualified too; the transitive callees of the 16 `create` functions in other crates were
+  not traced), exec-6's ltr and log9 (7f11411f…: the cgroup and sandbox log lines, the four
+  FINE lines behind `is_loggable`), the patch owner's rw-a and rw-s, sweep's batches A and B,
+  Analysis 2's alv and tcc-b, I3's item (4), remote-9's G3 recut.
+  (6) Rulings. (a) A red run that would need a `--then` after planned failures is one Cargo
+  run with both filters (Analysis 2's alv). (b) A judge list that is changed to print numbers
+  (`--nocapture`) is a rewritten staged file: its sum goes to root before the run (patch
+  owner, done). (c) A test-only fix of a test that fails by timing needs no red run.
+  (7) Disk: clean at 14:50 (97 to 129 GB); it waited 16 minutes for a slot behind ten queued
+  steps. B-4 is with the user, unanswered.
