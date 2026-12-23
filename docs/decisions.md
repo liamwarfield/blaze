@@ -6662,3 +6662,34 @@ Each entry: date, decision, why, who decided.
   row 8. `blaze_bes` is the remote owner's crate (the entry of this file that gave its skip
   rows to the server owner gave the rows, not the crate).
   (5) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
+
+- 2026-12-23, 07:50. **The chain on checkpoint 58b ended clean; the owners are released; rulings 07:35 to 07:50.**
+  (1) The suite on `e7743b8a` (server mode, 07:05:49 to 07:46:41): 220 of 237 targets;
+  functions 2871 pass, 33 fail, 3 skipped; the failing set is the one of 58a (none new, none
+  gone; compared from the two `results.json`). With the guard (both modes, no surface lost
+  ground) the checkpoint is no regression. Disk: 132 GB free, cleaned to 134 GB at 07:48:26.
+  (2) The brotli repository recording (`~/.cache/blaze/w3/brotli.repos.json`) is re-recorded
+  with `scripts/w3/oracle-repos --project brotli --repo-output-base` naming an oracle output
+  base whose repository links resolve (the tool's default base has dangling links: the
+  repository contents it pointed to are gone). Checked: 546 repositories, 68 with a directory,
+  every directory exists; the repository set and every mapping equal the recording of
+  2026-11-17. The configuration owner un-ignores `blaze_only_brotli_recording_loads`.
+  (3) The owners were released at 07:48. Order that binds across owners: Analysis 2's C-1 step
+  (seven files, every yes in) lands before any other step on its files; the engine owner's A-4
+  goes first in its queue (condition 1 of the re-check); checkpoint 58c and the re-check by the
+  same reviewer role follow the C-1 landing report.
+  (4) The resource manager's resets (`resetResourceUsage`): the step has every yes (execution,
+  server, Analysis 2). The two Skymeld resets are at Java's points
+  (SkyframeBuildView.java:726, :824); the Skymeld evaluation calls its own
+  `evaluate_build_driver_keys`, so nothing resets twice. On Analysis 2's reading the missing
+  execution state cannot occur there, so the hunk fails loudly instead of skipping.
+  (5) Log lines in `blaze_exec`: the worker pool and worker factory lines and the dynamic
+  strategy's debug lines are read against the Java and approved. Ruled: a comment that says
+  "(logged)" with no log call behind it (19 sites found by the execution owner) is an unported
+  log call like the `PORT: skipped, logging` ones, and is ported. Text-only, listed, not
+  blocking: a dynamic branch's debug line prints "null" as the message of an interrupt (Java
+  prints another text only when the interrupt surfaced in `Thread.sleep`; the port's interrupt
+  carries no message). Not ported, `PORT: skipped` with the reason: the record Guava's listener
+  runner writes when a cancelled branch's `get()` throws out of the listener (its text holds
+  identity hashes).
+  (6) Still with the user, unanswered, and not run: the execution owner's staged step for B-4.
