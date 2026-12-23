@@ -5801,3 +5801,41 @@ Each entry: date, decision, why, who decided.
   (4) End lines received late, by the patch owner's report: te2 18:44:49 (6/0/0), fp1 18:49:58 (2/0/0), us1
   18:54:57 (7/0/0, 4 new). A correction of mine: two messages stamped "19:21 from date" were not from a
   re-read clock (it was about 19:19); told to both owners.
+- 2026-12-22, 21:20. **Checkpoint 57q at `e7fac18c`; a regression no root measure saw; whole-crate runs asked of every owner.**
+  (1) Checkpoint 57q: the copy was taken at 21:14:10 (announced for 20:45; a debug run of query-6 hung on a
+  self-deadlock in its own new test and held the tree lock from 20:40 to 21:10, stopped by its owner, the tree
+  restored). Check clean, build 2m02s, pushed `e7fac18c` on attempt 1; binary `blaze-e7fac18`, sha256
+  `6d73b6e2ec1c04ff`; reuse-check ok. In `e7fac18c`: `unported!(` 4, all four the engine's temporary sites in
+  restartable mode (not reachable from the product); `unimplemented!(` and `todo!(` 0; lines with `#[ignore`
+  341 (351 at 57p). No guard and no suite has run on 57q yet.
+  (2) In 57q, by the owners' end lines (passed/failed/ignored): the fixes for the two STOPs on 57p: N4c
+  (`resource_converter.rs`, 28/0/0), the Guava and four reworded comment rows, S2-2 (baseline injected before
+  the exec baseline; its test failed first on the old order, then 2/0/0), S2-3 (the two drains before
+  execution; its test failed first on both paths; `blaze_buildtool_testing` whole 383/0/1 with the one known
+  skip), S4-1 markers in five owners' crates (409 lines in Analysis 2's three crates alone), the answer to
+  S4-2, the JDK cites, and `java_formatter.rs` following JDK 25.0.1 (129 table rows reprinted by the oracle's
+  runtime 25.0.2, the 119 old ones unchanged). From the PASS review: F-1 and F-2 (both flags read; the three
+  crash specs crash as in Bazel, `maximumWeight=10` compared on both sides, exit 37 and the same two lines),
+  F-9, markers. Engine: 0b-1b (696/0/24), 0b-1c (702/0/24), the N-29 mark (703/0/24). Ports: the
+  InstrumentationOutputFactory, the RecursivePkgKey check (found by its test), and test classes
+  (ArtifactFactoryTest 26/0/1, CompileBuildVariablesTest 16/0/0, RBuildFilesVisitorTest 8/0/0 and others).
+  Not in 57q: the cgroup helper fix, remote-9's code step for F-3 and F-10 to F-14, B.2b.
+  (3) server-5 found on the unchanged tree that 45 of 48 dispatcher tests of `blaze_runtime` had failed since
+  57n (`setToolsRepository must be called`), from its own step that made the runtime build the rule class
+  provider; Java's builder keeps the null and only a reader fails. Fixed at 20:20 (1/45/2 before, 46/0/2
+  after). No root measure saw it: the guard and the suite test the binary, and every landing judge was a
+  focused run. Two changes: `scripts/try-swap-test` prints every result line and caps only the list of
+  failures (its `head -40` had cut the result line off, so the run looked like a crash), and keeps a log per
+  step; and after each checkpoint copy every owner runs each crate it owns whole, once, and reports failures
+  as known or new. The first report: the sweep owner's seven crates, 2,556 passed, 0 failed, 41 ignored.
+  (4) Engine. The N-29 case (an inline commit that enqueues a restartable parent behind its inline parent)
+  was not in 0b-1c as planned; its owner reported it and marked it as a fourth temporary `unported!` site,
+  decided by data, until 0b-1d: allowed count 4, then 3 at 0b-1d, 2 at 0b-2, 1 at 0b-4, 0 at stage 5. Open
+  S2 item, product path, not fixed in 0b-1d: a blocking frame woken after an abort runs to its end, where
+  Java's re-run returns unrun (AbstractQueueVisitor.java:429-433); by the owner's reading extra CPU and
+  possibly progress posts after the first error, no extra error text; a PORT line at the site, its own item
+  after 0b-2. The after-binary for 0b-1d's order probes is built by root in the main tree under the exclusive
+  tree lock and both Cargo slots (the owner's files in, build, binary out, files out); the owner's proposal
+  of a never-passing judge that builds a product binary was refused.
+  (5) The rule sets as objects with `requires()` (for the ten consistency tests): about 350 lines in three
+  ordered steps by server-5's sizing; Analysis 2 leads, after B.3.
