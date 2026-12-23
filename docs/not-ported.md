@@ -366,6 +366,17 @@ does not exist at the pin. The count of 7 is unchanged and moves with the class.
 `crates/blaze_options/src/lib.rs` and `crates/blaze_options/tests/generic_type_helper_test.rs`
 are reworded to `PORT: skipped (dead-at-pin)` in the sweep thread's step of the same day.
 
+Corrected on 2026-12-23, 01:59 (root; found by the remote thread's accounting of the twelve
+`lib/concurrent` test classes, table `~/.cache/blaze/work/remote-9/w23/concurrent-accounting.md`):
+(1) the sentence above that `PooledInternerTest.noGlobalPoolTestIntern` "stays owed" is out of
+date. The method (`PooledInternerTest.java:43`, `pooledInternerInterner_noGlobalPoolTestIntern`)
+is ported and runs as `pooled_interner_interner_no_global_pool_test_intern` in
+`crates/blaze_cmdline/src/interner.rs`; nothing of the class is owed. (2) The older paragraph that
+lists ten concurrency structures as "NOT ruled here" is superseded by the classification that
+follows it (2026-12-22, 19:13): every one of those classes has its row. The accounting found no
+class to port and no new row: of the 86 tests of the twelve classes, 56 are `dead at the pin`,
+14 serialization, 6 under the async-execution row, 6 under SQ-3 and 4 `jvm`.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
