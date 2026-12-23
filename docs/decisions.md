@@ -5443,3 +5443,30 @@ Each entry: date, decision, why, who decided.
   Caffeine's bytecode make Bazel throw an IllegalStateException when the helper is built (`maximumWeight=`,
   `refreshAfterWrite=`, `initialCapacity=`) are recorded on the oracle first, on root's word for that probe, and
   ported as the oracle shows. Neither flag has a Java test at the pin.
+- 2026-12-22, 18:06. **The second trim test: root's guess refuted, Java's own test not understood; landings of 17:55 to 18:06; new work handed out.**
+  (1) `flag_on_different_test_options_shares_cts_for_non_test_rules` stays ignored. server-5's diagnostic run
+  (rolled back) shows the cast fails at the first update: the diff of new action lookup keys holds
+  `WorkspaceStatusValue$BuildInfoKey`, whose value is not a `ConfiguredTargetValue`. Root's guess of 17:47
+  (`ensure_build_info_posted`) is refuted: CommandEnvironment.java:1113 posts an event and evaluates nothing. The
+  node comes from analysis itself (BuildView.java:648-650), and by reading, Java's own fixture keeps that key
+  (BuildViewForTesting.java:166-168) and Java's test casts it (TrimTestConfigurationTest.java:369-377). Root and
+  server-5 both read those lines and neither finds what spares Java's test, which is built at the pin. No harness
+  and no product change is made for it; the ignore reason is corrected to say this. Open item: "Java's own test
+  not understood"; settling it needs a run of the JUnit test at the pin, which this project cannot do today.
+  (2) Landed: server-5's afd 18:01:02 (`InterruptedFailureDetails.abruptExitException`, the interruptible
+  action-dump shutdown; `interrupted_failure_details` 3/0/0, `execution_graph_module` 17/0/0). The patch owner's
+  patch 0104 17:55:05 (builtin repr in method form for functions with a receiver; `starlark_conformance`
+  137/0/0, `blaze_starlark` 195/0/0; no existing expectation changed) and patch 0105 17:59:28 (the new
+  `Arguments::java_named_args`, additive). exec-6's step 5a 18:05:40: `ModuleActionContextRegistry` with its 10
+  JUnit tests (10/0/0), no caller yet; the identity-hash order of Java's maps is first-registration order here,
+  with PORT lines. The sweep owner's whole-crate runs: `blaze_util` 329/0/0, `blaze_vfs` 763/0/14,
+  `blaze_events` 99/0/0, `blaze_options` 561/0/8, `blaze_optdefs` 473/0/8.
+  (3) Listed, text and order on invalid input, not blocking (the user's decision of 12:10): nine callees other
+  than providers report a keyword repeated through `**kwargs` with starlark-rust's generic text where Java's
+  processors give their own (`struct`, symbolic macro, Starlark rule, native rule, tag call, repo-rule proxy,
+  repository rule, subrule, `ctx.super`), and seven of them check positionals or context before the duplicate
+  where Java reports the duplicate first. The patch owner's list with Java lines is in its report of 18:06. Its
+  static audit found no module built as a plain struct of functions.
+  (4) Handed out: remote-9, whose own crates have only ignores with rows left, plans the 28 ignored tests of
+  `blaze_repo_rules` and `blaze_repo_fetch` (18 need one harness) read-only first; the sweep owner shows its
+  JDK-wording sweep on a `git archive` of `b02f625e` and then tables the ignored tests of its crates.
