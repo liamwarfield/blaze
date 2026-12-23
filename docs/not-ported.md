@@ -281,6 +281,16 @@ again. Blaze has no Skyframe serialization, so there is nothing to read back. Wi
 in that category today. By the same read, of the 49 tests the Java map called unmatched in that
 crate, 36 are ported, 5 are the rows above, and 7 are owed (`GraphTraversingHelperTest`, all of it).
 
+Added on 2026-12-22, 23:10 (root; the execution owner's read of `FileSystemUtilsTest`, checked by
+root's own grep over `src`, `tools` and `third_party`). Dead at the pin, 2 tests:
+`FileSystemUtilsTest.testCommonAncestor` (`FileSystemUtilsTest.java:166`) and `testRelativePath`
+(`:173`). `FileSystemUtils.relativePath` (`FileSystemUtils.java:98`) has no caller but that test,
+and `commonAncestor` (`:76`, `:87`) none but that test and `relativePath` itself. Not dead, and
+owed with their tests: `getWorkingDirectory` (`CommandEnvironment.java:459`), `readWithKnownFileSize`
+(five callers in the bzlmod and Skyframe functions), `writeIsoLatin1` (`BlazeWorkspace.java:422`),
+`getFileSystem` (`BlazeWorkspace.java:190`), and `appendIsoLatin1`, which no production code calls
+but four other owed test classes do.
+
 State of the `jvm` category on 2026-12-13 (the sweep thread's read of the tree at `a30e3047`
 plus the working tree; table `~/.cache/blaze/work/sweep-2/reports/jvm-now-run.tsv`): of the 65
 accepted, 5 have since been ported and run (`shares_common_tail`; the two
