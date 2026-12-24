@@ -194,11 +194,14 @@ pub fn find_and_store_artifact_conflicts(
     // Pre-count exact total outputs so the map allocates once at its final capacity (avoiding a
     // mid-loop rehash that holds both old and new tables simultaneously at global peak RSS), and
     // store `(alv_idx, action_idx)` indices (8 bytes) instead of cloned `ActionRef`s (16 bytes).
-    let total_outputs: usize = action_lookup_values
-        .iter()
-        .flat_map(|v| v.iter())
-        .map(|a| a.get_outputs().len())
-        .sum();
+    let total_outputs: usize = {
+        use rayon::prelude::*;
+        action_lookup_values
+            .par_iter()
+            .with_min_len(256)
+            .map(|v| v.iter().map(|a| a.get_outputs().len()).sum::<usize>())
+            .sum()
+    };
 
     // `generating_action_maps`: `MapBasedActionGraph.generatingActionMap`, as one map or as the
     // shards of the parallel registration (shard `fast_hash_one(wrapper) & (len - 1)`); it is kept
@@ -366,11 +369,12 @@ pub fn find_and_store_artifact_conflicts(
         let output_artifact_count: i32 = shards.iter().map(|s| s.lock().len() as i32).sum();
         let shards: Vec<GeneratingActionMap> = shards.into_iter().map(Mutex::into_inner).collect();
         let artifacts = if temporary_bad_action_map.is_empty() {
-            let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
-            for shard in &shards {
-                out.extend(shard.keys().map(|w| w.0.clone()));
-            }
-            out
+            prefix_related_artifacts(
+                &shards
+                    .par_iter()
+                    .flat_map_iter(|shard| shard.keys().map(|w| &w.0))
+                    .collect::<Vec<&Artifact>>(),
+            )
         } else {
             let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
             for value in action_lookup_values {
@@ -400,6 +404,10 @@ pub fn find_and_store_artifact_conflicts(
         });
     for (action, exception) in actions_with_artifact_prefix_conflict.entries() {
         temporary_bad_action_map.put(action, exception.clone());
+    }
+    if generating_action_maps.len() > 1 {
+        use rayon::prelude::*;
+        generating_action_maps.into_par_iter().for_each(drop);
     }
     Ok(ActionConflictsAndStats {
         conflicts: temporary_bad_action_map,
@@ -459,6 +467,83 @@ fn find_artifact_prefix_conflicts_owned(
     find_artifact_prefix_conflicts_with_lookup(artifact_array, |a| {
         action_graph.get_generating_action(a).cloned()
     })
+}
+
+/// The artifacts of `artifacts` that can matter to the prefix check: those whose exec path is a
+/// strict ancestor of another's, those that have such an ancestor, and a few others.
+///
+/// PORT: no Java counterpart (performance). In the order of [`exec_path_prefix_comparator`] the
+/// paths under a path directly follow it, so an artifact that is related to no other one only
+/// ends a run of the check; without it the check finds the same conflicts in the same order.
+/// Almost no artifact of a build is related to another one, so the sort of all the outputs is
+/// avoided. A Bloom filter of the exec paths finds the ancestors: it can name an artifact that is
+/// not related (harmless), and never misses one that is.
+fn prefix_related_artifacts(artifacts: &[&Artifact]) -> Vec<Artifact> {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let words = (artifacts.len() / 2).next_power_of_two().max(16);
+    let filter: Vec<AtomicU64> = (0..words).map(|_| AtomicU64::new(0)).collect();
+    // Two bits of one word per path.
+    let slot = |path: &[u8]| -> (usize, u64) {
+        let hash = blaze_util::fast_hash_one(path);
+        let bits = (1u64 << (hash >> 58)) | (1u64 << ((hash >> 52) & 63));
+        (hash as usize & (words - 1), bits)
+    };
+    let in_filter = |path: &[u8]| {
+        let (word, bits) = slot(path);
+        filter[word].load(Ordering::Relaxed) & bits == bits
+    };
+    artifacts
+        .par_iter()
+        .with_min_len(1024)
+        .for_each(|artifact| {
+            let (word, bits) = slot(artifact.get_exec_path().get_path_string().as_bytes());
+            filter[word].fetch_or(bits, Ordering::Relaxed);
+        });
+
+    // The strict ancestors of a path (`PathFragment.startsWith`): the part before each
+    // separator, and the root (or the empty path).
+    fn ancestors<'a>(artifact: &'a Artifact) -> impl Iterator<Item = &'a [u8]> {
+        let path = artifact.get_exec_path().get_path_string().as_bytes();
+        let root = &path[..usize::from(path.first() == Some(&b'/'))];
+        path.iter()
+            .enumerate()
+            .filter(|&(i, &b)| i > 0 && b == b'/')
+            .map(|(i, _)| &path[..i])
+            .chain((root.len() < path.len()).then_some(root))
+    }
+    let found: blaze_util::FastHashSet<&[u8]> = artifacts
+        .par_iter()
+        .with_min_len(1024)
+        .flat_map_iter(|artifact| ancestors(artifact).filter(|path| in_filter(path)))
+        .collect::<Vec<&[u8]>>()
+        .into_iter()
+        .collect();
+    if found.is_empty() {
+        return Vec::new();
+    }
+    // The ones that are really an output's path.
+    let outputs: blaze_util::FastHashSet<&[u8]> = artifacts
+        .par_iter()
+        .with_min_len(1024)
+        .map(|artifact| artifact.get_exec_path().get_path_string().as_bytes())
+        .filter(|path| found.contains(path))
+        .collect::<Vec<&[u8]>>()
+        .into_iter()
+        .collect();
+    if outputs.is_empty() {
+        return Vec::new();
+    }
+    artifacts
+        .par_iter()
+        .with_min_len(1024)
+        .filter(|artifact| {
+            outputs.contains(artifact.get_exec_path().get_path_string().as_bytes())
+                || ancestors(artifact).any(|path| outputs.contains(path))
+        })
+        .map(|artifact| (*artifact).clone())
+        .collect()
 }
 
 // PORT: no Java counterpart (performance, baab60e9): the body of `find_artifact_prefix_conflicts`
@@ -772,6 +857,63 @@ mod tests {
     #[test]
     fn prefix_conflict_names_registered_generating_action_parallel() {
         check_prefix_conflict_names_registered_generating_action(5000);
+    }
+
+    /// `prefix_related_artifacts` leaves out only artifacts that the prefix check does not need:
+    /// the pairs of a path and a path under it are the same with and without it.
+    #[test]
+    fn prefix_related_artifacts_keeps_every_related_pair() {
+        let root = file_system_root();
+        let exec_root = root.get_child("exec");
+        let random = Random::new(17);
+        let paths: std::collections::BTreeSet<String> = (0..3000)
+            .map(|_| {
+                (0..1 + random.next_int_bound(5))
+                    .map(|_| ["a", "b", "a-b", "a.b", "ab"][random.next_int_bound(5) as usize])
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect();
+        let artifacts: Vec<Artifact> = paths
+            .iter()
+            .map(|p| {
+                create_artifact(
+                    &exec_root,
+                    "out",
+                    &exec_root
+                        .get_child("out")
+                        .get_relative(&PathFragment::create(p)),
+                )
+            })
+            .collect();
+        fn pairs(artifacts: &[Artifact]) -> Vec<(&str, &str)> {
+            let mut pairs = Vec::new();
+            for a in artifacts {
+                for b in artifacts {
+                    if a.get_exec_path() != b.get_exec_path()
+                        && b.get_exec_path().starts_with(a.get_exec_path())
+                    {
+                        pairs.push((a.get_exec_path_string(), b.get_exec_path_string()));
+                    }
+                }
+            }
+            pairs.sort();
+            pairs
+        }
+        let related = super::prefix_related_artifacts(&artifacts.iter().collect::<Vec<_>>());
+        assert!(!pairs(&artifacts).is_empty());
+        assert_eq!(pairs(&related), pairs(&artifacts));
+
+        let unrelated: Vec<Artifact> = (0..100)
+            .map(|i| {
+                let path = exec_root
+                    .get_child("out")
+                    .get_relative(&PathFragment::create(&format!("d{i}/f")));
+                create_artifact(&exec_root, "out", &path)
+            })
+            .collect();
+        let related = super::prefix_related_artifacts(&unrelated.iter().collect::<Vec<_>>());
+        assert!(related.is_empty());
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:49 MapBasedActionGraphTest.testSmoke

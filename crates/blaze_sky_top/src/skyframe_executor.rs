@@ -1294,24 +1294,36 @@ impl SkyframeExecutor {
     /// package loaded in the command's evaluator (a superset: the symlink forest then also links
     /// packages only loaded for target pattern expansion).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2402 SkyframeExecutor.getPackageRoots
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2421 SkyframeExecutor.collectPackageRoots
     pub fn get_package_roots(&self) -> IndexMap<PackageIdentifier, blaze_vfs::Root> {
-        let mut roots: Vec<(PackageIdentifier, blaze_vfs::Root)> = Vec::new();
-        for (_key, value) in self
-            .evaluator
-            .get_done_values_of_function(PackageKey::FUNCTION)
-        {
-            let Ok(value) = value.downcast::<PackageValue>() else {
-                continue;
-            };
-            let package = value.get_package();
-            roots.push((
-                package.get_package_identifier().clone(),
-                package.get_source_root().clone(),
-            ));
-        }
-        roots.sort_by_key(|a| a.0.to_string());
+        use rayon::prelude::*;
+        let mut roots = self.collect_package_roots();
+        roots.par_sort_by_cached_key(|a| a.0.to_string());
         roots.into_iter().collect()
+    }
+
+    /// The map of [`Self::get_package_roots`] for lookups only (Java's `ConcurrentHashMap`,
+    /// whose order is not defined either).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2421 SkyframeExecutor.collectPackageRoots
+    pub(crate) fn get_package_roots_for_lookup(
+        &self,
+    ) -> blaze_util::FastHashMap<PackageIdentifier, blaze_vfs::Root> {
+        self.collect_package_roots().into_iter().collect()
+    }
+
+    fn collect_package_roots(&self) -> Vec<(PackageIdentifier, blaze_vfs::Root)> {
+        use rayon::prelude::*;
+        self.evaluator
+            .get_done_values_of_function(PackageKey::FUNCTION)
+            .into_par_iter()
+            .filter_map(|(_key, value)| {
+                let value = value.downcast::<PackageValue>().ok()?;
+                let package = value.get_package();
+                Some((
+                    package.get_package_identifier().clone(),
+                    package.get_source_root().clone(),
+                ))
+            })
+            .collect()
     }
 
     /// Writes the workspace and hidden lockfiles from this command's evaluation (Java

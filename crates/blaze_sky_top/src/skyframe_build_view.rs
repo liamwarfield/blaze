@@ -302,7 +302,14 @@ pub fn configure_targets(
         )?;
         let mut metrics = analysis_traversal_result.get_metrics();
         metrics.output_artifact_count = conflicts_and_stats.output_artifact_count();
-        drop(analysis_traversal_result);
+        {
+            use rayon::prelude::*;
+            analysis_traversal_result
+                .action_lookup_values
+                .into_par_iter()
+                .with_min_len(1024)
+                .for_each(drop);
+        }
         blaze_util::trim_allocator();
         // eventBus.post(new AnalysisGraphStatsEvent(buildGraphMetrics)): posted here, before an
         // action conflict can end the analysis (its subscriber, the metrics collector, fills

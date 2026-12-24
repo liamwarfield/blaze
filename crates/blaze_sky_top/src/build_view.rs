@@ -1307,7 +1307,7 @@ pub struct AnalysisPhaseCompleteStats {
 // Java: com/google/devtools/build/lib/skyframe/MapAsPackageRoots.java:29 MapAsPackageRoots.<init>
 // Java: com/google/devtools/build/lib/skyframe/MapAsPackageRoots.java:34 MapAsPackageRoots.getPackageRootsMap
 struct MapAsPackageRoots {
-    package_roots_map: IndexMap<blaze_cmdline::PackageIdentifier, blaze_vfs::Root>,
+    package_roots_map: blaze_util::FastHashMap<blaze_cmdline::PackageIdentifier, blaze_vfs::Root>,
 }
 
 impl blaze_actions::actions::artifact_factory::PackageRootLookup for MapAsPackageRoots {
@@ -1334,7 +1334,7 @@ fn set_artifact_roots(skyframe_executor: &SkyframeExecutor) {
     services
         .artifact_factory
         .set_package_roots(Arc::new(MapAsPackageRoots {
-            package_roots_map: skyframe_executor.get_package_roots(),
+            package_roots_map: skyframe_executor.get_package_roots_for_lookup(),
         }));
 }
 
