@@ -1,0 +1,161 @@
+#!/bin/bash
+# Usage: scripts/n3-aquery-template-probe-blaze run <blaze-binary>
+#        scripts/n3-aquery-template-probe-blaze help
+#
+# Blaze side of scripts/n3-aquery-template-probe (the review item N3 of the patch owner
+# (debugger-fix)). Runs the same package n3/ and the same seven aquery commands as the oracle
+# tool, on the Blaze binary given, and compares the result with the oracle record
+# ~/.cache/blaze/work/debugger-fix/probe/n3-record.txt, which must exist. The package: one
+# Starlark rule whose action is ctx.actions.expand_template with the substitution %K% -> v, and
+# three targets: `unreadable` (template written as "a %K% b", then mode 000 for the commands),
+# `missing` (template never written) and `readable` (template "a %K% b", mode 644).
+#
+# Workspace and output root of the Blaze side, reused across runs (the oracle side's are
+# probe/ws and probe/out):
+#   ~/.cache/blaze/work/debugger-fix/probe/blaze-ws   (this tool writes n3/ and truncates
+#                                                      MODULE.bazel and .bazelrc)
+#   ~/.cache/blaze/work/debugger-fix/probe/blaze-out  (--output_user_root)
+# Commands, in one systemd-run --user job (MemoryMax=12G, MemorySwapMax=0) with
+# BLAZE_SERVER_MODE=daemon (one server for the seven commands), each with --verbose_failures:
+#   aquery --include_file_write_contents --output=jsonproto //n3:<t>   for t = unreadable,
+#   aquery --include_file_write_contents --output=text //n3:<t>          missing, readable
+#   aquery --output=jsonproto //n3:unreadable                            (without the flag)
+# then `shutdown`; afterwards unreadable.txt goes back to mode 600. Startup option
+# --max_idle_secs=60; --jobs=4 and the shared repository cache. Refuses to run while a root-*
+# user unit is active or while another server of this output root runs.
+# Writes ~/.cache/blaze/work/debugger-fix/probe/n3-blaze-record.txt (the binary's sha256, each
+# command's exit code, stderr and stdout) and prints, per case, Blaze against the oracle record:
+# the exit code, whether stderr has the line "ERROR: build interrupted", whether stdout is empty,
+# and whether stdout holds the template text "a %K% b". Prints the record's sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run) ;;
+  *) echo "n3-aquery-template-probe-blaze: unknown command $1; see help" >&2; exit 2 ;;
+esac
+if [ $# -ne 2 ]; then echo "usage: $0 run <blaze-binary>" >&2; exit 2; fi
+binary=$(realpath -- "$2")
+if [ ! -x "$binary" ]; then echo "$binary is not an executable file" >&2; exit 2; fi
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/debugger-fix/probe
+oracle_record=$dir/n3-record.txt
+if [ ! -s "$oracle_record" ]; then echo "the oracle record $oracle_record is missing" >&2; exit 2; fi
+ws=$dir/blaze-ws
+pkg=$ws/n3
+mkdir -p "$pkg" "$dir/blaze-out"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$dir/blaze-out" > /dev/null; then
+  echo "a server of $dir/blaze-out is still running; shut it down first" >&2; exit 2
+fi
+: > "$ws/MODULE.bazel"
+: > "$ws/.bazelrc"
+cat > "$pkg/defs.bzl" <<'EOF'
+def _impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".out")
+    ctx.actions.expand_template(
+        template = ctx.file.template,
+        output = out,
+        substitutions = {"%K%": "v"},
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+tpl = rule(
+    implementation = _impl,
+    attrs = {"template": attr.label(allow_single_file = True)},
+)
+EOF
+cat > "$pkg/BUILD" <<'EOF'
+load(":defs.bzl", "tpl")
+
+tpl(
+    name = "unreadable",
+    template = "unreadable.txt",
+)
+
+tpl(
+    name = "missing",
+    template = "missing.txt",
+)
+
+tpl(
+    name = "readable",
+    template = "readable.txt",
+)
+EOF
+if [ -e "$pkg/unreadable.txt" ]; then chmod 600 "$pkg/unreadable.txt"; fi
+printf 'a %%K%% b\n' > "$pkg/unreadable.txt"
+printf 'a %%K%% b\n' > "$pkg/readable.txt"
+chmod 644 "$pkg/readable.txt"
+if [ -e "$pkg/missing.txt" ]; then echo "$pkg/missing.txt exists; it must not" >&2; exit 2; fi
+# case name, target, output, whether --include_file_write_contents is given
+cases=(
+  "unreadable.jsonproto unreadable jsonproto 1"
+  "unreadable.text unreadable text 1"
+  "missing.jsonproto missing jsonproto 1"
+  "missing.text missing text 1"
+  "readable.jsonproto readable jsonproto 1"
+  "readable.text readable text 1"
+  "unreadable.jsonproto.noflag unreadable jsonproto 0"
+)
+for c in "${cases[@]}"; do read -r name _ _ _ <<< "$c"; for e in stdout stderr rc; do : > "$dir/n3b.$name.$e"; done; done
+: > "$dir/n3b-shutdown.log"
+runner=$dir/n3b-runner.sh
+{
+  echo '#!/bin/bash'
+  echo '# Made by scripts/n3-aquery-template-probe-blaze.'
+  echo 'export BLAZE_SERVER_MODE=daemon'
+  printf 'cd %q\n' "$ws"
+  printf 'b=%q\n' "$binary"
+  printf 's=(--max_idle_secs=60 %q)\n' "--output_user_root=$dir/blaze-out"
+  printf 'c=(--jobs=4 %q --verbose_failures)\n' "--repository_cache=$HOME/.cache/blaze/repo-cache"
+  printf 'd=%q\n' "$dir"
+  for c in "${cases[@]}"; do
+    read -r name t o flag <<< "$c"
+    extra=""
+    if [ "$flag" = 1 ]; then extra=" --include_file_write_contents"; fi
+    echo "\"\$b\" \"\${s[@]}\" aquery \"\${c[@]}\"$extra --output=$o //n3:$t > \"\$d/n3b.$name.stdout\" 2> \"\$d/n3b.$name.stderr\"; echo \$? > \"\$d/n3b.$name.rc\""
+  done
+  echo '"$b" "${s[@]}" shutdown > "$d/n3b-shutdown.log" 2>&1'
+} > "$runner"
+chmod 000 "$pkg/unreadable.txt"
+set +e
+systemd-run --user --collect --wait -q -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=900 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner"
+set -e
+chmod 600 "$pkg/unreadable.txt"
+record=$dir/n3-blaze-record.txt
+{
+  echo "== n3-aquery-template-probe-blaze, binary sha256 $(sha256sum < "$binary" | cut -c1-64)"
+  for c in "${cases[@]}"; do
+    read -r name _ _ _ <<< "$c"
+    echo "== $name rc=$(cat "$dir/n3b.$name.rc")"
+    echo "== $name stderr"; cat "$dir/n3b.$name.stderr"
+    echo "== $name stdout"; cat "$dir/n3b.$name.stdout"
+  done
+} > "$record.tmp"
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+# One case of a record: the lines between "== <name> stderr" and "== <name> stdout" (part
+# stderr), or between "== <name> stdout" and the next "== " line (part stdout).
+part() {
+  awk -v want="== $2 $3" '
+    $0 == want {on = 1; next}
+    on && /^== / {exit}
+    on {print}' "$1"
+}
+echo "case: blaze / oracle (rc; 'ERROR: build interrupted' in stderr; stdout empty; template in stdout)"
+for c in "${cases[@]}"; do
+  read -r name _ _ _ <<< "$c"
+  row=""
+  for side in "$record" "$oracle_record"; do
+    rc=$(grep -m1 "^== $name rc=" "$side" | sed 's/.*rc=//')
+    bi=no; part "$side" "$name" stderr | grep -qx 'ERROR: build interrupted' && bi=yes
+    out=$(part "$side" "$name" stdout)
+    empty=no; [ -z "$out" ] && empty=yes
+    tpl=no; printf '%s' "$out" | grep -q 'a %K% b' && tpl=yes
+    row="$row ($rc; $bi; $empty; $tpl)"
+  done
+  echo "$name:$row"
+done
+echo "== shutdown: $(tr '\n' ' ' < "$dir/n3b-shutdown.log")"
+sha256sum "$record"
