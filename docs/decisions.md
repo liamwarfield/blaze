@@ -8431,3 +8431,43 @@ Each entry: date, decision, why, who decided.
   `docs/not-ported.md` (e56caee6): SkyQuery's package semaphore row; `docs/missing-features.md`
   (58bc64ae): 299 rows. Disk: 93 GB free at 00:45; the sixth clean is queued.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 00:53. **Two more landings (64 steps since checkpoint 59's suite), 13a's landing failed, yeses on the include-scanner step's owner hunks, probe tool v2, the system-property C plan.**
+  Landed and compared from disk: the patch owner's es1 (`crates/blaze_shell/tests/execution_statistics_test.rs`
+  e514cd01; log 20261224-004314-3824909, 4 passed; its first run failed the check and the staged copy was
+  fixed and compared again before the rerun) and dd1 (`path_mappers.rs` 9cdb0a95,
+  `parameter_file_write_action.rs` f50cc785; log 20261224-004548-3856500, 1 and 5 passed).
+  dd2 (the ExecutionRequirements constants move to `crates/blaze_packages/src/execution_requirements.rs`):
+  root's yes on dd2.diff a9f27ffb and server-5's own yes on its three hunks (its file
+  answer-dd2-2026-12-24.md 483b3c57); released, with one more judge at server-5's wish.
+  13a (Analysis 2, origin logging): the landing run failed (log 20261224-005020-3872733: 2827 passed,
+  2 failed, 12 ignored; tree restored). The two new tests expected a panic from BugReport.logUnexpected,
+  which does not come under cargo test (TestType reads TEST_TMPDIR, which is unset there; the call logs
+  a rate-limited warning). So the held run of 00:42 was red on either code, and root's ruling of 00:43
+  that it was red for the right reason was wrong. Ruling: the two tests and their two helpers are
+  dropped, everything else stays as read; new sums to root before the run; the origin walk gets a TEST
+  row (Java has no test of it either). The missing report at SkyframeErrorProcessor.java:631 is the
+  analysis owner's row 49, a step of its own.
+  The include-scanner step (test-port, rr2 step 3, step3.diff e2e32800): held run done (log
+  20261224-004643-3875644, 0 passed, 1 failed, the new test names "/z/later.h" where "/a/first.h" is
+  expected; tree restored). Owners' yes, each from its own file: server-5 on the blaze_runtime hunks
+  (5cb5a6eb), I3 on the abstract_queue_visitor.rs hunk (0f90d330; the three count statements hold on the
+  tree file, the zero-count wake-up is not lost; one case named that the include pools cannot reach: a
+  pool with a holding queue that queues a task and then fails to start a thread), Analysis 2 on
+  execution_phase.rs (in fc2d4074). Root read owner-blaze_rules.diff 27684286 whole; the pool branches
+  match IncludeScanningModule.java:326-350. Still owed before the step: the reviewer's verdict bound to
+  e2e32800, then root's go; root will ask that the guard's SAFETY paragraph name the pool condition.
+  sweep's comment-only step on `crates/blaze_util/src/system_properties.rs` (diff 147cd2c0, new file
+  0dee7023 on e1676aac): yes, released.
+  server-5: `scripts/server/sysprop-probe` v2 (1d5a4b36 over 9283034d; cases pa to pd get a sha256 that
+  cannot match, so the request is made and nothing enters the repository cache; the tool refuses to run
+  if one of the four hashes is in the cache and counts the cache's entries before and after): yes, and
+  the probe slot for `run-http oracle`. The C plan (3f9dd8bd) for rows 67, 68 and 71 to 77 is accepted
+  with these rulings: the e2e test is ignored by default as track_source_directories_test is, and the
+  landing step runs it explicitly in both server modes; a held run is owed for the cases that run on
+  today's code; UserUtils' Holder is ported as a once-read value, not left out; the sky_top site calls
+  the one blaze_util function directly; row 68's exit 2 in the one-process mode against 37 in the
+  daemon stays the listed deviation.
+  Remote guard for the fill step: oracle run and "before" run done, 115 of 116 URIs equal (the one
+  difference is command.profile.gz); the "after" run waits for the fill step's landing.
+  Disk: the sixth clean ran at 00:51 (90 GB free before, 124 GB after).
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
