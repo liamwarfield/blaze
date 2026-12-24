@@ -368,9 +368,13 @@ impl BazelParamTypeError {
 /// calling Bazel's `MethodDescriptor.of` and `getTypeErrorMessage` on the oracle's server jar
 /// (`scripts/java-param-types/run`).
 static JAVA_PARAM_TYPES: std::sync::LazyLock<
-    std::collections::HashMap<(&'static str, &'static str), Vec<(&'static str, &'static str)>>,
+    std::collections::HashMap<
+        (&'static str, &'static str),
+        Vec<(&'static str, &'static str)>,
+        starlark_map::StarlarkHasherBuilder,
+    >,
 > = std::sync::LazyLock::new(|| {
-    let mut m: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+    let mut m: std::collections::HashMap<_, Vec<_>, _> = Default::default();
     for line in include_str!("java_param_types.tsv").lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         if let [receiver, method, param, want] = cols[..] {
@@ -417,9 +421,9 @@ pub(crate) fn java_param_type_error_message(
 /// StarlarkSemantics keys with their `+`/`-` default, printed from the oracle's server jar
 /// (`scripts/java-param-types/run "" flags`).
 static JAVA_PARAM_FLAGS: std::sync::LazyLock< // BLAZE PATCH 0094
-    std::collections::HashMap<(&'static str, &'static str), Vec<(&'static str, &'static str, &'static str)>>, // BLAZE PATCH 0094
+    std::collections::HashMap<(&'static str, &'static str), Vec<(&'static str, &'static str, &'static str)>, starlark_map::StarlarkHasherBuilder>, // BLAZE PATCH 0094
 > = std::sync::LazyLock::new(|| { // BLAZE PATCH 0094
-    let mut m: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new(); // BLAZE PATCH 0094
+    let mut m: std::collections::HashMap<_, Vec<_>, _> = Default::default(); // BLAZE PATCH 0094
     for line in include_str!("java_param_flags.tsv").lines() { // BLAZE PATCH 0094
         let cols: Vec<&str> = line.split('\t').collect(); // BLAZE PATCH 0094
         if let [receiver, method, param, enable, disable] = cols[..] { // BLAZE PATCH 0094
@@ -522,14 +526,18 @@ pub fn java_param_accepts<'v>(
     if want == "-" {
         return Some(true);
     }
-    let names = want.replace(", or ", ", ").replace(" or ", ", ");
+    // "a", "a or b", "a, b, or c": the names, without a copy of the text (every argument of every
+    // builtin call comes here). // BLAZE PATCH 0062
+    let mut names = want // BLAZE PATCH 0062
+        .split(", ") // BLAZE PATCH 0062
+        .flat_map(|n| n.strip_prefix("or ").unwrap_or(n).split(" or ")); // BLAZE PATCH 0062
     let ty = v.get_type();
     // BLAZE PATCH 0096: each allowed class gives yes, no, or unknown (a Java interface that no
     // registered matcher decides); the value is accepted when one class says yes, and the
     // answer is unknown when none does and one is unknown, so that a caller never reports a
     // type error it cannot decide.
     let mut unknown = false; // BLAZE PATCH 0096
-    let accepted = names.split(", ").any(|n| match n { // BLAZE PATCH 0096
+    let accepted = names.any(|n| match n { // BLAZE PATCH 0096
         "NoneType" => v.is_none(),
         "string" => v.unpack_str().is_some(),
         // BLAZE PATCH 0096: Java's `Sequence` is implemented by `StarlarkList`, `Tuple` and

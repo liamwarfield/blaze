@@ -1299,7 +1299,7 @@ impl<'s, V> JavaArgs<'s, V> {
     }
 
     fn add_named(&mut self, name: &str) -> Result<(), String> {
-        let f = self.name().to_owned();
+        let f = self.spec.java_def_name.as_deref().unwrap_or(&self.spec.function_name); // BLAZE PATCH 0052
         let has_kwargs = self.spec.indices.kwargs.is_some();
         if self.spec.java_def_name.is_some() {
             // Java: StarlarkFunction.java:458 addNamedArg

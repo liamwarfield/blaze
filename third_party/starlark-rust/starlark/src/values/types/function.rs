@@ -700,8 +700,8 @@ fn java_disabled_named_slow<'v>( // BLAZE PATCH 0094
 /// errors, a surplus or missing argument, are not looked at). A parameter's allowed types are
 /// Java's (`java_param_accepts`, from Bazel's annotations); with `derived_types`, a parameter
 /// that table does not know is checked against its documented type.
-pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
-    docs: &DocItem, // BLAZE PATCH 0089
+pub(crate) fn java_builtin_binding<'v, 'd>( // BLAZE PATCH 0089
+    docs: &'d DocItem, // BLAZE PATCH 0089
     args: &Arguments<'v, '_>, // BLAZE PATCH 0089
     function: &str, // BLAZE PATCH 0089
     receiver: Option<&str>, // BLAZE PATCH 0089
@@ -718,15 +718,11 @@ pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
         _ => return None, // BLAZE PATCH 0086
     }; // BLAZE PATCH 0086
     let params = &f.params;
-    let positional: Vec<&crate::docs::DocParam> =
-        params.pos_only.iter().chain(&params.pos_or_named).collect();
-    let all: Vec<&crate::docs::DocParam> = positional // BLAZE PATCH 0089
-        .iter() // BLAZE PATCH 0089
-        .copied() // BLAZE PATCH 0089
-        .chain(&params.named_only) // BLAZE PATCH 0089
-        .collect(); // BLAZE PATCH 0089
+    // No list is built and no name copied here: every call of a builtin comes through.
+    let positional = |i: usize| params.pos_only.iter().chain(&params.pos_or_named).nth(i); // BLAZE PATCH 0089
+    let all = || params.pos_only.iter().chain(&params.pos_or_named).chain(&params.named_only); // BLAZE PATCH 0089
     let has_kwargs = params.kwargs.is_some(); // BLAZE PATCH 0089
-    let mut filled: Vec<String> = Vec::new(); // BLAZE PATCH 0089
+    let mut filled: Vec<&str> = Vec::new(); // BLAZE PATCH 0089
     let mut spilled: Vec<String> = Vec::new(); // BLAZE PATCH 0089
     let mut next_positional = 0; // BLAZE PATCH 0089
     // Java: BuiltinFunction.java:388 ArgumentProcessor.checkParamValue
@@ -754,21 +750,21 @@ pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
         crate::values::unpack::java_param_disabled(function, receiver, &p.name) // BLAZE PATCH 0094
     }; // BLAZE PATCH 0094
     // Java: BuiltinFunction.java:309 ArgumentProcessor.addPositionalArg
-    let mut add_positional = |v: Value<'v>, filled: &mut Vec<String>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
+    let mut add_positional = |v: Value<'v>, filled: &mut Vec<&'d str>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
         // getNextEnabledPositionalParam: a disabled parameter is skipped, as if not present.
-        while positional.get(next_positional).is_some_and(|p| disabled(p).is_some()) { // BLAZE PATCH 0094
+        while positional(next_positional).is_some_and(|p| disabled(p).is_some()) { // BLAZE PATCH 0094
             next_positional += 1; // BLAZE PATCH 0094
         } // BLAZE PATCH 0094
-        let p = positional.get(next_positional)?; // BLAZE PATCH 0089
+        let p = positional(next_positional)?; // BLAZE PATCH 0089
         next_positional += 1; // BLAZE PATCH 0089
         if let Some(e) = check(p, v) { // BLAZE PATCH 0089
             return Some(e); // BLAZE PATCH 0089
         } // BLAZE PATCH 0089
-        filled.push(p.name.clone()); // BLAZE PATCH 0089
+        filled.push(p.name.as_str()); // BLAZE PATCH 0089
         None // BLAZE PATCH 0089
     }; // BLAZE PATCH 0089
     // Java: BuiltinFunction.java:322 ArgumentProcessor.addNamedArg
-    let add_named = |name: &str, v: Value<'v>, filled: &mut Vec<String>, spilled: &mut Vec<String>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
+    let add_named = |name: &str, v: Value<'v>, filled: &mut Vec<&'d str>, spilled: &mut Vec<String>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
         let spill = |spilled: &mut Vec<String>| { // BLAZE PATCH 0089
             if spilled.iter().any(|k| k == name) { // BLAZE PATCH 0089
                 return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
@@ -778,11 +774,11 @@ pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
             spilled.push(name.to_owned()); // BLAZE PATCH 0089
             None // BLAZE PATCH 0089
         }; // BLAZE PATCH 0089
-        let Some(p) = all.iter().find(|p| p.name == name) else { // BLAZE PATCH 0089
+        let Some(p) = all().find(|p| p.name == name) else { // BLAZE PATCH 0089
             if !has_kwargs { // BLAZE PATCH 0089
                 return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
                     "{function}() got unexpected keyword argument '{name}'{}", // BLAZE PATCH 0089
-                    crate::errors::spell_checker::did_you_mean(name, all.iter().map(|p| p.name.as_str())) // BLAZE PATCH 0089
+                    crate::errors::spell_checker::did_you_mean(name, all().map(|p| p.name.as_str())) // BLAZE PATCH 0089
                 ))); // BLAZE PATCH 0089
             } // BLAZE PATCH 0089
             return spill(spilled); // BLAZE PATCH 0089
@@ -804,12 +800,12 @@ pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
         if let Some(e) = check(p, v) { // BLAZE PATCH 0089
             return Some(e); // BLAZE PATCH 0089
         } // BLAZE PATCH 0089
-        if filled.iter().any(|f| f == name) { // BLAZE PATCH 0089
+        if filled.iter().any(|f| *f == name) { // BLAZE PATCH 0089
             return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
                 "{function}() got multiple values for argument '{name}'" // BLAZE PATCH 0089
             ))); // BLAZE PATCH 0089
         } // BLAZE PATCH 0089
-        filled.push(p.name.clone()); // BLAZE PATCH 0089
+        filled.push(p.name.as_str()); // BLAZE PATCH 0089
         None // BLAZE PATCH 0089
     }; // BLAZE PATCH 0089
     for v in args.0.pos.iter() { // BLAZE PATCH 0089
