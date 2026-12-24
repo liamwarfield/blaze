@@ -9520,3 +9520,74 @@ Each entry: date, decision, why, who decided.
   running step.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 09:21. **Checkpoint 63's guard equals checkpoint 62's; four landings since 09:03 checked by root; rulings.**
+  Guard on root-runs/blaze-100161d, ended 09:19: one-process mode 145412 matching, 58 allowed, of
+  145505 (brotli 995 of 1001, re2 12771 of 12857, workerd 131646 of 131647); server mode 145418
+  matching, 56 allowed, of 145507 (brotli 998 of 1002, re2 12774 of 12858, workerd 131646 of
+  131647). The comparison with the referee baseline blaze-ef66f55e904e gives the same lines as
+  before (39 rows, the one named regression re2/outputs). Every number is equal to checkpoint
+  62's (605a595). The suite in server mode started at 09:19; its numbers go into the next entry.
+  Landed and verified after checkpoint 63's copy (tree sums as sha256 prefixes), besides rows 47
+  and 27 of the last entry:
+  the query owner's second step of row 12 (blaze_cquery commands/query_adapters.rs fc6b1c28,
+  blaze_query commands/query_command.rs 3ef46cd9, blaze_query_testing lib.rs 4e51e017 and
+  tests/query_command_test.rs 67a2c2ec, blaze_runtime commands/query.rs def9f581 with its
+  owner's yes on that hunk; 9 passed) and its row 18 test
+  (blaze_query_testing tests/aquery_parallel_output_test.rs ae680f7e; 5 passed);
+  the execution owner's row 16 with row 20 (blaze_buildtool
+  buildtool/action_execution_status_reporter.rs c0eb5eda, buildtool/build_result_printer.rs
+  b228ed9a, new tests/action_execution_status_reporter_bug_report_test.rs 6f5287d4; held run
+  red, 2 failed at their unwrap_err lines; 2, 8, 1);
+  the server owner's row 114 (blaze_repo_fetch src/errors.rs fad8311b, new
+  tests/io_exception_from_io_error_test.rs 91758b74: a raw EINTR is a plain IOException,
+  InterruptibleInputStream.java:83-85 being the only place that makes the interrupted kind; held
+  run red at the test's line 30; 1; 93, 5, 15 and 1 ignored, 23 and 2 ignored, 16, 8 and 1
+  ignored; 25). Its release named list counts, which include ignored tests; passed plus ignored
+  equals each, so the landing stands.
+  Rulings.
+  The config owner's row 24 step and a fix of Analysis 2 go as one step in two phases (r24e).
+  Analysis 2 found an S1 while its test for that step failed: the evaluator's own interrupt
+  flag stays set after an interrupted sync, so every later sync is interrupted again; in Java
+  the status is clear when the exception leaves sync (concurrent/ExecutorUtil.java:69-92 does
+  not set it again) and the graph is kept (runtime/BlazeCommandDispatcher.java:650-667). The fix
+  clears the flag where the sync's interrupt is taken; phase 1 runs without it and must fail on
+  "the next sync found no interrupt", phase 2 lands all nine files. The test rides at 76f4ef06;
+  a later version of it (a35ad044, another name and a longer doc, no other change, diffed by
+  root) follows as a name-and-comment step of its owner.
+  Analysis 2's A10 run script started its second phase by itself without enforcing one of
+  root's conditions (the failure reason per test); the owner stopped before running and sent a
+  script that does; released.
+  The patch owner's cast step (cc3): root read the 909-line diff and missed a missing trait
+  import; the held run stopped at the compile check, which is no held run. Recut with one
+  import line; test docs that named a step and a report were rewritten; the held run was then
+  red as predicted (9 passed, 2 failed at the two nullIfNone tests) and the step is released.
+  The engine owner's row 65a is released on root's read against
+  AbstractParallelEvaluator.java:985-1056 and :1100-1120.
+  The query owner's plans for rows 11, 10, 28, 30 and 15 are accepted. Row 10 calls the one
+  port of Digraph.getPathToTreeNode in blaze_util; its bound goes from Copy to Clone first (the
+  blaze_util owner's step, diff f09c8c9c, result bcebac18, released). Row 28 moves nine
+  mutexes to the type PORTING.md maps `synchronized` to, with a held run of its one test. Row
+  15 replaces the doc extractor's hand walk by an override scoped to the call in
+  blaze_starlark's label printing, without unsafe, on the patch owner's own yes.
+  The execution owner's row 3 plan (TreeArtifactValue.visitTree on its static pool) is accepted
+  with visitors that own their data and no lifetime erasure, and with the dirtiness check
+  returning the interrupt as Java's job code handles it. Its row 45 follows the tree's one
+  form for a cause (the message with "Caused by: "), not a second typed form; the crash
+  printer's missing class name before a middle cause is a TEXT row with blaze_runtime's owner.
+  Its row 14 had landed on 2026-12-23 under another name; the stale row is removed.
+  The server owner's row 116: the three Blaze-made panic texts in run.rs's test-action lookup
+  become unreachable with notes naming their producers by function; the note for the missing
+  value must name what keeps a top-level target's value when the analysis cache is discarded,
+  else that arm stays a row.
+  Three copies of the long-hash fold (config row 40, server row 118, one in the execution
+  owner's worker metrics) call blaze_util's one function on their next touch.
+  Tools. scripts/exec/invocation-id-probe/run is corrected to 096c4938 (header lines 3-5 only,
+  diffed by root against the read copy); it has not run. scripts/java-exception-probe version 9
+  (67fe33d0, commit 16087f6) has a semaphore mode; its run waits for the suite to end.
+  A stray: the repository root holds an empty tracked file named -c1-64.tmp since checkpoint 59
+  (671045f). No owner claims it; it is left in place until its origin is known.
+  About twenty owner messages written between 07:16 and 08:05 were delivered late in this
+  stretch; each was checked against the disk and none needed an answer.
+  The twenty-fourth clean of the build directory took 91 GB to 119 GB free at 09:05.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
