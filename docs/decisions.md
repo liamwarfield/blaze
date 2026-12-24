@@ -9432,3 +9432,91 @@ Each entry: date, decision, why, who decided.
   was started at 87 GB and waits for a moment without a running step.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 09:03. **Checkpoint 63 (100161d); fourteen landings since 08:14 checked by root; records, one withdrawn row, rulings.**
+  Checkpoint 63 is commit 100161d, pushed; its check over the workspace and its build passed,
+  the binary is root-runs/blaze-100161d (sha256 d25f053b...), reuse-check ok. Its guard and suite
+  run now (unit root-guard-100161d first); the numbers go into the next entry. The copy was taken
+  at 08:56:56, so it holds every landing below up to row 71 and not rows 47 and 27. It also took
+  in scripts/exec/invocation-id-probe/run at dc612e3f, the version root had read but not yet
+  released: its header names a thread and a worklist row, which a comment in scripts/ may not;
+  the corrected version replaces it before any run. docs/missing-features.md is regenerated at
+  100161d: 419 rows in the owners' lists (101 MISSING, 40 LOG, 58 TEST, 50 DEDUP, 46 TEXT, 64
+  DEVIATION, 16 STEP), landed rows included where an owner keeps them in its table.
+  Landed and verified (tree sums as sha256 prefixes):
+  the engine owner's row 68 (blaze_skyframe evaluator.rs 71f04d53, environment.rs dc228252,
+  tests/engine_test.rs 4dbd9bc0; held run red at engine_test.rs:1780; 1; 795 passed and 17
+  ignored; sky_top 2844 passed, 0 failed, 12 ignored; 31 and 6 ignored) and row 71
+  (evaluator.rs ec3329a8, src/tests/rewinding_evaluator_test.rs e0363780; held run red as
+  predicted; 1; 796 and 17 ignored; sky_top 2845, 0 failed, 12 ignored; 31 and 6 ignored);
+  the execution owner's row 69 in three steps (blaze_exec actions/action_execution.rs ed0b17d4,
+  analysis/actions/mod.rs 234eeac7, actions/action_adapters.rs f46f40ef,
+  exec/standalone_test_strategy.rs 25812f6c; 21, 42, 48; blaze_sky_exec
+  skyframe_action_executor.rs 10a6a2e8, artifact_function.rs 91be3ba0,
+  test_completion_function.rs 693d5a05, lib.rs c4fdabc1; 51 and 1 ignored, 9, 2; blaze_buildtool
+  buildtool/execution_progress_receiver.rs aa9ab45a; 2);
+  Analysis 2's row 56 test and row 66 comment step (blaze_sky_top
+  tests/sync_interrupted_test.rs 1285016a; 4 passed; the sky_top lib list grew by one);
+  the blaze_util owner's rc5 (java_regex.rs 73fa8ace; 1, 1) and row 47 (hash_codes.rs b1e4e05c
+  with `long_hash_code`, the one port of Long.hashCode, and profiler/java_hash_order.rs 603de393
+  re-exporting it; 10, 2, 1);
+  the patch owner's cca1 over nine blaze_rules files (cc_artifact.rs daf77e83,
+  cc_compilation_context.rs 3d2808cd, cpp_include_scanning_context_impl.rs 3843ce7a,
+  config_feature_flag_provider.rs 686823a8, validate_target.rs eb9cb173,
+  cc_starlark_internal.rs 4f3ee501, objc_configuration.rs 5597008b, java_helper.rs 7c7b6013,
+  config_setting.rs 471d1d1d; 38, 17);
+  the remote owner's EINTR step (blaze_remote common/errors.rs fc8f2c44,
+  authandtls/google_credentials.rs 67d74510, http/http_cache_client.rs 0c9936cc,
+  remote_execution_cache.rs 71bbee8c, blaze_repo_fetch downloader/socket_transport.rs 2a3c1e10;
+  held run red at errors.rs:561; nine judges passed): an interrupted status with no OS error
+  number is a thread interrupt, a raw EINTR is an IOException, a flush is retried; one `pub`
+  helper in socket_transport.rs instead of a second loop, since blaze_remote depends on
+  blaze_repo_fetch;
+  the query owner's row 12 (blaze_cquery commands/aquery_command.rs 964b39e5,
+  cquery_command.rs 40356259, commands/mod.rs 9ddd9ebc, blaze_query commands/query_command.rs
+  641869cf; 8) and row 27 (action_graph_summary_output_formatter_callback.rs a8be7778,
+  cquery_threadsafe_callback.rs fc132bc5, package_output_formatter.rs 6ba85a04; 6, 23): the
+  three `close` methods read under the guard instead of copying.
+  Records: the patch owner's class-cast record, version 2 of the tool
+  (r1-class-cast-v2/record.txt 2c0fefdd, the `Cannot cast <from> to <to>` form and two tuple
+  index texts) and its class-name summary from five oracle runs
+  (r2-class-names/summary.tsv 53cfda87: def and lambda are StarlarkFunction; a one-element
+  attribute list is ImmutableSingletonStarlarkList; a .bzl list is MutableStarlarkList); the
+  blaze_util owner's long-hash record (probe-long-hash/long-hash-output.txt dcbf47c5, eight
+  values). Fetched by root, outside the repository: Long.java (df655128) and Semaphore.java
+  (f247f037) of JDK 25.0.2, each in its own new directory under the source cache.
+  Row 113 withdrawn. The server owner had reported that `mod` posts no build events, and root
+  accepted the row. Its held run failed, but on a missing file instead of the count it named,
+  so the swap did not go; the owner then found that `mod` is not in ALLOWED_COMMANDS
+  (BazelBuildEventServiceModule.java:189-199, BuildEventServiceModule.java:384-387), so Java
+  writes no stream for it either. Nothing lands; the PORT note in mod_command.rs gets the right
+  reason on the next touch. Row 19 is closed as already in the tree.
+  Rulings. A Java method ported inline, with no function of its own, keeps one marker on the
+  first line of its inline port; a struct field that ports a Java field is a declaration.
+  Class names of File and root values come from the pin's declarations where one Blaze kind maps
+  to one Java class (seven names, not from a run; listed for the user). The patch owner's cast
+  step (cc3) is released after a comment fix: `java_class_of` in blaze_rules, the int-width and
+  tuple-length choices in blaze_util java_class.rs, a value type with no class row panics naming
+  the missing row (native-provider instances and 99 of 136 type names; listed for the user), a
+  source File where Java casts to DerivedArtifact and a non-tree File where it casts to
+  SpecialArtifact now crash as in Java. A test doc names no step, no work report and no agent.
+  The hand-written Long folds in blaze_config transitions.rs, blaze_packages
+  computed_default.rs and blaze_exec worker_process_metrics.rs go to their owners as "call the
+  one port on the next touch". The execution owner's row 16 (the non-fatal bug report of
+  `remove`) is released with a held run of its test file first; its probe for row 70 (two
+  builds with one invocation id and a control) is accepted in mechanics and waits for the
+  header fix and for the units to end; its rows that need only the landed thread pool move up,
+  row 37 waits for the future type. The config owner's row 24 was recut as r24d after its check
+  failed on two callers under tests/ directories; it runs with three owners' words. The query
+  owner's R12b (the runtime's product name in place of a fixed "bazel") has both words and runs
+  after row 27; its row 18 is pre-approved on mechanical conditions. The blaze_util owner's
+  row 14 (a Semaphore text without a record) gets a `semaphore` mode in version 9 of its probe
+  tool, read by root (67fe33d0), run after the units end.
+  Root's mistakes of this stretch: it approved version 1 of the class-cast record tool without
+  seeing an option that only the compiler launcher takes (the run failed, version 2 made the
+  record); it named a fault in a probe driver after filtering the home path out of its own
+  display (withdrawn); it gave a stale expected count for row 71 (corrected before the run).
+  Cleans of the build directory: the twenty-second took 87 GB to 115 GB free, the twenty-third
+  95 GB to 114 GB; the twenty-fourth was started at 92 GB and waits for a moment without a
+  running step.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
