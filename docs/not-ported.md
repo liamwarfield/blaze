@@ -745,3 +745,19 @@ Category `jdk-internal`. Ruled by root on the server thread's table of its sites
   two lines on stderr.
 
 In the tree from the checkpoint after 57b (staged by the server thread on 2026-12-12).
+
+## Ruled not ported on 2026-12-23: which entry leaves a full bounded cache
+
+Bazel bounds three caches with its cache library's `maximumSize`: the file digest cache
+(`DigestUtils.java`, `--cache_computed_file_digests`), the known output directories of
+`ActionOutputDirectoryHelper`, and the feature configuration cache
+(`CcToolchainFeatures.java:1225`, 10000 entries). The bound is ported and cited at each user,
+on one type, `blaze_util::bounded_cache::BoundedCache` (sweep, landed 2026-12-23; twelve
+`blaze_only_` tests). Which entry the library removes when a cache is full is its own inner
+choice (an admission and eviction policy that is not part of any Bazel class); it is not
+ported and nothing of that library is read. Blaze removes the least recently used entry.
+
+Seen difference: only once a cache is full. From then on the hit, miss and eviction counts
+that `CacheFileDigestsModule` writes to the server log (`CacheFileDigestsModule.java:68-76`)
+can differ from Bazel's, and a different file may be digested again. An unbounded cache and
+a cache that is not yet full count as the contract says. Build outputs do not depend on it.
