@@ -8,6 +8,7 @@
 #        scripts/java-exception-probe surrogate [--out DIR]
 #        scripts/java-exception-probe jid [--out DIR]
 #        scripts/java-exception-probe race-order [--out DIR]
+#        scripts/java-exception-probe long-hash [--out DIR]
 #        scripts/java-exception-probe help
 #
 # Resolves Java exception class names with the oracle's embedded JDK and the oracle's
@@ -80,8 +81,13 @@
 # list order: mnemonic, local runner, remote runner, local wins, remote wins. Output in
 # DIR/race-order-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-race-order).
 #
-# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid` and `race-order` stop without running
-# when their output file is already there; they run java from inside DIR with a relative class
+# `long-hash`: prints Long.hashCode(long) for a fixed list of values: 0, 1, -1, 1 << 32,
+# Long.MIN_VALUE, Long.MAX_VALUE, 23 and 0x123456789ABCDEF0, one line per value with the value in
+# decimal and in hex. Output in DIR/long-hash-output.txt (default DIR
+# ~/.cache/blaze/work/sweep-2/probe-long-hash).
+#
+# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid`, `race-order` and `long-hash` stop
+# without running when their output file is already there; they run java from inside DIR with a relative class
 # path (A-server.jar is passed by its path, which is not printed), and refuse to keep an output
 # that contains the home directory's path (the text is left in the .tmp file, not the output).
 #
@@ -91,13 +97,13 @@
 # Bazel server (only that java runs); no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,91p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,97p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
   simple-names) shift; mode=simple-names ;;
   digest-into) shift; mode=digest-into ;;
   user-name) shift; mode=user-name ;;
   class-cast) shift; mode=class-cast ;;
-  sleep|surrogate|jid|race-order) mode="$1"; shift ;;
+  sleep|surrogate|jid|race-order|long-hash) mode="$1"; shift ;;
   *) echo "java-exception-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 mode="${mode:-run}"
@@ -119,7 +125,7 @@ keep_output() {
   cat "$out/$1"
 }
 case "$mode" in
-  user-name|class-cast|sleep|surrogate|jid|race-order) record_mode=1 ;;
+  user-name|class-cast|sleep|surrogate|jid|race-order|long-hash) record_mode=1 ;;
   *) record_mode=0 ;;
 esac
 # Copies the source $1 into DIR as $2 when its sha256 is $3; refuses to run otherwise.
@@ -298,6 +304,29 @@ if [[ "$mode" == surrogate || "$mode" == jid ]]; then
     done
   } > "$out/$mode-output.txt.tmp"
   keep_output "$mode-output.txt"
+  exit 0
+fi
+if [[ "$mode" == long-hash ]]; then
+  cat > "$out/LongHashProbe.java" <<'JAVA'
+public class LongHashProbe {
+  public static void main(String[] args) {
+    long[] values = {
+      0L, 1L, -1L, 1L << 32, Long.MIN_VALUE, Long.MAX_VALUE, 23L, 0x123456789ABCDEF0L
+    };
+    for (long v : values) {
+      System.out.println(
+          "value=" + v + "\thex=" + Long.toHexString(v) + "\thashCode=" + Long.hashCode(v));
+    }
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/long-hash-classes" \
+    "$out/LongHashProbe.java"
+  cd "$out"
+  { echo "# java.version=$(java_version)"
+    "$java_bin" -cp long-hash-classes LongHashProbe 2>&1
+  } > "$out/long-hash-output.txt.tmp"
+  keep_output long-hash-output.txt
   exit 0
 fi
 if [[ "$mode" == race-order ]]; then
