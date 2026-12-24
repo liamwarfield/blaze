@@ -1,9 +1,10 @@
 // Prints what the JDK it runs on does in a few java.util.concurrent cases, as expected values
 // for crates/blaze_util/src/concurrent (thread_pool_executor.rs, synchronous_queue.rs,
-// fork_join_pool.rs). See
+// fork_join_pool.rs, direct_executor_service.rs). See
 // `record help`. One line per case, tab-separated, the first cell naming the case. In a
 // message a backslash is doubled and a line break is written as \n; an identity hash after an
 // '@' is written as @HASH.
+import com.google.common.util.concurrent.MoreExecutors;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -286,6 +287,83 @@ public class ConcurrentRecord {
     }
   }
 
+  static void tryDirectExecute(String label, ExecutorService e) {
+    try {
+      e.execute(() -> {});
+      line("directExecutorService", label, "accepted");
+    } catch (RejectedExecutionException x) {
+      line("directExecutorService", label, thrown(x));
+    }
+  }
+
+  // Guava's MoreExecutors.newDirectExecutorService() as the install base's A-server.jar ships
+  // it: the rejection after shutdown and after shutdownNow (and what shutdownNow returns); a
+  // task that throws, seen by the caller, and the state after it; isTerminated after shutdown
+  // while a task runs on another thread, and once it has ended.
+  static void directExecutorService() throws Exception {
+    ExecutorService shut = MoreExecutors.newDirectExecutorService();
+    shut.shutdown();
+    tryDirectExecute("after-shutdown", shut);
+    ExecutorService now = MoreExecutors.newDirectExecutorService();
+    line("directExecutorService", "shutdownNow", "returned=" + now.shutdownNow().size());
+    tryDirectExecute("after-shutdownNow", now);
+
+    ExecutorService throwing = MoreExecutors.newDirectExecutorService();
+    try {
+      throwing.execute(() -> {
+        throw new IllegalStateException("from the task");
+      });
+      line("directExecutorService", "throwing-task", "returned normally");
+    } catch (Throwable t) {
+      throwing.shutdown();
+      line("directExecutorService", "throwing-task", thrown(t),
+          "isTerminated-after-shutdown=" + throwing.isTerminated());
+    }
+
+    ExecutorService busy = MoreExecutors.newDirectExecutorService();
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread runner = new Thread(() -> busy.execute(() -> {
+      started.countDown();
+      try {
+        release.await();
+      } catch (InterruptedException ignored) {
+        // Not reached: nobody interrupts.
+      }
+    }), "direct-runner");
+    runner.start();
+    started.await();
+    busy.shutdown();
+    boolean during = busy.isTerminated();
+    boolean awaitShort = busy.awaitTermination(100, TimeUnit.MILLISECONDS);
+    release.countDown();
+    runner.join(30_000);
+    line("directExecutorService", "shutdown-task-running",
+        "isTerminated=" + during, "awaitTermination(100ms)=" + awaitShort,
+        "after-task-isTerminated=" + busy.isTerminated());
+  }
+
+  static void trySetter(String label, Runnable set) {
+    try {
+      set.run();
+      line("poolSizeSetter", label, "accepted");
+    } catch (Throwable t) {
+      line("poolSizeSetter", label, thrown(t));
+    }
+  }
+
+  // ThreadPoolExecutor's size setters on a pool of core 2, maximum 4: a maximum below the core
+  // size, a maximum of 0, a core size above the maximum, a negative core size.
+  static void poolSizeSetters() {
+    ThreadPoolExecutor pool =
+        new ThreadPoolExecutor(2, 4, 1L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    trySetter("setMaximumPoolSize(1)-core-2", () -> pool.setMaximumPoolSize(1));
+    trySetter("setMaximumPoolSize(0)", () -> pool.setMaximumPoolSize(0));
+    trySetter("setCorePoolSize(5)-max-4", () -> pool.setCorePoolSize(5));
+    trySetter("setCorePoolSize(-1)", () -> pool.setCorePoolSize(-1));
+    pool.shutdown();
+  }
+
   public static void main(String[] args) throws Exception {
     line("java.version", System.getProperty("java.version"));
     allowCoreThreadTimeOut();
@@ -295,5 +373,7 @@ public class ConcurrentRecord {
         "submitted-by-task-1", "forked-by-task-1", "submitted-when-parked");
     leftoverInterrupt("newSingleThreadExecutor", ConcurrentRecord::singleThreadExecutor,
         "submitted-by-task-1", "submitted-when-parked");
+    directExecutorService();
+    poolSizeSetters();
   }
 }

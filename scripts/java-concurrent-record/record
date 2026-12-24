@@ -6,8 +6,10 @@
 # shutdown with a task running, and on a running pool at its maximum with a SynchronousQueue);
 # and SynchronousQueue's match order (two waiting takers then two offers; three waiting puts
 # then poll and drainTo); and a worker's leftover interrupt flag between two tasks, on the
-# ForkJoinPool NamedForkJoinPool.newNamedPool builds and on Executors.newSingleThreadExecutor.
-# Identity hashes are written as @HASH.
+# ForkJoinPool NamedForkJoinPool.newNamedPool builds and on Executors.newSingleThreadExecutor;
+# and Guava's MoreExecutors.newDirectExecutorService as the install base's A-server.jar ships it
+# (rejections, a throwing task, termination); and ThreadPoolExecutor's size setters refusing
+# a size. Identity hashes are written as @HASH.
 # Compiles with the compiler module of the system `java` (25); runs on the install base's
 # embedded java inside one systemd-run --user job (MemoryMax=1G). The JVM's stderr goes to
 # stderr.txt beside the record, not into it. No Bazel server, no network, no Cargo.
@@ -16,7 +18,7 @@
 #               (default: ~/.cache/blaze/work/i3/java-concurrent-record/record.txt)
 set -euo pipefail
 if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -31,11 +33,12 @@ done
 base=$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9
 java_bin=$base/embedded_tools/jdk/bin/java
 mkdir -p "$work/classes"
-java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$work/classes" \
+server_jar=$base/A-server.jar
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$server_jar" -d "$work/classes" \
   "$here/ConcurrentRecord.java"
 systemd-run --user --collect --wait --quiet -p MemoryMax=1G -p MemorySwapMax=0 -p RuntimeMaxSec=120 \
   -p StandardOutput="truncate:$work/record.tmp" -p StandardError="truncate:$work/stderr.txt" \
-  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$work/classes" ConcurrentRecord
+  "$java_bin" -Xmx128m -XX:+UseSerialGC -cp "$work/classes:$server_jar" ConcurrentRecord
 test -s "$work/record.tmp"
 # The record holds no home path.
 if grep -qF "$HOME" "$work/record.tmp"; then

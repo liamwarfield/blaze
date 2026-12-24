@@ -8020,3 +8020,62 @@ Each entry: date, decision, why, who decided.
   docs/missing-features.md is regenerated from the owners' lists (760964ae): 253 rows, nine
   of ten owners (I3's is not in).
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 20:15. **Suite of checkpoint 59; lists complete; the interrupted arm's parts; marker lines; rulings since 19:37.**
+  Upstream suite on `blaze-a99b8ab` (commits 671045fe + a99b8abe, binary sha256 3c1fad45…,
+  server mode, label blaze-a99b8ab-daemon), 19:23:59 to 20:15:21: 220 of 237 targets pass, 17
+  fail; functions 2871 pass, 3 skipped, 33 fail. The 17 failing targets are the same 17 as at
+  678f764 (compared by name from the two results.json files); C2, C3 and NA checks ok; the
+  second-reference guards 100% MATCH. With the guard of the 19:37 entry, checkpoint 59 has no
+  regression against checkpoint 58. Nothing landed between 19:24 and 20:15: every queued step
+  waited for the tree lock behind the suite.
+  docs/missing-features.md at 969e72bb: all ten owners' lists are in, 289 rows (MISSING 81,
+  LOG 38, DEVIATION 42, STEP 37, DEDUP 33, TEST 30, TEXT 25; sizes S 206, M 71, L 8). The
+  count of `unported!`/`unimplemented!`/`todo!` in crates/ stays 0; the rows are what stands
+  behind that count.
+  Rulings:
+  (1) The interrupted arm is one joint step, run by Analysis 2. Seam: blaze_sky_top
+  `CommandEnvironmentForInterruption` (crash exit code, pending exception, event bus,
+  setCatastrophe), required at `BuildTool::with_command_environment`; no implementor answers
+  with a default "none" where Java reaches the path. Parts approved by their owner and by
+  root, each read whole from disk: Analysis 2's bia.diff 03f869c2…, query-6's 8177e1af…,
+  server-5's a084ead7… (one post inside BuildTool, blaze_runtime build.rs:1056-1076 removed,
+  RemoteExecutionService.onBuildInterrupted as a subscriber of the command's bus, cquery and
+  aquery keep the request's one BuildResult from the start to stopRequest). exec-6's part
+  (AggregatingTestListener.buildInterrupted through the bus) is owed.
+  (2) Found while cutting it, as list rows: the remote execution service is created before
+  the build where Java creates it lazily at executorInit (remote-9; the fix is the creation
+  point); cquery and aquery do not apply maybeSetStopOnFirstFailure (server-5) and do not set
+  the catastrophe flag of the AbruptExitException catch, BuildTool.java:987-990 (query-6;
+  root's first cite of :930-942 for it was wrong, query-6 corrected it); two ports of
+  util/DetailedExitCode.java (blaze_util's stays, blaze_query_engine's goes; server-5).
+  (3) Marker lines. scripts/java-marker-check over every crate at 969e72bb's tree (record
+  ~/.cache/blaze/work/root-runs/marker-check/all-969e72bb-tree.txt, dfe01f4e…): OK 24791, BAD
+  8366, NOFILE 8686 (test sources, outside the root given). Of the BAD ones 5947 have one
+  candidate line: 1721 cite a line one to three above the name line (an annotation line of
+  the same declaration), 2946 a line below the declaration (a cite inside the body, or
+  drift), 1280 a line more than three above; 2254 have several candidates, 165 none. No
+  per-file comment steps now. The config owner's `scripts/java-marker-fix` (3603a73d)
+  rewrites one-candidate cites outside the body on copies only (it refuses a file under the
+  repository); a crate's marker step runs at a quiet point root calls, one try-swap step per
+  crate, comments only, no held run; the rest is fixed by hand when a diff touches the
+  function. Until then a diff fixes only the markers of the functions it touches.
+  (4) One port per class, rows routed from I3's list: `BranchFuture` (blaze_exec) and
+  blaze_remote's `AbstractFuture` onto I3's FutureTask and SettableFuture; the second
+  ThreadPoolExecutor (blaze_remote) and the tree deleter's pool (blaze_exec) onto
+  blaze_util's; the nine callers of ExecutorUtil.interruptibleShutdown (blaze_sky_loading,
+  blaze_sky_top, blaze_sky_exec, blaze_exec, blaze_runtime) onto blaze_util's once I3's step
+  4 lands. FutureTask is one type (future_task.rs), in I3's step 1b.
+  (5) I3's record tool (scripts/java-concurrent-record, now ConcurrentRecord.java 43849a6d…,
+  record 3fa6bda9…) gained rows for Guava's direct executor service as the install base's
+  A-server.jar ships it and for ThreadPoolExecutor's size setters. Run once at 20:15 with no
+  root unit active: record-direct.txt ff644027…, 22 lines, its first 13 equal to
+  record-interrupt.txt 207a82d3…; all four setter rows threw, so each can serve as an
+  expectation. A record tool that starts a JVM waits while a root guard or suite unit runs.
+  (6) Other yeses of this stretch, each bound to sums read from disk: server-5's F4-1
+  (2f86e61e…; 419 code lines equal to the first cut), remote-9's (a2) with server-5's yes on
+  its clean.rs hunk, config's r1819 and ugd (ugd's blaze_packages hunk with server-5's yes;
+  root deletes crates/blaze_sky_loading/src/unix_glob.rs when staging its landing), query-6's
+  D step 4 with the patch owner's yes on its blaze_actions hunk, sweep's bounded cache and
+  piece (c), Analysis 2's lu and bia. Remote-9's download-catch shape accepted
+  (RemoteExecutionService.java:886-935, :1374-1382): the first step after (b).
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
