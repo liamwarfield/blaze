@@ -10,6 +10,7 @@
 #        scripts/java-exception-probe race-order [--out DIR]
 #        scripts/java-exception-probe long-hash [--out DIR]
 #        scripts/java-exception-probe semaphore [--out DIR]
+#        scripts/java-exception-probe long-overflow [--out DIR]
 #        scripts/java-exception-probe help
 #
 # Resolves Java exception class names with the oracle's embedded JDK and the oracle's
@@ -93,11 +94,21 @@
 # availablePermits() afterwards. Output in DIR/semaphore-output.txt (default DIR
 # ~/.cache/blaze/work/sweep-2/probe-semaphore).
 #
-# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid`, `race-order`, `long-hash` and
-# `semaphore` stop without running when their output file is already there; they run java from
-# inside DIR with a relative class path (A-server.jar is passed by its path, which is not
-# printed), and refuse to keep an output that contains the home directory's path (the text is
-# left in the .tmp file, not the output).
+# `long-overflow`: one line per case with the case name and either the result (for a Duration
+# also getSeconds() and getNano()) or the throwable's class name, getMessage() and toString():
+# Math.addExact(Long.MAX_VALUE, 1), Math.multiplyExact(Long.MAX_VALUE, 2),
+# Duration.ofSeconds(Long.MAX_VALUE, 1000000000), Duration.ofSeconds(Long.MAX_VALUE).toMillis(),
+# Duration.ofSeconds(Long.MIN_VALUE).toMillis(), Duration.ofDays, ofHours and ofMinutes each
+# with the largest count whose seconds fit a long and with one more (106751991167300 and
+# 106751991167301 days, 2562047788015215 and 2562047788015216 hours, 153722867280912930 and
+# 153722867280912931 minutes), and Long.parseLong("9223372036854775808"). Output in
+# DIR/long-overflow-output.txt (default DIR ~/.cache/blaze/work/sweep-2/probe-long-overflow).
+#
+# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid`, `race-order`, `long-hash`,
+# `semaphore` and `long-overflow` stop without running when their output file is already there;
+# they run java from inside DIR with a relative class path (A-server.jar is passed by its path,
+# which is not printed), and refuse to keep an output that contains the home directory's path
+# (the text is left in the .tmp file, not the output).
 #
 # Writes the probe's Java source, classes and output under DIR (default
 # ~/.cache/blaze/work/sweep-2/probe-java-exception). Compiles with the compiler module of the
@@ -105,13 +116,13 @@
 # Bazel server (only that java runs); no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,105p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,116p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
   simple-names) shift; mode=simple-names ;;
   digest-into) shift; mode=digest-into ;;
   user-name) shift; mode=user-name ;;
   class-cast) shift; mode=class-cast ;;
-  sleep|surrogate|jid|race-order|long-hash|semaphore) mode="$1"; shift ;;
+  sleep|surrogate|jid|race-order|long-hash|semaphore|long-overflow) mode="$1"; shift ;;
   *) echo "java-exception-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 mode="${mode:-run}"
@@ -133,7 +144,8 @@ keep_output() {
   cat "$out/$1"
 }
 case "$mode" in
-  user-name|class-cast|sleep|surrogate|jid|race-order|long-hash|semaphore) record_mode=1 ;;
+  user-name|class-cast|sleep|surrogate|jid|race-order|long-hash|semaphore|long-overflow)
+    record_mode=1 ;;
   *) record_mode=0 ;;
 esac
 # Copies the source $1 into DIR as $2 when its sha256 is $3; refuses to run otherwise.
@@ -312,6 +324,52 @@ if [[ "$mode" == surrogate || "$mode" == jid ]]; then
     done
   } > "$out/$mode-output.txt.tmp"
   keep_output "$mode-output.txt"
+  exit 0
+fi
+if [[ "$mode" == long-overflow ]]; then
+  cat > "$out/LongOverflowProbe.java" <<'JAVA'
+import java.time.Duration;
+import java.util.function.Supplier;
+
+public class LongOverflowProbe {
+  static void run(String name, Supplier<Object> body) {
+    try {
+      Object r = body.get();
+      String extra = "";
+      if (r instanceof Duration d) {
+        extra = "\tseconds=" + d.getSeconds() + "\tnano=" + d.getNano();
+      }
+      System.out.println("case=" + name + "\tresult=" + r + extra);
+    } catch (Throwable e) {
+      System.out.println(
+          "case=" + name + "\tclass=" + e.getClass().getName() + "\tmessage=" + e.getMessage()
+              + "\ttoString=" + e);
+    }
+  }
+
+  public static void main(String[] args) {
+    run("addExact-max-plus-1", () -> Math.addExact(Long.MAX_VALUE, 1L));
+    run("multiplyExact-max-times-2", () -> Math.multiplyExact(Long.MAX_VALUE, 2L));
+    run("ofSeconds-max-adjust-1e9", () -> Duration.ofSeconds(Long.MAX_VALUE, 1_000_000_000L));
+    run("toMillis-ofSeconds-max", () -> Duration.ofSeconds(Long.MAX_VALUE).toMillis());
+    run("toMillis-ofSeconds-min", () -> Duration.ofSeconds(Long.MIN_VALUE).toMillis());
+    run("ofDays-106751991167300", () -> Duration.ofDays(106751991167300L));
+    run("ofDays-106751991167301", () -> Duration.ofDays(106751991167301L));
+    run("ofHours-2562047788015215", () -> Duration.ofHours(2562047788015215L));
+    run("ofHours-2562047788015216", () -> Duration.ofHours(2562047788015216L));
+    run("ofMinutes-153722867280912930", () -> Duration.ofMinutes(153722867280912930L));
+    run("ofMinutes-153722867280912931", () -> Duration.ofMinutes(153722867280912931L));
+    run("parseLong-9223372036854775808", () -> Long.parseLong("9223372036854775808"));
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/long-overflow-classes" \
+    "$out/LongOverflowProbe.java"
+  cd "$out"
+  { echo "# java.version=$(java_version)"
+    "$java_bin" -cp long-overflow-classes LongOverflowProbe 2>&1
+  } > "$out/long-overflow-output.txt.tmp"
+  keep_output long-overflow-output.txt
   exit 0
 fi
 if [[ "$mode" == semaphore ]]; then
