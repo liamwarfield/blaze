@@ -9141,3 +9141,64 @@ Each entry: date, decision, why, who decided.
   adding rows faster than the small ones close. Free disk 113 GB after the fifteenth clean.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 05:21. **Eight landings since 05:07, two of root's own findings withdrawn, rulings on eleven plans.**
+  Landed since the 05:07 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: row 51 (execution owner: a recording bug reporter in blaze_buildtool_testing, lib.rs
+  da01596d and recording_bug_reporter_test.rs 77920189; held run 2 failed on their own
+  assertions, step 2 passed, then rewinding_test 31 passed with its 6 older ignores), row 52
+  (execution owner: execution_requirements.rs 446cb4a1; 18 and 7 passed), F-1 (b) (I3: the
+  parked-stack fix, evaluator.rs 42281283, restartable_test.rs 21e338d1,
+  deferring_lookup_test.rs 01a5f8d1; 785 passed, 18 ignored, the third new test ignored for the
+  registration order), row 98 (server owner, comment-only: blaze_runtime commands/bep.rs
+  538b87b3; 23 passed with 1 older ignore), r13 (config owner: aspect attribute deps in the
+  transitive target and traversal functions through one shared base, six blaze_sky_loading
+  files, transitive_base_traversal.rs 1268e7dc new; held run 2 failed on their own assertions,
+  step 5 passed with 1 older ignore, then 9 in blaze_query), row 38 with row 42 (blaze_util
+  owner: the Md5 variant and the md-5 dependency removed, fingerprint.rs 3591d27f, Cargo.toml
+  5ee08c87, Cargo.lock 73ba210f; 16 and 13 passed), and row 48 part 1 (execution owner: 82
+  repeated markers to prose, skyframe_action_executor.rs 2c2cae8f; 5 passed).
+  Two of root's findings were wrong and are withdrawn. (1) The re-check's R-5, recorded at 05:07
+  as a new row of the server owner: blaze_runtime does have Java's IllegalStateException on a
+  second sync call (`sync_package_loading_with`, with Java's text, CommandEnvironment.java:857-
+  860); root read the code. What remains is a TEST row (no test drives it). (2) The string-hash
+  note at 05:07: the helpers that fold UTF-16 units are right, because Bazel's inner strings are
+  held one char per byte; the blaze_util owner's survey showed it. The one wrong helper is
+  blaze_config's, which folds UTF-8 bytes and so differs for a char from U+0080 up; a row of
+  the config owner, with a held run.
+  Rulings. (1) One port of `String.hashCode`: `blaze_util::hash_codes::string_hash_code`, the
+  older `profiler::java_hash_order` name a re-export, `JavaStringKey` calling it; cut after
+  r32a lands; about twenty copies in other crates are DEDUP rows of their owners. (2) r32a has
+  root's word to run: its seven `--list` counts were the table's minus the seven tests the step
+  adds, which root counted in the diff. (3) I3's order: a new row 64 first (in the deferred
+  registration, deps of the last build before new ones and a done dep's signal inside the loop,
+  AbstractParallelEvaluator.java:754-771 and :192-196; root read its diff 3bf2cb15, held run
+  allowed, the whole blaze_sky_top lib joins the step's judge), then the registration-order row
+  with a review of its staged diff (it gives the pointer-sharing batch closure a new caller),
+  then F-1 (a); a third order difference (done deps before undone within one call) is its own
+  row after those. (4) The thread-pool ports recut (9829e6dd, 96f9e010) has config's yes and
+  root's word. (5) The patch owner's log rows: three closed with no step (already ported or
+  dead at the pin by root's own caller grep), one to docs/not-ported.md (aa6a08ac), step A (the
+  retry INFO line of `delete_tree_with_retries`, la.diff 728f532f) read by root and by the
+  server owner and released, steps B and C to follow. (6) The server owner's rows 101-103:
+  the second-sync test as planned; `Target::OutputFile` keeps its value test with a PORT note
+  (Java holds one object per rule and label, so identity and value agree) and is listed as a
+  DEVIATION, not MISSING; FakeLoadTarget's equality becomes the direct port with its ten marker
+  lines corrected. (7) The execution owner's row 49: (d) released; (a)(b)(c) (the three cast
+  panics through the blaze_util helper, class names read from source, every cited line checked
+  by root) accepted with one change, a worklist row named in a comment. (8) The query owner's
+  S1 needs two hunks in blaze_rules (a `Cell` flag to an atomic, `Send + Sync` on a predicate
+  box); root, as that crate's owner, said yes for its trial 5 and for the final diff unchanged.
+  (9) The analysis owner's row 53 paper cut (one table for Java's `instanceof
+  DetailedException`): root's own scan of the pin found the same 24 direct classes; accepted
+  with the worklist row dropped from eight test docs and a Java line owed for each expected
+  value; its `pub` hunk in blaze_sky_loading goes to config for a yes file. Two rows come out
+  of it: `DetailedExitCode::from_util` is not total (server owner), and the two newer
+  NoSuchThingException subclasses under processErrors (analysis owner). (10) A count mismatch
+  in an owner's report file between two of root's hashes: root's yes is bound to staged sums,
+  never to a report file. (11) Naming: the patch owner's step is "sleep-interrupted"; "si1"
+  means the analysis owner's interrupted-sync step only.
+  si1's re-run started at 05:20 and has not reported. Commits since 05:07: 58f0f72c (the
+  re-check report), 3a41c400, 1a530d5d (missing-features regenerated: 379 rows), aa6a08ac.
+  Free disk 119 GB after the sixteenth clean.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
