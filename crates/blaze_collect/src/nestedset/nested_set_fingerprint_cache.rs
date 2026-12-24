@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::NestedSet;
 use super::digest_map::DigestMap;
-use super::nested_set::Children;
+use super::nested_set::ChildrenRef;
 use crate::command_line_item::{
     CommandLineItem, DEFAULT, ExceptionlessMapFn, MapFn, MapFnError, ParametrizedMapFn,
 };
@@ -218,13 +218,13 @@ impl NestedSetFingerprintCache {
         map_fn: &dyn MapFn<T>,
         fingerprint: &mut Fingerprint,
         digest_map: &DigestMap,
-        children: &Children<T>,
+        children: ChildrenRef<'_, T>,
     ) -> Result<(), MapFnError>
     where
         T: Clone + Eq + Hash + Send + Sync + 'static,
     {
         match children {
-            Children::Array(array) => {
+            ChildrenRef::Array(array) => {
                 let id = super::nested_set::array_identity(array);
                 if !digest_map.read_digest_by_id(id, fingerprint) {
                     let mut children_fingerprint = Fingerprint::new();
@@ -245,8 +245,8 @@ impl NestedSetFingerprintCache {
                 }
                 Ok(())
             }
-            Children::Leaf(object) => self.add_to_fingerprint(map_fn, fingerprint, object),
-            Children::Empty => unreachable!("only top-level nested sets can be empty"),
+            ChildrenRef::Leaf(object) => self.add_to_fingerprint(map_fn, fingerprint, object),
+            ChildrenRef::Empty => unreachable!("only top-level nested sets can be empty"),
         }
     }
 

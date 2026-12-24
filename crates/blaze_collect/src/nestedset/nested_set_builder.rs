@@ -5,7 +5,7 @@ use std::hash::Hash;
 use blaze_util::check_argument;
 use indexmap::IndexSet;
 
-use super::nested_set::Children;
+use super::nested_set::ChildrenRef;
 use super::{NestedSet, Order};
 
 /// Java: the sealed subclasses `DefaultNestedSetBuilder` and `LinkOrderNestedSetBuilder`, which
@@ -234,7 +234,7 @@ impl<E: Clone + Eq + Hash> NestedSetBuilder<E> {
             if candidate.get_order() == self.get_order()
                 && (direct.is_empty()
                     || matches!(candidate.get_children(),
-                        Children::Leaf(c) if c == direct.get_index(0).unwrap()))
+                        ChildrenRef::Leaf(c) if c == direct.get_index(0).unwrap()))
             {
                 return candidate.clone();
             }

@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use super::NestedSet;
-use super::nested_set::{Children, NestedSetNode};
+use super::nested_set::{Children, ChildrenRef, NestedSetNode};
 
 /// For each element of the NestedSet the `Receiver` will receive one element during the
 /// visitation.
@@ -94,16 +94,19 @@ impl<E: Clone, R: NestedSetVisitorReceiver<E>, V: NestedSetVisitorVisitedState<E
     }
 
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSetVisitor.java:70 NestedSetVisitor.visitRaw
-    fn visit_raw(&mut self, node: &Children<E>) {
-        if self.visited.need_to_visit(&NestedSetNode(node.clone())) {
+    fn visit_raw(&mut self, node: ChildrenRef<'_, E>) {
+        if self
+            .visited
+            .need_to_visit(&NestedSetNode(node.to_children()))
+        {
             match node {
-                Children::Array(array) => {
+                ChildrenRef::Array(array) => {
                     for child in array.iter() {
                         self.visit_raw(child);
                     }
                 }
-                Children::Leaf(e) => self.callback.accept(e),
-                Children::Empty => unreachable!("empty sets are short-circuited in visit"),
+                ChildrenRef::Leaf(e) => self.callback.accept(e),
+                ChildrenRef::Empty => unreachable!("empty sets are short-circuited in visit"),
             }
         }
     }
