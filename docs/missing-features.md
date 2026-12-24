@@ -1,6 +1,6 @@
 # Missing features: what is still owed, by owner
 
-Assembled by `scripts/remaining-list` at Wed Dec 23 07:20:15 PM MST 2026, from the owners' lists made against the tree at `1df3e2b1` plus the steps landed since. It replaces the list of 2026-11-19.
+Assembled by `scripts/remaining-list` at Wed Dec 23 07:23:18 PM MST 2026, from the owners' lists made against the tree at `4830a6af` plus the steps landed since. It replaces the list of 2026-11-19.
 
 What this is: every item an owner knows to be owed in its crates, in one format. Kinds: MISSING (Java code with no port), LOG (a server-log call, an event subscription or a profiler task not made), TEST (a Java test not ported or ignored for a gap), DEDUP (one Java class ported more than once), TEXT (a message without a record of the oracle), DEVIATION (a recorded difference or a stale note), STEP (a change that is written and waits to run). Sizes are the owner's estimate: S a step of an hour or less, M several steps, L a work package of its own.
 
@@ -12,7 +12,7 @@ What it is not: a measured total. The rows are what the owners found by scanning
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | server-5 | 60 | 21 | 14 | 9 | 2 | 1 | 9 | 4 | 41 | 18 | 1 | `server-5/REMAINING.md` 02dc072f5be4 |
 | config | 22 | 3 | 1 | 4 | 9 | 0 | 3 | 2 | 17 | 5 | 0 | `config-cluster/REMAINING.md` 7bedc5c4c2d4 |
-| Analysis 2 (ea-8) | not in yet | | | | | | | | | | | `ea-8/REMAINING.md` absent |
+| Analysis 2 (ea-8) | 38 | 3 | 14 | 6 | 6 | 2 | 4 | 3 | 32 | 6 | 0 | `ea-8/REMAINING.md` de32df92cb9c |
 | exec-6 | 27 | 17 | 0 | 1 | 0 | 0 | 2 | 4 | 17 | 6 | 0 | `exec-6/REMAINING.md` b3621698fc1d |
 | remote-9 | not in yet | | | | | | | | | | | `remote-9/REMAINING.md` absent |
 | query-6 | 16 | 3 | 1 | 1 | 4 | 0 | 2 | 5 | 10 | 4 | 2 | `query-6/REMAINING.md` 2e1e50b3f2c9 |
@@ -20,9 +20,9 @@ What it is not: a measured total. The rows are what the owners found by scanning
 | patch owner (debugger-fix) | 23 | 5 | 0 | 1 | 2 | 3 | 6 | 6 | 16 | 5 | 2 | `debugger-fix/REMAINING.md` 82cffa33ad6c |
 | I3 | not in yet | | | | | | | | | | | `i3/REMAINING.md` absent |
 | test-port (repo-tests-1) | 10 | 4 | 0 | 2 | 0 | 0 | 3 | 1 | 7 | 3 | 0 | `repo-tests-1/REMAINING.md` d051a290195d |
-| **Sum of the lists that are in** | 182 | 55 | 16 | 21 | 21 | 14 | 28 | 24 | 129 | 44 | 5 | |
+| **Sum of the lists that are in** | 220 | 58 | 30 | 27 | 27 | 16 | 32 | 27 | 161 | 50 | 5 | |
 
-Not in yet: Analysis 2 (ea-8), remote-9, I3. Their rows are not in the sum.
+Not in yet: remote-9, I3. Their rows are not in the sum.
 
 A kind or size column counts the rows that use exactly that word; a row with another word (a range of sizes, two kinds) is in Rows only, so the columns need not add up to Rows.
 
@@ -204,7 +204,91 @@ Seen elsewhere: 3 (DEDUP 3; S 3).
 
 Crates: blaze_analysis, blaze_sky_analysis, blaze_sky_top.
 
-Not in yet (`~/.cache/blaze/work/ea-8/REMAINING.md`).
+Source: `~/.cache/blaze/work/ea-8/REMAINING.md`, sha256 `de32df92cb9c2c9f97f84c82d833e6c73e3cf147a1cac8b286b5c8c45ee61bcc`.
+
+### REMAINING: ea-8 / Analysis 2 (blaze_analysis, blaze_sky_analysis, blaze_sky_top)
+
+Written 2026-12-23 19:21 (date read 19:21:32) by reading only. No Cargo and no test runs.
+Tree: the working tree on main a3ee185b plus uncommitted work, read 19:12-19:21. Java paths are
+relative to src/main/java/com/google/devtools/build/lib/ unless marked `test:`. Blaze paths are
+relative to crates/.
+
+How the list was made:
+- All 151 `PORT: skipped` lines, the 23 survey rows (sweep-2/survey-others/analysis-2.md c62d0892),
+  all 12 `#[ignore]` tests and the module-level "not ported" notes were read one by one.
+- `scripts/coverage/java-map build --out ~/.cache/blaze/work/ea-8/remaining/cov`, run on this tree,
+  gave: no unmarked methods in PORTED files of the three crates; 5 ignored-owed test methods; no
+  unmatched test methods.
+- `scripts/logger-census run --out ~/.cache/blaze/work/ea-8/remaining/logger.tsv`, run on this
+  tree, gave 13 calls not ported in these crates. Three of them are remote analysis caching
+  (SkyframeExecutor.java:619/:628/:632, invalidateWithExternalService) and are not listed. One
+  is the engine's (see "Seen elsewhere").
+- Profiler scopes: each `profile("...")` text in the Java files mapped to these crates was
+  grepped across crates/ (list in ~/.cache/blaze/work/ea-8/remaining/prof-java.txt). Scopes in
+  remote analysis caching code (skycache.*, initializeInvalidationLookupDeps,
+  serializeAndUploadFrontier) are not listed.
+- Not listed: skip lines I still stand behind (serialization, remote analysis caching,
+  interning, static-class constructors, Rust idioms, dead-at-pin with a bare-name grep, JVM only)
+  and the ignores that cite root's rulings.
+
+| # | Item | Kind | Java cite | Blaze file:line | Size | Waits on |
+|---|---|---|---|---|---|---|
+| 1 | setupCcToolchainConfig call in the toolchain propagation test's setup (survey row 9) | STEP | test: analysis/starlark/StarlarkAspectsToolchainPropagationTest.java:254-261 | blaze_sky_top/src/tests/starlark_aspects_toolchain_propagation_test.rs:246-253 | S | root's yes on mcc (sent 19:12; staged mcc.py c6ccf5cf, out 5e3bfbb3) |
+| 2 | rwst-b: skip-line rewords for numSourceFilesCheckedBecauseOfMissingDiffs; delete the stale getUpdatedSkyFunctionsSemaphore line | STEP | skyframe/SkyframeExecutor.java:506, :3779, :4143; :3022 | blaze_sky_top/src/incremental.rs:1941; blaze_sky_top/src/skyframe_executor.rs:214 | S | root's "gpc landed" (config's gpc step) |
+| 3 | Remove the `DEFAULT_THREAD_COUNT = 200` const after the last callers switch | STEP | skyframe/SkyframeExecutor.java:381 | blaze_sky_top/src/skyframe_executor.rs (const next to `default_thread_count`) | S | server-5 (9 uses), query-6 (2), config (its test) switching to `default_thread_count()` |
+| 4 | BugReport.logUnexpected for a missing aspect value (survey row 21) | LOG | skyframe/AspectFunction.java:357 | blaze_sky_analysis/src/aspect_function.rs:332 | S | nothing (blaze_util bug_report.rs:90 `log_unexpected` exists) |
+| 5 | BugReport.logUnexpected for a null BzlLoadValue without an exception (survey row 22) | LOG | skyframe/AspectFunction.java:765 | blaze_sky_analysis/src/aspect_function.rs:1211 | S | nothing (same step as #4) |
+| 6 | Path resolver factory over the output service (shouldCreate/createPathResolverForArtifactValues) and its hookup; skip reasons at :207/:212 are stale | MISSING | skyframe/SkyframeExecutor.java:657-667; CompletionFunction.java:238-240; SkyframeExecutor.java:909, :917 | blaze_sky_top/src/skyframe_executor.rs:207, :212 | S (my part; 4 pieces in all) | gpc and rwst-b first; remote-9's RemoteOutputService.createPathResolverForArtifactValues API (relayed by root); sweep's CompletionContext resolver; server-5's bep.rs pass-through |
+| 7 | informImportantOutputHandler: the profiled, logged call after the coverage report action is built (survey row 16 / old row 26) | MISSING | bazel/coverage/CoverageReportActionBuilder.java:146, :154-173; ImportantOutputHandler.java:107 | blaze_analysis/src/bazel/coverage/coverage_report_action_builder.rs:205 | S | exec-6's `process_test_outputs` trait method and fake-context test (their blaze_analysis file comes to me via root) |
+| 8 | collectTests guard: test targets not collected when output groups include files_to_compile or compilation_prerequisites (non-merged path) | MISSING | analysis/BuildView.java:681, :877-887 | blaze_sky_top/src/build_view.rs:740 (createResult) | S | oracle case first (`test --noexperimental_merged_skyframe_analysis_execution --output_groups=...`); the blaze_runtime part goes to server-5 via root |
+| 9 | Error path reads the configured target of a cleared value: Java skips a cleared ConfiguredTarget (`getConfiguredTarget() != null`), Blaze panics ("the configured target of a cleared value"). Skip line says values are never cleared here, which is wrong now that `ConfiguredTargetValue::clear` is ported | DEVIATION | skyframe/SkyframeBuildView.java:546-549 (and :1081 on the Skymeld path) | blaze_sky_top/src/skyframe_build_view.rs:434 | S | nothing (test: keep-going analysis error after a discarded analysis cache; check reachability first) |
+| 10 | Skip reason says IncludeScanningModule is not enabled in Bazel. It is (bazel/Bazel.java:84), and with include hints on it calls evaluateSkyKeyForExecutionSetup | DEVIATION | skyframe/SkyframeExecutor.java:1090; includescanning/IncludeScanningModule.java:284-300 | blaze_sky_top/src/skyframe_executor.rs:215 | S | the include-scanning owner (rr2's include scanner); reword now, port when the module's executionPhaseStarting is ported |
+| 11 | Transition equals/hashCode skipped because "nothing compares transitions". StarlarkTransitionCache is ported and Java keys it on `transition.equals` | DEVIATION | analysis/config/StarlarkTransitionCache.java:143, :192-222; analysis/starlark/StarlarkAttributeTransitionProvider.java (hashCode, FunctionSplitTransition.equals/hashCode) | blaze_analysis/src/config/transitions.rs:986-987; blaze_analysis/src/config/starlark_transition.rs:639 (the cache) | S | nothing (compare the Rust cache key with Java's Key.equals; port equals/hashCode or reword the skip line) |
+| 12 | Comment says HashMap order is never observable; it is, in getTreeArtifactsConflictingWithFiles (root's row 33; the port lists declaration order, ruled not ported) | DEVIATION | analysis/CachingAnalysisEnvironment.java:80, :159-186, :197-199; StarlarkProviderValidationUtil.java:28-31 | blaze_analysis/src/rule/analysis_environment.rs:43 | S | nothing (comment step; root asked to fold it into my next step on that file) |
+| 13 | SkyframeErrorProcessor bug reports and logs skipped as "logging only". In tests BugReport rethrows (TestType.isInTest), so the skips also change test behaviour | LOG | skyframe/SkyframeErrorProcessor.java: assertValidAnalysisException, assertValidAnalysisOrExecutionException, logUnexpectedExceptionOrigin, logUnexpectedException, the BugReport.sendBugReport/logUnexpected calls (4 in the file), :653 sendBugReportAndCreateUnknownExecutionDetailedExitCode | blaze_sky_top/src/skyframe_error_processor.rs:120, :572, :643, :819, :1162, :1702 | M | nothing (blaze_util log_unexpected exists; one with an exception may be needed) |
+| 14 | Logger: BuildView.createResult WARNING | LOG | analysis/BuildView.java:732 | blaze_sky_top/src/build_view.rs:740 | S | nothing |
+| 15 | Logger: DependencyResolver.computeDependencies WARNINGs | LOG | skyframe/DependencyResolver.java:738, :742 | blaze_sky_analysis/src/dependency_resolver.rs:919 | S | nothing |
+| 16 | Logger: HighWaterMarkLimiter.handle INFO | LOG | skyframe/HighWaterMarkLimiter.java:91 | blaze_sky_top/src/high_water_mark_limiter.rs:96 | S | nothing |
+| 17 | Logger: SkyframeBuildView.shouldDiscardAnalysisCache INFOs | LOG | skyframe/SkyframeBuildView.java:313, :340 | blaze_sky_top/src/incremental.rs:2327 | S | nothing |
+| 18 | Logger: SkyframeErrorProcessor.getDetailedExitCodeKeepGoing WARNING | LOG | skyframe/SkyframeErrorProcessor.java:953 | blaze_sky_top/src/skyframe_error_processor.rs:575 | S | nothing (with #13) |
+| 19 | Logger: SkyframeExecutor.handleAnalysisInvalidatingChange INFO | LOG | skyframe/SkyframeExecutor.java:1219 | blaze_sky_top/src/incremental.rs:743 | S | nothing |
+| 20 | Logger: SkyframeExecutor.sync INFO | LOG | skyframe/SkyframeExecutor.java:3013 | blaze_sky_top/src/incremental.rs:1499 | S | nothing |
+| 21 | Profiler scopes on the non-merged analysis path: clearAnalysisCache, configureTargets, findArtifactConflicts | LOG | skyframe/SkyframeBuildView.java:389, :414, :431 | blaze_sky_top/src/skyframe_executor.rs:1316; blaze_sky_top/src/skyframe_build_view.rs:230 | S | nothing |
+| 22 | Profiler scope fsvc.getDirtyExternalKeys | LOG | skyframe/SkyframeExecutor.java:4059 | blaze_sky_top/src/incremental.rs (handleDiffsWithMissingDiffInformation, near :2214) | S | nothing |
+| 23 | Profiler scopes in Skyfocus: "Skyfocus derive active directories", "SkyframeFocuser", focus.mark, focus.sweep (old queue item "SkyframeFocuser spans"; also the PORT note for shrinkNodeMap) | LOG | skyframe/SkyfocusExecutor.java:96, :269; skyframe/SkyframeFocuser.java:328, :349, :435 | blaze_sky_top/src/skyfocus.rs:333-335 | S | nothing |
+| 24 | Profiler scopes in processRequest: postBuildCallback.process, BuildTool.dumpSkyframeMemory | LOG | buildtool/BuildTool.java:912, :923 | blaze_sky_top/src/build_tool.rs:860-872 | S | nothing (postBuildCallback is cquery's/aquery's post processor; check where Blaze runs it) |
+| 25 | ignored: testErrorBelowCycle needs injectGraphListenerForTesting in the harness | TEST | test: analysis/BuildViewTest.java:661 testErrorBelowCycle | blaze_sky_top/src/tests/build_view_test.rs:1701 | M | engine owner (injectGraphTransformerForTesting / DeterministicHelper in blaze_skyframe) |
+| 26 | ignored: testSubruleAttrs_cannotHaveNativeTransitions needs a native test transition bound in the .bzl environment | TEST | test: analysis/starlark/StarlarkSubruleTest.java:789 | blaze_sky_top/src/tests/starlark_subrule_test.rs:1108 | S | nothing (harness: BazelEvaluationTestCase.update) |
+| 27 | ignored: testDependencyGraph body needs ActionsTestUtil.predecessorClosureOf | TEST | test: rules/filegroup/FilegroupConfiguredTargetTest.java:50 | blaze_sky_top/src/tests/filegroup_configured_target_test.rs:48 | S | nothing |
+| 28 | ignored: testFocus_removeActionCacheEntries needs ActionsTestUtil.NullAction and BasicActionLookupValue graph values | TEST | test: skyframe/SkyframeFocuserTest.java:215 | blaze_sky_top/src/skyfocus.rs:1240 | S | owner of blaze_actions test utilities (NullAction) |
+| 29 | ignored: notReportedAssertion passes only with TEST_TMPDIR set at process start | TEST | test: skyframe/CyclesReporterTest.java:49 | blaze_sky_top/src/cycles_reporter.rs:773 | S | root's TEST_TMPDIR rollout to blaze_sky_top (test-tmpdir-crates) |
+| 30 | StarlarkDefinedAspectsTest.WithKeepGoing: Java reruns all 182 tests with --keep_going and keepGoing() true. Blaze runs each test once (keepGoing() false). No not-ported row | TEST | test: starlark/StarlarkDefinedAspectsTest.java:10355-10366 | blaze_sky_top/src/tests/starlark_defined_aspects_test_{1,2,3}.rs (note at _3.rs:11-15) | M | nothing (a keep_going parameter in the three files' fixture, then run every test twice) |
+| 31 | `default_thread_count` ported twice (config is porting the choice into blaze_sky_loading); mine becomes a re-export | DEDUP | skyframe/SkyframeExecutor.java:381 | blaze_sky_top/src/skyframe_executor.rs (`default_thread_count`); blaze_sky_loading/src/package_manager.rs:45-47 | S | config's blaze_sky_loading step landing |
+| 32 | Own LCG Random and shuffle in a test instead of blaze_util::java_random (root's low item) | DEDUP | java.util.Random; test: skyframe/TransitiveDependencyStateTest.java (shuffle) | blaze_sky_analysis/tests/transitive_dependency_state_test.rs:36, :79-84 | S | nothing (diff first, with a note on how the shuffles were checked unchanged) |
+| 33 | TopLevelArtifactHelper.getAllArtifactsToBuild marked in two crates | DEDUP | analysis/TopLevelArtifactHelper.java (getAllArtifactsToBuild) | blaze_sky_top (marker) and blaze_sky_exec (marker) | S | blaze_sky_exec owner (check whether this is a copy or a call-site marker) |
+| 34 | SkyframeExecutor methods marked both here and in other crates: 11 in blaze_sky_loading (getDiff, preparePackageLoading, syncPackageLoading, getMainRepoMapping, skyFunctions, newGlobFunction, syscallCache, setDeletedPackages, DEFAULT_THREAD_COUNT, ...), 13 in blaze_runtime (configureTargets, getActionGraph, getGeneratingAction, createWorkspaceStatusAction, ...), 4 in blaze_buildtool, 3 in blaze_sky_exec | DEDUP | skyframe/SkyframeExecutor.java, skyframe/SequencedSkyframeExecutor.java | blaze_sky_top/src/skyframe_executor.rs, blaze_sky_top/src/incremental.rs against the named crates | M | each owner; read whether each pair is a copy, a split or a call-site marker (not yet read) |
+| 35 | BuildTool.processRequest / buildTargetsWithoutMergedAnalysisExecution and AnalysisPhaseRunner / BuildView / SkyframeBuildView methods marked here and in blaze_runtime commands/build.rs, blaze_cquery commands/mod.rs, blaze_buildtool (e.g. BuildTool.java:520 in four places; AnalysisPhaseRunner.runAnalysisPhase, BuildView.update, SkyframeBuildView.configureTargets in blaze_runtime) | DEDUP | buildtool/BuildTool.java:496-572, :892-999; buildtool/AnalysisPhaseRunner.java; analysis/BuildView.java; skyframe/SkyframeBuildView.java | blaze_sky_top/src/build_tool.rs:529, :857-901, :1140-1251; build_view.rs; skyframe_build_view.rs | M | server-5, query-6 owners; same reading as #34 |
+| 36 | FeatureSet re-parsed from the configuration's string form, because two FeatureSet types exist (blaze_build_config and blaze_packages; one class in Java) | DEDUP | packages/semantics FeatureSet (one class) | blaze_analysis/src/rule/rule_context.rs:315-317 | S | config's FeatureSet step (my side: use the value directly) |
+| 37 | Guava's "Multiple entries with same key: ..." text written out at each site (25 here) with no shared helper and no recorded source | TEXT | com.google.common.collect.ImmutableMap (duplicate key) | blaze_analysis/src/config/transitions.rs:668, :682, :719; starlark_transition.rs:528; build_option_details.rs:141; 20 more (grep) | S | sweep owner (a blaze_util helper with a record) |
+| 38 | Panic texts that quote JDK or Guava messages (about 400 sites in the three crates' src, mostly "NullPointerException: ..." / "IllegalStateException: ..." house forms) not audited against a record | TEXT | various | blaze_analysis/src, blaze_sky_analysis/src, blaze_sky_top/src | M | nothing (first an audit that separates house-form prefixes from copied library text) |
+
+#### Seen elsewhere
+
+| Crate | Item | Kind | Java cite | Blaze file:line | Size | Waits on |
+|---|---|---|---|---|---|---|
+| blaze_skyframe | AbstractParallelEvaluator.Evaluate.run INFO logger call (the census assigns it to my harness because of a marker there; the log belongs to the engine) | LOG | com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:681 | blaze_skyframe evaluator (census pointer: blaze_sky_top/src/testing/build_view_test_case.rs:4207) | S | nothing |
+| blaze_runtime | Profiler scopes analysisPostProcessor.process, ExecutionTool.init, postExecutionDumpSkyframe on the non-merged build path | LOG | buildtool/BuildTool.java:545, :550, :572 | blaze_runtime/src/commands/build.rs:1668 (the BuildTool.java:540 marker) | S | nothing |
+| blaze_runtime, blaze_buildtool | Profiler scope skyframeActionExecutor.prepareForExecution in buildArtifacts and runExclusiveTest | LOG | skyframe/SkyframeExecutor.java:1941, :2009 | blaze_runtime/src/commands/build.rs:3646, :2183; blaze_buildtool/src/buildtool/execution_tool.rs:1887 | S | nothing |
+| blaze_build_config, blaze_packages | FeatureSet is two types (see my #36) | DEDUP | one Java class | blaze_build_config FeatureSet; blaze_packages FeatureSet | S | config, server-5 |
+| blaze_optdefs, blaze_bzlmod_model (and others) | Guava duplicate-key text written out per site (see my #37) | TEXT | ImmutableMap duplicate key | blaze_optdefs/src/fragment/core_options.rs; blaze_bzlmod_model/src/module.rs, dep_graph.rs, index_registry.rs; ... | S | sweep owner |
+
+#### Counts (my crates only, rows 1-38)
+
+Per kind: MISSING 3, LOG 14, TEST 6, DEDUP 6, TEXT 2, DEVIATION 4, STEP 3. Total 38.
+
+Per size: S 32 (row 6 counts as S for my part of a four-piece item), M 6, L 0. Total 38.
+
+Seen elsewhere: 5 rows (LOG 3, DEDUP 1, TEXT 1; all S).
 
 ## exec-6
 
