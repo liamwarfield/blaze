@@ -49,7 +49,9 @@ use blaze_cmdline::label_constants::{EXPERIMENTAL_EXTERNAL_PATH_PREFIX, EXTERNAL
 use blaze_collect::command_line_item::{CommandLineExpansionException, MapFnError};
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_exec::actions::action_adapters::{ActionMetadataSnapshot, artifact_input};
-use blaze_exec::actions::execution_requirements::REMOTE_EXECUTION_INLINE_OUTPUTS;
+use blaze_exec::actions::execution_requirements::{
+    DIFFERENTIATE_WORKSPACE_CACHE, REMOTE_EXECUTION_INLINE_OUTPUTS, REQUIRES_DARWIN,
+};
 use blaze_exec::actions::{
     ActionExecutionException, ActionInputRef, ActionResult, ExecutableAction,
     PathMapper as SpawnPathMapper, ResourceSet, ResourceSetOrBuilder, SimpleSpawn, SpawnResult,
@@ -85,12 +87,6 @@ const GUID_MOST: u64 = 0x9749_3805_894f_493a;
 pub const CPP_COMPILE_MNEMONIC: &str = "CppCompile";
 // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:125 CppCompileAction.OBJC_COMPILE_MNEMONIC
 pub const OBJC_COMPILE_MNEMONIC: &str = "ObjcCompile";
-
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:130 ExecutionRequirements.REQUIRES_DARWIN
-const REQUIRES_DARWIN: &str = "requires-darwin";
-
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:396 ExecutionRequirements.DIFFERENTIATE_WORKSPACE_CACHE
-const DIFFERENTIATE_WORKSPACE_CACHE: &str = "internal-differentiate-workspace-cache";
 
 fn cc_error(e: blaze_cc_features::actions::CommandLineExpansionException) -> MapFnError {
     MapFnError::CommandLineExpansion(CommandLineExpansionException::new(e.message))

@@ -23,6 +23,7 @@ use blaze_actions::{
 };
 use blaze_cmdline::Label;
 use blaze_events::location::Location;
+use blaze_util::java_random::Random;
 use blaze_vfs::{DigestHashFunction, Path, PathFragment, UnixFileSystem};
 use indexmap::IndexMap;
 
@@ -148,33 +149,6 @@ fn action_tester_run_test(
                 j
             );
         }
-    }
-}
-
-/// `java.util.Random`.
-struct JavaRandom {
-    seed: i64,
-}
-
-impl JavaRandom {
-    const MULTIPLIER: i64 = 0x5DEECE66D;
-    const MASK: i64 = (1 << 48) - 1;
-
-    fn new(seed: i64) -> JavaRandom {
-        JavaRandom {
-            seed: (seed ^ Self::MULTIPLIER) & Self::MASK,
-        }
-    }
-
-    fn next(&mut self, bits: u32) -> i32 {
-        self.seed = (self.seed.wrapping_mul(Self::MULTIPLIER).wrapping_add(0xB)) & Self::MASK;
-        (self.seed >> (48 - bits)) as i32
-    }
-
-    /// `nextInt(bound)` for a power-of-two bound.
-    fn next_int_pow2(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0 && bound & (bound - 1) == 0);
-        ((bound as i64 * self.next(31) as i64) >> 31) as i32
     }
 }
 
@@ -336,9 +310,9 @@ fn test_file_write_action_with_lazy_string() {
 /// compress to a tiny size.
 fn generate_long_random_string() -> String {
     let mut sb = String::new();
-    let mut random = JavaRandom::new(0);
+    let random = Random::new(0);
     for _ in 0..16 * 1024 {
-        let c = random.next_int_pow2(128) as u8 as char;
+        let c = random.next_int_bound(128) as u8 as char;
         sb.push(c);
     }
     sb

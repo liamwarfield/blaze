@@ -9,8 +9,9 @@ use crate::query_environment::ThreadSafeMutableSet;
 /// An immutable context, including variable bindings for variables introduced by
 /// `LetExpression`s.
 ///
-/// PORT: `extraGlobalDeps()` (an `ImmutableSetMultimap<SkyKey, SkyKey>`, always empty here and
-/// only overridden by cquery's context subclass) is not ported; cquery adds it with its context.
+/// PORT: `extraGlobalDeps()` (QueryExpressionContext.java:77-80) is not ported: it returns an
+/// empty multimap at the pin and no class extends `QueryExpressionContext`, so its readers in
+/// SkyQuery and the parallel visitors add no edges (docs/not-ported.md, its row of 2026-12-23).
 // Java: com/google/devtools/build/lib/query2/engine/QueryExpressionContext.java:30 QueryExpressionContext
 pub struct QueryExpressionContext<T> {
     context: IndexMap<String, Arc<dyn ThreadSafeMutableSet<T>>>,

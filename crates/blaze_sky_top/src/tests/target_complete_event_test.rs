@@ -5,7 +5,7 @@ use std::sync::Arc;
 use blaze_actions::Artifact;
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_bep::buildeventstream::build_event::{BuildEvent, LocalFile, LocalFileType};
-use blaze_bep::events::completion_context::{CompletionContext, ImportantInputMap};
+use blaze_bep::events::completion_context::CompletionContext;
 use blaze_bep::events::target_complete_event::{
     ArtifactsInOutputGroup, CompletedTargetData, TargetCompleteEvent, new_file,
 };
@@ -94,29 +94,18 @@ fn get_completion_context(
     metadata: Vec<(Artifact, FileArtifactValue)>,
     tree_metadata: Vec<(Artifact, TreeArtifactValue)>,
 ) -> Arc<CompletionContext> {
-    let mut input_map = ImportantInputMap::new();
+    let mut input_map = blaze_exec::actions::ActionInputMap::new();
     for (artifact, value) in metadata {
-        input_map.put(artifact, value);
+        input_map.put(
+            blaze_exec::actions::action_adapters::artifact_input(&artifact),
+            value,
+        );
     }
     for (tree, value) in tree_metadata {
-        let children = value
-            .child_values
-            .iter()
-            .map(|(child, child_metadata)| {
-                (
-                    child
-                        .0
-                        .as_any()
-                        .downcast_ref::<Artifact>()
-                        .expect("tree file artifact")
-                        .clone(),
-                    child_metadata.clone(),
-                )
-            })
-            .collect();
-        // ActionInputMap.putTreeArtifact stores tree.getMetadata(), the aggregate value.
-        let tree_value = value.metadata.clone().expect("tree metadata");
-        input_map.put_tree_artifact(tree, tree_value, children);
+        input_map.put_tree_artifact(
+            blaze_exec::actions::action_adapters::artifact_input(&tree),
+            Arc::new(value),
+        );
     }
     Arc::new(CompletionContext::new(
         input_map, /* expand_filesets= */ false,

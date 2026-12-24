@@ -6,8 +6,11 @@
 //! and streams results through a `BatchStreamedCallback`; Blaze evaluates on the calling thread
 //! (the engine's futures are immediate). The results are the same; their order within the
 //! streamed output is the order of the sequential visitation, where Java's depends on thread
-//! scheduling (see `blaze_sky_loading::parallel_visitor`). The package `MultisetSemaphore` only
-//! bounds memory and is not ported.
+//! scheduling (see `blaze_sky_loading::parallel_visitor`). The package `MultisetSemaphore`
+//! (`packageSemaphore`, SkyQueryEnvironment.java:169, around `getTargets` at :1163-1185 and the
+//! BUILD file lookup at :1430-1436) is not ported: Bazel's is always the unbounded one
+//! (`makeFreshPackageMultisetSemaphore`, :322-324, has no override at the pin), whose
+//! `acquireAll` and `releaseAll` do nothing (MultisetSemaphore.java:122-128).
 //!
 //! Why sequential (review query-2 round 3, SQ-3; a declared deviation, root records it): the
 //! query engine this environment plugs into is sequential (its `QueryTaskFuture`s are immediate,

@@ -16,6 +16,7 @@ use crate::actions::action::{
 use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::action_owner::ActionOwner;
 use crate::actions::artifact::Artifact;
+use crate::actions::artifact_path_resolver::{self, ArtifactPathResolver};
 
 use super::substitution::Substitution;
 use super::template::Template;
@@ -97,12 +98,14 @@ pub fn replace_all_literal(input: &str, literal: &str, replacement: &str) -> Str
 
 /// Get the result of the template expansion prior to executing the action.
 // Java: com/google/devtools/build/lib/analysis/actions/LocalTemplateExpansionStrategy.java:75 LocalTemplateExpansionStrategy.getExpandedTemplateUnsafe
-// PORT: the `ArtifactPathResolver` is always `IDENTITY` here (see `Template::get_content`).
 pub fn get_expanded_template_unsafe(
     template: &Template,
     substitutions: &[Substitution],
+    resolver: &dyn ArtifactPathResolver,
 ) -> Result<String, TemplateExpansionError> {
-    let mut template_string = template.get_content().map_err(TemplateExpansionError::Io)?;
+    let mut template_string = template
+        .get_content(resolver)
+        .map_err(TemplateExpansionError::Io)?;
     for entry in substitutions {
         let value = entry.get_value().map_err(TemplateExpansionError::Eval)?;
         template_string = replace_all_literal(&template_string, entry.get_key(), &value);
@@ -193,7 +196,11 @@ impl TemplateExpansionAction {
 
     // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionAction.java:172 TemplateExpansionAction.getFileContents
     pub fn get_file_contents(&self) -> Result<String, TemplateExpansionError> {
-        get_expanded_template_unsafe(&self.template, &self.substitutions)
+        get_expanded_template_unsafe(
+            &self.template,
+            &self.substitutions,
+            &artifact_path_resolver::IDENTITY,
+        )
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/TemplateExpansionAction.java:178 TemplateExpansionAction.getStarlarkContent
@@ -239,7 +246,9 @@ pub fn get_template_content(action: &TemplateExpansionAction) -> io::Result<Stri
     {
         return Ok(action.get_template().to_string());
     }
-    action.get_template().get_content()
+    action
+        .get_template()
+        .get_content(&artifact_path_resolver::IDENTITY)
 }
 
 impl Action for TemplateExpansionAction {

@@ -16,6 +16,7 @@ use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::action_owner::ActionOwner;
 use crate::actions::artifact::Artifact;
 use crate::actions::command_line::{ArgChunk, CommandLineRef};
+use crate::actions::execution_requirements;
 use crate::actions::parameter_file::{self, ParameterFileType};
 use crate::actions::path_mapper::{OutputPathsMode, PathMapper};
 
@@ -267,7 +268,7 @@ impl Action for ParameterFileWriteAction {
         let mut m = IndexMap::new();
         if self.use_path_stripping {
             m.insert(
-                path_mappers::SUPPORTS_PATH_MAPPING.to_string(),
+                execution_requirements::SUPPORTS_PATH_MAPPING.to_string(),
                 String::new(),
             );
         }

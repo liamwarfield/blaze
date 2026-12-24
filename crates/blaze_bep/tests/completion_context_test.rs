@@ -20,16 +20,16 @@ use blaze_actions::{
 use blaze_bep::buildeventstream::{
     ArtifactGroupNamer, ArtifactGroupNode, BuildEvent, BuildEventContext, PathConverter,
 };
-use blaze_bep::events::completion_context::{
-    ArtifactReceiver, CompletionContext, ImportantInputMap,
-};
+use blaze_bep::events::completion_context::{ArtifactReceiver, CompletionContext};
 use blaze_bep::events::target_complete_event::{
     ArtifactsInOutputGroup, CompletedTargetData, TargetCompleteEvent,
 };
 use blaze_bep::runtime::{ArtifactSet, NamedArtifactGroup};
 use blaze_cmdline::Label;
 use blaze_collect::nestedset::{NestedSetBuilder, Order};
+use blaze_exec::actions::action_adapters::artifact_input;
 use blaze_exec::actions::file_artifact_value::FileArtifactValue;
+use blaze_exec::actions::{ActionInputMap, TreeArtifactValue};
 use blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions;
 use blaze_protos::build_event_stream::build_event::Payload;
 use blaze_protos::build_event_stream::build_event_id::NamedSetOfFilesId;
@@ -72,7 +72,7 @@ impl ActionLookupKey for NullArtifactOwner {
 /// The fields of the Java test class: `DUMMY_METADATA`, `inputMap` and `outputRoot`.
 struct Fixture {
     fs: FileSystemRef,
-    input_map: ImportantInputMap,
+    input_map: ActionInputMap,
     output_root: ArtifactRoot,
 }
 
@@ -85,7 +85,7 @@ impl Fixture {
     fn new() -> Fixture {
         let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
         Fixture {
-            input_map: ImportantInputMap::new(),
+            input_map: ActionInputMap::new(),
             output_root: ArtifactRoot::as_derived_root(
                 &fs.get_path("/execroot"),
                 RootType::OUTPUT,
@@ -157,7 +157,7 @@ fn visit(ctx: &CompletionContext, artifact: &Artifact) -> Vec<Artifact> {
 fn regular_artifact() {
     let mut f = Fixture::new();
     let file = f.create_artifact("file");
-    f.input_map.put(file.clone(), dummy_metadata());
+    f.input_map.put(artifact_input(&file), dummy_metadata());
     let ctx = f.create_completion_context(true);
 
     assert_eq!(visit(&ctx, &file), vec![file]);
@@ -174,12 +174,15 @@ fn tree_artifact_present() {
     // `inputMap.putTreeArtifact(tree, treeValue)`: the children sorted (file1 before file2); the
     // tree's own metadata is not read by visitArtifacts.
     f.input_map.put_tree_artifact(
-        tree.clone(),
-        dummy_metadata(),
-        vec![
-            (tree_file1.clone(), dummy_metadata()),
-            (tree_file2.clone(), dummy_metadata()),
-        ],
+        artifact_input(&tree),
+        Arc::new(TreeArtifactValue::build(
+            vec![
+                (artifact_input(&tree_file1), dummy_metadata()),
+                (artifact_input(&tree_file2), dummy_metadata()),
+            ],
+            None,
+            None,
+        )),
     );
     let ctx = f.create_completion_context(true);
 
@@ -269,7 +272,7 @@ fn uri(file: &bes::File) -> &str {
 fn blaze_only_readers_resolve_through_the_path_resolver() {
     let mut f = Fixture::new();
     let file = f.create_artifact("file");
-    f.input_map.put(file.clone(), dummy_metadata());
+    f.input_map.put(artifact_input(&file), dummy_metadata());
     let ctx = Arc::new(CompletionContext::with_path_resolver(
         Arc::new(ElsewhereResolver { fs: f.fs.clone() }),
         f.input_map.clone(),

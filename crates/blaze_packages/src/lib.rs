@@ -15,6 +15,7 @@ pub mod build;
 pub mod builtins;
 pub mod bzl_context;
 pub mod exceptions;
+pub mod execution_requirements;
 pub mod macros;
 pub mod native_rules;
 pub mod package;

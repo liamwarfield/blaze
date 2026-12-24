@@ -53,23 +53,18 @@ impl TrackSourceDirectoriesFlag {
         }
     }
 
-    /// Fixes the effective value from the system property's value, as the class initialisation
-    /// at :28-33 does. The first call wins and returns true; it returns false when the value
-    /// was already fixed, by an earlier call or by a read of `track_source_directories`.
-    ///
-    /// blaze_runtime calls it at server start with the value that the host JVM args give the
-    /// property.
-    pub fn set_system_property(value: &str) -> bool {
-        TRACK_SOURCE_DIRECTORIES
-            .set(Self::from_system_property(value))
-            .is_ok()
-    }
-
-    /// The effective value. A read before any `set_system_property` fixes the default for the
-    /// rest of the process, as the class initialisation does.
+    /// The effective value, fixed for the rest of the process by the first read from the system
+    /// property `BAZEL_TRACK_SOURCE_DIRECTORIES` (an unset property is ""), as the class
+    /// initialisation at :28-33 does. The server sets the properties from its JVM flags before
+    /// anything reads one (blaze_util::system_properties).
     // Java: com/google/devtools/build/lib/skyframe/TrackSourceDirectoriesFlag.java:35 TrackSourceDirectoriesFlag.trackSourceDirectories
     pub fn track_source_directories() -> bool {
-        *TRACK_SOURCE_DIRECTORIES.get_or_init(|| Self::TRACK_SOURCE_DIRECTORIES_DEFAULT)
+        *TRACK_SOURCE_DIRECTORIES.get_or_init(|| {
+            Self::from_system_property(&blaze_util::system_properties::get_or(
+                "BAZEL_TRACK_SOURCE_DIRECTORIES",
+                "",
+            ))
+        })
     }
 }
 

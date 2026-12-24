@@ -377,7 +377,7 @@ fn track_source_directories_default_is_true() {
 }
 
 /// The switch of TrackSourceDirectoriesFlag.java:28-33 as a pure function. No test in this binary
-/// calls `set_system_property`, so the process-wide value stays at the default.
+/// sets the system properties, so the process-wide value stays at the default.
 #[test]
 fn blaze_only_from_system_property_follows_the_switch() {
     assert!(!TrackSourceDirectoriesFlag::from_system_property("0"));

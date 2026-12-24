@@ -117,7 +117,6 @@ impl ViewCreationFailedException {
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:126 SkyframeErrorProcessor.ErrorProcessingResult.newBuilder
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:160 SkyframeErrorProcessor.ErrorProcessingResult.AggregatingBuilder.build
 // PORT: skipped, a private constructor of a static class: SkyframeErrorProcessor.<init>
-// PORT: skipped, logging only (BugReport.logUnexpected and logger lines, not shown to the user): SkyframeErrorProcessor.assertValidAnalysisException SkyframeErrorProcessor.assertValidAnalysisOrExecutionException SkyframeErrorProcessor.logUnexpectedExceptionOrigin SkyframeErrorProcessor.logUnexpectedException
 // PORT: skipped, BuildViewTestCase only (inBuildViewTest: no event bus): SkyframeErrorProcessor.isValidErrorKeyType
 #[derive(Debug, Default)]
 pub struct ErrorProcessingResult {
@@ -419,20 +418,26 @@ fn external_deps_failure_detail(e: &ExternalDepsException) -> FailureDetail {
 ///
 /// In case of --nokeep_going: immediately throw the exception.
 ///
-/// PORT: `keepEdges` and `bugReporter` only feed `logUnexpectedExceptionOrigin` (bug-report
-/// logging, skipped); `eventBus` is the event handler (`post`).
+/// PORT: `walkable_graph` is `result.getWalkableGraph()` (Blaze's result does not carry the
+/// graph: the evaluator is the walkable graph). `eventBus` is the event handler (`post`).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:226 SkyframeErrorProcessor.processAnalysisErrors
 pub fn process_analysis_errors(
     result: &EvaluationResult,
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     keep_going: bool,
+    keep_edges: bool,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    bug_reporter: &dyn blaze_util::bug_report::BugReporter,
 ) -> Result<ErrorProcessingResult, ViewCreationFailedException> {
     process_errors(
-        &error_map_in_java_order(result.error_map(), None),
+        result,
         cycles_reporter,
         event_handler,
         keep_going,
+        keep_edges,
+        walkable_graph,
+        Some(bug_reporter),
     )
 }
 
@@ -455,21 +460,29 @@ impl From<ViewCreationFailedException> for ProcessErrorsException {
 /// execution-phase keys (`BuildDriverKey`s, the exclusive tests' `TestCompletionKey`s, the
 /// coverage artifacts).
 ///
-/// PORT: `includeExecutionPhase` only selects which logging-only validity check runs
-/// (`assertValidAnalysisOrExecutionException`, skipped); the processing is the same.
+/// PORT: `walkable_graph` is `result.getWalkableGraph()` (see [`process_analysis_errors`]).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:302 SkyframeErrorProcessor.processErrors
+#[allow(clippy::too_many_arguments)]
 pub fn process_errors_with_execution(
     result: &EvaluationResult,
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     keep_going: bool,
+    keep_edges: bool,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    bug_reporter: &dyn blaze_util::bug_report::BugReporter,
     top_level_artifact_context_flags: &TopLevelArtifactContextFlags,
 ) -> Result<ErrorProcessingResult, ProcessErrorsException> {
     process_errors_impl(
         &error_map_in_java_order(result.error_map(), Some(top_level_artifact_context_flags)),
+        result,
         cycles_reporter,
         event_handler,
         keep_going,
+        keep_edges,
+        walkable_graph,
+        Some(bug_reporter),
+        /* include_execution_phase= */ true,
     )
 }
 
@@ -478,19 +491,35 @@ pub fn process_errors_with_execution(
 /// `skyframe_error_handling_refactor` it is `processErrors(..., includeExecutionPhase = true)`,
 /// where an analysis-phase exception is a crash; otherwise it is `processResult`.
 ///
-/// `error_map` is `result.errorMap()` in Java's iteration order, `catastrophe`
-/// `result.getCatastrophe()`.
+/// `error_map` is `result.errorMap()` in Java's iteration order (the caller orders it).
+///
+/// PORT: `walkable_graph` is `result.getWalkableGraph()` (see [`process_analysis_errors`]).
+/// `eventBus` is the event handler (`post`).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:245 SkyframeErrorProcessor.processExecutionErrors
+#[allow(clippy::too_many_arguments)]
 pub fn process_execution_errors(
+    result: &EvaluationResult,
     error_map: &[(SkyKey, ErrorInfo)],
-    catastrophe: Option<&SkyError>,
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     keep_going: bool,
+    keep_edges: bool,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    bug_reporter: &dyn blaze_util::bug_report::BugReporter,
     skyframe_error_handling_refactor: bool,
 ) -> Result<ErrorProcessingResult, RethrownException> {
     if skyframe_error_handling_refactor {
-        return match process_errors_impl(error_map, cycles_reporter, event_handler, keep_going) {
+        return match process_errors_impl(
+            error_map,
+            result,
+            cycles_reporter,
+            event_handler,
+            keep_going,
+            keep_edges,
+            walkable_graph,
+            Some(bug_reporter),
+            /* include_execution_phase= */ true,
+        ) {
             Ok(result) => Ok(result),
             Err(ProcessErrorsException::Rethrown(e)) => Err(e),
             // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:266 SkyframeErrorProcessor.processExecutionErrors
@@ -501,11 +530,12 @@ pub fn process_execution_errors(
         };
     }
     let execution_error_exit_code = process_result(
+        result,
         error_map,
-        catastrophe,
         keep_going,
         cycles_reporter,
         event_handler,
+        bug_reporter,
     )?;
     Ok(ErrorProcessingResult {
         execution_detailed_exit_code: execution_error_exit_code,
@@ -517,12 +547,14 @@ pub fn process_execution_errors(
 /// any failure; with keep_going returns the build's exit code.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:900 SkyframeErrorProcessor.processResult
 fn process_result(
+    result: &EvaluationResult,
     error_map: &[(SkyKey, ErrorInfo)],
-    catastrophe: Option<&SkyError>,
     keep_going: bool,
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
+    bug_reporter: &dyn blaze_util::bug_report::BugReporter,
 ) -> Result<Option<blaze_util::DetailedExitCode>, RethrownException> {
+    let catastrophe = result.get_catastrophe();
     // result.hasError()
     if error_map.is_empty() && catastrophe.is_none() {
         return Ok(None);
@@ -531,10 +563,10 @@ fn process_result(
         cycles_reporter.report_cycles(error_info.get_cycle_info(), key, event_handler);
     }
     if let Some(catastrophe) = catastrophe {
-        return Err(rethrow_throwable(catastrophe));
+        return Err(rethrow_throwable(catastrophe, Some(bug_reporter), result));
     }
     if keep_going {
-        return Ok(Some(get_detailed_exit_code_keep_going(error_map)));
+        return Ok(Some(get_detailed_exit_code_keep_going(result, error_map)));
     }
     // Preconditions.checkNotNull(result.getError(), result): the evaluation's first error.
     let (_, error_info) = error_map
@@ -560,7 +592,7 @@ fn process_result(
                 },
             ))
         }
-        Some(exception) => Err(rethrow_throwable(exception)),
+        Some(exception) => Err(rethrow_throwable(exception, Some(bug_reporter), result)),
     }
 }
 
@@ -568,13 +600,15 @@ fn process_result(
 /// following order: the first infrastructure error with non-null exit code, then the first
 /// non-infrastructure error with non-null exit code, then `NON_ACTION_EXECUTION_FAILURE`.
 ///
-/// PORT: skipped, logging and bug reports only: the warning of a cause worth logging
-/// (`isExecutionCauseWorthLogging`, see the type's note) and the `BugReport.sendBugReport` calls
-/// of `createDetailedExitCodeForUndetailedExecutionCauseKeepGoing` (their text prints the
-/// `EvaluationResult`, as `create_unknown_execution_detailed_exit_code` skips its report).
+/// `error_map` is `result.errorMap()` in Java's iteration order (the caller orders it).
+///
+/// PORT: skipped, the warning of a cause worth logging (`isExecutionCauseWorthLogging`, :952-955):
+/// its record carries the cause's `toString()`, whose Java class the error value does not carry
+/// (ruling 2026-12-04).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:936 SkyframeErrorProcessor.getDetailedExitCodeKeepGoing
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1026 SkyframeErrorProcessor.createDetailedExitCodeForUndetailedExecutionCauseKeepGoing
 fn get_detailed_exit_code_keep_going(
+    result: &EvaluationResult,
     error_map: &[(SkyKey, ErrorInfo)],
 ) -> blaze_util::DetailedExitCode {
     let mut detailed_exit_code: Option<blaze_util::DetailedExitCode> = None;
@@ -584,10 +618,7 @@ fn get_detailed_exit_code_keep_going(
         // cause instanceof DetailedException. ArtifactNestedSetEvalException is an execution
         // exception (isExecutionException) but not a DetailedException.
         let detailed = cause.and_then(|cause| match ExecutionExceptionCause::of(cause) {
-            Some(ExecutionExceptionCause::ArtifactNestedSetEval(_)) => None,
-            Some(execution_exception) => {
-                Some(execution_exception.get_execution_detailed_exit_code())
-            }
+            Some(execution_exception) => execution_exception.get_detailed_exit_code(),
             None => detailed_exception_failure_detail(cause).map(blaze_util::DetailedExitCode::of),
         });
         if let Some(detailed) = detailed {
@@ -610,7 +641,12 @@ fn get_detailed_exit_code_keep_going(
         return detailed_exit_code;
     }
     let message = match undetailed_cause {
-        None => "keep_going execution failed without an action failure".to_owned(),
+        None => {
+            blaze_util::bug_report::send_bug_report(&format!(
+                "No exceptions found despite error in {result:?}"
+            ));
+            "keep_going execution failed without an action failure".to_owned()
+        }
         // `undetailedCause.getMessage() + " (" + undetailedCause.getClass().getSimpleName() + ")"`.
         // In an execution evaluation without merged analysis and execution the only cause that
         // is not a DetailedException is ArtifactNestedSetFunction's ArtifactNestedSetEvalException
@@ -618,10 +654,17 @@ fn get_detailed_exit_code_keep_going(
         // ArtifactFunction (ArtifactFunction.java:339), and TopLevelConflictException and
         // BuildDriverFunction's other causes belong to the merged path (processErrors).
         Some(cause) => match ExecutionExceptionCause::of(cause) {
-            Some(ExecutionExceptionCause::ArtifactNestedSetEval(e)) => format!(
-                "keep_going execution failed without an action failure: {e} \
-                 (ArtifactNestedSetEvalException)"
-            ),
+            Some(ExecutionExceptionCause::ArtifactNestedSetEval(e)) => {
+                // `new IllegalStateException(message, undetailedCause)`, whose `toString()` does
+                // not show the cause.
+                blaze_util::bug_report::send_bug_report_throwable(&format!(
+                    "java.lang.IllegalStateException: No detailed exception found in {result:?}"
+                ));
+                format!(
+                    "keep_going execution failed without an action failure: {e} \
+                     (ArtifactNestedSetEvalException)"
+                )
+            }
             _ => unreachable!(
                 "an undetailed cause other than ArtifactNestedSetEvalException in an execution \
                  evaluation: {cause}"
@@ -640,17 +683,32 @@ fn get_detailed_exit_code_keep_going(
 /// `DetailedException` that escaped Skyframe error bubbling as a `BuildFailedException` with its
 /// message and failure detail; anything else with the "unknown" execution exit code.
 ///
-/// PORT: skipped, the `BugReporter.logUnexpected` and non-fatal bug report of the last two
-/// branches (their text prints the `EvaluationResult`). An unchecked exception is a panic in
-/// Blaze, so `Throwables.throwIfUnchecked` has no counterpart here.
+/// PORT: an unchecked exception is a panic in Blaze, so `Throwables.throwIfUnchecked` has no
+/// counterpart here.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:974 SkyframeErrorProcessor.rethrow
-pub fn rethrow_throwable(cause: &SkyError) -> RethrownException {
+pub fn rethrow_throwable(
+    cause: &SkyError,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
+    result_for_debugging: &EvaluationResult,
+) -> RethrownException {
     if let Some(execution_exception) = ExecutionExceptionCause::of(cause) {
-        return rethrow(&execution_exception);
+        return rethrow(&execution_exception, bug_reporter, result_for_debugging);
     }
     if let Some(failure_detail) = detailed_exception_failure_detail(cause) {
         // The exception escaped Skyframe error bubbling, but its failure detail can still be
         // used.
+        // bugReporter.logUnexpected(cause, ...) (SkyframeErrorProcessor.java:1010), through the
+        // reporter as Java does. PORT: the record's cause is the exception's message; its Java
+        // class is not carried by the error value (ruling 2026-12-04).
+        bug_reporter
+            .expect("NullPointerException: bugReporter")
+            .log_unexpected_with_cause(
+                &cause.to_string(),
+                &format!(
+                    "action terminated with unexpected exception with result \
+                     {result_for_debugging:?}"
+                ),
+            );
         // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1014 SkyframeErrorProcessor.rethrow
         return RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
             message: Some(cause.to_string()),
@@ -658,7 +716,11 @@ pub fn rethrow_throwable(cause: &SkyError) -> RethrownException {
             failure_detail,
         });
     }
-    let unknown_exit_code = create_unknown_execution_detailed_exit_code(&cause.to_string());
+    let unknown_exit_code = send_bug_report_and_create_unknown_execution_detailed_exit_code(
+        result_for_debugging,
+        &cause.to_string(),
+        bug_reporter,
+    );
     let failure_detail = unknown_exit_code
         .get_failure_detail()
         .cloned()
@@ -771,35 +833,53 @@ pub fn error_map_in_java_order(
 /// Throws `ViewCreationFailedException` when the root cause is analysis-related. Returns an
 /// `ErrorProcessingResult` (only in --keep_going mode, or action conflict).
 ///
-/// PORT: takes `result.errorMap()` (an `EvaluationResult` cannot be built outside
-/// `blaze_skyframe`, and nothing else of the result is read: `getWalkableGraph()` only feeds the
-/// skipped bug-report logging).
+/// PORT: `bug_reporter` is Java's `@Nullable BugReporter` (:309; a null one fails only where a
+/// report is sent). `walkable_graph` is `result.getWalkableGraph()` (see
+/// [`process_analysis_errors`]).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:306 SkyframeErrorProcessor.processErrors
 pub(crate) fn process_errors(
-    error_map: &[(SkyKey, ErrorInfo)],
+    result: &EvaluationResult,
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     keep_going: bool,
+    keep_edges: bool,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
 ) -> Result<ErrorProcessingResult, ViewCreationFailedException> {
     // processAnalysisErrors: `catch (BuildFailedException | TestExecException unexpected)`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:240 SkyframeErrorProcessor.processAnalysisErrors
-    process_errors_impl(error_map, cycles_reporter, event_handler, keep_going).map_err(
-        |e| match e {
-            ProcessErrorsException::ViewCreationFailed(e) => e,
-            ProcessErrorsException::Rethrown(unexpected) => {
-                panic!(
-                    "IllegalStateException: Unexpected execution phase exception: {unexpected:?}"
-                )
-            }
-        },
+    process_errors_impl(
+        &error_map_in_java_order(result.error_map(), None),
+        result,
+        cycles_reporter,
+        event_handler,
+        keep_going,
+        keep_edges,
+        walkable_graph,
+        bug_reporter,
+        /* include_execution_phase= */ false,
     )
+    .map_err(|e| match e {
+        ProcessErrorsException::ViewCreationFailed(e) => e,
+        ProcessErrorsException::Rethrown(unexpected) => {
+            panic!("IllegalStateException: Unexpected execution phase exception: {unexpected:?}")
+        }
+    })
 }
 
+/// `processErrors` over `error_map`, the result's errors in Java's iteration order; `result` is
+/// the evaluation's, for the text of the bug reports.
+#[allow(clippy::too_many_arguments)]
 fn process_errors_impl(
     error_map: &[(SkyKey, ErrorInfo)],
+    result: &EvaluationResult,
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     keep_going: bool,
+    keep_edges: bool,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
+    include_execution_phase: bool,
 ) -> Result<ErrorProcessingResult, ProcessErrorsException> {
     let mut aggregating_result_builder = ErrorProcessingResult::default();
     let mut no_keep_going_analysis_exception_aspect: Option<ViewCreationFailedException> = None;
@@ -815,8 +895,16 @@ fn process_errors_impl(
         );
 
         let error_key = &get_effective_error_key(error_entry_key);
-        // PORT: skipped, assertValidAnalysisException / assertValidAnalysisOrExecutionException:
-        // they only log the origin of an unexpected exception class (BugReport.logUnexpected).
+        if include_execution_phase {
+            assert_valid_analysis_or_execution_exception(
+                error_info,
+                error_key,
+                walkable_graph,
+                keep_edges,
+            );
+        } else {
+            assert_valid_analysis_exception(error_info, error_key, walkable_graph, keep_edges);
+        }
         let nullable_cause = error_info.get_exception();
         check_state!(
             nullable_cause.is_some() || !error_info.get_cycle_info().is_empty(),
@@ -825,7 +913,8 @@ fn process_errors_impl(
         );
 
         let label = get_label(error_key);
-        let individual_error_processing_result = process_individual_error(error_key, error_info);
+        let individual_error_processing_result =
+            process_individual_error(result, bug_reporter, error_key, error_info);
 
         // For action conflicts, more downstream operations are required to have all the
         // information. We intentionally don't send out any failure event, throw any exception
@@ -856,7 +945,9 @@ fn process_errors_impl(
         } else {
             no_keep_going_analysis_exception_aspect =
                 Some(throw_or_return_aspect_analysis_exception(
+                    result,
                     nullable_cause,
+                    bug_reporter,
                     error_key,
                     execution_exception.as_ref(),
                     /* has_execution_cycle= */
@@ -940,7 +1031,9 @@ fn maybe_post_failure_events_for_non_conflict_error(
 /// `execution_exception` is the cause when `isExecutionException(cause)`.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:473 SkyframeErrorProcessor.throwOrReturnAspectAnalysisException
 fn throw_or_return_aspect_analysis_exception(
+    result: &EvaluationResult,
     cause: Option<&SkyError>,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
     error_key: &SkyKey,
     execution_exception: Option<&ExecutionExceptionCause<'_>>,
     has_execution_cycle: bool,
@@ -950,6 +1043,8 @@ fn throw_or_return_aspect_analysis_exception(
         // cause is not null for execution exceptions.
         return Err(ProcessErrorsException::Rethrown(rethrow(
             execution_exception,
+            bug_reporter,
+            result,
         )));
     }
     // If a --nokeep_going build found a cycle, that means there were no other errors thrown
@@ -1000,6 +1095,8 @@ fn throw_or_return_aspect_analysis_exception(
 /// around 1 single error. `process_errors` will decide what to do with this information.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:514 SkyframeErrorProcessor.processIndividualError
 fn process_individual_error(
+    result: &EvaluationResult,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
     error_key: &SkyKey,
     error_info: &ErrorInfo,
 ) -> IndividualErrorProcessingResult {
@@ -1025,9 +1122,14 @@ fn process_individual_error(
             action_conflicts.put(ace.get_attempted_action(), ace.clone());
             aspect_key_for_conflict_reporting =
                 exception.and_then(|e| aspect_key_of_action_conflict(&**e));
-        } else if let Some(execution_exception) = exception.and_then(ExecutionExceptionCause::of) {
-            execution_detailed_exit_code =
-                Some(execution_exception.get_execution_detailed_exit_code());
+        } else if let Some(exception) =
+            exception.filter(|e| ExecutionExceptionCause::of(e).is_some())
+        {
+            execution_detailed_exit_code = Some(get_execution_detailed_exit_code_from_cause(
+                result,
+                exception,
+                bug_reporter,
+            ));
         } else if !error_info.get_cycle_info().is_empty()
             && is_execution_cycle(error_info.get_cycle_info())
         {
@@ -1049,7 +1151,9 @@ fn process_individual_error(
         return IndividualErrorProcessingResult {
             action_conflicts: ActionConflicts::new(),
             execution_detailed_exit_code: Some(get_execution_detailed_exit_code_from_cause(
+                result,
                 exception,
+                bug_reporter,
             )),
             analysis_root_causes: Vec::new(),
             loading_root_causes: IndexSet::new(),
@@ -1150,9 +1254,11 @@ fn process_individual_error(
             analysis_root_causes = Vec::new();
         }
         _ if execution_exception.is_some() => {
-            let execution_exception = execution_exception.expect("checked");
-            execution_detailed_exit_code =
-                Some(execution_exception.get_execution_detailed_exit_code());
+            execution_detailed_exit_code = Some(get_execution_detailed_exit_code_from_cause(
+                result,
+                exception.expect("the cause of an execution exception"),
+                bug_reporter,
+            ));
             // actionExecutionException.getRootCauses()
             // PORT: the root causes of an execution error only feed the AnalysisFailureEvent of
             // an analysis error (`maybePostFailureEventsForNonConflictError`), which an error
@@ -1210,14 +1316,25 @@ fn process_individual_error(
 
 /// `DetailedException.getDetailedExitCode(cause)`, or the "unknown" execution code.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:643 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
-fn get_execution_detailed_exit_code_from_cause(cause: &SkyError) -> blaze_util::DetailedExitCode {
-    if let Some(execution_exception) = ExecutionExceptionCause::of(cause) {
-        return execution_exception.get_execution_detailed_exit_code();
+fn get_execution_detailed_exit_code_from_cause(
+    result: &EvaluationResult,
+    cause: &SkyError,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
+) -> blaze_util::DetailedExitCode {
+    // DetailedException.getDetailedExitCode(cause).
+    if let Some(detailed_exit_code) =
+        ExecutionExceptionCause::of(cause).and_then(|e| e.get_detailed_exit_code())
+    {
+        return detailed_exit_code;
     }
     if let Some(failure_detail) = detailed_exception_failure_detail(cause) {
         return blaze_util::DetailedExitCode::of(failure_detail);
     }
-    create_unknown_execution_detailed_exit_code(&cause.to_string())
+    send_bug_report_and_create_unknown_execution_detailed_exit_code(
+        result,
+        &cause.to_string(),
+        bug_reporter,
+    )
 }
 
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:665 SkyframeErrorProcessor.logOrPrintWarningsKeepGoing
@@ -1383,6 +1500,117 @@ fn maybe_get_configured_target_cycle_culprit(
     None
 }
 
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:775 SkyframeErrorProcessor.assertValidAnalysisException
+fn assert_valid_analysis_exception(
+    error_info: &ErrorInfo,
+    key: &SkyKey,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    keep_edges: bool,
+) {
+    let Some(cause) = error_info.get_exception() else {
+        // Cycle.
+        return;
+    };
+
+    if convert_to_analysis_exception(cause).is_some() {
+        // Valid exception type.
+        return;
+    }
+
+    log_unexpected_exception_origin(error_info, key, walkable_graph, cause, keep_edges);
+}
+
+/// PORT: `isExecutionException(cause)` is [`ExecutionExceptionCause::of`] (see there for
+/// `TestExecException`).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:792 SkyframeErrorProcessor.assertValidAnalysisOrExecutionException
+fn assert_valid_analysis_or_execution_exception(
+    error_info: &ErrorInfo,
+    key: &SkyKey,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    keep_edges: bool,
+) {
+    let Some(cause) = error_info.get_exception() else {
+        // Cycle.
+        return;
+    };
+
+    if convert_to_analysis_exception(cause).is_some()
+        || ExecutionExceptionCause::of(cause).is_some()
+        || matches!(classify(&**cause), AnalysisException::TopLevelConflict(_))
+    {
+        // Valid exception type.
+        return;
+    }
+
+    log_unexpected_exception_origin(error_info, key, walkable_graph, cause, keep_edges);
+}
+
+/// Walk the graph to find a path to the lowest-level node that threw unexpected exception and log
+/// it.
+///
+/// PORT: `cause.equals(walkableGraph.getException(dep))` is identity (no exception class here
+/// overrides `Object.equals`): the same `Arc`. Java logs in a `finally`, so also when the walk is
+/// interrupted; nothing interrupts it here.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:815 SkyframeErrorProcessor.logUnexpectedExceptionOrigin
+fn log_unexpected_exception_origin(
+    error_info: &ErrorInfo,
+    key: &SkyKey,
+    walkable_graph: &dyn blaze_skyframe::WalkableGraph,
+    cause: &SkyError,
+    keep_edges: bool,
+) {
+    if !keep_edges {
+        // Can't traverse the graph to find the origin.
+        log_unexpected_exception(key, error_info, "direct deps not stored");
+        return;
+    }
+    let mut path: Vec<SkyKey> = Vec::new();
+    let mut current_key = key.clone();
+    loop {
+        path.push(current_key.clone());
+
+        let missing_map =
+            walkable_graph.get_missing_and_exceptions(std::slice::from_ref(&current_key));
+        if missing_map
+            .iter()
+            .any(|(missing_key, exception)| *missing_key == current_key && exception.is_none())
+        {
+            // This can happen in a no-keep-going build, where we don't write the bubbled-up error
+            // nodes to the graph.
+            break;
+        }
+
+        let found_dep = walkable_graph
+            .get_direct_deps(&current_key)
+            .into_iter()
+            .find(|dep| {
+                walkable_graph
+                    .get_exception(dep)
+                    .is_some_and(|exception| Arc::ptr_eq(&exception, cause))
+            });
+        match found_dep {
+            Some(dep) => current_key = dep,
+            None => break,
+        }
+    }
+    // The path's `List.toString()`.
+    let path_text = format!(
+        "[{}]",
+        path.iter()
+            .map(|k| format!("{k:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    log_unexpected_exception(key, error_info, &path_text);
+}
+
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:856 SkyframeErrorProcessor.logUnexpectedException
+fn log_unexpected_exception(key: &SkyKey, error_info: &ErrorInfo, extra_info: &str) {
+    blaze_util::bug_report::log_unexpected(&format!(
+        "Unexpected analysis error: {key:?} -> {error_info:?}, ({extra_info})"
+    ));
+}
+
 /// `convertToAnalysisException(cause)`, reduced to what its callers read:
 /// `getDetailedExitCode().getFailureDetail()` of the `DetailedException`, `None` where Java
 /// returns null.
@@ -1464,6 +1692,80 @@ pub fn is_execution_cycle(cycle_info_collection: &[CycleInfo]) -> bool {
 mod tests {
     use super::*;
     use blaze_events::StoredEventHandler;
+
+    /// `EvaluationResult.builder().addError(key, errorInfo).build()` for each entry.
+    fn result_of(error_map: &[(SkyKey, ErrorInfo)]) -> EvaluationResult {
+        EvaluationResult {
+            values: Vec::new(),
+            errors: error_map.to_vec(),
+            catastrophe: None,
+        }
+    }
+
+    /// `process_execution_errors` with the test's error map, `keepEdges = true` (as
+    /// SkyframeErrorProcessorTest.java:75), an empty graph and the default reporter.
+    fn process_execution_errors_of(
+        error_map: &[(SkyKey, ErrorInfo)],
+        event_handler: &Arc<dyn ExtendedEventHandler>,
+        keep_going: bool,
+        skyframe_error_handling_refactor: bool,
+    ) -> Result<ErrorProcessingResult, RethrownException> {
+        process_execution_errors_reporting_to(
+            error_map,
+            event_handler,
+            keep_going,
+            skyframe_error_handling_refactor,
+            &*blaze_util::bug_report::default_instance(),
+        )
+    }
+
+    /// [`process_execution_errors_of`] with the given bug reporter.
+    fn process_execution_errors_reporting_to(
+        error_map: &[(SkyKey, ErrorInfo)],
+        event_handler: &Arc<dyn ExtendedEventHandler>,
+        keep_going: bool,
+        skyframe_error_handling_refactor: bool,
+        bug_reporter: &dyn blaze_util::bug_report::BugReporter,
+    ) -> Result<ErrorProcessingResult, RethrownException> {
+        super::process_execution_errors(
+            &result_of(error_map),
+            error_map,
+            &CyclesReporter::new(Vec::new()),
+            event_handler,
+            keep_going,
+            /* keep_edges= */ true,
+            &blaze_skyframe::EvaluatorBuilder::new().build(),
+            bug_reporter,
+            skyframe_error_handling_refactor,
+        )
+    }
+
+    /// Blaze-only test helper: a reporter that records its reports as the exceptions'
+    /// `toString()` texts, with the two `logUnexpected` overrides of
+    /// BuildIntegrationTestCase.RecordingBugReporter (BuildIntegrationTestCase.java:1255, :1272,
+    /// :1278), which record an `IllegalStateException` of the message instead of throwing. That
+    /// class lives in a crate that depends on this one.
+    #[derive(Default)]
+    struct RecordingBugReporter(std::sync::Mutex<Vec<String>>);
+
+    impl blaze_util::bug_report::BugReporter for RecordingBugReporter {
+        fn log_unexpected(&self, message: &str) {
+            self.send_bug_report(&format!("java.lang.IllegalStateException: {message}"));
+        }
+
+        fn log_unexpected_with_cause(&self, _exception: &str, message: &str) {
+            // `new IllegalStateException(message, e)`, whose `toString()` does not show the cause.
+            self.send_bug_report(&format!("java.lang.IllegalStateException: {message}"));
+        }
+
+        fn send_bug_report(&self, exception: &str) {
+            self.0.lock().unwrap().push(exception.to_owned());
+        }
+
+        fn send_non_fatal_bug_report(&self, exception: &str) {
+            self.0.lock().unwrap().push(exception.to_owned());
+        }
+    }
     use blaze_skyframe::{SkyFunctionException, Transience};
 
     fn analysis_error_key() -> ConfiguredTargetKey {
@@ -1490,10 +1792,6 @@ mod tests {
         )
     }
 
-    /// PORT: the Java test is parameterized over `includeExecutionPhase`; only the analysis
-    /// half (`false`) is ported. It asserts that the thrown exception's cause is the analysis
-    /// exception; the port keeps the cause's message in the exception's message
-    /// (`ViewCreationFailedException.combineMessages`).
     /// Blaze-only test (no Java test calls `processExecutionErrors`): with the refactor, an
     /// analysis-phase exception during execution is a crash
     /// (SkyframeErrorProcessor.java:266).
@@ -1503,34 +1801,32 @@ mod tests {
     )]
     fn process_execution_errors_with_refactor_crashes_on_an_analysis_exception() {
         let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
-        let _ = super::process_execution_errors(
+        let _ = process_execution_errors_of(
             &[(SkyKey::new(analysis_error_key()), analysis_error_info())],
-            None,
-            &CyclesReporter::new(Vec::new()),
             &event_handler,
             /* keep_going= */ false,
             /* skyframe_error_handling_refactor= */ true,
         );
     }
 
-    /// Blaze-only test: without the refactor (`processResult`), a `DetailedException` rethrows
-    /// as a `BuildFailedException` with its message and failure detail without keep_going, and
-    /// gives the build's exit code with keep_going (SkyframeErrorProcessor.java:900, :936,
-    /// :1008-1015).
+    /// Blaze-only test: without the refactor (`processResult`) and without keep_going, a
+    /// `DetailedException` rethrows as a `BuildFailedException` with its failure detail after
+    /// `bugReporter.logUnexpected` (SkyframeErrorProcessor.java:900, :936, :1008-1015).
     #[test]
-    fn process_execution_errors_without_refactor_is_process_result() {
+    fn blaze_only_process_execution_errors_without_refactor_no_keep_going_rethrows_and_logs_unexpected()
+     {
         let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
         let error_map = [(SkyKey::new(analysis_error_key()), analysis_error_info())];
         let expected =
             detailed_exception_failure_detail(analysis_error_info().get_exception().unwrap())
                 .expect("a DetailedException");
-        match super::process_execution_errors(
+        let bug_reporter = RecordingBugReporter::default();
+        match process_execution_errors_reporting_to(
             &error_map,
-            None,
-            &CyclesReporter::new(Vec::new()),
             &event_handler,
             /* keep_going= */ false,
             /* skyframe_error_handling_refactor= */ false,
+            &bug_reporter,
         ) {
             Err(RethrownException::BuildFailed {
                 error: crate::build_tool::BuildToolError::BuildFailed { failure_detail, .. },
@@ -1538,10 +1834,30 @@ mod tests {
             }) => assert_eq!(failure_detail, expected),
             other => panic!("expected a BuildFailedException, got {other:?}"),
         }
-        let result = super::process_execution_errors(
+        let reports = bug_reporter.0.lock().unwrap().clone();
+        assert_eq!(reports.len(), 1, "bug reports: {reports:?}");
+        // The rest of the text is the result's printed form (REMAINING row 48), not asserted.
+        assert!(
+            reports[0].starts_with(
+                "java.lang.IllegalStateException: action terminated with unexpected exception \
+                 with result "
+            ),
+            "bug report: {}",
+            reports[0]
+        );
+    }
+
+    /// Blaze-only test: without the refactor (`processResult`) and with keep_going, a
+    /// `DetailedException` gives the build's exit code (SkyframeErrorProcessor.java:900, :936).
+    #[test]
+    fn blaze_only_process_execution_errors_without_refactor_keep_going_is_process_result() {
+        let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
+        let error_map = [(SkyKey::new(analysis_error_key()), analysis_error_info())];
+        let expected =
+            detailed_exception_failure_detail(analysis_error_info().get_exception().unwrap())
+                .expect("a DetailedException");
+        let result = process_execution_errors_of(
             &error_map,
-            None,
-            &CyclesReporter::new(Vec::new()),
             &event_handler,
             /* keep_going= */ true,
             /* skyframe_error_handling_refactor= */ false,
@@ -1555,34 +1871,48 @@ mod tests {
         );
     }
 
+    /// PORT: Java asserts that the thrown exception's cause is the analysis exception; the port
+    /// keeps the cause's message in the exception's message
+    /// (`ViewCreationFailedException.combineMessages`). The test parameter
+    /// `includeExecutionPhase` is the loop.
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/SkyframeErrorProcessorTest.java:46 SkyframeErrorProcessorTest.testProcessErrors_analysisErrorNoKeepGoing_throwsException
     #[test]
     fn test_process_errors_analysis_error_no_keep_going_throws_exception() {
-        let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
-        let thrown = process_errors(
-            &[(SkyKey::new(analysis_error_key()), analysis_error_info())],
-            &CyclesReporter::new(Vec::new()),
-            &event_handler,
-            /* keep_going= */ false,
-        )
-        .expect_err("ViewCreationFailedException");
-        assert_eq!(
-            thrown.get_message(),
-            "Analysis of target '//analysis_err:analysis_err' failed; build aborted: analysis \
-             exception"
-        );
-        // maybeContextualizeFailureDetail: the cause's failure detail, its message prefixed.
-        assert_eq!(
-            thrown.get_failure_detail(),
-            &FailureDetail {
-                message: "Analysis of target '//analysis_err:analysis_err' failed; build \
-                          aborted: analysis exception"
-                    .to_owned(),
-                category: Some(Category::Analysis(failure_details::Analysis {
-                    code: failure_details::analysis::Code::ConfiguredValueCreationFailed as i32,
-                })),
-            }
-        );
+        for include_execution_phase in [false, true] {
+            let event_handler: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
+            let result = result_of(&[(SkyKey::new(analysis_error_key()), analysis_error_info())]);
+            let thrown = match process_errors_impl(
+                &error_map_in_java_order(result.error_map(), None),
+                &result,
+                &CyclesReporter::new(Vec::new()),
+                &event_handler,
+                /* keep_going= */ false,
+                /* keep_edges= */ true,
+                &blaze_skyframe::EvaluatorBuilder::new().build(),
+                /* bug_reporter= */ None,
+                include_execution_phase,
+            ) {
+                Err(ProcessErrorsException::ViewCreationFailed(e)) => e,
+                other => panic!("expected a ViewCreationFailedException, got {other:?}"),
+            };
+            assert_eq!(
+                thrown.get_message(),
+                "Analysis of target '//analysis_err:analysis_err' failed; build aborted: \
+                 analysis exception"
+            );
+            // maybeContextualizeFailureDetail: the cause's failure detail, its message prefixed.
+            assert_eq!(
+                thrown.get_failure_detail(),
+                &FailureDetail {
+                    message: "Analysis of target '//analysis_err:analysis_err' failed; build \
+                              aborted: analysis exception"
+                        .to_owned(),
+                    category: Some(Category::Analysis(failure_details::Analysis {
+                        code: failure_details::analysis::Code::ConfiguredValueCreationFailed as i32,
+                    })),
+                }
+            );
+        }
     }
 
     /// The keep_going half of `processErrors` for the same error
@@ -1593,10 +1923,13 @@ mod tests {
         let stored = Arc::new(StoredEventHandler::new());
         let event_handler: Arc<dyn ExtendedEventHandler> = stored.clone();
         let result = process_errors(
-            &[(SkyKey::new(analysis_error_key()), analysis_error_info())],
+            &result_of(&[(SkyKey::new(analysis_error_key()), analysis_error_info())]),
             &CyclesReporter::new(Vec::new()),
             &event_handler,
             /* keep_going= */ true,
+            /* keep_edges= */ true,
+            &blaze_skyframe::EvaluatorBuilder::new().build(),
+            /* bug_reporter= */ None,
         )
         .expect("no exception with keep_going");
         assert!(result.has_analysis_error());
@@ -1679,30 +2012,42 @@ impl<'a> ExecutionExceptionCause<'a> {
         None
     }
 
-    /// `DetailedException.getDetailedExitCode(cause)`, or the "unknown" code for a cause that is
-    /// not a `DetailedException`.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:643 SkyframeErrorProcessor.getExecutionDetailedExitCodeFromCause
-    pub fn get_execution_detailed_exit_code(&self) -> blaze_util::DetailedExitCode {
+    /// `DetailedException.getDetailedExitCode(cause)` of an execution exception: its code, or
+    /// `None` for `ArtifactNestedSetEvalException`, which is not a `DetailedException`
+    /// (callers that need the "unknown" code go through
+    /// `get_execution_detailed_exit_code_from_cause`, which sends its bug report).
+    pub fn get_detailed_exit_code(&self) -> Option<blaze_util::DetailedExitCode> {
         match self {
-            ExecutionExceptionCause::ActionExecution(e) => {
-                blaze_util::DetailedExitCode::of(e.get_failure_detail().clone())
-            }
-            ExecutionExceptionCause::InputFileError(e) => e.detailed_exit_code.clone(),
-            ExecutionExceptionCause::TopLevelOutput(e) => e.detailed_exit_code.clone(),
-            ExecutionExceptionCause::ArtifactNestedSetEval(e) => {
-                create_unknown_execution_detailed_exit_code(&e.to_string())
-            }
+            ExecutionExceptionCause::ActionExecution(e) => Some(blaze_util::DetailedExitCode::of(
+                e.get_failure_detail().clone(),
+            )),
+            ExecutionExceptionCause::InputFileError(e) => Some(e.detailed_exit_code.clone()),
+            ExecutionExceptionCause::TopLevelOutput(e) => Some(e.detailed_exit_code.clone()),
+            ExecutionExceptionCause::ArtifactNestedSetEval(_) => None,
         }
     }
 }
 
-/// The exit code of an execution exception without a `DetailedExitCode`.
+/// The exit code of an execution exception without a `DetailedExitCode`, after a non-fatal bug
+/// report. `cause_message` is the cause's `getMessage()`.
 ///
-/// PORT: skipped, the non-fatal bug report Java sends first.
+/// PORT: `bug_reporter` may be `None` as Java's may be null (`processErrors`' `@Nullable`,
+/// :309); the report then fails as Java's call on null does.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:653 SkyframeErrorProcessor.sendBugReportAndCreateUnknownExecutionDetailedExitCode
-pub fn create_unknown_execution_detailed_exit_code(
+pub fn send_bug_report_and_create_unknown_execution_detailed_exit_code(
+    result: &EvaluationResult,
     cause_message: &str,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
 ) -> blaze_util::DetailedExitCode {
+    // An undetailed exception means we may incorrectly attribute responsibility for the failure:
+    // we need to fix that. `new IllegalStateException(message, cause)`, whose `toString()` does
+    // not show the cause.
+    bug_reporter
+        .expect("NullPointerException: bugReporter")
+        .send_non_fatal_bug_report(&format!(
+            "java.lang.IllegalStateException: action terminated with unexpected exception with \
+             result {result:?}"
+        ));
     let message =
         format!("Unexpected exception, please file an issue with the Bazel team: {cause_message}");
     blaze_util::DetailedExitCode::of(FailureDetail {
@@ -1739,7 +2084,11 @@ impl RethrownException {
 ///
 /// PORT: returns the `BuildFailedException` (or the `TestExecException`) it throws.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:974 SkyframeErrorProcessor.rethrow
-pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
+pub fn rethrow(
+    cause: &ExecutionExceptionCause<'_>,
+    bug_reporter: Option<&dyn blaze_util::bug_report::BugReporter>,
+    result_for_debugging: &EvaluationResult,
+) -> RethrownException {
     if let ExecutionExceptionCause::ActionExecution(e) = cause
         && e.is_caused_by_test_exec_exception()
     {
@@ -1758,9 +2107,8 @@ pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
                 message = format!("{} {}", action.location, message);
             }
             let failure_detail = cause
-                .get_execution_detailed_exit_code()
-                .get_failure_detail()
-                .cloned()
+                .get_detailed_exit_code()
+                .and_then(|code| code.get_failure_detail().cloned())
                 .expect("NullPointerException: detailedExitCode");
             RethrownException::BuildFailed {
                 error: crate::build_tool::BuildToolError::BuildFailed {
@@ -1805,12 +2153,15 @@ pub fn rethrow(cause: &ExecutionExceptionCause<'_>) -> RethrownException {
         // We encountered an exception we don't think we should have encountered. This can
         // indicate an exception-processing bug in our code, such as lower level exceptions not
         // being properly handled, or in our expectations in this method.
-        ExecutionExceptionCause::ArtifactNestedSetEval(_) => {
-            let failure_detail = cause
-                .get_execution_detailed_exit_code()
-                .get_failure_detail()
-                .cloned()
-                .expect("NullPointerException: unknownExitCode.getFailureDetail()");
+        ExecutionExceptionCause::ArtifactNestedSetEval(e) => {
+            let failure_detail = send_bug_report_and_create_unknown_execution_detailed_exit_code(
+                result_for_debugging,
+                &e.to_string(),
+                bug_reporter,
+            )
+            .get_failure_detail()
+            .cloned()
+            .expect("NullPointerException: unknownExitCode.getFailureDetail()");
             // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:1021 SkyframeErrorProcessor.rethrow
             RethrownException::build_failed(crate::build_tool::BuildToolError::BuildFailed {
                 message: Some(failure_detail.message.clone()),

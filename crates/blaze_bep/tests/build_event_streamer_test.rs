@@ -20,7 +20,7 @@ use blaze_bep::events::actions_events::{
 use blaze_bep::events::buildtool_events::{
     BuildResultData, BuildStartingData, BuildStartingEvent, build_complete_event,
 };
-use blaze_bep::events::completion_context::{CompletionContext, ImportantInputMap};
+use blaze_bep::events::completion_context::CompletionContext;
 use blaze_bep::runtime::build_event_streamer::{
     BuildEventStreamer, Builder, OutErrProvider, construct_oom_exit_message, consume_as_pairs,
 };
@@ -332,12 +332,15 @@ impl BuildEvent for GenericArtifactReportingEvent {
         &self,
         _output_group_file_modes: &OutputGroupFileModes,
     ) -> Option<ReportedArtifacts> {
-        let mut important_input_map = ImportantInputMap::new();
+        let mut important_input_map = blaze_exec::actions::ActionInputMap::new();
         for artifact_set in &self.artifacts {
             for artifact in artifact_set.to_list().iter() {
                 // This is good enough to make the tests pass because they don't care about the
                 // metadata.
-                important_input_map.put(artifact.clone(), FileArtifactValue::MissingFileMarker);
+                important_input_map.put(
+                    blaze_exec::actions::action_adapters::artifact_input(artifact),
+                    FileArtifactValue::MissingFileMarker,
+                );
             }
         }
         Some(ReportedArtifacts::new(

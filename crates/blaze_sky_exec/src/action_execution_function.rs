@@ -4314,10 +4314,10 @@ mod timestamp_builder_tests {
     /// `checkForUnsoundDirectoryInputs` does not warn about the source directory input: Bazel
     /// tracks source directories by default (TrackSourceDirectoriesFlag).
     ///
-    /// PORT: Java's DirectoryArtifactWarningTest runs with
-    /// `-DBAZEL_TRACK_SOURCE_DIRECTORIES=0` and expects the input warning ("input 'x/dir' of //x:x
-    /// is a directory; dependency checking of directories is unsound"); Blaze has no JVM
-    /// property, so the warning cannot be produced.
+    /// Java's DirectoryArtifactWarningTest runs with `-DBAZEL_TRACK_SOURCE_DIRECTORIES=0` and
+    /// expects the input warning; its port is blaze_buildtool_testing's
+    /// tests/directory_artifact_warning_test.rs, a test binary of its own that sets the flag to
+    /// "0". This test keeps the default path.
     #[test]
     fn unsound_directory_input_and_output() {
         let f = Fixture::new();

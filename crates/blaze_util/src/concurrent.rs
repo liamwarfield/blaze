@@ -53,6 +53,9 @@ pub mod named_fork_join_pool;
 pub mod quiescing_executor;
 pub mod quiescing_executors;
 pub mod synchronous_queue;
+pub mod thread_local_random;
+#[cfg(test)]
+mod thread_local_random_test;
 pub mod thread_per_task_executor;
 #[cfg(test)]
 mod thread_per_task_executor_test;

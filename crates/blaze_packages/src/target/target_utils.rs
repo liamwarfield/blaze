@@ -13,6 +13,7 @@ use crate::attribute::AttributeMap;
 use crate::attribute::DependencyFilter;
 use crate::attribute::NonconfigurableAttributeMapper;
 use crate::exceptions::NoSuchThingException;
+use crate::execution_requirements;
 use crate::target::Rule;
 use crate::target::RuleOrMacroInstance;
 use crate::target::Target;
@@ -23,14 +24,6 @@ use crate::types::Type;
 // *_test / test_suite attribute that used to specify constraint keywords.
 // Java: com/google/devtools/build/lib/packages/TargetUtils.java:51 TargetUtils.CONSTRAINTS_ATTR
 const CONSTRAINTS_ATTR: &str = "tags";
-
-/// Java `ExecutionRequirements.LOCAL`.
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java ExecutionRequirements.LOCAL
-const EXECUTION_REQUIREMENTS_LOCAL: &str = "local";
-
-/// Java `ExecutionRequirements.WORKER_KEY_MNEMONIC`.
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java ExecutionRequirements.WORKER_KEY_MNEMONIC
-const EXECUTION_REQUIREMENTS_WORKER_KEY_MNEMONIC: &str = "worker-key-mnemonic";
 
 // We don't want to pollute the execution info with random things, and we also need to reserve
 // some internal tags that we don't allow to be set on targets. We also don't want to
@@ -45,8 +38,8 @@ fn legal_exec_info_keys(tag: &str) -> bool {
         || tag.starts_with("supports-")
         || tag.starts_with("disable-")
         || tag.starts_with("cpu:")
-        || tag == EXECUTION_REQUIREMENTS_LOCAL
-        || tag == EXECUTION_REQUIREMENTS_WORKER_KEY_MNEMONIC
+        || tag == execution_requirements::LOCAL
+        || tag == execution_requirements::WORKER_KEY_MNEMONIC
         || tag.starts_with("resources:")
 }
 

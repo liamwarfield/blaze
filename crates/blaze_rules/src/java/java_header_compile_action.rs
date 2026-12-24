@@ -27,6 +27,7 @@ use blaze_actions::actions::action_environment::ActionEnvironment;
 use blaze_actions::actions::action_key_context::ActionKeyContext;
 use blaze_actions::actions::action_owner::ActionOwner;
 use blaze_actions::actions::command_lines::CommandLines;
+use blaze_actions::actions::execution_requirements::SUPPORTS_PATH_MAPPING;
 use blaze_actions::actions::param_file_info::ParamFileInfo;
 use blaze_actions::actions::parameter_file::ParameterFileType;
 use blaze_actions::actions::path_mapper::OutputPathsMode;
@@ -75,9 +76,6 @@ const SPAWN_ACTION_GUID: &str = "ebd6fce3-093e-45ee-adb6-bf513b602f0d";
 /// `JavaCompileActionBuilder.MNEMONIC`.
 // Java: com/google/devtools/build/lib/rules/java/JavaCompileActionBuilder.java:57 JavaCompileActionBuilder.MNEMONIC
 const JAVAC_MNEMONIC: &str = "Javac";
-
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:403 ExecutionRequirements.SUPPORTS_PATH_MAPPING
-const SUPPORTS_PATH_MAPPING: &str = "supports-path-mapping";
 
 /// Action for Java header compilation.
 // Java: com/google/devtools/build/lib/rules/java/JavaHeaderCompileAction.java:76 JavaHeaderCompileAction

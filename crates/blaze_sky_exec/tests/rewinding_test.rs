@@ -3319,15 +3319,7 @@ trait EventReportingArtifacts {
     fn artifacts_by_output_group(
         &self,
     ) -> &[(String, blaze_sky_exec::events::ArtifactsInOutputGroup)];
-    fn important_input_map(&self) -> &[(Artifact, FileArtifactValue)];
-    #[allow(clippy::type_complexity)]
-    fn important_tree_artifacts(
-        &self,
-    ) -> &[(
-        Artifact,
-        FileArtifactValue,
-        Vec<(Artifact, FileArtifactValue)>,
-    )];
+    fn completion_context(&self) -> &blaze_exec::actions::completion_context::CompletionContext;
 }
 
 macro_rules! event_reporting_artifacts {
@@ -3338,17 +3330,10 @@ macro_rules! event_reporting_artifacts {
             ) -> &[(String, blaze_sky_exec::events::ArtifactsInOutputGroup)] {
                 &self.artifacts_by_output_group
             }
-            fn important_input_map(&self) -> &[(Artifact, FileArtifactValue)] {
-                &self.important_input_map
-            }
-            fn important_tree_artifacts(
+            fn completion_context(
                 &self,
-            ) -> &[(
-                Artifact,
-                FileArtifactValue,
-                Vec<(Artifact, FileArtifactValue)>,
-            )] {
-                &self.important_tree_artifacts
+            ) -> &blaze_exec::actions::completion_context::CompletionContext {
+                &self.completion_context
             }
         }
     };
@@ -3357,9 +3342,8 @@ event_reporting_artifacts!(blaze_sky_exec::events::TargetCompleteEvent);
 event_reporting_artifacts!(blaze_sky_exec::events::AspectCompleteEvent);
 
 /// `event.reportedArtifacts(OutputGroupFileModes.DEFAULT)` (every important output group:
-/// `TargetCompleteEvent.toReportedArtifacts`) visited by the event's `CompletionContext` (built
-/// from its important input map, as the build event stream builds it), compared with the exec
-/// paths of `expected_root_relative_paths`.
+/// `TargetCompleteEvent.toReportedArtifacts`) visited by the event's `CompletionContext`,
+/// compared with the exec paths of `expected_root_relative_paths`.
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3587 RewindingTestsHelper.assertOutputsReported
 fn assert_outputs_reported(
     test_case: &mut BuildIntegrationTestCase,
@@ -3367,17 +3351,8 @@ fn assert_outputs_reported(
     event: &dyn EventReportingArtifacts,
     expected_root_relative_paths: &[&str],
 ) {
-    use blaze_bep::events::completion_context::{
-        ArtifactReceiver, CompletionContext, ImportantInputMap,
-    };
-    let mut important_input_map = ImportantInputMap::new();
-    for (artifact, metadata) in event.important_input_map() {
-        important_input_map.put(artifact.clone(), metadata.clone());
-    }
-    for (tree, metadata, children) in event.important_tree_artifacts() {
-        important_input_map.put_tree_artifact(tree.clone(), metadata.clone(), children.clone());
-    }
-    let completion_context = CompletionContext::new(important_input_map, false);
+    use blaze_exec::actions::completion_context::ArtifactReceiver;
+    let completion_context = event.completion_context();
     struct ExecPaths(Vec<String>);
     impl ArtifactReceiver for ExecPaths {
         fn accept(&mut self, artifact: &Artifact, _metadata: &FileArtifactValue) {

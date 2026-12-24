@@ -223,6 +223,7 @@ pub fn configure_targets(
     label_to_target_map: &IndexMap<Label, Target>,
     ct_keys: &[ConfiguredTargetKey],
     top_level_aspects_keys: &[TopLevelAspectsKey],
+    bug_reporter: &dyn blaze_util::bug_report::BugReporter,
     keep_going: bool,
     check_for_action_conflicts: bool,
     executors: &dyn blaze_util::concurrent::quiescing_executors::QuiescingExecutors,
@@ -339,6 +340,9 @@ pub fn configure_targets(
         skyframe_executor.get_cycles_reporter(),
         &event_handler,
         keep_going,
+        skyframe_executor.tracks_state_for_incrementality(),
+        &*skyframe_executor.get_walkable_graph(),
+        bug_reporter,
     )?;
 
     // ImmutableMap.builder().putAll(interTargetConflicts)
@@ -1548,6 +1552,7 @@ pub fn analyze_and_execute_targets(
     tests_to_run: Option<&IndexSet<Label>>,
     label_target_map: &IndexMap<Label, Target>,
     explicit_target_patterns: &IndexSet<Label>,
+    bug_reporter: &dyn blaze_util::bug_report::BugReporter,
     keep_going: bool,
     skip_incompatible_explicit_targets: bool,
     check_for_action_conflicts: bool,
@@ -1841,6 +1846,9 @@ pub fn analyze_and_execute_targets(
                             skyframe_executor.get_cycles_reporter(),
                             &event_handler,
                             keep_going,
+                            skyframe_executor.tracks_state_for_incrementality(),
+                            &*skyframe_executor.get_walkable_graph(),
+                            bug_reporter,
                             &args.top_level_artifact_context_flags,
                         )?
                         .execution_detailed_exit_code()
@@ -1884,6 +1892,9 @@ pub fn analyze_and_execute_targets(
                         skyframe_executor.get_cycles_reporter(),
                         &event_handler,
                         keep_going,
+                        skyframe_executor.tracks_state_for_incrementality(),
+                        &*skyframe_executor.get_walkable_graph(),
+                        bug_reporter,
                         &args.top_level_artifact_context_flags,
                     )?
                     .execution_detailed_exit_code()
@@ -1961,6 +1972,9 @@ pub fn analyze_and_execute_targets(
         skyframe_executor.get_cycles_reporter(),
         &event_handler,
         keep_going,
+        skyframe_executor.tracks_state_for_incrementality(),
+        &*skyframe_executor.get_walkable_graph(),
+        bug_reporter,
         &args.top_level_artifact_context_flags,
     )?;
     detailed_exit_codes.push(

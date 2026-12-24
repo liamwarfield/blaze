@@ -37,12 +37,14 @@ pub mod action_cache_checker;
 pub mod action_execution;
 pub mod action_execution_metadata;
 pub mod action_input;
+pub mod action_input_map;
 pub mod action_output_directory_helper;
 pub mod action_progress_event;
 pub mod action_template;
 pub mod action_upload_finished_event;
 pub mod action_upload_started_event;
 pub mod cache;
+pub mod completion_context;
 pub mod exec_exception;
 pub mod execution_requirements;
 pub mod fail_action;
@@ -71,6 +73,7 @@ pub use action_execution_metadata::{
 pub use action_input::{
     ActionInput, ActionInputRef, Artifact, BasicActionInput, HierarchicalPath, InputMapping,
 };
+pub use action_input_map::ActionInputMap;
 pub use action_template::{
     ActionConflictPayload, ActionTemplate, ActionTemplateError, action_template_expansion_key,
     as_action_template, register_action_template, set_action_template_expansion_key_factory,

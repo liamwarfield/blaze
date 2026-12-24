@@ -52,7 +52,6 @@ use blaze_bep::events::buildtool_events::{
     BuildResultData, BuildStartingData, BuildStartingEvent, ConvenienceSymlinksIdentifiedEvent,
     build_complete_event, testing_complete_event,
 };
-use blaze_bep::events::completion_context::{CompletionContext, ImportantInputMap};
 use blaze_bep::events::pkgcache_events::PatternExpandingErrorEvent;
 use blaze_bep::events::target_complete_event::{
     ArtifactsInOutputGroup, Cause, CompletedTargetData, TargetCompleteEvent,
@@ -197,8 +196,6 @@ struct Shared {
     /// `skyframeActionExecutor.publishTargetSummaries()`
     /// (`BuildEventProtocolOptions.publishTargetSummary`).
     announce_target_summary: bool,
-    /// `TopLevelArtifactContext.expandFilesets()` (`BuildEventProtocolOptions.expandFilesets`).
-    expand_filesets: bool,
     /// `BuildEventStreamOptions.publishAllActions`.
     publish_all_actions: bool,
     /// `CommandEnvironment.buildInfoPosted` (set by its `gotBuildInfo` subscription).
@@ -431,7 +428,7 @@ impl EventBus for BepSubscriber {
             return;
         }
         if let Some(e) = downcast_event::<SkyAspectCompleteEvent>(&event) {
-            let converted = convert_aspect_complete(shared, e);
+            let converted = convert_aspect_complete(e);
             let failed = converted.failed();
             shared.streamer.build_event(Arc::new(converted));
             // Java: com/google/devtools/build/lib/runtime/TargetSummaryPublisher.java:238 TargetSummaryPublisher.aspectComplete
@@ -475,18 +472,8 @@ fn convert_target_complete(shared: &Shared, e: &SkyTargetCompleteEvent) -> Targe
                 e.label, e.configuration_checksum
             )
         });
-    // CompletionContext.create(expandFilesets, importantInputMap, pathResolverFactory).
-    let mut important_input_map = ImportantInputMap::new();
-    for (artifact, metadata) in &e.important_input_map {
-        important_input_map.put(artifact.clone(), metadata.clone());
-    }
-    for (tree, metadata, children) in &e.important_tree_artifacts {
-        important_input_map.put_tree_artifact(tree.clone(), metadata.clone(), children.clone());
-    }
-    let ctx = Arc::new(CompletionContext::new(
-        important_input_map,
-        shared.expand_filesets,
-    ));
+    // The CompletionContext that CompletionFunction made (CompletionFunction.java:238-240).
+    let ctx = e.completion_context.clone();
     // artifactsToBuild.getAllArtifactsByOutputGroup() (succeeded) or the
     // SuccessfulArtifactFilter-filtered groups (failed).
     let outputs: IndexMap<String, ArtifactsInOutputGroup> = e
@@ -687,22 +674,10 @@ impl Shared {
 /// top-level aspect.
 // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:78 AspectCompletor.createSucceeded
 // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:61 AspectCompletor.createFailed
-fn convert_aspect_complete(
-    shared: &Shared,
-    e: &SkyAspectCompleteEvent,
-) -> AspectCompleteBuildEvent {
+fn convert_aspect_complete(e: &SkyAspectCompleteEvent) -> AspectCompleteBuildEvent {
     let aspect_key = aspect_key_of(&e.aspect_key);
-    let mut important_input_map = ImportantInputMap::new();
-    for (artifact, metadata) in &e.important_input_map {
-        important_input_map.put(artifact.clone(), metadata.clone());
-    }
-    for (tree, metadata, children) in &e.important_tree_artifacts {
-        important_input_map.put_tree_artifact(tree.clone(), metadata.clone(), children.clone());
-    }
-    let ctx = Arc::new(CompletionContext::new(
-        important_input_map,
-        shared.expand_filesets,
-    ));
+    // The CompletionContext that CompletionFunction made (CompletionFunction.java:238-240).
+    let ctx = e.completion_context.clone();
     let outputs: IndexMap<String, ArtifactsInOutputGroup> = e
         .artifacts_by_output_group
         .iter()
@@ -1941,7 +1916,6 @@ impl BepCommandSupport {
             targets: Mutex::new(IndexMap::new()),
             announce_target_summary: bep_options.publish_target_summary,
             target_summary_publisher,
-            expand_filesets: bep_options.expand_filesets,
             publish_all_actions: bes_stream_options.publish_all_actions,
             build_info_posted: AtomicBool::new(false),
         });

@@ -1912,7 +1912,8 @@ fn cached_executable_response(output_file: Option<&str>) -> io::Result<Option<Ex
 /// variables added to the server's environment and stderr into stdout; the output's lines are
 /// joined with `\n` and trimmed. A command that cannot start is the `IOException` of
 /// `ProcessBuilder.start`; a timeout, an exit code other than 0 and an output that is not JSON
-/// are `PluggableAuthException`s; the process is destroyed (SIGTERM) after it.
+/// are `PluggableAuthException`s, and so is an interrupt of the wait; the process is destroyed
+/// (SIGTERM) after it, without waiting for it.
 // Java: com/google/auth/oauth2/PluggableAuthHandler.java:182 PluggableAuthHandler.getExecutableResponse
 // (google-auth-library 1.24.1)
 fn executable_response(
@@ -1921,45 +1922,33 @@ fn executable_response(
 ) -> io::Result<ExecutableResponse> {
     let command = source.command.clone().unwrap_or_default();
     // Splitter.on(" ").splitToList(command): empty pieces are kept.
-    let components: Vec<&str> = command.split(' ').collect();
-    let (reader, writer) = std::io::pipe()?;
-    let mut process_builder = std::process::Command::new(components[0]);
-    process_builder
-        .args(&components[1..])
-        .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        // ProcessBuilder's default stdin is a pipe from the parent (Redirect.PIPE), which the
-        // library never writes or closes: it stays open while the process runs (the
-        // `ChildStdin` lives in `process` until this function returns).
-        .stdin(std::process::Stdio::piped())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    // Java: com/google/auth/oauth2/PluggableAuthHandler.java:196 (processBuilder.start(), no
-    // working directory)
-    let mut process = process_builder.spawn().map_err(|e| {
-        io_exception(match e.raw_os_error() {
-            // PORT: deviation: std reports its own failures in the parent (a fork or
-            // clone's EAGAIN or ENOMEM, its pipes) with a raw errno too, which cannot be
-            // told from the child's; for those Java prints its parent-side form
-            // (ProcessImpl_md.c:766-777, :729-736, :374-383).
-            Some(errnum) => {
-                blaze_shell::java_process::exec_failed_start_message(components[0], None, errnum)
-            }
-            // PORT: not ported yet: Java's check for a NUL in the command
-            // (ProcessBuilder.java:1073), which a `\u0000` in the credentials file's command
-            // reaches; no oracle record holds its text, so std's own message stands here.
-            None => java_message(&e),
-        })
-    })?;
-    // The parent's copies of the pipe's write end are gone with the command builder.
-    drop(process_builder);
-    let output = std::thread::spawn(move || {
+    let components: Vec<String> = command.split(' ').map(str::to_string).collect();
+    // PluggableAuthHandler.java:186-193: a ProcessBuilder over the components, its environment()
+    // with the variables put in, redirectErrorStream(true). The input stays ProcessBuilder's
+    // default pipe, which the library never writes or closes: it stays open while the process
+    // runs.
+    let mut process_builder =
+        blaze_shell::java_process::JavaProcessBuilder::with_process_environment();
+    process_builder.command(components);
+    for (key, value) in environment {
+        process_builder.environment_put(key, value);
+    }
+    process_builder.redirect_error_stream(true);
+    // PluggableAuthHandler.java:196: processBuilder.start(), before the try, so its IOException
+    // goes up as it is.
+    let process = process_builder.start()?;
+    let mut input = process
+        .get_input_stream()
+        .expect("the output of a process started with a pipe");
+    // PluggableAuthHandler.java:199-216: the output is read on a single-thread executor while
+    // the process runs.
+    let output = std::thread::spawn(move || -> io::Result<String> {
         // BufferedReader.readLine (lines end at \n, \r or \r\n), each followed by
         // System.lineSeparator(), then trim()
-        let mut text = String::new();
-        let mut reader = std::io::BufReader::new(reader);
         let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut reader, &mut bytes);
+        input.read_to_end(&mut bytes)?;
         let decoded = String::from_utf8_lossy(&bytes).into_owned();
+        let mut text = String::new();
         let mut rest = decoded.as_str();
         while !rest.is_empty() {
             let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
@@ -1972,59 +1961,87 @@ fn executable_response(
                 rest = &rest[1..];
             }
         }
-        text.trim_matches(|c: char| c <= ' ').to_string()
+        Ok(text.trim_matches(|c: char| c <= ' ').to_string())
     });
-    let destroy = |process: &mut std::process::Child| {
-        // Process.destroy(): SIGTERM
-        // SAFETY: kill(2) on the child's pid, which has not been reaped yet.
-        unsafe {
-            libc::kill(process.id() as libc::pid_t, libc::SIGTERM);
-        }
+    // `catch (InterruptedException | ExecutionException e)`: destroy, then INTERRUPTED with the
+    // exception's toString() (records ~/.cache/blaze/work/remote-9/jdk-process-wait/record.txt,
+    // sha256 4062b5b08afec65d2d5781cff24ce5997c58fae169111a56c6868825a329ff50: the `procwait`
+    // lines for waitFor's InterruptedException, the `execexc` lines for the ExecutionException;
+    // the library's text: scripts/remote/pluggable-auth-probe case `interrupt`, record
+    // ~/.cache/blaze/work/remote-9/pluggable-auth-probe/record.txt, sha256
+    // c1535ec85c433468d89cad7e99b1e291a971f4f808d44bc3f53e88a06e4c168a, line 1; that no child
+    // process is left once INTERRUPTED is thrown: case `afterint`, record
+    // ~/.cache/blaze/work/remote-9/pluggable-auth-probe-afterint/record.txt, sha256
+    // f1e14977bc7bf2d369ecf1a420d934d2fa70442eb8a9c476553906ae77a97af8, line 1).
+    let interrupted = |process: &blaze_shell::java_process::JavaProcess, e: &str| {
+        process.destroy();
+        pluggable_auth_exception(
+            "INTERRUPTED",
+            &format!("The execution was interrupted: {e}."),
+        )
     };
-    let deadline = std::time::Instant::now()
-        + Duration::from_millis(u64::try_from(source.timeout_ms).unwrap_or(0));
-    let status = loop {
-        if let Some(status) = process.try_wait()? {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            destroy(&mut process);
-            let _ = process.wait();
-            return Err(pluggable_auth_exception(
-                "TIMEOUT_EXCEEDED",
-                "The executable failed to finish within the timeout specified.",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    // PluggableAuthHandler.java:219: process.waitFor(options.getExecutableTimeoutMs(),
+    // TimeUnit.MILLISECONDS).
+    let finished = match process.wait_for_millis(i64::from(source.timeout_ms)) {
+        Ok(finished) => finished,
+        Err(e) => return Err(interrupted(&process, &e.to_string())),
     };
-    // exitValue(): 128 + the signal for a process a signal ended
-    let exit_code = {
-        use std::os::unix::process::ExitStatusExt as _;
-        status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-    };
+    // The PluggableAuthExceptions below are IOExceptions: the catch destroys the process and
+    // rethrows them. TIMEOUT_EXCEEDED's text: scripts/remote/pluggable-auth-probe case `timeout`,
+    // record ~/.cache/blaze/work/remote-9/pluggable-auth-probe-timeout/record.txt, sha256
+    // 0f7ebe7af885633e4e41bfb91896c133293f77615aa3e35ec3b777a40929d90f, line 1.
+    if !finished {
+        process.destroy();
+        return Err(pluggable_auth_exception(
+            "TIMEOUT_EXCEEDED",
+            "The executable failed to finish within the timeout specified.",
+        ));
+    }
+    let exit_code = process.exit_value();
     if exit_code != 0 {
+        process.destroy();
         return Err(pluggable_auth_exception(
             "EXIT_CODE",
             &format!("The executable failed with exit code {exit_code}."),
         ));
     }
-    let executable_output = output
+    // future.get(): the reader's IOException is the cause of an ExecutionException.
+    let executable_output = match output
         .join()
-        .unwrap_or_else(|_| panic!("the reader of the executable's output panicked"));
-    match executable_response_of(executable_output.as_bytes()) {
-        Ok(response) => Ok(response),
-        // A PluggableAuthException of ExecutableResponse goes up as it is; another
-        // IOException is INVALID_RESPONSE; a runtime exception goes up.
-        Err((e, _)) if is_pluggable_auth_exception(&e) || google_json::is_runtime_exception(&e) => {
-            Err(e)
+        .unwrap_or_else(|_| panic!("the reader of the executable's output panicked"))
+    {
+        Ok(text) => text,
+        Err(e) => {
+            return Err(interrupted(
+                &process,
+                &format!(
+                    "java.util.concurrent.ExecutionException: {}",
+                    crate::common::errors::java_to_string(&e)
+                ),
+            ));
         }
-        Err(_) => Err(pluggable_auth_exception(
-            "INVALID_RESPONSE",
-            &format!("The executable returned an invalid response: {executable_output}."),
-        )),
-    }
+    };
+    let response = match executable_response_of(executable_output.as_bytes()) {
+        Ok(response) => response,
+        // A PluggableAuthException of ExecutableResponse goes up as it is; another
+        // IOException is INVALID_RESPONSE; a runtime exception goes up (and leaves the process
+        // as it is).
+        Err((e, _)) if google_json::is_runtime_exception(&e) => return Err(e),
+        Err((e, _)) if is_pluggable_auth_exception(&e) => {
+            process.destroy();
+            return Err(e);
+        }
+        Err(_) => {
+            process.destroy();
+            return Err(pluggable_auth_exception(
+                "INVALID_RESPONSE",
+                &format!("The executable returned an invalid response: {executable_output}."),
+            ));
+        }
+    };
+    // PluggableAuthHandler.java:260: process.destroy() after success.
+    process.destroy();
+    Ok(response)
 }
 
 /// `new AwsCredentialSource(credentialSourceMap)`.
@@ -4629,6 +4646,131 @@ mod tests {
         assert!(logged.trim().ends_with("stdin=pipe"), "{logged}");
     }
 
+    /// Not in the Java tests: a command that cannot start fails with `ProcessBuilder.start`'s
+    /// IOException, unwrapped, with the text the oracle prints (record
+    /// ~/.cache/blaze/work/remote-9/gauth-probe-oracle-1223-execstart.out, sha256
+    /// 012e996e6c74adaca71a09262c3d3604b8938031f9b8e9758bd9c651427b619a, cases
+    /// external-exec-missing and external-exec-noexec, `<base>` being the case's directory).
+    #[test]
+    fn blaze_only_executable_that_cannot_start_fails_with_the_start_exception() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = |name: &str| {
+            (name == "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").then(|| "1".to_string())
+        };
+        let (mut source, mut account) = executable_account(dir.path(), "exit 0", None);
+        let missing = dir.path().join("no-such-exec");
+        source.command = Some(format!("{} probe-arg", missing.display()));
+        account.credential_source = ExternalCredentialSource::Executable(source.clone());
+        let e = retrieve_executable_subject_token(&source, &account, &allowed).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Cannot run program \"{}\": Exec failed, error: 2 (No such file or directory) ",
+                missing.display()
+            )
+        );
+        let (source, account) = executable_account(dir.path(), "exit 0", None);
+        let script = dir.path().join("exec.sh");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let e = retrieve_executable_subject_token(&source, &account, &allowed).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Cannot run program \"{}\": Exec failed, error: 13 (Permission denied) ",
+                script.display()
+            )
+        );
+    }
+
+    /// Not in the Java tests: an interrupt of the thread waiting for the executable
+    /// (`process.waitFor(timeout)`, PluggableAuthHandler.java:219) is the INTERRUPTED failure
+    /// with the InterruptedException's toString(), and the wait clears the interrupt (record
+    /// ~/.cache/blaze/work/remote-9/jdk-process-wait/record.txt, sha256
+    /// 4062b5b08afec65d2d5781cff24ce5997c58fae169111a56c6868825a329ff50, the `procwait` lines).
+    /// The library's text and the cleared flag: scripts/remote/pluggable-auth-probe, case
+    /// `interrupt`, record ~/.cache/blaze/work/remote-9/pluggable-auth-probe/record.txt, sha256
+    /// c1535ec85c433468d89cad7e99b1e291a971f4f808d44bc3f53e88a06e4c168a, line 1.
+    #[test]
+    fn blaze_only_interrupt_while_waiting_for_the_executable_is_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = |name: &str| {
+            (name == "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").then(|| "1".to_string())
+        };
+        let (source, account) = executable_account(dir.path(), "sleep 30", None);
+        let thread = blaze_shell::thread_interrupt::ThreadInterrupt::current();
+        let interrupter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            thread.interrupt();
+        });
+        let started = std::time::Instant::now();
+        let e = retrieve_executable_subject_token(&source, &account, &allowed).unwrap_err();
+        interrupter.join().unwrap();
+        assert_eq!(
+            e.to_string(),
+            "Error code INTERRUPTED: The execution was interrupted: java.lang.InterruptedException."
+        );
+        // Well before the executable's timeout (5000 ms).
+        assert!(
+            started.elapsed() < Duration::from_millis(4000),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+    }
+
+    /// Not in the Java tests: an executable past its timeout is destroyed (SIGTERM,
+    /// PluggableAuthHandler.java:238) and the failure is TIMEOUT_EXCEEDED. The library's text:
+    /// scripts/remote/pluggable-auth-probe, case `timeout`, record
+    /// ~/.cache/blaze/work/remote-9/pluggable-auth-probe-timeout/record.txt, sha256
+    /// 0f7ebe7af885633e4e41bfb91896c133293f77615aa3e35ec3b777a40929d90f, line 1.
+    #[test]
+    fn blaze_only_executable_past_its_timeout_is_destroyed() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = |name: &str| {
+            (name == "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").then(|| "1".to_string())
+        };
+        let pid_file = dir.path().join("pid");
+        let (mut source, mut account) = executable_account(
+            dir.path(),
+            &format!("echo $$ > {}\nexec sleep 30", pid_file.display()),
+            None,
+        );
+        source.timeout_ms = 500;
+        account.credential_source = ExternalCredentialSource::Executable(source.clone());
+        let e = retrieve_executable_subject_token(&source, &account, &allowed).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Error code TIMEOUT_EXCEEDED: The executable failed to finish within the timeout specified."
+        );
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        // Gone, or a zombie not yet reaped.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => break,
+                Ok(stat)
+                    if stat
+                        .rsplit(')')
+                        .next()
+                        .unwrap()
+                        .trim_start()
+                        .starts_with('Z') =>
+                {
+                    break;
+                }
+                Ok(stat) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "still running: {stat}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Not in the Java tests: the executable credential source, as the oracle runs it
     /// (`scripts/remote/gauth-probe` cases `external-exec` and `external-exec-fail`, compared on
     /// both sides): the variables it gets, its output, the cache of the output file and the
@@ -4834,8 +4976,11 @@ mod tests {
 
     /// Not in the Java tests: an external account file without an audience fails in the
     /// builder's `checkNotNull(audience)`, a `NullPointerException` without a message: its
-    /// `toString()` is the class alone, its message concatenated "null". (The text of
-    /// `GoogleAuthUtils.newGoogleCredentialsFromFile` for it waits for an oracle record.)
+    /// `toString()` is the class alone, its message concatenated "null".
+    /// `GoogleAuthUtils.newGoogleCredentialsFromFile` reports it as "Failed to init auth
+    /// credentials: null" (oracle record gauth-probe-oracle-1223-noaud, case external-noaud),
+    /// which google_auth_utils_test
+    /// `blaze_only_external_account_without_audience_fails_to_init_the_credentials` checks.
     #[test]
     fn blaze_only_external_account_without_audience_fails_without_a_message() {
         let json = r#"{"type": "external_account",

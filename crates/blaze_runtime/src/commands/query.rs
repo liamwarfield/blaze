@@ -329,6 +329,9 @@ fn create_skyframe_executor_internal(
     let directories = env.get_directories();
     let incremental = incremental_command(env, &options);
     let inputs = SkyframeExecutorInputs {
+        // runtime.getBugReporter(), which WorkspaceBuilder hands the executor factory
+        // (WorkspaceBuilder.java:132).
+        bug_reporter: env.get_runtime().get_bug_reporter(),
         workspace: env
             .get_workspace()
             .cloned()

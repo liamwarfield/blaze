@@ -7,11 +7,28 @@ use std::time::Duration;
 use blaze_shell::ExecutionStatistics;
 use blaze_shell::execution_statistics::{ProtosExecutionStatistics, ProtosResourceUsage};
 use blaze_util::java_duration::JavaDuration;
-use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
+use blaze_vfs::{DigestHashFunction, FileSystemRef, InMemoryFileSystem, Path, UnixFileSystem};
 
-/// PORT: Java uses an InMemoryFileSystem (not ported); a unique directory on the real file
-/// system serves.
+/// `@Before createFileSystem`: a new in-memory file system and a directory on it
+/// (`TestUtils.createUniqueTmpDir(testFS)`).
+///
+/// PORT: the directory is `<temp dir>/<name>` where Java's is `<TEST_TMPDIR>/<random UUID>`
+/// (TestUtils.java:79-89): every test makes its own in-memory file system, so the name only has to
+/// be a directory of it.
+// Java: src/test/java/com/google/devtools/build/lib/shell/ExecutionStatisticsTest.java:38 ExecutionStatisticsTest.createFileSystem
 fn working_dir(name: &str) -> Path {
+    let fs: FileSystemRef = Arc::new(InMemoryFileSystem::new(DigestHashFunction::Sha256));
+    let dir =
+        Path::create_from_str(std::env::temp_dir().to_str().unwrap(), &fs).get_relative_str(name);
+    dir.create_directory_and_parents().unwrap();
+    dir
+}
+
+/// A unique directory on the local disk, for the case that reads a directory as the server does.
+/// On an in-memory file system the read of a directory fails with a plain IOException
+/// (`Errno.EISDIR`, InMemoryFileSystem.java:127-137, :638), which `getResourceUsage` does not
+/// catch; the open of a real directory fails with a FileNotFoundException, which it does.
+fn local_working_dir(name: &str) -> Path {
     let fs: FileSystemRef = Arc::new(UnixFileSystem::new(DigestHashFunction::Sha256));
     let dir = std::env::temp_dir().join(format!(
         "blaze_shell_execstats_{}_{}",
@@ -130,8 +147,8 @@ fn negative_time_is_a_negative_java_duration() {
 // `catch (FileNotFoundException)` (ExecutionStatistics.java:44) covers every failure of the open
 // (`new FileInputStream`: a missing file, a directory), so both give no resource usage.
 #[test]
-fn a_missing_file_or_a_directory_at_the_path_gives_no_resource_usage() {
-    let dir = working_dir("fnfe");
+fn blaze_only_a_missing_file_or_a_directory_at_the_path_gives_no_resource_usage() {
+    let dir = local_working_dir("fnfe");
     let missing = dir.get_relative_str("missing");
     assert!(
         ExecutionStatistics::get_resource_usage(&missing)

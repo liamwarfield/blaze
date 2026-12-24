@@ -33,7 +33,7 @@ use blaze_bep::events::buildtool_events::{
     BuildResultData, BuildStartingData, BuildStartingEvent, ConvenienceSymlinksIdentifiedEvent,
     build_complete_event, testing_complete_event,
 };
-use blaze_bep::events::completion_context::{CompletionContext, ImportantInputMap};
+use blaze_bep::events::completion_context::CompletionContext;
 use blaze_bep::events::pkgcache_events::{TargetParsingCompleteEvent, ThinTarget};
 use blaze_bep::events::target_complete_event::{
     ArtifactsInOutputGroup, CompletedTargetData, TargetCompleteEvent,
@@ -533,7 +533,7 @@ fn reconstruct(project: &str) {
                 let label = label_of(&tc.label);
                 let checksum = tc.configuration.clone().unwrap().id;
                 let owner = ActionLookupKeyRef::new(TargetKey(label.clone()));
-                let mut inputs = ImportantInputMap::new();
+                let mut inputs = blaze_exec::actions::ActionInputMap::new();
                 let mut outputs: IndexMap<String, ArtifactsInOutputGroup> = IndexMap::new();
                 for group in &c.output_group {
                     // One NestedSet per set of files: targets that forward another target's
@@ -565,7 +565,7 @@ fn reconstruct(project: &str) {
                                 })
                                 .clone();
                             inputs.put(
-                                artifact.clone(),
+                                blaze_exec::actions::action_adapters::artifact_input(&artifact),
                                 FileArtifactValue::RegularFile {
                                     digest: Some(unhex(&f.digest)),
                                     proxy: None,

@@ -79,10 +79,18 @@ impl OS {
         blaze_util::string_encoding::latin1_decode(release.to_bytes()).into_owned()
     }
 
-    /// The JVM's `os.name` for the platform this binary was built for.
-    // PORT: Java also honours the `blaze.os` system property (a test hook to fake another OS);
-    // Blaze has no system properties, so only `os.name` is used.
-    fn os_name() -> Option<&'static str> {
+    /// The name `determineCurrentOs` reads (OS.java:68-70): the `blaze.os` system property (a
+    /// test hook to fake another OS), else `os.name`.
+    ///
+    /// PORT: an unset `os.name` is the JVM's own value on the platform this binary was built for,
+    /// which the system-property map does not hold (blaze_util system_properties.rs).
+    fn os_name() -> Option<String> {
+        if let Some(name) = blaze_util::system_properties::get("blaze.os") {
+            return Some(name);
+        }
+        if let Some(name) = blaze_util::system_properties::get("os.name") {
+            return Some(name);
+        }
         match std::env::consts::OS {
             "linux" => Some("Linux"),
             "macos" => Some("Mac OS X"),
@@ -91,6 +99,7 @@ impl OS {
             "windows" => Some("Windows"),
             _ => None,
         }
+        .map(str::to_owned)
     }
 
     // Java: com/google/devtools/build/lib/util/OS.java:67 OS.determineCurrentOs

@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use blaze_actions::Artifact;
 use blaze_collect::{NestedSet, NestedSetBuilder, NestedSetNode};
-use blaze_exec::actions::action_adapters::as_blaze_artifact;
+use blaze_exec::actions::action_adapters::{artifact_input, as_blaze_artifact};
 use blaze_exec::actions::action_execution::RootCause;
-use blaze_exec::actions::{ActionExecutionException, FileArtifactValue, TreeArtifactValue};
+use blaze_exec::actions::action_input_map::ActionInputMap;
+use blaze_exec::actions::completion_context::{CompletionContext, PathResolverFactory};
+use blaze_exec::actions::{ActionExecutionException, TreeArtifactValue};
 use blaze_skyframe::{ComputeError, Environment, SkyFunctionException, SkyKey, Transience};
 use indexmap::{IndexMap, IndexSet};
 
@@ -153,7 +155,8 @@ pub(crate) struct CompletionOutcome {
     artifacts_to_build: Vec<(String, Vec<Artifact>)>,
     /// `getAllArtifactsByOutputGroup()` (succeeded) or the built outputs (failed).
     artifacts_by_output_group: Vec<(String, ArtifactsInOutputGroup)>,
-    important_input_map: ImportantInputMap,
+    /// The `CompletionContext` made after the inputs are read (CompletionFunction.java:238-240).
+    completion_context: Arc<CompletionContext>,
 }
 
 /// The parts of `CompletionFunction` that differ for targets and aspects.
@@ -262,8 +265,7 @@ impl Completor for TargetCompletor<'_> {
             is_test: self.key.will_test,
             failed: true,
             artifacts_by_output_group: outcome.artifacts_by_output_group,
-            important_input_map: outcome.important_input_map.files,
-            important_tree_artifacts: outcome.important_input_map.trees,
+            completion_context: outcome.completion_context,
             root_cause_details: outcome.root_cause_details,
         }))
     }
@@ -297,8 +299,7 @@ impl Completor for TargetCompletor<'_> {
             is_test: self.key.will_test,
             failed: false,
             artifacts_by_output_group: outcome.artifacts_by_output_group,
-            important_input_map: outcome.important_input_map.files,
-            important_tree_artifacts: outcome.important_input_map.trees,
+            completion_context: outcome.completion_context,
             root_cause_details: Vec::new(),
         }))
     }
@@ -410,8 +411,7 @@ impl AspectCompletor<'_> {
             root_causes: outcome.root_causes.iter().flatten().cloned().collect(),
             root_cause_details: outcome.root_cause_details,
             artifacts_by_output_group: outcome.artifacts_by_output_group,
-            important_input_map: outcome.important_input_map.files,
-            important_tree_artifacts: outcome.important_input_map.trees,
+            completion_context: outcome.completion_context,
             print_to_master_log: self.value.get_writes_output_to_master_log(),
         }
     }
@@ -424,58 +424,21 @@ enum InputValue {
     Action(Arc<ActionExecutionValue>),
 }
 
-/// The `ActionInputMap` the completion builds for its important artifacts, as the event carries
-/// it.
-#[derive(Default)]
-struct ImportantInputMap {
-    files: Vec<(Artifact, FileArtifactValue)>,
-    trees: Vec<(
-        Artifact,
-        FileArtifactValue,
-        Vec<(Artifact, FileArtifactValue)>,
-    )>,
-}
-
-impl ImportantInputMap {
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:99 ActionInputMap.put
-    fn put(&mut self, artifact: &Artifact, metadata: FileArtifactValue) {
-        self.files.push((artifact.clone(), metadata));
-    }
-}
-
 // Java: com/google/devtools/build/lib/skyframe/ActionInputMapHelper.java:107 ActionInputMapHelper.expandTreeArtifactAndPopulateArtifactData
 fn expand_tree_artifact_and_populate_artifact_data(
     tree_artifact: &Artifact,
-    value: &TreeArtifactValue,
-    input_map: &mut ImportantInputMap,
+    value: &Arc<TreeArtifactValue>,
+    input_map: &mut ActionInputMap,
 ) {
-    // inputMap.putTreeArtifact(treeArtifact, value)
-    let metadata = value
-        .metadata
-        .clone()
-        .unwrap_or_else(|| panic!("NullPointerException: metadata of {tree_artifact}"));
-    let children = value
-        .child_values
-        .iter()
-        .map(|(child, child_metadata)| {
-            let child = as_blaze_artifact(child)
-                .unwrap_or_else(|| {
-                    panic!("ClassCastException: a child of {tree_artifact} is not an Artifact")
-                })
-                .clone();
-            (child, child_metadata.clone())
-        })
-        .collect();
-    input_map
-        .trees
-        .push((tree_artifact.clone(), metadata, children));
+    input_map.put_tree_artifact(artifact_input(tree_artifact), value.clone());
     let Some((archived_tree_file_artifact, archived_file_value)) = &value.archived_representation
     else {
         return;
     };
-    let archived = as_blaze_artifact(archived_tree_file_artifact)
-        .unwrap_or_else(|| panic!("ClassCastException: the archived artifact of {tree_artifact}"));
-    input_map.put(archived, archived_file_value.clone());
+    input_map.put(
+        archived_tree_file_artifact.clone(),
+        archived_file_value.clone(),
+    );
 }
 
 /// The `consumer.accumulate` calls of `ActionInputMapHelper.addToMap` (the metrics half of the
@@ -531,13 +494,13 @@ fn accumulate_metrics(
 
 /// `ActionInputMapHelper.addToMap` for the values a completion reads.
 // Java: com/google/devtools/build/lib/skyframe/ActionInputMapHelper.java:31 ActionInputMapHelper.addToMap
-fn add_to_map(input_map: &mut ImportantInputMap, key: &Artifact, value: &InputValue) {
+fn add_to_map(input_map: &mut ActionInputMap, key: &Artifact, value: &InputValue) {
     match value {
         InputValue::Artifact(ArtifactValue::Tree(tree_artifact_value)) => {
             expand_tree_artifact_and_populate_artifact_data(key, tree_artifact_value, input_map);
         }
         InputValue::Artifact(ArtifactValue::File(file_artifact_value)) => {
-            input_map.put(key, file_artifact_value.clone());
+            input_map.put(artifact_input(key), file_artifact_value.clone());
         }
         InputValue::Artifact(ArtifactValue::Missing(_)) => {
             panic!("IllegalStateException: Unexpected value {key}")
@@ -576,7 +539,7 @@ fn add_to_map(input_map: &mut ImportantInputMap, key: &Artifact, value: &InputVa
                     let artifact = as_blaze_artifact(artifact).unwrap_or_else(|| {
                         panic!("ClassCastException: {artifact} of {key} is not an Artifact")
                     });
-                    input_map.put(artifact, metadata.clone());
+                    input_map.put(artifact_input(artifact), metadata.clone());
                 });
                 runfiles_artifact_value.for_each_tree(|tree_artifact, metadata| {
                     let tree_artifact = as_blaze_artifact(tree_artifact).unwrap_or_else(|| {
@@ -588,15 +551,15 @@ fn add_to_map(input_map: &mut ImportantInputMap, key: &Artifact, value: &InputVa
                         input_map,
                     );
                 });
-                // No filesets (see RunfilesArtifactValue). inputMap.putRunfilesMetadata(key,
-                // runfilesArtifactValue): the event's view of the map carries files and trees,
-                // which is all that CompletionContext reads.
+                // No filesets (see RunfilesArtifactValue).
+                input_map
+                    .put_runfiles_metadata(artifact_input(key), runfiles_artifact_value.clone());
             } else {
                 let metadata = action_execution_value
                     .get_existing_file_artifact_value(key)
                     .cloned()
                     .unwrap_or_else(|| panic!("NullPointerException: metadata of {key}"));
-                input_map.put(key, metadata);
+                input_map.put(artifact_input(key), metadata);
             }
         }
     }
@@ -724,6 +687,7 @@ impl<'a> SuccessfulArtifactFilter<'a> {
 pub fn compute_target_completion(
     skyframe_action_executor: &SkyframeActionExecutor,
     seam: &dyn AnalysisSeam,
+    path_resolver_factory: &dyn PathResolverFactory,
     key: &TargetCompletionKey,
     env: &mut Environment<'_>,
 ) -> Result<Option<blaze_skyframe::SkyValue>, ComputeError> {
@@ -743,6 +707,8 @@ pub fn compute_target_completion(
         &completor,
         &groups,
         &key.output_groups,
+        key.context_flags.expand_filesets,
+        path_resolver_factory,
         env,
     )?
     .map(|step| match step {
@@ -762,6 +728,7 @@ pub struct AspectCompletionValue;
 pub fn compute_aspect_completion(
     skyframe_action_executor: &SkyframeActionExecutor,
     seam: &dyn AnalysisSeam,
+    path_resolver_factory: &dyn PathResolverFactory,
     key: &AspectCompletionKey,
     env: &mut Environment<'_>,
 ) -> Result<Option<blaze_skyframe::SkyValue>, ComputeError> {
@@ -781,6 +748,8 @@ pub fn compute_aspect_completion(
         &completor,
         &groups,
         &key.output_groups,
+        key.context_flags.expand_filesets,
+        path_resolver_factory,
         env,
     )?
     .map(|step| match step {
@@ -799,6 +768,8 @@ fn compute_completion(
     completor: &dyn Completor,
     groups: &IndexMap<String, NestedSet<Artifact>>,
     requested_output_groups: &[String],
+    expand_filesets: bool,
+    path_resolver_factory: &dyn PathResolverFactory,
     env: &mut Environment<'_>,
 ) -> Result<Option<CompletionStep>, ComputeError> {
     // The target's or aspect's `OutputGroupInfo` from the seam's view already holds the files to
@@ -838,7 +809,7 @@ fn compute_completion(
             .cloned()
             .collect()
     };
-    let mut important_input_map = ImportantInputMap::default();
+    let mut important_input_map = ActionInputMap::new();
     let mut built_artifacts: HashSet<Artifact> = HashSet::new();
     // Don't double-count files due to Skyframe restarts.
     let current_consumer = crate::metadata_consumer_for_metrics::FilesMetricConsumer::new();
@@ -976,6 +947,13 @@ fn compute_completion(
         }
     }
 
+    // CompletionFunction.java:238-240
+    let completion_context = Arc::new(CompletionContext::create(
+        expand_filesets,
+        important_input_map,
+        path_resolver_factory,
+    ));
+
     if !root_causes.is_empty() || first_action_execution_exception.is_some() {
         // In error bubbling, we may be interrupted by Skyframe. Ensure that the interrupt doesn't
         // prevent us from staging built artifacts and posting the failed event.
@@ -1020,7 +998,7 @@ fn compute_completion(
                         artifacts_to_build,
                         &built_artifacts,
                         artifacts_by_output_group,
-                        important_input_map,
+                        completion_context.clone(),
                     ));
                 }
             }
@@ -1038,7 +1016,7 @@ fn compute_completion(
                 root_cause_details: root_cause_details.clone(),
                 artifacts_to_build: artifacts_to_build.clone(),
                 artifacts_by_output_group: built_outputs,
-                important_input_map,
+                completion_context,
             },
             env,
         )?;
@@ -1143,7 +1121,7 @@ fn compute_completion(
                     artifacts_to_build,
                     &built_artifacts,
                     artifacts_by_output_group,
-                    important_input_map,
+                    completion_context.clone(),
                 ));
             }
         }
@@ -1155,7 +1133,7 @@ fn compute_completion(
             root_cause_details: Vec::new(),
             artifacts_to_build,
             artifacts_by_output_group,
-            important_input_map,
+            completion_context,
         },
         env,
     )?;
@@ -1222,7 +1200,7 @@ fn fail_top_level_output(
     artifacts_to_build: Vec<(String, Vec<Artifact>)>,
     built_artifacts: &HashSet<Artifact>,
     artifacts_by_output_group: Vec<(String, ArtifactsInOutputGroup)>,
-    important_input_map: ImportantInputMap,
+    completion_context: Arc<CompletionContext>,
 ) -> ComputeError {
     root_causes.push(Some(completor.key_label()));
     push_unique(&mut label_causes, cause);
@@ -1246,7 +1224,7 @@ fn fail_top_level_output(
             root_cause_details,
             artifacts_to_build,
             artifacts_by_output_group: built_outputs,
-            important_input_map,
+            completion_context,
         },
         env,
     ) {

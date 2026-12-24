@@ -7,6 +7,10 @@ use std::sync::Arc;
 use blaze_actions::ActionRef;
 use blaze_actions::Artifact;
 use blaze_actions::actions::command_line::CommandLineRef;
+use blaze_actions::actions::execution_requirements::{
+    SUPPORTS_MULTIPLEX_SANDBOXING, SUPPORTS_MULTIPLEX_WORKERS, SUPPORTS_PATH_MAPPING,
+    SUPPORTS_WORKER_CANCELLATION, SUPPORTS_WORKERS,
+};
 use blaze_actions::actions::param_file_info::ParamFileInfo;
 use blaze_actions::actions::parameter_file::ParameterFileType;
 use blaze_actions::analysis::actions::custom_command_line::CustomCommandLine;
@@ -35,17 +39,6 @@ use super::java_target_attributes::{JavaTargetAttributes, JavaTargetAttributesBu
 use super::java_toolchain_provider::JavaToolchainProvider;
 use super::resource_jar_action_builder::ResourceJarActionBuilder;
 use crate::cpp::util::errorf;
-
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:403 ExecutionRequirements.SUPPORTS_PATH_MAPPING
-const SUPPORTS_PATH_MAPPING: &str = "supports-path-mapping";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:274 ExecutionRequirements.SUPPORTS_WORKERS
-const SUPPORTS_WORKERS: &str = "supports-workers";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:276 ExecutionRequirements.SUPPORTS_MULTIPLEX_WORKERS
-const SUPPORTS_MULTIPLEX_WORKERS: &str = "supports-multiplex-workers";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:281 ExecutionRequirements.SUPPORTS_WORKER_CANCELLATION
-const SUPPORTS_WORKER_CANCELLATION: &str = "supports-worker-cancellation";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:283 ExecutionRequirements.SUPPORTS_MULTIPLEX_SANDBOXING
-const SUPPORTS_MULTIPLEX_SANDBOXING: &str = "supports-multiplex-sandboxing";
 
 /// `ruleContext.registerAction(action)` from a native called by a rule implementation.
 pub fn register_action(eval: &Evaluator, action: ActionRef) -> starlark::Result<()> {

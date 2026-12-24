@@ -68,8 +68,15 @@ impl CPU {
         *HOST_CPU.get_or_init(CPU::determine_current_cpu)
     }
 
-    /// The JVM's `os.arch` on Linux for the architecture this binary was built for.
-    fn os_arch() -> &'static str {
+    /// The `os.arch` system property, which `determineCurrentCpu` reads (CPU.java:56).
+    ///
+    /// PORT: an unset `os.arch` is the JVM's own value on Linux for the architecture this binary
+    /// was built for, which the system-property map does not hold (blaze_util
+    /// system_properties.rs).
+    fn os_arch() -> String {
+        if let Some(arch) = blaze_util::system_properties::get("os.arch") {
+            return arch;
+        }
         match std::env::consts::ARCH {
             "x86_64" => "amd64",
             "x86" => "i386",
@@ -79,13 +86,14 @@ impl CPU {
             "mips64" if cfg!(target_endian = "little") => "mips64el",
             other => other,
         }
+        .to_owned()
     }
 
     // Java: com/google/devtools/build/lib/util/CPU.java:55 CPU.determineCurrentCpu
     fn determine_current_cpu() -> CPU {
         let current_arch = CPU::os_arch();
         for cpu in CPU::VALUES {
-            if cpu.archs().contains(&current_arch) {
+            if cpu.archs().contains(&current_arch.as_str()) {
                 return cpu;
             }
         }

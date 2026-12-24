@@ -104,6 +104,11 @@ pub struct SkyframeExecutorInputs {
     pub options: Arc<OptionsParser>,
     /// `env.getReporter()`.
     pub reporter: Arc<dyn ExtendedEventHandler>,
+    /// The executor's bug reporter: the runtime's (`runtime.getBugReporter()`, which
+    /// `WorkspaceBuilder` hands the executor factory, WorkspaceBuilder.java:132 and
+    /// SequencedSkyframeExecutorFactory.java:58); the test cases give
+    /// `BugReporter.defaultInstance()`, the builder's default (SequencedSkyframeExecutor.java:838).
+    pub bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
     /// `env.getClientEnv()`.
     pub client_env: IndexMap<String, String>,
     /// `env.getRepoEnv()`.
@@ -195,7 +200,7 @@ struct ConfigurationState {
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setBuildFilesByPriority SequencedSkyframeExecutor.Builder.setActionOnIOExceptionReadingBuildFile SequencedSkyframeExecutor.Builder.setActionOnFilesystemErrorCodeLoadingBzlFile SequencedSkyframeExecutor.Builder.setShouldUseRepoDotBazel SequencedSkyframeExecutor.Builder.setSkyframeExecutorConsumerOnInit SequencedSkyframeExecutor.Builder.setSkyKeyStateReceiver SequencedSkyframeExecutor.Builder.setSyscallCache SequencedSkyframeExecutor.Builder.setGlobUnderSingleDep
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setDiffCheckNotificationOptions
 // PORT: skipped, remote analysis caching, out of scope (decisions.md 2026-11-19): SkyframeExecutor.getAndIncrementAnalysisCount SkyframeExecutor.getRemoteAnalysisCachingDependenciesProvider SkyframeExecutor.setRemoteAnalysisCachingDependenciesProvider SkyframeExecutor.getRemoteAnalysisCachingState SkyframeExecutor.syncRemoteAnalysisCachingState SkyframeExecutor.invalidateWithExternalService SkyframeExecutor.isRemoteAnalysisCachingEnabled SkyframeExecutor.noteCommandStart
-// PORT: skipped, needs an OutputService with supportsPathResolverForArtifactValues (the remote output service, rejected loudly): SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues
+// PORT: ported elsewhere, in blaze_sky_exec/src/lib.rs (with the skyFunctions that take it): SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues
 // PORT: skipped, Version.minimal() - Blaze evaluators version every node from the graph version; no BaselineOptions-specific version: SkyframeExecutor.getMinimalVersionForBaselineOptionsFunction
 // PORT: ported elsewhere, in blaze_sky_loading/src/skyframe_executor.rs: SkyframeExecutor.newGlobFunction
 // PORT: skipped, returns null in Bazel (no .bzl inlining): SkyframeExecutor.getBzlLoadFunctionForInliningPackageAndWorkspaceNodes
@@ -224,6 +229,9 @@ pub struct SkyframeExecutor {
     /// The command's top-level build options (the request's, `runtime.createBuildOptions`),
     /// given at construction; `None` for an executor that does not analyze.
     top_level_build_options: Option<Arc<BuildOptions>>,
+    /// `bugReporter`, set at construction from the inputs.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:362 SkyframeExecutor.bugReporter
+    bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
     /// `platformMappingKey`: the command's `--platform_mappings` key, set when the executor syncs
     /// the command's options.
     platform_mapping_key: Option<blaze_optdefs::fragment::platform_mapping_key::PlatformMappingKey>,
@@ -312,6 +320,15 @@ impl SkyframeExecutor {
     /// one: tests, `--batch` without a kept graph).
     pub fn incremental_state(&self) -> Option<&Arc<crate::incremental::SkyframeIncrementalState>> {
         self.incremental.as_ref().map(|handle| handle.state())
+    }
+
+    /// `tracksStateForIncrementality()`: the server state's decision for this command
+    /// (SequencedSkyframeExecutor's override); an executor without server state tracks, as the
+    /// base class answers `true`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1256 SkyframeExecutor.tracksStateForIncrementality
+    pub fn tracks_state_for_incrementality(&self) -> bool {
+        self.incremental_state()
+            .is_none_or(|state| state.tracks_state_for_incrementality())
     }
 
     /// `clearPlatformMappingCache()`: clears the mapping cache of the command's platform mapping
@@ -784,6 +801,8 @@ impl SkyframeExecutor {
         let mut configuration = None;
         let mut execution = None;
         let mut top_level_build_options = None;
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:705 SkyframeExecutor.<init>
+        let bug_reporter = inputs.bug_reporter.clone();
         if let Some(build_options) = inputs.top_level_build_options {
             // Java: done by the rule class provider's construction (subrule calls, fragment
             // Starlark values, build info files).
@@ -1202,6 +1221,7 @@ impl SkyframeExecutor {
         Ok(SkyframeExecutor {
             glob_function: loading_config.glob_function.clone(),
             top_level_build_options,
+            bug_reporter,
             platform_mapping_key,
             syscall_cache: loading_config.syscall_cache.clone(),
             progress_receiver,
@@ -1527,6 +1547,13 @@ impl SkyframeExecutor {
     /// not analyze).
     pub fn get_top_level_build_options(&self) -> Option<Arc<BuildOptions>> {
         self.top_level_build_options.clone()
+    }
+
+    /// The executor's `bugReporter` field, for the callers that hand it to `SkyframeBuildView`
+    /// and to `SkyframeErrorProcessor` (Blaze only as an accessor: Java's subclasses and the
+    /// executor itself read the protected field).
+    pub fn get_bug_reporter(&self) -> &Arc<dyn blaze_util::bug_report::BugReporter> {
+        &self.bug_reporter
     }
 
     /// `getActionKeyContext()`.

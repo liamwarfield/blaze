@@ -2256,11 +2256,12 @@ impl RuntimeExecutionPhase {
             );
             if test_run_result.has_error() {
                 match process_execution_errors(
+                    &test_run_result,
                     test_run_result.error_map(),
-                    test_run_result.get_catastrophe(),
                     keep_going,
                     skyframe_executor.get_cycles_reporter(),
                     &reporter,
+                    skyframe_executor,
                     self.uses_process_errors(/* merged= */ false),
                 ) {
                     Ok(code) => outcome.detailed_exit_codes.push(code),
@@ -2976,11 +2977,12 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 Ok(additional_artifacts_result) => {
                     if additional_artifacts_result.has_error() {
                         coverage_report_errors = Some(process_execution_errors(
+                            &additional_artifacts_result,
                             additional_artifacts_result.error_map(),
-                            additional_artifacts_result.get_catastrophe(),
                             request.keep_going,
                             skyframe_executor.get_cycles_reporter(),
                             &reporter,
+                            skyframe_executor,
                             self.uses_process_errors(/* merged= */ false),
                         ));
                     }
@@ -3011,15 +3013,16 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 (None, Some(Err(rethrown))) => Err(rethrown),
                 (None, coverage_report_errors) => {
                     process_execution_errors(
+                        &evaluation,
                         &non_merged_execution_error_map_in_java_order(
                             evaluation.error_map(),
                             skyframe_executor.get_evaluator(),
                             &self.top_level_artifact_context_flags(),
                         ),
-                        evaluation.get_catastrophe(),
                         request.keep_going,
                         skyframe_executor.get_cycles_reporter(),
                         &reporter,
+                        skyframe_executor,
                         self.uses_process_errors(/* merged= */ false),
                     )
                     .map(|main| {
@@ -3665,23 +3668,30 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
 /// `error_map` is `result.errorMap()` in Java's iteration order (see
 /// [`non_merged_execution_error_map_in_java_order`] for the main evaluation); the other
 /// evaluations of this path have one root (an exclusive test) or only artifact roots (the
-/// coverage report) and pass their error map as it is. `catastrophe` is
-/// `result.getCatastrophe()`.
+/// coverage report) and pass their error map as it is. `skyframe_executor` gives
+/// `tracksStateForIncrementality()` (keepEdges), its graph and its `bugReporter`, as
+/// SkyframeBuilder.buildArtifacts passes them (SkyframeBuilder.java:188-196; its own
+/// `bugReporter` is the runtime's, which the executor's field holds too).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:245 SkyframeErrorProcessor.processExecutionErrors
+#[allow(clippy::too_many_arguments)]
 fn process_execution_errors(
+    result: &blaze_skyframe::EvaluationResult,
     error_map: &[(blaze_skyframe::SkyKey, blaze_skyframe::ErrorInfo)],
-    catastrophe: Option<&blaze_skyframe::SkyError>,
     keep_going: bool,
     cycles_reporter: &blaze_sky_top::cycles_reporter::CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
+    skyframe_executor: &blaze_sky_top::skyframe_executor::SkyframeExecutor,
     uses_process_errors: bool,
 ) -> Result<Option<blaze_util::DetailedExitCode>, RethrownException> {
     blaze_sky_top::skyframe_error_processor::process_execution_errors(
+        result,
         error_map,
-        catastrophe,
         cycles_reporter,
         event_handler,
         keep_going,
+        skyframe_executor.tracks_state_for_incrementality(),
+        &*skyframe_executor.get_walkable_graph(),
+        &**skyframe_executor.get_bug_reporter(),
         uses_process_errors,
     )
     .map(|result| result.execution_detailed_exit_code().cloned())
@@ -4234,14 +4244,18 @@ mod tests {
     ) -> Result<Option<blaze_util::DetailedExitCode>, RethrownException> {
         let event_handler: Arc<dyn ExtendedEventHandler> =
             Arc::new(blaze_events::StoredEventHandler::new());
-        process_execution_errors(
+        blaze_sky_top::skyframe_error_processor::process_execution_errors(
+            result,
             result.error_map(),
-            result.get_catastrophe(),
-            keep_going,
             &blaze_sky_top::cycles_reporter::CyclesReporter::new(Vec::new()),
             &event_handler,
-            /* uses_process_errors= */ true,
+            keep_going,
+            /* keep_edges= */ true,
+            &blaze_skyframe::EvaluatorBuilder::new().build(),
+            &*blaze_util::bug_report::default_instance(),
+            /* skyframe_error_handling_refactor= */ true,
         )
+        .map(|result| result.execution_detailed_exit_code().cloned())
     }
 
     // There is no JUnit test of SkyframeErrorProcessor.rethrow or of the execution half of

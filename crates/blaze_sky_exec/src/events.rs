@@ -20,6 +20,7 @@ use blaze_actions::actions::action::ActionRef;
 use blaze_actions::{ActionLookupData, ActionLookupKeyRef, Artifact};
 use blaze_cmdline::Label;
 use blaze_events::Postable;
+use blaze_exec::actions::completion_context::CompletionContext;
 use blaze_exec::actions::file_artifact_value::FileArtifactValue;
 use blaze_exec::actions::{ActionExecutionException, ActionResult};
 use blaze_vfs::{Path, PathFragment};
@@ -157,14 +158,8 @@ pub struct TargetCompleteEvent {
     /// `artifactsToBuild.getAllArtifactsByOutputGroup()` (succeeded) or the
     /// `SuccessfulArtifactFilter`-filtered groups (failed), in order.
     pub artifacts_by_output_group: Vec<(String, ArtifactsInOutputGroup)>,
-    /// The `CompletionContext`'s important input map: metadata of the built important artifacts.
-    pub important_input_map: Vec<(Artifact, FileArtifactValue)>,
-    /// Important tree artifacts with their metadata and their children's.
-    pub important_tree_artifacts: Vec<(
-        Artifact,
-        FileArtifactValue,
-        Vec<(Artifact, FileArtifactValue)>,
-    )>,
+    /// `getCompletionContext()`: the important artifacts' metadata and the path resolver.
+    pub completion_context: Arc<CompletionContext>,
     /// `getRootCauses()` with their failure details (failed targets).
     pub root_cause_details: Vec<CompletionRootCause>,
 }
@@ -186,14 +181,8 @@ pub struct AspectCompleteEvent {
     /// The outputs (`artifactOutputGroups`): `artifactsToBuild.getAllArtifactsByOutputGroup()`
     /// (succeeded) or the `SuccessfulArtifactFilter`-filtered groups (failed), in order.
     pub artifacts_by_output_group: Vec<(String, ArtifactsInOutputGroup)>,
-    /// The `CompletionContext`'s important input map: metadata of the built important artifacts.
-    pub important_input_map: Vec<(Artifact, FileArtifactValue)>,
-    /// Important tree artifacts with their metadata and their children's.
-    pub important_tree_artifacts: Vec<(
-        Artifact,
-        FileArtifactValue,
-        Vec<(Artifact, FileArtifactValue)>,
-    )>,
+    /// `getCompletionContext()`: the important artifacts' metadata and the path resolver.
+    pub completion_context: Arc<CompletionContext>,
     /// `printToMasterLog` (`AspectValue.getWritesOutputToMasterLog()`).
     pub print_to_master_log: bool,
 }

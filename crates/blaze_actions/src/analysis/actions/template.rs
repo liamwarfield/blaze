@@ -4,6 +4,7 @@ use std::fmt;
 use std::io::{self, Read};
 
 use crate::actions::artifact::Artifact;
+use crate::actions::artifact_path_resolver::ArtifactPathResolver;
 
 /// A template that contains text content, or alternatively throws an `IOException`.
 // Java: com/google/devtools/build/lib/analysis/actions/Template.java:31 Template
@@ -24,12 +25,8 @@ pub enum Template {
 
 impl Template {
     /// Returns the text content of the template.
-    ///
-    /// PORT: Java takes an `ArtifactPathResolver`; every analysis-time caller passes
-    /// `ArtifactPathResolver.IDENTITY` (the artifact's own path), which is what this does. The
-    /// execution-time resolver belongs to wave W6.
     // Java: com/google/devtools/build/lib/analysis/actions/Template.java:37 Template.getContent
-    pub fn get_content(&self) -> io::Result<String> {
+    pub fn get_content(&self, resolver: &dyn ArtifactPathResolver) -> io::Result<String> {
         match self {
             // Java: com/google/devtools/build/lib/analysis/actions/Template.java:65 ErrorTemplate.getContent
             Template::Error {
@@ -43,7 +40,7 @@ impl Template {
             Template::String(template_text) => Ok(template_text.clone()),
             // Java: com/google/devtools/build/lib/analysis/actions/Template.java:103 ArtifactTemplate.getContent
             Template::Artifact(template_artifact) => {
-                let template_path = template_artifact.get_path();
+                let template_path = resolver.to_path(template_artifact);
                 // Bazel's internal encoding for strings is raw bytes as Latin-1
                 let read = || -> io::Result<Vec<u8>> {
                     let mut bytes = Vec::new();

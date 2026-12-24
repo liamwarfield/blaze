@@ -612,6 +612,9 @@ pub fn update_with_execution(
             loading_result.get_tests_to_run_labels(),
             &label_to_target_map,
             &options.explicit_target_patterns,
+            // BuildView.update hands on its bugReporter parameter (BuildView.java:231, :430);
+            // the executor's field holds the same reporter (root's ruling, #13).
+            &**skyframe_executor.get_bug_reporter(),
             options.keep_going,
             options.skip_incompatible_explicit_targets,
             options.check_for_action_conflicts,
@@ -646,6 +649,8 @@ pub fn update_with_execution(
             &label_to_target_map,
             &top_level_ct_keys,
             &aspect_keys,
+            // BuildView.java:402, as above.
+            &**skyframe_executor.get_bug_reporter(),
             options.keep_going,
             options.check_for_action_conflicts,
             executors,

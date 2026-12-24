@@ -7,7 +7,7 @@
 //! the expectations below are the Java code's (AspectCompletor.getRootCauseError,
 //! CompletionFunction.compute's `locationPrefix + " " + message`, AspectCompleteEvent).
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -16,6 +16,8 @@ use blaze_actions::{ActionLookupKey, ActionLookupKeyRef, Artifact, ArtifactOwner
 use blaze_cmdline::Label;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_events::{EventKind, Location, StoredEventHandler};
+use blaze_exec::exec::action_execution_context::{ActionInputPrefetcher, RemoteOutputTree};
+use blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem;
 use blaze_sky_exec::analysis_seam::{
     ActionLookupValue, AnalysisSeam, ConfiguredAspectView, ConfiguredTargetView, TestParams,
 };
@@ -281,13 +283,23 @@ impl Fixture {
         seam: Seam,
         driver_key: &BuildDriverKey,
     ) -> (blaze_skyframe::EvaluationResult, Arc<StoredEventHandler>) {
+        self.build_with_contexts(seam, driver_key, ActionContexts::default())
+    }
+
+    /// `build` with the executor's contexts (the remote module's, for one test).
+    fn build_with_contexts(
+        &self,
+        seam: Seam,
+        driver_key: &BuildDriverKey,
+        contexts: ActionContexts,
+    ) -> (blaze_skyframe::EvaluationResult, Arc<StoredEventHandler>) {
         let events = Arc::new(StoredEventHandler::new());
         let executor = Arc::new(SkyframeActionExecutor::new(SkyframeActionExecutorConfig {
             exec_root: self.root.clone(),
             action_out_dir: self.root.get_child("action_outs"),
             external_directory: self.root.get_child("external"),
             reporter: events.clone(),
-            contexts: ActionContexts::default(),
+            contexts,
             client_env: IndexMap::new(),
             keep_going: false,
             verbose_failures: false,
@@ -403,8 +415,14 @@ fn build_driver_requests_one_aspect_completion_per_top_level_aspect() {
     assert!(first.print_to_master_log);
     assert_eq!(first.artifacts_by_output_group.len(), 1);
     assert_eq!(first.artifacts_by_output_group[0].0, "default");
-    assert_eq!(first.important_input_map.len(), 1);
-    assert_eq!(first.important_input_map[0].0, file);
+    let completion_context = &first.completion_context;
+    assert_eq!(
+        completion_context
+            .get_important_input_map()
+            .size_for_debugging(),
+        1
+    );
+    assert!(completion_context.get_file_artifact_value(&file).is_some());
 }
 
 #[test]
@@ -509,4 +527,79 @@ fn with_loading_functions(
         indexmap::IndexMap::new(),
     );
     blaze_sky_loading::precomputed::BUILD_ID.set(builder, String::new())
+}
+
+/// A fetcher that never runs: the completion reads metadata only.
+struct NoPrefetch;
+
+impl ActionInputPrefetcher for NoPrefetch {
+    fn prefetch_files(
+        &self,
+        _action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+        _action_ref: Option<&blaze_actions::actions::action::ActionRef>,
+        _inputs: &[blaze_exec::actions::ActionInputRef],
+        _metadata_provider: &dyn blaze_exec::actions::InputMetadataProvider,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Not a Java test. The completion function makes the event's `CompletionContext` with
+/// `CompletionContext.create` over the executor's `PathResolverFactoryImpl`
+/// (CompletionFunction.java:238-240, SkyframeExecutor.java:657-667): with the remote output service
+/// (the contexts `RemoteOutputTree` and its fetcher) the important output resolves onto a
+/// `RemoteActionFileSystem` (RemoteOutputService.java:220-227).
+#[test]
+fn blaze_only_the_completion_context_carries_the_factorys_resolver() {
+    let f = Fixture::new();
+    let file = f.source_artifact("pkg/in.txt", "//pkg:in.txt");
+    std::fs::create_dir_all(format!("{}/pkg", f.root.get_path_string())).unwrap();
+    std::fs::write(file.get_path().get_path_string(), "in").unwrap();
+    let mut groups = IndexMap::new();
+    groups.insert(
+        "default".to_owned(),
+        NestedSetBuilder::create(Order::STABLE_ORDER, [file.clone()]),
+    );
+    let seam = Seam {
+        aspects: vec![
+            Arc::new(Aspect {
+                key: key("ASPECT", "//pkg:t a1"),
+                class_name: "//pkg:a.bzl%a".to_owned(),
+                groups,
+            }),
+            Arc::new(Aspect {
+                key: key("ASPECT", "//pkg:t a2"),
+                class_name: "//pkg:a.bzl%b".to_owned(),
+                groups: IndexMap::new(),
+            }),
+        ],
+    };
+    let mut contexts = ActionContexts::default();
+    contexts.register_raw(
+        TypeId::of::<RemoteOutputTree>(),
+        Arc::new(RemoteOutputTree::new()),
+    );
+    let prefetcher: Arc<dyn ActionInputPrefetcher> = Arc::new(NoPrefetch);
+    contexts.register_raw(
+        TypeId::of::<Arc<dyn ActionInputPrefetcher>>(),
+        Arc::new(prefetcher),
+    );
+
+    let (result, events) = f.build_with_contexts(seam, &driver_key(), contexts);
+
+    assert!(!result.has_error(), "{result:?}");
+    let completed = aspect_events(&events);
+    let first = completed
+        .iter()
+        .find(|e| e.aspect_name == "//pkg:a.bzl%a")
+        .unwrap();
+    let path = first.completion_context.path_resolver().to_path(&file);
+    assert_eq!(path.as_fragment(), file.get_path().as_fragment());
+    assert!(
+        path.get_file_system()
+            .as_any()
+            .downcast_ref::<RemoteActionFileSystem>()
+            .is_some(),
+        "the event's resolver is the remote output service's"
+    );
 }

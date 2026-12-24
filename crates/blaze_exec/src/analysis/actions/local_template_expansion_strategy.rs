@@ -76,8 +76,9 @@ impl TemplateExpansionContext for LocalTemplateExpansionStrategy {
         // system when there is one, whose `getInputStream` downloads a remote-only template
         // first and records it as a lost input when its blob is gone
         // (RemoteActionFileSystem.java:380-393).
-        // PORT: `Template::get_content` (blaze_actions) takes no resolver; the artifact template
-        // is read here through the resolved path and expanded as a string template.
+        // PORT: the context has no `ArtifactPathResolver` of blaze_actions' type yet; the artifact
+        // template is read here through the context's input path and expanded as a string
+        // template.
         // Java: com/google/devtools/build/lib/analysis/actions/LocalTemplateExpansionStrategy.java:77 LocalTemplateExpansionStrategy.getExpandedTemplateUnsafe
         let resolved_template = match &template_metadata.template {
             blaze_actions::analysis::actions::template::Template::Artifact(template_artifact) => {
@@ -108,6 +109,9 @@ impl TemplateExpansionContext for LocalTemplateExpansionStrategy {
                 .as_ref()
                 .unwrap_or(&template_metadata.template),
             &template_metadata.substitutions,
+            // The artifact template was read above through the context's path; what is left
+            // is a string or error template, which reads no path.
+            &blaze_actions::actions::artifact_path_resolver::IDENTITY,
         ) {
             Ok(s) => s,
             Err(e) => {

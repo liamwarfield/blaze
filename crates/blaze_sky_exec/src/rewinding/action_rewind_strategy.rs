@@ -1216,7 +1216,7 @@ fn create_lost_input_records(lost_inputs_by_digest: &LostArtifacts) -> Vec<LostI
 /// `lost_inputs`.
 ///
 /// PORT: Java's `inputArtifactData.getFilesets()` is empty here: the action input map holds no
-/// filesets (`ActionInputMapValue` has no fileset variant), and runfiles values hold no
+/// filesets (blaze_exec's `ActionInputMap` holds no fileset), and runfiles values hold no
 /// filesets either.
 // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:168 ActionRewindStrategy.calculateLostInputOwners
 fn calculate_lost_input_owners(

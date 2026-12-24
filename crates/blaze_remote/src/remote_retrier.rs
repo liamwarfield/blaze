@@ -1,13 +1,12 @@
 //! Port of `lib/remote/RemoteRetrier.java`.
 
-use std::cell::Cell;
-use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use blaze_optdefs::misc::remote_options::RemoteOptions;
+use blaze_util::concurrent::thread_local_random::ThreadLocalRandom;
 use parking_lot::Mutex;
 
 use crate::execution_status_exception;
@@ -163,56 +162,11 @@ pub trait RandomSource: Send + Sync {
     fn next_double(&self, bound: f64) -> f64;
 }
 
-/// `ThreadLocalRandom.current()`.
-// Java: java/util/concurrent/ThreadLocalRandom.java ThreadLocalRandom
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ThreadLocalRandom;
-
-thread_local! {
-    // PORT: the JDK seeds each thread from a process-wide seeder; here from the standard
-    // library's randomly keyed hasher.
-    static THREAD_LOCAL_RANDOM_SEED: Cell<u64> = Cell::new(
-        std::collections::hash_map::RandomState::new().build_hasher().finish(),
-    );
-}
-
-impl ThreadLocalRandom {
-    /// What each draw adds to the seed.
-    // Java: java/util/concurrent/ThreadLocalRandom.java ThreadLocalRandom.GAMMA
-    const GAMMA: u64 = 0x9e3779b97f4a7c15;
-
-    // Java: java/util/concurrent/ThreadLocalRandom.java ThreadLocalRandom.mix64
-    fn mix64(mut z: u64) -> u64 {
-        z = (z ^ (z >> 33)).wrapping_mul(0xff51afd7ed558ccd);
-        z = (z ^ (z >> 33)).wrapping_mul(0xc4ceb9fe1a85ec53);
-        z ^ (z >> 33)
-    }
-
-    // Java: java/util/concurrent/ThreadLocalRandom.java ThreadLocalRandom.nextSeed
-    fn next_seed() -> u64 {
-        THREAD_LOCAL_RANDOM_SEED.with(|seed| {
-            let r = seed.get().wrapping_add(ThreadLocalRandom::GAMMA);
-            seed.set(r);
-            r
-        })
-    }
-}
-
+/// `ThreadLocalRandom.current().nextDouble(bound)` on blaze_util's port of the class.
 impl RandomSource for ThreadLocalRandom {
-    // Java: java/util/concurrent/ThreadLocalRandom.java ThreadLocalRandom.nextDouble(double)
+    // The draw at RemoteRetrier.java:162 (ThreadLocalRandom.current().nextDouble).
     fn next_double(&self, bound: f64) -> f64 {
-        // `!(bound > 0.0)` also rejects NaN.
-        blaze_util::check_argument!(bound > 0.0, "bound must be positive");
-        // (mix64(nextSeed()) >>> 11) * DOUBLE_UNIT * bound, with DOUBLE_UNIT = 0x1.0p-53
-        let result = (ThreadLocalRandom::mix64(ThreadLocalRandom::next_seed()) >> 11) as f64
-            * (1.0 / (1u64 << 53) as f64)
-            * bound;
-        if result < bound {
-            result
-        } else {
-            // correct for rounding: Double.longBitsToDouble(Double.doubleToLongBits(bound) - 1)
-            f64::from_bits(bound.to_bits() - 1)
-        }
+        ThreadLocalRandom::current().next_double(bound)
     }
 }
 

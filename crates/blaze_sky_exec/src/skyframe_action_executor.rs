@@ -14,6 +14,7 @@ use std::time::Instant;
 use blaze_actions::actions::action::{Action, ActionRef};
 use blaze_actions::actions::artifact::OwnerlessArtifactWrapper;
 use blaze_actions::actions::artifact_factory::ArtifactFactory;
+use blaze_actions::actions::artifact_path_resolver::{self, ArtifactPathResolver};
 use blaze_actions::actions::runfiles_tree_action::RunfilesTreeAction;
 use blaze_actions::analysis::actions::spawn_action::{SpawnAction, SpawnActionClass};
 use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
@@ -32,6 +33,7 @@ use blaze_exec::actions::action_cache_checker::{
     TrustLocalOnly,
 };
 use blaze_exec::actions::action_execution::ActionContextRef;
+use blaze_exec::actions::action_input_map::ActionInputMap;
 use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
 use blaze_exec::actions::cache::{IoOrInterruptedException, OutputMetadataStore};
 use blaze_exec::actions::exec_exception::{EnvironmentalExecException, ExecException};
@@ -1848,24 +1850,92 @@ impl SkyframeActionExecutor {
         self.prepared()
             .contexts
             .get_any(TypeId::of::<RemoteOutputTree>())?;
+        // RemoteOutputService.java:102: checkNotNull(actionInputFetcher, "actionInputFetcher")
         let input_fetcher = self
-            .prepared()
+            .action_input_fetcher()
+            .expect("NullPointerException: actionInputFetcher");
+        Some(self.remote_action_file_system(
+            input_metadata.clone() as Arc<dyn InputMetadataProvider>,
+            input_fetcher,
+        ))
+    }
+
+    /// The remote module's `actionInputFetcher`: the context `Arc<dyn ActionInputPrefetcher>`
+    /// it registers next to `RemoteOutputTree`.
+    fn action_input_fetcher(&self) -> Option<Arc<dyn ActionInputPrefetcher>> {
+        self.prepared()
             .contexts
             .get_any(TypeId::of::<Arc<dyn ActionInputPrefetcher>>())
             .and_then(|c| c.downcast::<Arc<dyn ActionInputPrefetcher>>().ok())
-            .map(|f| (*f).clone());
-        // checkNotNull(actionInputFetcher, "actionInputFetcher")
-        let input_fetcher = Some(input_fetcher.expect("NullPointerException: actionInputFetcher"));
-        Some(RemoteActionFileSystem::new(
+            .map(|f| (*f).clone())
+    }
+
+    /// `new RemoteActionFileSystem(fileSystem, execRoot, relativeOutputPath, inputArtifactData,
+    /// actionInputFetcher)` as RemoteOutputService builds it: over the exec root's file system,
+    /// with the exec root and the relative output path of this executor.
+    fn remote_action_file_system(
+        &self,
+        input_artifact_data: Arc<dyn InputMetadataProvider>,
+        input_fetcher: Arc<dyn ActionInputPrefetcher>,
+    ) -> Arc<RemoteActionFileSystem> {
+        RemoteActionFileSystem::new(
             self.exec_root.get_file_system().clone(),
             self.exec_root.as_fragment().clone(),
             // directories.getRelativeOutputPath(): `<product name>-out`.
             // PORT: Blaze's only product name is "bazel" (BlazeDirectories of the runtime).
             // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:248 BlazeDirectories.getRelativeOutputPath
             "bazel-out",
-            input_metadata.clone() as Arc<dyn InputMetadataProvider>,
+            input_artifact_data,
+            Some(input_fetcher),
+        )
+    }
+
+    /// `outputService.supportsPathResolverForArtifactValues()`: the output service is the remote
+    /// module's `RemoteOutputService` with an input fetcher (the context `RemoteOutputTree`).
+    ///
+    /// PORT: RemoteOutputService answers `actionFileSystemType() != DISABLED`; its type is
+    /// REMOTE_FILE_SYSTEM or DISABLED, so that is
+    /// [`Self::action_file_system_type_in_memory_file_system`]. Every other output service keeps
+    /// the default, false (OutputService.java:244).
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:215 RemoteOutputService.supportsPathResolverForArtifactValues
+    // Java: com/google/devtools/build/lib/vfs/OutputService.java:244 OutputService.supportsPathResolverForArtifactValues
+    pub fn supports_path_resolver_for_artifact_values(&self) -> bool {
+        self.action_file_system_type_in_memory_file_system()
+    }
+
+    /// `outputService.createPathResolverForArtifactValues(execRoot, relativeOutputPath,
+    /// fileSystem, pathEntries, actionInputMap)`: a resolver onto a `RemoteActionFileSystem` over
+    /// `action_input_map`, through which a file that exists only remotely is found.
+    ///
+    /// PORT: the exec root, the relative output path and the file system are this executor's, as
+    /// in `create_action_file_system`; `pathEntries` is not a parameter, since the only
+    /// implementation does not read it. Without the remote output service it fails as
+    /// OutputService's default does; its one caller, `PathResolverFactoryImpl` (lib.rs), asks
+    /// [`Self::supports_path_resolver_for_artifact_values`] first, so it never gets there.
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:220 RemoteOutputService.createPathResolverForArtifactValues
+    // Java: com/google/devtools/build/lib/vfs/OutputService.java:248 OutputService.createPathResolverForArtifactValues
+    pub fn create_path_resolver_for_artifact_values(
+        &self,
+        action_input_map: &Arc<ActionInputMap>,
+    ) -> Arc<dyn ArtifactPathResolver> {
+        if !self.supports_path_resolver_for_artifact_values() {
+            panic!("IllegalStateException: Path resolver not supported by this class");
+        }
+        // Never `None` here: :215 holds only when the fetcher is set (RemoteOutputService.java:87).
+        // :228 passes it unchecked; were it null, RemoteActionFileSystem.<init> would refuse it
+        // (checkNotNull(inputFetcher, "inputFetcher"), RemoteActionFileSystem.java:248).
+        let input_fetcher = self
+            .action_input_fetcher()
+            .expect("NullPointerException: inputFetcher");
+        let remote_file_system = self.remote_action_file_system(
+            action_input_map.clone() as Arc<dyn InputMetadataProvider>,
             input_fetcher,
-        ))
+        );
+        // ArtifactPathResolver.createPathResolver(remoteFileSystem, fileSystem.getPath(execRoot))
+        artifact_path_resolver::create_path_resolver(
+            Some(&remote_file_system.as_file_system()),
+            &self.exec_root,
+        )
     }
 
     /// `getActionContextRegistry().getContext(ImportantOutputHandler.class)`: `None` when no
@@ -4924,37 +4994,19 @@ impl blaze_actions::actions::artifact_factory::PackageRootResolver
     }
 }
 
-/// One value of an `ActionInputMap` (`values[index]`).
-enum ActionInputMapValue {
-    File(FileArtifactValue),
-    Tree(Arc<TreeArtifactValue>),
-    Runfiles(Arc<RunfilesArtifactValue>),
-}
-
 /// The metadata of an action's inputs: Java's `ActionInputMap` (filled from the inputs' Skyframe
 /// values; inputs discovered by the action are added to the same map) and the providers
 /// `ActionExecutionFunction` builds over it: `ActionInputMetadataProvider` (the map alone, see
 /// [`ActionInputMetadata::action_input_map_only`]) and the
 /// `DelegatingPairInputMetadataProvider` of it and a `SkyframeInputMetadataProvider` (this type's
 /// own `InputMetadataProvider` implementation, used while the action discovers inputs and
-/// executes).
-///
-/// PORT: Java's `ActionInputMap` is an open-addressed table plus a trie of the tree artifacts'
-/// exec paths; here it is one hash map from exec path to key and value, and the trie lookups walk
-/// the ancestors of the path.
-// Java: com/google/devtools/build/lib/actions/ActionInputMap.java:51 ActionInputMap
+/// executes). The map is blaze_exec's [`ActionInputMap`]; the map methods here hand on to it.
 // Java: com/google/devtools/build/lib/skyframe/ActionInputMetadataProvider.java:45 ActionInputMetadataProvider
 // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:52 SkyframeInputMetadataProvider
 // Java: com/google/devtools/build/lib/actions/DelegatingPairInputMetadataProvider.java:27 DelegatingPairInputMetadataProvider
-//
-// PORT: skipped, Filesets: only the non-open-sourced fileset rule creates Fileset artifacts (RuleClass.setOutputFileKind), so no input is one: ActionInputMap.getFileset ActionInputMap.getFilesets ActionInputMap.putFileset ActionInputMap.isFileset
-// PORT: skipped, no caller at the pin outside the metadata providers' own delegation: ActionInputMap.getEnclosingTreeMetadata ActionInputMap.forEachTreeArtifact ActionInputMap.TrieArtifact.forEachTreeArtifact ActionInputMap.getMetadata
-// PORT: skipped, debugging and capacity management of the open-addressed table (a HashMap here): ActionInputMap.toString ActionInputMap.resize
 pub struct ActionInputMetadata {
-    /// `ActionInputMap`: `paths[index]` to `(keys[index], values[index])`; a lookup is
-    /// `getIndex(execPath)`.
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:188 ActionInputMap.getIndex
-    map: RwLock<HashMap<PathFragment, (ActionInputRef, ActionInputMapValue)>>,
+    /// The `ActionInputMap`.
+    map: RwLock<ActionInputMap>,
     /// `SkyframeInputMetadataProvider.perBuild` (`skyframeActionExecutor.getPerBuildFileCache()`),
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:448 SkyframeActionExecutor.getPerBuildFileCache
     /// which also holds `relativeOutputPath`; `None` when the executor was not configured with
@@ -4996,7 +5048,7 @@ impl ActionInputMetadata {
 
     fn with_providers(per_build: Option<Arc<SingleBuildFileCache>>) -> ActionInputMetadata {
         ActionInputMetadata {
-            map: RwLock::new(HashMap::new()),
+            map: RwLock::new(ActionInputMap::new()),
             per_build,
             allow_skyframe: AtomicBool::new(false),
             skyframe_env_dropped: AtomicBool::new(true),
@@ -5006,257 +5058,89 @@ impl ActionInputMetadata {
         }
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:420 ActionInputMap.putIfAbsent
-    fn put_if_absent(
-        &self,
-        input: ActionInputRef,
-        value: ActionInputMapValue,
-    ) -> Option<ActionInputRef> {
-        let mut map = self.map.write();
-        match map.get(input.get_exec_path()) {
-            Some((old_key, _)) => Some(old_key.clone()),
-            None => {
-                map.insert(input.get_exec_path().clone(), (input, value));
-                None
-            }
-        }
-    }
-
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:371 ActionInputMap.put
+    /// `ActionInputMap.put` of an artifact.
     pub fn put(&self, input: &Artifact, metadata: FileArtifactValue) {
-        self.put_input(artifact_input(input), metadata);
+        self.map.write().put(artifact_input(input), metadata);
     }
 
-    /// `sizeForDebugging()`: the number of entries (files, tree artifacts and runfiles trees;
-    /// a tree's children are reached through its entry).
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:367 ActionInputMap.sizeForDebugging
+    /// `ActionInputMap.sizeForDebugging`.
     pub fn size_for_debugging(&self) -> usize {
-        self.map.read().len()
+        self.map.read().size_for_debugging()
     }
 
-    /// `clear()`: removes every entry. Java also resets its tree-artifact trie and its list of
-    /// runfiles trees, which here are read from the same map.
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:450 ActionInputMap.clear
+    /// `ActionInputMap.clear`.
     pub fn clear(&self) {
         self.map.write().clear();
     }
 
-    /// [`ActionInputMetadata::put`] for an input the execution layer holds.
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:371 ActionInputMap.put
+    /// `ActionInputMap.put` of an input the execution layer holds.
     pub fn put_input(&self, input: ActionInputRef, metadata: FileArtifactValue) {
-        blaze_util::check_argument!(
-            !is_tree_artifact_input(&input),
-            "Can't add tree artifact: {} using put -- please use putTreeArtifact for that",
-            input
-        );
-        blaze_util::check_argument!(
-            !is_runfiles_tree_input(&input),
-            "Can't add runfiles tree: {} using put -- please use putRunfilesMetadata for that",
-            input
-        );
-
-        let display = input.clone();
-        let old_key = self.put_if_absent(input, ActionInputMapValue::File(metadata));
-        blaze_util::check_argument!(
-            old_key.as_ref().is_none_or(|k| !is_tree_artifact_input(k)),
-            "Tried to overwrite tree artifact with a file: '{}' with the same exec path",
-            display
-        );
+        self.map.write().put(input, metadata);
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:394 ActionInputMap.putRunfilesMetadata
+    /// `ActionInputMap.putRunfilesMetadata`.
     pub fn put_runfiles_metadata(&self, input: &Artifact, metadata: Arc<RunfilesArtifactValue>) {
-        blaze_util::check_argument!(input.is_runfiles_tree(), "{}", input);
-
-        let old_key = self.put_if_absent(
-            artifact_input(input),
-            ActionInputMapValue::Runfiles(metadata),
-        );
-        check_state!(old_key.is_none());
-        // runfilesTrees.add(metadata.getRunfilesTree()): getRunfilesTrees() is not part of the
-        // ported InputMetadataProvider.
+        self.map
+            .write()
+            .put_runfiles_metadata(artifact_input(input), metadata);
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:403 ActionInputMap.putTreeArtifact
+    /// `ActionInputMap.putTreeArtifact` of an artifact.
     pub fn put_tree_artifact(&self, tree: &Artifact, tree_artifact_value: Arc<TreeArtifactValue>) {
         self.put_tree_artifact_input(artifact_input(tree), tree_artifact_value);
     }
 
-    /// [`ActionInputMetadata::put_tree_artifact`] for an input the execution layer holds.
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:403 ActionInputMap.putTreeArtifact
+    /// `ActionInputMap.putTreeArtifact` of an input the execution layer holds.
     pub fn put_tree_artifact_input(
         &self,
         tree: ActionInputRef,
         tree_artifact_value: Arc<TreeArtifactValue>,
     ) {
-        blaze_util::check_argument!(is_tree_artifact_input(&tree), "{}", tree);
-        let display = tree.clone();
-        let old_key = self.put_if_absent(tree, ActionInputMapValue::Tree(tree_artifact_value));
-        if let Some(old_key) = old_key {
-            blaze_util::check_argument!(
-                is_tree_artifact_input(&old_key),
-                "Tried to overwrite file with a tree artifact: '{}' with the same exec path",
-                display
-            );
-        }
+        self.map
+            .write()
+            .put_tree_artifact(tree, tree_artifact_value);
+    }
+
+    /// `ActionInputMap.getRunfilesTrees`, with each tree's input and metadata.
+    pub fn get_runfiles_trees(&self) -> Vec<(ActionInputRef, Arc<RunfilesArtifactValue>)> {
+        self.map.read().get_runfiles_trees()
     }
 
     /// `ActionInputMap.getInputMetadata(input) != null`: whether the map (not the Skyframe
     /// provider) knows `input`.
     // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:1256 InputDiscoveryState.getKnownDiscoveredInputMetadata
-    /// `getRunfilesTrees()` with each tree's input (`getInput(runfilesTree.getExecPath())`) and
-    /// metadata (`getRunfilesMetadata`): the runfiles trees of the action input map.
-    ///
-    /// PORT: in the map's (hash) order, where Java keeps them in insertion order; the only
-    /// caller (`ActionRewindStrategy.calculateLostInputOwners`) builds a set from them.
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:274 ActionInputMap.getRunfilesTrees
-    pub fn get_runfiles_trees(&self) -> Vec<(ActionInputRef, Arc<RunfilesArtifactValue>)> {
-        self.map
-            .read()
-            .values()
-            .filter_map(|(input, value)| match value {
-                ActionInputMapValue::Runfiles(runfiles) => Some((input.clone(), runfiles.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub fn is_known(&self, input: &Artifact) -> bool {
         self.action_input_map_get_input_metadata_checked(&artifact_input(input))
             .is_some()
     }
 
-    /// The tree artifact of the map whose exec path is a prefix of `exec_path`
-    /// (`treeArtifactsRoot.findTreeArtifactNodeAtPrefix(execPath)`).
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:116 TrieArtifact.findTreeArtifactNodeAtPrefix
-    // (The trie's nodes are the map's tree entries: `TrieArtifact.add`/`put` are
-    // `put_tree_artifact_input`.)
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:76 ActionInputMap.TrieArtifact.add
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:99 ActionInputMap.TrieArtifact.put
-    fn find_tree_artifact_node_at_prefix(
-        &self,
-        exec_path: &PathFragment,
-    ) -> Option<Arc<TreeArtifactValue>> {
-        // The trie is walked from the root: the shortest prefix that is a tree artifact wins.
-        let mut prefixes = Vec::new();
-        let mut prefix = Some(exec_path.clone());
-        while let Some(p) = prefix {
-            prefix = p.get_parent_directory();
-            prefixes.push(p);
-        }
-        let map = self.map.read();
-        for p in prefixes.iter().rev() {
-            if let Some((_, ActionInputMapValue::Tree(tree))) = map.get(p) {
-                return Some(tree.clone());
-            }
-        }
-        None
-    }
-
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:212 ActionInputMap.getInputMetadataChecked
+    /// `ActionInputMap.getInputMetadataChecked`.
     fn action_input_map_get_input_metadata_checked(
         &self,
         input: &ActionInputRef,
     ) -> Option<FileArtifactValue> {
-        if is_runfiles_tree_input(input) {
-            return self
-                .action_input_map_get_runfiles_metadata(input)
-                .map(|runfiles_metadata| runfiles_metadata.get_metadata().clone());
-        }
-
-        let artifact = input.as_artifact();
-        // `input instanceof TreeFileArtifact`: every tree file artifact (`getParent()` is set),
-        // also one owned by an action template expansion, not only `isChildOfDeclaredDirectory()`.
-        if let Some(parent) = artifact.and_then(|a| a.get_parent()) {
-            if let Some((_, value)) = self.map.read().get(parent.get_exec_path()) {
-                let ActionInputMapValue::Tree(tree) = value else {
-                    panic!(
-                        "IllegalArgumentException: Requested tree file artifact under \
-                         non-tree/omitted tree artifact: {input}"
-                    );
-                };
-                return find_child_entry_by_exec_path(tree, input.get_exec_path())
-                    .map(|(_, child_value)| child_value.clone());
-            }
-        }
-        if let Some((_, value)) = self.map.read().get(input.get_exec_path()) {
-            return match value {
-                ActionInputMapValue::Tree(tree_value) => {
-                    Some(tree_value.metadata.clone().unwrap_or_else(|| {
-                        panic!("NullPointerException: TreeArtifactValue.getMetadata() of {input}")
-                    }))
-                }
-                ActionInputMapValue::File(value) => Some(value.clone()),
-                ActionInputMapValue::Runfiles(_) => {
-                    panic!(
-                        "ClassCastException: RunfilesArtifactValue cannot be cast to FileArtifactValue: {input}"
-                    )
-                }
-            };
-        }
-        if artifact.is_some() {
-            // Non tree artifacts cannot overlap with tree files, therefore we can skip searching
-            // the parents.
-            return None;
-        }
-
-        // Check the trees in case input is a non-Artifact ActionInput pointing to a tree artifact
-        // file. This can happen if both a TreeArtifact and a Fileset containing the TreeArtifact
-        // are inputs to the same action.
-        self.get_metadata_from_tree_artifacts(input.get_exec_path())
+        self.map.read().get_input_metadata_checked(input).cloned()
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:307 ActionInputMap.getMetadataFromTreeArtifacts
-    fn get_metadata_from_tree_artifacts(
-        &self,
-        exec_path: &PathFragment,
-    ) -> Option<FileArtifactValue> {
-        let tree = self.find_tree_artifact_node_at_prefix(exec_path)?;
-        find_child_entry_by_exec_path(&tree, exec_path).map(|(_, value)| value.clone())
-    }
-
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:262 ActionInputMap.getRunfilesMetadata
+    /// `ActionInputMap.getRunfilesMetadata`.
     fn action_input_map_get_runfiles_metadata(
         &self,
         input: &ActionInputRef,
     ) -> Option<Arc<RunfilesArtifactValue>> {
-        blaze_util::check_argument!(is_runfiles_tree_input(input), "{}", input);
-
-        match self.map.read().get(input.get_exec_path()) {
-            None => None,
-            Some((_, ActionInputMapValue::Runfiles(value))) => Some(value.clone()),
-            Some(_) => {
-                panic!("ClassCastException: the value of {input} is not a RunfilesArtifactValue")
-            }
-        }
+        self.map.read().get_runfiles_metadata(input)
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:319 ActionInputMap.getTreeMetadata
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:325 ActionInputMap.getTreeMetadata
+    /// `ActionInputMap.getTreeMetadata`.
     fn action_input_map_get_tree_metadata(
         &self,
         input: &ActionInputRef,
     ) -> Option<Arc<TreeArtifactValue>> {
-        blaze_util::check_argument!(is_tree_artifact_input(input), "{}", input);
-        match self.map.read().get(input.get_exec_path()) {
-            Some((_, ActionInputMapValue::Tree(tree_value))) => Some(tree_value.clone()),
-            _ => None,
-        }
+        self.map.read().get_tree_metadata(input)
     }
 
-    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:342 ActionInputMap.getInput
+    /// `ActionInputMap.getInput`.
     fn action_input_map_get_input(&self, exec_path: &PathFragment) -> Option<ActionInputRef> {
-        if let Some((key, _)) = self.map.read().get(exec_path) {
-            return Some(key.clone());
-        }
-
-        // Search ancestor paths since execPathString may point to a TreeFileArtifact within one of
-        // the tree artifacts.
-        let tree = self.find_tree_artifact_node_at_prefix(exec_path)?;
-
-        // We must return an entry from the map since a duplicate would not have the generating
-        // action key set.
-        find_child_entry_by_exec_path(&tree, exec_path).map(|(key, _)| key.clone())
+        self.map.read().get_input(exec_path)
     }
 
     /// The `ActionInputMetadataProvider` over the map alone (Java's
@@ -5442,29 +5326,6 @@ impl Drop for SkyframeAllowed<'_> {
         // this.env = null
         self.0.skyframe_env_dropped.store(true, Ordering::SeqCst);
     }
-}
-
-// Java: com/google/devtools/build/lib/actions/ActionInputMap.java:492 ActionInputMap.isTreeArtifact
-fn is_tree_artifact_input(input: &ActionInputRef) -> bool {
-    input.as_artifact().is_some_and(|a| a.is_tree_artifact())
-}
-
-// Java: com/google/devtools/build/lib/actions/ActionInputMap.java:496 ActionInputMap.isRunfilesTree
-fn is_runfiles_tree_input(input: &ActionInputRef) -> bool {
-    input.as_artifact().is_some_and(|a| a.is_runfiles_tree())
-}
-
-/// The child of `tree` at `exec_path`, with its metadata.
-// Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:375 TreeArtifactValue.findChildEntryByExecPath
-fn find_child_entry_by_exec_path<'a>(
-    tree: &'a TreeArtifactValue,
-    exec_path: &PathFragment,
-) -> Option<&'a (ActionInputRef, FileArtifactValue)> {
-    // The children are sorted by exec path (TreeArtifactValue::build).
-    tree.child_values
-        .binary_search_by(|(child, _)| child.get_exec_path().cmp(exec_path))
-        .ok()
-        .map(|index| &tree.child_values[index])
 }
 
 /// See [`ActionInputMetadata::action_input_map_only`].
@@ -6869,10 +6730,8 @@ mod action_output_metadata_store_tests {
 #[path = "action_output_metadata_store_tests.rs"]
 mod action_output_metadata_store_java_tests;
 
-/// Port of `ActionInputMapTest`, for the `ActionInputMap` inside [`ActionInputMetadata`].
-///
-/// PORT: Java's `TestMetadata.create(id)` is a regular file value whose digest and size are `id`;
-/// `isSameInstanceAs` assertions compare values that differ between the candidates.
+/// The one `ActionInputMapTest`-style case that needs this crate's `ActionTemplateExpansionKey`;
+/// the port of `ActionInputMapTest` is blaze_exec's tests/action_input_map_test.rs.
 #[cfg(test)]
 mod action_input_map_tests {
     use std::sync::Arc;
@@ -6880,29 +6739,15 @@ mod action_input_map_tests {
     use blaze_actions::Artifact;
     use blaze_exec::actions::action_adapters::artifact_input;
     use blaze_exec::actions::{
-        ActionInputRef, BasicActionInput, FileArtifactValue, TreeArtifactValue,
+        ActionInputMap, FileArtifactValue, InputMetadataProvider, TreeArtifactValue,
     };
     use blaze_vfs::PathFragment;
 
-    use super::ActionInputMetadata;
     use super::action_output_metadata_store_tests::create_tree_artifact;
-
-    fn new_map() -> ActionInputMetadata {
-        ActionInputMetadata::with_providers(None)
-    }
 
     /// `TestMetadata.create(id)`.
     fn test_metadata(id: u8) -> FileArtifactValue {
         FileArtifactValue::create_for_normal_file(Some(vec![id]), None, id as i64)
-    }
-
-    /// `new TestInput(path)` / `ActionInputHelper.fromPath(path)`.
-    fn from_path(path: &str) -> ActionInputRef {
-        ActionInputRef::new(BasicActionInput::from_path(path))
-    }
-
-    fn from_path_fragment(path: &PathFragment) -> ActionInputRef {
-        ActionInputRef::new(BasicActionInput::from_path_fragment(path.clone()))
     }
 
     /// `createTreeArtifact(rootRelativePath)`.
@@ -6922,261 +6767,6 @@ mod action_input_map_tests {
         ))
     }
 
-    // assertContains / assertContainsFile
-    fn assert_contains_file(map: &ActionInputMetadata, input: &ActionInputRef, id: u8) {
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(input),
-            Some(test_metadata(id))
-        );
-        assert_eq!(
-            map.action_input_map_get_input(input.get_exec_path()),
-            Some(input.clone())
-        );
-    }
-
-    // assertContainsTree
-    fn assert_contains_tree(
-        map: &ActionInputMetadata,
-        tree: &Artifact,
-        value: &Arc<TreeArtifactValue>,
-    ) {
-        let tree_input = artifact_input(tree);
-        let got = map.action_input_map_get_tree_metadata(&tree_input).unwrap();
-        assert!(Arc::ptr_eq(&got, value));
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&tree_input),
-            value.metadata.clone()
-        );
-        assert_eq!(
-            map.action_input_map_get_input(tree.get_exec_path()),
-            Some(tree_input)
-        );
-    }
-
-    // assertDoesNotContain
-    fn assert_does_not_contain(map: &ActionInputMetadata, input: &ActionInputRef) {
-        assert_eq!(map.action_input_map_get_input_metadata_checked(input), None);
-        assert_eq!(map.action_input_map_get_input(input.get_exec_path()), None);
-    }
-
-    #[test]
-    fn basic_put_and_lookup() {
-        let map = new_map();
-        let input = from_path("/abc/def");
-        map.put_input(input.clone(), test_metadata(5));
-        assert_contains_file(&map, &input, 5);
-        assert_eq!(
-            map.get_metadata_from_tree_artifacts(&PathFragment::create("blah")),
-            None
-        );
-        assert_eq!(
-            map.action_input_map_get_input(&PathFragment::create("blah")),
-            None
-        );
-    }
-
-    #[test]
-    fn put_ignores_subsequent_puts() {
-        let map = new_map();
-        let abc = from_path("/abc/def");
-        let ghi = from_path("/ghi/jkl");
-        map.put_input(abc.clone(), test_metadata(5));
-        map.put_input(abc.clone(), test_metadata(6));
-        map.put_input(ghi.clone(), test_metadata(7));
-        map.put_input(ghi.clone(), test_metadata(8));
-        assert_eq!(map.map.read().len(), 2);
-        assert_contains_file(&map, &abc, 5);
-        assert_contains_file(&map, &ghi, 7);
-    }
-
-    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:78 ActionInputMapTest.clear_removesAllElements
-    #[test]
-    fn clear_removes_all_elements() {
-        let map = new_map();
-        let input1 = from_path("/abc/def");
-        let input2 = from_path("/ghi/jkl");
-        let tree = tree_artifact("tree");
-        let tree_child = Artifact::create_tree_output_str(&tree, "child");
-        map.put_input(input1.clone(), test_metadata(1));
-        map.put_input(input2.clone(), test_metadata(2));
-        map.put_tree_artifact(&tree, tree_value(&[(&tree_child, test_metadata(3))]));
-        // Sanity check
-        assert_eq!(map.size_for_debugging(), 3);
-
-        map.clear();
-
-        assert_eq!(map.size_for_debugging(), 0);
-        assert_does_not_contain(&map, &input1);
-        assert_does_not_contain(&map, &input2);
-        assert_does_not_contain(&map, &artifact_input(&tree));
-        assert_does_not_contain(&map, &artifact_input(&tree_child));
-    }
-
-    #[test]
-    fn put_tree_artifact_adds_empty_tree_artifact() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let empty = tree_value(&[]);
-
-        map.put_tree_artifact(&tree, empty.clone());
-
-        assert_eq!(map.map.read().len(), 1);
-        assert_contains_tree(&map, &tree, &empty);
-    }
-
-    #[test]
-    fn put_tree_artifact_adds_tree_artifact_and_all_children() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let child1 = Artifact::create_tree_output_str(&tree, "child1");
-        let child2 = Artifact::create_tree_output_str(&tree, "child2");
-        let value = tree_value(&[(&child1, test_metadata(1)), (&child2, test_metadata(2))]);
-
-        map.put_tree_artifact(&tree, value.clone());
-
-        assert_eq!(map.map.read().len(), 1);
-        assert_contains_tree(&map, &tree, &value);
-        assert_contains_file(&map, &artifact_input(&child1), 1);
-        assert_contains_file(&map, &artifact_input(&child2), 2);
-    }
-
-    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:132 ActionInputMapTest.putTreeArtifact_mixedTreeAndFiles_addsTreeAndChildren
-    #[test]
-    fn put_tree_artifact_mixed_tree_and_files_adds_tree_and_children() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let child = Artifact::create_tree_output_str(&tree, "child");
-        let file = from_path("file");
-        map.put_input(file.clone(), test_metadata(2));
-        let tree_value = tree_value(&[(&child, test_metadata(1))]);
-
-        map.put_tree_artifact(&tree, tree_value.clone());
-
-        assert_contains_tree(&map, &tree, &tree_value);
-        assert_contains_file(&map, &artifact_input(&child), 1);
-        assert_contains_file(&map, &file, 2);
-    }
-
-    #[test]
-    fn put_tree_artifact_multiple_trees_adds_all_trees_and_children() {
-        let map = new_map();
-        let tree1 = tree_artifact("tree1");
-        let tree1_file = Artifact::create_tree_output_str(&tree1, "file");
-        let tree1_value = tree_value(&[(&tree1_file, test_metadata(1))]);
-        let tree2 = tree_artifact("tree2");
-        let tree2_file = Artifact::create_tree_output_str(&tree2, "file");
-        let tree2_value = tree_value(&[(&tree2_file, test_metadata(2))]);
-
-        map.put_tree_artifact(&tree1, tree1_value.clone());
-        map.put_tree_artifact(&tree2, tree2_value.clone());
-
-        assert_eq!(map.map.read().len(), 2);
-        assert_contains_tree(&map, &tree1, &tree1_value);
-        assert_contains_file(&map, &artifact_input(&tree1_file), 1);
-        assert_contains_tree(&map, &tree2, &tree2_value);
-        assert_contains_file(&map, &artifact_input(&tree2_file), 2);
-    }
-
-    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:172 ActionInputMapTest.putTreeArtifact_multipleTreesUnderSameDirectory_addsAllTrees
-    #[test]
-    fn put_tree_artifact_multiple_trees_under_same_directory_adds_all_trees() {
-        let map = new_map();
-        let tree1 = tree_artifact("dir/tree1");
-        let tree2 = tree_artifact("dir/tree2");
-        let tree3 = tree_artifact("dir/tree3");
-        // TreeArtifactValue.empty(): one value.
-        let empty = tree_value(&[]);
-
-        map.put_tree_artifact(&tree1, empty.clone());
-        map.put_tree_artifact(&tree2, empty.clone());
-        map.put_tree_artifact(&tree3, empty.clone());
-
-        assert_contains_tree(&map, &tree1, &empty);
-        assert_contains_tree(&map, &tree2, &empty);
-        assert_contains_tree(&map, &tree3, &empty);
-    }
-
-    #[test]
-    fn put_tree_artifact_after_put_tree_artifact_with_same_exec_path_does_nothing() {
-        let map = new_map();
-        let tree1 = tree_artifact("tree");
-        let tree2 = tree_artifact("tree");
-        let tree2_file = Artifact::create_tree_output_str(&tree2, "file");
-        let tree1_value = tree_value(&[]);
-        let tree2_value = tree_value(&[(&tree2_file, test_metadata(1))]);
-        map.put_tree_artifact(&tree1, tree1_value.clone());
-
-        map.put_tree_artifact(&tree2, tree2_value);
-
-        assert_contains_tree(&map, &tree1, &tree1_value);
-        assert_does_not_contain(&map, &artifact_input(&tree2_file));
-    }
-
-    #[test]
-    #[should_panic(expected = "IllegalArgumentException")]
-    fn put_tree_artifact_same_exec_path_as_a_regular_file_fails() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let file = from_path_fragment(tree.get_exec_path());
-        map.put_input(file, test_metadata(1));
-
-        map.put_tree_artifact(&tree, tree_value(&[]));
-    }
-
-    // Java: @TestParameter PutOrder (DECLARED, REVERSE).
-    fn put_tree_artifact_nested_file_returns_nested_file_from_exec_path(reverse: bool) {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let tree_file = Artifact::create_tree_output_str(&tree, "file");
-        let file = from_path_fragment(tree_file.get_exec_path());
-        let value = tree_value(&[(&tree_file, test_metadata(1))]);
-
-        if reverse {
-            map.put_tree_artifact(&tree, value);
-            map.put_input(file.clone(), test_metadata(2));
-        } else {
-            map.put_input(file.clone(), test_metadata(2));
-            map.put_tree_artifact(&tree, value);
-        }
-
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&file),
-            Some(test_metadata(2))
-        );
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&artifact_input(&tree_file)),
-            Some(test_metadata(1))
-        );
-        let input = map
-            .action_input_map_get_input(tree_file.get_exec_path())
-            .unwrap();
-        // isSameInstanceAs(file): the plain input, not the tree file artifact.
-        assert!(input.as_artifact().is_none());
-    }
-
-    #[test]
-    fn put_tree_artifact_nested_file_returns_nested_file_from_exec_path_declared() {
-        put_tree_artifact_nested_file_returns_nested_file_from_exec_path(false);
-    }
-
-    #[test]
-    fn put_tree_artifact_nested_file_returns_nested_file_from_exec_path_reverse() {
-        put_tree_artifact_nested_file_returns_nested_file_from_exec_path(true);
-    }
-
-    #[test]
-    fn put_tree_file_artifact_adds_entry() {
-        let map = new_map();
-        let tree_file = Artifact::create_tree_output_str(&tree_artifact("tree"), "file");
-
-        map.put(&tree_file, test_metadata(1));
-
-        // PORT: Java's assertContainsFile also looks the tree file up as an input
-        // (getInputMetadata), which finds it by its own exec path because its parent is not in
-        // the map.
-        assert_contains_file(&map, &artifact_input(&tree_file), 1);
-    }
-
     /// Not a Java test method: `getInputMetadataChecked` finds a child of a tree artifact that an
     /// action template expansion produced (`TreeFileArtifact.createTemplateExpansionOutput`, the
     /// C++ objects of a tree of sources) through its parent's `TreeArtifactValue`, as for a child
@@ -7186,7 +6776,7 @@ mod action_input_map_tests {
     #[test]
     fn get_input_metadata_template_expansion_output_from_parent_tree() {
         use crate::action_template_expansion_value::ActionTemplateExpansionKey;
-        let map = new_map();
+        let mut map = ActionInputMap::new();
         let tree = tree_artifact("tree");
         let child = Artifact::create_template_expansion_output(
             &tree,
@@ -7197,244 +6787,18 @@ mod action_input_map_tests {
             )),
         );
         assert!(!child.is_child_of_declared_directory());
-        map.put_tree_artifact(&tree, tree_value(&[(&child, test_metadata(1))]));
+        map.put_tree_artifact(
+            artifact_input(&tree),
+            tree_value(&[(&child, test_metadata(1))]),
+        );
 
-        assert_contains_file(&map, &artifact_input(&child), 1);
-    }
-
-    #[test]
-    #[should_panic(expected = "IllegalArgumentException")]
-    fn put_same_exec_path_as_a_tree_fails() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let file = from_path_fragment(tree.get_exec_path());
-        map.put_tree_artifact(&tree, tree_value(&[]));
-
-        map.put_input(file, test_metadata(1));
-    }
-
-    #[test]
-    #[should_panic(expected = "IllegalArgumentException")]
-    fn put_tree_artifact_fails() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-
-        map.put(&tree, test_metadata(1));
-    }
-
-    #[test]
-    fn get_metadata_action_input_with_tree_exec_path_returns_tree_artifact_entries() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let empty = tree_value(&[]);
-        map.put_tree_artifact(&tree, empty.clone());
-        let input = from_path_fragment(tree.get_exec_path());
-
+        // assertContainsFile
+        let child_input = artifact_input(&child);
         assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&input),
-            empty.metadata.clone()
+            map.get_input_metadata_checked(&child_input),
+            Some(&test_metadata(1))
         );
-    }
-
-    #[test]
-    fn get_metadata_action_input_with_tree_file_exec_path_returns_tree_artifact_entries() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let tree_file = Artifact::create_tree_output_str(&tree, "file");
-        map.put_tree_artifact(&tree, tree_value(&[(&tree_file, test_metadata(1))]));
-        let input = from_path_fragment(tree_file.get_exec_path());
-
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&input),
-            Some(test_metadata(1))
-        );
-    }
-
-    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:305 ActionInputMapTest.getMetadata_artifactWithTreeFileExecPath_returnsNull
-    #[test]
-    fn get_metadata_artifact_with_tree_file_exec_path_returns_null() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let tree_file = Artifact::create_tree_output_str(&tree, "file");
-        map.put_tree_artifact(&tree, tree_value(&[(&tree_file, test_metadata(1))]));
-        // ActionsTestUtil.createArtifactWithExecPath(artifactRoot, treeFile.getExecPath()): an
-        // output root, so DerivedArtifact.create(root, execPath, NULL_ARTIFACT_OWNER)
-        // (ActionsTestUtil.java:274). The owner plays no part in the lookup; the tree's owner
-        // stands for NULL_ARTIFACT_OWNER.
-        let artifact = Artifact::create_derived_artifact(
-            tree.get_root().clone(),
-            tree_file.get_exec_path().clone(),
-            tree.get_action_lookup_key().clone(),
-        );
-
-        // Even though we could match the artifact by exec path, it was not registered as a nested
-        // artifact -- only the tree file was.
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&artifact_input(&artifact)),
-            None
-        );
-    }
-
-    #[test]
-    fn get_metadata_missing_file_within_tree_returns_null() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let file = Artifact::create_tree_output_str(&tree, "file");
-        map.put_tree_artifact(&tree, tree_value(&[(&file, test_metadata(1))]));
-        let nonexistent_tree_file = Artifact::create_tree_output_str(&tree, "nonexistent");
-
-        assert_does_not_contain(&map, &artifact_input(&nonexistent_tree_file));
-    }
-
-    #[test]
-    #[should_panic(expected = "IllegalArgumentException")]
-    fn get_input_metadata_tree_file_under_file_fails() {
-        let map = new_map();
-        let tree = tree_artifact("tree");
-        let child = Artifact::create_tree_output_str(&tree, "file");
-        let file = from_path_fragment(tree.get_exec_path());
-        map.put_input(file, test_metadata(1));
-
-        map.action_input_map_get_input_metadata_checked(&artifact_input(&child));
-    }
-
-    #[test]
-    fn get_tree_metadata_for_prefix_non_tree() {
-        let map = new_map();
-        let file = from_path("some/file");
-        map.put_input(file.clone(), test_metadata(1));
-
-        let path = file.get_exec_path();
-        assert!(map.find_tree_artifact_node_at_prefix(path).is_none());
-        assert!(
-            map.find_tree_artifact_node_at_prefix(&path.get_parent_directory().unwrap())
-                .is_none()
-        );
-        assert!(
-            map.find_tree_artifact_node_at_prefix(&path.get_child("under"))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn get_tree_metadata_for_prefix_empty_tree() {
-        let map = new_map();
-        let tree = tree_artifact("a/tree");
-        let value = tree_value(&[]);
-        map.put_tree_artifact(&tree, value.clone());
-
-        let path = tree.get_exec_path();
-        assert!(
-            map.find_tree_artifact_node_at_prefix(&path.get_parent_directory().unwrap())
-                .is_none()
-        );
-        assert!(Arc::ptr_eq(
-            &map.find_tree_artifact_node_at_prefix(path).unwrap(),
-            &value
-        ));
-        assert!(Arc::ptr_eq(
-            &map.find_tree_artifact_node_at_prefix(&path.get_child("under"))
-                .unwrap(),
-            &value
-        ));
-    }
-
-    #[test]
-    fn get_tree_metadata_for_prefix_non_empty_tree() {
-        let map = new_map();
-        let tree = tree_artifact("a/tree");
-        let child = Artifact::create_tree_output_str(&tree, "some/child");
-        let value = tree_value(&[(&child, test_metadata(1))]);
-        map.put_tree_artifact(&tree, value.clone());
-
-        let tree_path = tree.get_exec_path();
-        let child_path = child.get_exec_path();
-        assert!(
-            map.find_tree_artifact_node_at_prefix(&tree_path.get_parent_directory().unwrap())
-                .is_none()
-        );
-        for path in [
-            tree_path.clone(),
-            child_path.clone(),
-            child_path.get_parent_directory().unwrap(),
-            child_path.get_child("under"),
-        ] {
-            assert!(Arc::ptr_eq(
-                &map.find_tree_artifact_node_at_prefix(&path).unwrap(),
-                &value
-            ));
-        }
-    }
-
-    #[test]
-    fn getters_missing_tree_return_null() {
-        let map = new_map();
-        map.put_tree_artifact(&tree_artifact("tree"), tree_value(&[]));
-        let other_tree = tree_artifact("other");
-
-        let other_tree_input = artifact_input(&other_tree);
-        assert_eq!(
-            map.action_input_map_get_input_metadata_checked(&other_tree_input),
-            None
-        );
-        assert!(
-            map.action_input_map_get_tree_metadata(&other_tree_input)
-                .is_none()
-        );
-        assert_does_not_contain(
-            &map,
-            &artifact_input(&Artifact::create_tree_output_str(&other_tree, "child")),
-        );
-    }
-
-    /// Run against the map that replaces Java's open-addressed table. Java's `new Random()` is
-    /// unseeded; a fixed seed here (splitmix64).
-    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:391 ActionInputMapTest.stress
-    #[test]
-    fn stress() {
-        let mut state: u64 = 0x5eed_1234_abcd_0001;
-        let mut next = move || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            z ^ (z >> 31)
-        };
-        // `TestMetadata.create(i)` for i up to 100000.
-        let metadata = |i: u32| {
-            FileArtifactValue::create_for_normal_file(Some(i.to_be_bytes().to_vec()), None, 1)
-        };
-        let mut data: Vec<(ActionInputRef, u32)> = Vec::new();
-        {
-            let mut deduper: std::collections::HashSet<PathFragment> =
-                std::collections::HashSet::new();
-            for i in 0..100_000u32 {
-                let bytes: Vec<u8> = (0..80).map(|_| (next() as u8) & 0x7f).collect();
-                let next_input = from_path(std::str::from_utf8(&bytes).unwrap());
-                if deduper.insert(next_input.get_exec_path().clone()) {
-                    data.push((next_input, i));
-                }
-            }
-        }
-        let map = new_map();
-        for _iteration in 0..20 {
-            map.clear();
-            // Collections.shuffle(data)
-            for i in (1..data.len()).rev() {
-                let j = (next() % (i as u64 + 1)) as usize;
-                data.swap(i, j);
-            }
-            for (input, i) in &data {
-                map.put_input(input.clone(), metadata(*i));
-            }
-            assert_eq!(map.size_for_debugging(), data.len());
-            for (input, i) in &data {
-                assert_eq!(
-                    map.action_input_map_get_input_metadata_checked(input),
-                    Some(metadata(*i))
-                );
-            }
-        }
+        assert_eq!(map.get_input(child.get_exec_path()), Some(child_input));
     }
 }
 

@@ -142,8 +142,6 @@ mod digest_map_test {
         }
     }
 
-    // PORT: each thread draws its indices from a seeded xorshift sequence instead of an unseeded
-    // `new Random()` (DigestMapTest.java:89); the threads still race on all 128 keys.
     fn concurrency_test(f: DigestHashFunction) {
         let count = 128usize; // Must be smaller than byte for this test or we'll overflow
         let keys: Vec<Arc<i32>> = (0..count as i32).map(Arc::new).collect();
@@ -152,16 +150,12 @@ mod digest_map_test {
         let failure: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
         let thread_count = 16;
         std::thread::scope(|s| {
-            for t in 0..thread_count {
+            for _ in 0..thread_count {
                 let (keys, digest_map, done, failure) = (&keys, &digest_map, &done, &failure);
                 s.spawn(move || {
-                    // Deterministic per-thread pseudo-random sequence (Java: new Random()).
-                    let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ (t as u64 + 1);
+                    let random = blaze_util::java_random::Random::new_unseeded();
                     while !done.load(Ordering::SeqCst) {
-                        state ^= state << 13;
-                        state ^= state >> 7;
-                        state ^= state << 17;
-                        let index = (state % count as u64) as usize;
+                        let index = random.next_int_bound(count as i32) as usize;
                         let key = &keys[index];
                         let mut fp = fingerprint(f);
                         if !digest_map.read_digest(key, &mut fp) {

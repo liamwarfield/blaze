@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use blaze_actions::Artifact;
+use blaze_actions::actions::execution_requirements::SUPPORTS_PATH_MAPPING;
 use blaze_actions::actions::param_file_info::ParamFileInfo;
 use blaze_actions::actions::parameter_file::ParameterFileType;
 use blaze_actions::analysis::actions::custom_command_line::{
@@ -34,7 +35,7 @@ fn param_file_info() -> ParamFileInfo {
 // Java: com/google/devtools/build/lib/rules/java/ResourceJarActionBuilder.java:44 ResourceJarActionBuilder.EXECUTION_INFO
 fn execution_info() -> IndexMap<String, String> {
     let mut m = IndexMap::new();
-    m.insert("supports-path-mapping".to_owned(), "1".to_owned());
+    m.insert(SUPPORTS_PATH_MAPPING.to_owned(), "1".to_owned());
     m
 }
 

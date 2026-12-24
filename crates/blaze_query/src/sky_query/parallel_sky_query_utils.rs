@@ -7,7 +7,7 @@
 //! PORT: the visitations run on the calling thread (see `blaze_sky_loading::parallel_visitor`):
 //! the result sets are Java's; results are streamed in the order of the
 //! sequential visitation (Java's depends on thread scheduling). Java's `extraGlobalDeps` is
-//! always empty in Bazel and is not ported.
+//! always empty at the pin and is not ported (docs/not-ported.md, its row of 2026-12-23).
 
 use std::collections::{HashMap, HashSet};
 

@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use crate::actions::action::{Action, ComputeKeyError, InputMetadataProvider};
 use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::artifact::Artifact;
+use crate::actions::execution_requirements::{LOCAL, NO_REMOTE, NO_SANDBOX, SUPPORTS_PATH_MAPPING};
 use crate::actions::path_mapper::{NoopPathMapper, OutputPathsMode, PathMapper};
 
 // TODO: Remove actions from this list by adding ExecutionRequirements.SUPPORTS_PATH_MAPPING to
@@ -33,17 +34,6 @@ const SUPPORTED_MNEMONICS: &[&str] = &[
     "StarlarkRClassGenerator",
     "Mock action",
 ];
-
-// PORT: the ExecutionRequirements constants used here (execution_requirements.rs is owned by
-// another port).
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:305 ExecutionRequirements.LOCAL
-const LOCAL: &str = "local";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:333 ExecutionRequirements.NO_REMOTE
-const NO_REMOTE: &str = "no-remote";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:342 ExecutionRequirements.NO_SANDBOX
-const NO_SANDBOX: &str = "no-sandbox";
-// Java: com/google/devtools/build/lib/actions/ExecutionRequirements.java:403 ExecutionRequirements.SUPPORTS_PATH_MAPPING
-pub(crate) const SUPPORTS_PATH_MAPPING: &str = "supports-path-mapping";
 
 /// `StrippingPathMapper.GUID`.
 // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:88 StrippingPathMapper.GUID

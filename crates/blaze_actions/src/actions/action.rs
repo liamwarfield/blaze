@@ -11,7 +11,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use blaze_cmdline::RepositoryMapping;
 use blaze_collect::command_line_item::{
@@ -101,10 +101,48 @@ pub const KEY_ERROR: &str = "1ea50e01-0349-4552-80cf-76cf520e8592";
 ///
 /// The purpose of this member and associated property is to allow to easily invalidate the action
 /// cache in case we want to mitigate bugs resulting with false-sharing.
+///
+/// PORT: Java's field is a `static final int` that the class's static initializer sets from the
+/// system property `ACTION_KEY_UNIQUIFIER` (default "0", ActionKeyComputer.java:34); here it is a
+/// value set at the first call, which [`init_action_key_computer`] makes at the first action's
+/// construction.
 // Java: com/google/devtools/build/lib/actions/ActionKeyComputer.java:33 ActionKeyComputer.ACTION_KEY_UNIQUIFIER
-// PORT: Java reads the system property `ACTION_KEY_UNIQUIFIER` (default "0"); Blaze has no JVM
-// system properties, so the default applies.
-pub const ACTION_KEY_UNIQUIFIER: i32 = 0;
+pub fn action_key_uniquifier() -> i32 {
+    static ACTION_KEY_UNIQUIFIER: OnceLock<i32> = OnceLock::new();
+    *ACTION_KEY_UNIQUIFIER.get_or_init(|| {
+        parse_action_key_uniquifier(&blaze_util::system_properties::get_or(
+            "ACTION_KEY_UNIQUIFIER",
+            "0",
+        ))
+    })
+}
+
+/// The class initialization of `ActionKeyComputer`, which Java runs when the first object of one
+/// of its subclasses (AbstractAction and the action templates) is built: [`AbstractAction::new`]
+/// calls this first, and every action and action template here holds an `AbstractAction` built
+/// by it (the trait's `abstract_action`; the struct has no other constructor). Test fakes are
+/// built on it too; their tests set no property, so they read the default.
+// Java: com/google/devtools/build/lib/actions/ActionKeyComputer.java:33 ActionKeyComputer.<clinit>
+pub fn init_action_key_computer() {
+    action_key_uniquifier();
+}
+
+/// `Integer.parseInt` of the property's value (ActionKeyComputer.java:34). A value it rejects
+/// fails the static initializer; nothing catches that, and the server reports a crash.
+///
+/// PORT: Rust's `str::parse::<i32>` accepts an optional `+` or `-` followed by the ASCII digits
+/// 0-9 and rejects a value outside the `i32` range; Blaze's strings are Latin-1. The panic text is
+/// the oracle's for `-DACTION_KEY_UNIQUIFIER=x` (server-5's system-property record 66591d1b, lines
+/// 151 and 168); the same text is formatted for every rejected value, though the forms for the
+/// empty value (a bare `-DACTION_KEY_UNIQUIFIER`) and for an out-of-range value have no record.
+fn parse_action_key_uniquifier(value: &str) -> i32 {
+    value.parse::<i32>().unwrap_or_else(|_| {
+        panic!(
+            "java.lang.ExceptionInInitializerError\nCaused by: java.lang.NumberFormatException: \
+             For input string: \"{value}\""
+        )
+    })
+}
 
 /// An arbitrary default resource set (250 MB RAM, 1 CPU).
 // Java: com/google/devtools/build/lib/actions/AbstractAction.java:78 AbstractAction.DEFAULT_RESOURCE_SET
@@ -200,6 +238,7 @@ impl AbstractAction {
         inputs: NestedSet<Artifact>,
         outputs: impl IntoIterator<Item = Artifact>,
     ) -> AbstractAction {
+        init_action_key_computer();
         // Java: com/google/devtools/build/lib/actions/AbstractAction.java:106 AbstractAction.singletonOrArray
         AbstractAction {
             owner,
@@ -324,7 +363,7 @@ pub trait Action: Send + Sync + fmt::Debug + Any {
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str())),
         );
-        fp.add_int(ACTION_KEY_UNIQUIFIER);
+        fp.add_int(action_key_uniquifier());
         Ok(fp.hex_digest_and_reset())
     }
 
@@ -901,4 +940,27 @@ pub trait FileContentsProvider {
 
     // Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:121 FileContentsProvider.makeExecutable
     fn make_executable(&self) -> bool;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_action_key_uniquifier;
+
+    #[test]
+    fn blaze_only_the_uniquifier_is_the_property_read_as_a_decimal_int() {
+        assert_eq!(parse_action_key_uniquifier("0"), 0);
+        assert_eq!(parse_action_key_uniquifier("1"), 1);
+    }
+
+    /// The oracle with `--host_jvm_args=-DACTION_KEY_UNIQUIFIER=x` (server-5's system-property
+    /// record 66591d1b, case uqx): exit code 37 and a crash whose trace starts with
+    /// `java.lang.ExceptionInInitializerError` (line 151) and whose cause is
+    /// `java.lang.NumberFormatException: For input string: "x"` (line 168).
+    #[test]
+    #[should_panic(
+        expected = "java.lang.ExceptionInInitializerError\nCaused by: java.lang.NumberFormatException: For input string: \"x\""
+    )]
+    fn blaze_only_a_uniquifier_that_is_not_an_int_fails_the_initializer() {
+        parse_action_key_uniquifier("x");
+    }
 }

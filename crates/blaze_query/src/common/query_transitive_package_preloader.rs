@@ -61,15 +61,14 @@ impl PreloadEvaluator for SkyframePackageManager {
 }
 
 impl SkyframeQueryTransitivePackagePreloader {
-    /// The preloader `SkyframeExecutor` makes: its own evaluator and its bug reporter, which is
-    /// `BugReporter.defaultInstance()` unless a builder sets another (BlazeRuntime.java:1674,
-    /// SequencedSkyframeExecutor.java:838; Bazel sets none).
+    /// The preloader `SkyframeExecutor` makes: its own evaluator and its bug reporter
+    /// (`bug_reporter`, the executor's `getBugReporter()`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:709 SkyframeExecutor.<init>
-    pub fn new(package_manager: Arc<SkyframePackageManager>) -> Self {
-        SkyframeQueryTransitivePackagePreloader::with_evaluator(
-            package_manager,
-            bug_report::default_instance(),
-        )
+    pub fn new(
+        package_manager: Arc<SkyframePackageManager>,
+        bug_reporter: Arc<dyn BugReporter>,
+    ) -> Self {
+        SkyframeQueryTransitivePackagePreloader::with_evaluator(package_manager, bug_reporter)
     }
 
     // Java: com/google/devtools/build/lib/query2/common/QueryTransitivePackagePreloader.java:49 QueryTransitivePackagePreloader.<init>

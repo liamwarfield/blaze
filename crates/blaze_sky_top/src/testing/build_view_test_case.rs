@@ -2228,6 +2228,9 @@ impl BuildViewTestCase {
         build_options: &Arc<BuildOptions>,
     ) -> SkyframeExecutor {
         let inputs = SkyframeExecutorInputs {
+            // The executor builder's default (SequencedSkyframeExecutor.java:838): no test case
+            // injects a reporter.
+            bug_reporter: blaze_util::bug_report::default_instance(),
             // The test case's graph, as the server's command gives its executor.
             incremental: Some(IncrementalCommand {
                 state: self.incremental.clone(),
@@ -2933,6 +2936,9 @@ impl BuildViewTestCase {
                 executor.get_cycles_reporter(),
                 &handler,
                 /* keep_going= */ true,
+                executor.tracks_state_for_incrementality(),
+                &*executor.get_walkable_graph(),
+                &**executor.get_bug_reporter(),
             );
         }
         self.check_fail_fast();

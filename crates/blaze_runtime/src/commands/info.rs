@@ -46,6 +46,8 @@ pub struct BuildConfigurationSupplier {
     repo_env: IndexMap<String, String>,
     nonstrict_repo_env: IndexMap<String, String>,
     reporter: Arc<blaze_events::Reporter>,
+    /// `runtime.getBugReporter()`, the executor's reporter (WorkspaceBuilder.java:132).
+    bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
     /// The server's kept graph (Java: `info` uses the server's one executor).
     incremental: blaze_sky_top::incremental::IncrementalCommand,
     /// Whether the runtime has the `BazelLockFileModule` (see
@@ -91,6 +93,7 @@ impl BuildConfigurationSupplier {
             repo_env: env.get_repo_env().clone(),
             nonstrict_repo_env: env.get_nonstrict_repo_env().clone(),
             reporter: env.get_reporter().clone(),
+            bug_reporter: env.get_runtime().get_bug_reporter(),
             incremental: crate::commands::query::incremental_command(env, env.get_options()),
             merged_skyframe_analysis_execution: env
                 .with_merged_analysis_and_execution_source_of_truth(),
@@ -144,6 +147,7 @@ impl BuildConfigurationSupplier {
         };
         let executor = SkyframeExecutor::create_with_rule_class_providers(
             SkyframeExecutorInputs {
+                bug_reporter: self.bug_reporter.clone(),
                 incremental: Some(self.incremental.clone()),
                 workspace,
                 working_directory: self.working_directory.clone(),

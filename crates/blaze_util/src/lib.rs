@@ -27,6 +27,7 @@ pub mod semaphore;
 pub mod server_logger;
 pub mod string_encoding;
 pub mod system_gc;
+pub mod system_properties;
 pub mod test_type;
 pub mod testutil;
 pub mod thread_dump_analyzer;

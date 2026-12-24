@@ -213,7 +213,10 @@ pub fn query_command_environment(
             package_manager.clone(),
         )),
         query_transitive_package_preloader: Some(Arc::new(
-            SkyframeQueryTransitivePackagePreloader::new(package_manager.clone()),
+            SkyframeQueryTransitivePackagePreloader::new(
+                package_manager.clone(),
+                skyframe_executor.get_bug_reporter().clone(),
+            ),
         )),
         graph_factory: Some(Arc::new(SkyframeWalkableGraphFactory(package_manager))),
         package_path: Some(

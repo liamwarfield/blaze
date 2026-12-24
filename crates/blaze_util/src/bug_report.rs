@@ -201,11 +201,24 @@ fn log_exception(exception: &str, is_crash: bool, args: &[String], values: &[&st
 /// alternate implementations in tests that intentionally send bug reports, since the default
 /// instance throws (panics) if invoked during a test case.
 ///
-/// PORT: an exception is its `toString()` text (the reports carry no Java exception object);
-/// `handleCrash` and the `logUnexpected` defaults are not ported here (their callers use the
-/// process-wide functions of this module and the runtime's crash handling).
+/// PORT: an exception is its `toString()` text (the reports carry no Java exception object), and
+/// a message is the text after `String.format` (the caller formats it); `handleCrash` is not
+/// ported here (its callers use the runtime's crash handling).
 // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:28 BugReporter
 pub trait BugReporter: Send + Sync {
+    /// Reports an unexpected state through [`log_unexpected`] (the default).
+    // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:36 BugReporter.logUnexpected
+    fn log_unexpected(&self, message: &str) {
+        log_unexpected(message);
+    }
+
+    /// Reports an unexpected state with the exception whose `toString()` is `exception` through
+    /// [`log_unexpected_with_cause`] (the default).
+    // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:42 BugReporter.logUnexpected
+    fn log_unexpected_with_cause(&self, exception: &str, message: &str) {
+        log_unexpected_with_cause(exception, message);
+    }
+
     /// `sendBugReport(Throwable exception)` of an exception whose `toString()` is `exception`.
     // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:53 BugReporter.sendBugReport
     // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:58 BugReporter.sendBugReport

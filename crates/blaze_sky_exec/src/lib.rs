@@ -47,6 +47,9 @@ pub mod test_completion_function;
 
 use std::sync::Arc;
 
+use blaze_actions::actions::artifact_path_resolver::{self, ArtifactPathResolver};
+use blaze_exec::actions::action_input_map::ActionInputMap;
+use blaze_exec::actions::completion_context::PathResolverFactory;
 use blaze_skyframe::EvaluatorBuilder;
 
 use crate::action_execution_function::ActionExecutionFunction;
@@ -72,6 +75,42 @@ pub fn install_action_template_expansion_key_factory() {
     });
 }
 
+/// `SkyframeExecutor.PathResolverFactoryImpl`: the completion functions' resolver over the
+/// important inputs, from the output service as it is when asked.
+///
+/// PORT: Java's inner class reads SkyframeExecutor's `outputService`, `directories` and
+/// `fileSystem`. In Blaze the executor's contexts stand for the output service and the executor
+/// holds the exec root and its file system (see
+/// [`SkyframeActionExecutor::supports_path_resolver_for_artifact_values`]), so the factory holds
+/// the executor. [`register_execution_functions`] makes the one instance, as SkyframeExecutor's
+/// field does (SkyframeExecutor.java:468).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:657 SkyframeExecutor.PathResolverFactoryImpl
+pub struct PathResolverFactoryImpl {
+    executor: Arc<SkyframeActionExecutor>,
+}
+
+impl PathResolverFactoryImpl {
+    /// The factory over `executor` (Java's implicit constructor).
+    pub fn new(executor: Arc<SkyframeActionExecutor>) -> PathResolverFactoryImpl {
+        PathResolverFactoryImpl { executor }
+    }
+}
+
+impl PathResolverFactory for PathResolverFactoryImpl {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:659 SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues
+    fn create_path_resolver_for_artifact_values(
+        &self,
+        action_input_map: &Arc<ActionInputMap>,
+    ) -> Arc<dyn ArtifactPathResolver> {
+        if self.executor.supports_path_resolver_for_artifact_values() {
+            self.executor
+                .create_path_resolver_for_artifact_values(action_input_map)
+        } else {
+            Arc::new(artifact_path_resolver::IDENTITY.clone())
+        }
+    }
+}
+
 /// Registers the execution SkyFunctions (`ACTION_EXECUTION`, `ARTIFACT`, `ARTIFACT_NESTED_SET`,
 /// `RECURSIVE_FILESYSTEM_TRAVERSAL`, `TARGET_COMPLETION`, `ASPECT_COMPLETION`,
 /// `TEST_COMPLETION`, `BUILD_DRIVER`) on `builder`.
@@ -89,6 +128,10 @@ pub fn register_execution_functions(
     // The values' debugPrint for `dump --skyframe=value`.
     debug_print::register_debug_prints();
     let completion_executor = executor.clone();
+    // The executor's one `pathResolverFactory` (SkyframeExecutor.java:468), given to the target
+    // and aspect completion functions (SkyframeExecutor.java:908-921).
+    let path_resolver_factory = Arc::new(PathResolverFactoryImpl::new(executor.clone()));
+    let aspect_path_resolver_factory = path_resolver_factory.clone();
     // new ArtifactFunction(..., actionExecutor, ...): the closure registered below.
     // Java: com/google/devtools/build/lib/skyframe/ArtifactFunction.java:116 ArtifactFunction.<init>
     let artifact_executor = executor.clone();
@@ -155,6 +198,7 @@ pub fn register_execution_functions(
                         completion_function::compute_target_completion(
                             &completion_executor,
                             &*seam_tc,
+                            &*path_resolver_factory,
                             k,
                             env,
                         )
@@ -178,6 +222,7 @@ pub fn register_execution_functions(
                         completion_function::compute_aspect_completion(
                             &aspect_completion_executor,
                             &*seam_ac,
+                            &*aspect_path_resolver_factory,
                             k,
                             env,
                         )
@@ -214,4 +259,201 @@ pub fn register_execution_functions(
             },
         )
         .typed_function::<BuildDriverKey, _>(move |k, env| build_driver.compute(k, env))
+}
+
+/// Not Java tests: no Java test covers the completion path resolver (src/test at the pin names
+/// `createPathResolverForArtifactValues` nowhere). The expectations follow from
+/// SkyframeExecutor.java:657-667, OutputService.java:244, RemoteOutputService.java:215-227,
+/// ArtifactPathResolver.java:53-58 and RemoteActionFileSystem.java:297 (isRemote) and :631 (stat,
+/// which reads the input metadata first).
+#[cfg(test)]
+mod path_resolver_factory_tests {
+    use std::any::{Any, TypeId};
+    use std::fmt;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::sync::Arc;
+
+    use blaze_actions::actions::action_lookup::ActionLookupKey;
+    use blaze_actions::{ActionLookupKeyRef, Artifact, ArtifactRoot, RootType};
+    use blaze_cmdline::Label;
+    use blaze_events::StoredEventHandler;
+    use blaze_exec::actions::action_adapters::artifact_input;
+    use blaze_exec::actions::completion_context::PathResolverFactory;
+    use blaze_exec::actions::{ActionInputMap, FileArtifactValue};
+    use blaze_exec::exec::action_execution_context::{ActionInputPrefetcher, RemoteOutputTree};
+    use blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem;
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, Path, UnixFileSystem};
+    use indexmap::IndexMap;
+
+    use super::PathResolverFactoryImpl;
+    use crate::skyframe_action_executor::{
+        ActionContexts, OutputPermissions, SkyframeActionExecutor, SkyframeActionExecutorConfig,
+    };
+
+    /// The owner of the test's output.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct Owner;
+
+    impl fmt::Display for Owner {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("NULL_ARTIFACT_OWNER")
+        }
+    }
+
+    impl ActionLookupKey for Owner {
+        fn get_label(&self) -> Option<Label> {
+            None
+        }
+        fn get_configuration_checksum(&self) -> Option<String> {
+            None
+        }
+        fn function_name(&self) -> &'static str {
+            "NULL_ARTIFACT_OWNER"
+        }
+        fn key_equals(&self, other: &dyn ActionLookupKey) -> bool {
+            other.as_any().downcast_ref::<Owner>().is_some()
+        }
+        fn key_hash(&self) -> u64 {
+            let mut h = DefaultHasher::new();
+            self.hash(&mut h);
+            h.finish()
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    /// A fetcher that never runs: the tests read metadata only.
+    struct NoPrefetch;
+
+    impl ActionInputPrefetcher for NoPrefetch {
+        fn prefetch_files(
+            &self,
+            _action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+            _action_ref: Option<&blaze_actions::actions::action::ActionRef>,
+            _inputs: &[blaze_exec::actions::ActionInputRef],
+            _metadata_provider: &dyn blaze_exec::actions::InputMetadataProvider,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The contexts the remote module registers for a build with a cache: `RemoteOutputTree` and
+    /// its input fetcher.
+    fn remote_contexts() -> ActionContexts {
+        let mut contexts = ActionContexts::default();
+        contexts.register_raw(
+            TypeId::of::<RemoteOutputTree>(),
+            Arc::new(RemoteOutputTree::new()),
+        );
+        let prefetcher: Arc<dyn ActionInputPrefetcher> = Arc::new(NoPrefetch);
+        contexts.register_raw(
+            TypeId::of::<Arc<dyn ActionInputPrefetcher>>(),
+            Arc::new(prefetcher),
+        );
+        contexts
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        exec_root: Path,
+    }
+
+    impl Fixture {
+        fn new() -> Fixture {
+            let dir = tempfile::tempdir().unwrap();
+            let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+            let exec_root = fs.get_path(dir.path().to_str().unwrap());
+            Fixture {
+                _dir: dir,
+                exec_root,
+            }
+        }
+
+        fn factory(&self, contexts: ActionContexts) -> PathResolverFactoryImpl {
+            PathResolverFactoryImpl::new(Arc::new(SkyframeActionExecutor::new(
+                SkyframeActionExecutorConfig {
+                    exec_root: self.exec_root.clone(),
+                    action_out_dir: self.exec_root.get_child("action_outs"),
+                    external_directory: self.exec_root.get_child("external"),
+                    reporter: Arc::new(StoredEventHandler::new()),
+                    contexts,
+                    client_env: IndexMap::new(),
+                    keep_going: false,
+                    verbose_failures: false,
+                    output_permissions: OutputPermissions::READONLY,
+                },
+            )))
+        }
+
+        /// `bazel-out/k8-fastbuild/bin/p/out`, never written to the local file system.
+        fn output(&self) -> Artifact {
+            let root = ArtifactRoot::as_derived_root(
+                &self.exec_root,
+                RootType::OUTPUT,
+                &["bazel-out", "k8-fastbuild", "bin"],
+            );
+            let exec_path = root.get_exec_path().get_relative_str("p/out");
+            Artifact::create_derived_artifact(root, exec_path, ActionLookupKeyRef::new(Owner))
+        }
+    }
+
+    /// A file that exists only in the remote cache.
+    fn remote_metadata() -> FileArtifactValue {
+        FileArtifactValue::create_for_remote_file(vec![1; 32], 7, 0)
+    }
+
+    #[test]
+    fn blaze_only_without_the_remote_output_tree_the_resolver_is_identity() {
+        let f = Fixture::new();
+        let output = f.output();
+        let mut map = ActionInputMap::new();
+        map.put(artifact_input(&output), remote_metadata());
+
+        let resolver = f
+            .factory(ActionContexts::default())
+            .create_path_resolver_for_artifact_values(&Arc::new(map));
+
+        let path = resolver.to_path(&output);
+        assert_eq!(path.as_fragment(), output.get_path().as_fragment());
+        assert!(
+            path.get_file_system()
+                .as_any()
+                .downcast_ref::<RemoteActionFileSystem>()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn blaze_only_a_remote_only_output_is_found_through_the_resolver() {
+        let f = Fixture::new();
+        let output = f.output();
+        // The output's directory exists locally, as the build creates it before the action runs;
+        // the file itself is never written. RemoteActionFileSystem resolves each parent of the
+        // path through its sources (resolveOneLink, RemoteActionFileSystem.java:332-344), so a
+        // directory no source knows ends the lookup.
+        output
+            .get_path()
+            .get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        let mut map = ActionInputMap::new();
+        map.put(artifact_input(&output), remote_metadata());
+
+        let resolver = f
+            .factory(remote_contexts())
+            .create_path_resolver_for_artifact_values(&Arc::new(map));
+
+        let path = resolver.to_path(&output);
+        assert_eq!(path.as_fragment(), output.get_path().as_fragment());
+        let remote_file_system = path
+            .get_file_system()
+            .as_any()
+            .downcast_ref::<RemoteActionFileSystem>()
+            .expect("the resolver's path is on the RemoteActionFileSystem");
+        assert!(remote_file_system.is_remote(path.as_fragment()).unwrap());
+        assert_eq!(path.get_file_size().unwrap(), 7);
+        assert!(!output.get_path().exists());
+    }
 }

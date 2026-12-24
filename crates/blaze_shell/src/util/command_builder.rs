@@ -87,9 +87,12 @@ impl CommandBuilder {
 
     // Java: com/google/devtools/build/lib/util/CommandBuilder.java:116 CommandBuilder.useTempDir
     pub fn use_temp_dir(&mut self) -> &mut Self {
-        // java.io.tmpdir: the JDK's Linux default is "/tmp" (it ignores $TMPDIR), and the Bazel
-        // client does not set it.
-        self.working_dir = Some(JavaFile::new("/tmp"));
+        // java.io.tmpdir: a `-D` flag of the server's JVM sets it; unset, it is the JDK's Linux
+        // default "/tmp" (it ignores $TMPDIR), which the system-property map does not hold.
+        self.working_dir = Some(JavaFile::new(&blaze_util::system_properties::get_or(
+            "java.io.tmpdir",
+            "/tmp",
+        )));
         self
     }
 
