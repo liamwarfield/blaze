@@ -9,6 +9,7 @@
 #        scripts/java-exception-probe jid [--out DIR]
 #        scripts/java-exception-probe race-order [--out DIR]
 #        scripts/java-exception-probe long-hash [--out DIR]
+#        scripts/java-exception-probe semaphore [--out DIR]
 #        scripts/java-exception-probe help
 #
 # Resolves Java exception class names with the oracle's embedded JDK and the oracle's
@@ -86,10 +87,17 @@
 # decimal and in hex. Output in DIR/long-hash-output.txt (default DIR
 # ~/.cache/blaze/work/sweep-2/probe-long-hash).
 #
-# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid`, `race-order` and `long-hash` stop
-# without running when their output file is already there; they run java from inside DIR with a relative class
-# path (A-server.jar is passed by its path, which is not printed), and refuse to keep an output
-# that contains the home directory's path (the text is left in the .tmp file, not the output).
+# `semaphore`: Semaphore.release() on a semaphore made with Integer.MAX_VALUE - 1 permits, twice:
+# the first release brings the count to Integer.MAX_VALUE, the second goes past it. Per release it
+# prints whether it threw, the throwable's class name, getMessage() and toString(), and
+# availablePermits() afterwards. Output in DIR/semaphore-output.txt (default DIR
+# ~/.cache/blaze/work/sweep-2/probe-semaphore).
+#
+# `user-name`, `class-cast`, `sleep`, `surrogate`, `jid`, `race-order`, `long-hash` and
+# `semaphore` stop without running when their output file is already there; they run java from
+# inside DIR with a relative class path (A-server.jar is passed by its path, which is not
+# printed), and refuse to keep an output that contains the home directory's path (the text is
+# left in the .tmp file, not the output).
 #
 # Writes the probe's Java source, classes and output under DIR (default
 # ~/.cache/blaze/work/sweep-2/probe-java-exception). Compiles with the compiler module of the
@@ -97,13 +105,13 @@
 # Bazel server (only that java runs); no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,97p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,105p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
   simple-names) shift; mode=simple-names ;;
   digest-into) shift; mode=digest-into ;;
   user-name) shift; mode=user-name ;;
   class-cast) shift; mode=class-cast ;;
-  sleep|surrogate|jid|race-order|long-hash) mode="$1"; shift ;;
+  sleep|surrogate|jid|race-order|long-hash|semaphore) mode="$1"; shift ;;
   *) echo "java-exception-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 mode="${mode:-run}"
@@ -125,7 +133,7 @@ keep_output() {
   cat "$out/$1"
 }
 case "$mode" in
-  user-name|class-cast|sleep|surrogate|jid|race-order|long-hash) record_mode=1 ;;
+  user-name|class-cast|sleep|surrogate|jid|race-order|long-hash|semaphore) record_mode=1 ;;
   *) record_mode=0 ;;
 esac
 # Copies the source $1 into DIR as $2 when its sha256 is $3; refuses to run otherwise.
@@ -306,6 +314,39 @@ if [[ "$mode" == surrogate || "$mode" == jid ]]; then
   keep_output "$mode-output.txt"
   exit 0
 fi
+if [[ "$mode" == semaphore ]]; then
+  cat > "$out/SemaphoreProbe.java" <<'JAVA'
+import java.util.concurrent.Semaphore;
+
+public class SemaphoreProbe {
+  static void release(String name, Semaphore s) {
+    try {
+      s.release();
+      System.out.println(
+          "case=" + name + "\tno exception\tavailablePermits=" + s.availablePermits());
+    } catch (Throwable e) {
+      System.out.println(
+          "case=" + name + "\tclass=" + e.getClass().getName() + "\tmessage=" + e.getMessage()
+              + "\ttoString=" + e + "\tavailablePermits=" + s.availablePermits());
+    }
+  }
+
+  public static void main(String[] args) {
+    Semaphore s = new Semaphore(Integer.MAX_VALUE - 1);
+    release("to-max", s);
+    release("past-max", s);
+  }
+}
+JAVA
+  java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/semaphore-classes" \
+    "$out/SemaphoreProbe.java"
+  cd "$out"
+  { echo "# java.version=$(java_version)"
+    "$java_bin" -cp semaphore-classes SemaphoreProbe 2>&1
+  } > "$out/semaphore-output.txt.tmp"
+  keep_output semaphore-output.txt
+  exit 0
+fi
 if [[ "$mode" == long-hash ]]; then
   cat > "$out/LongHashProbe.java" <<'JAVA'
 public class LongHashProbe {
@@ -337,7 +378,8 @@ if [[ "$mode" == race-order ]]; then
 package com.google.devtools.build.lib.metrics;
 
 import com.google.devtools.build.lib.actions.DynamicStrategyRegistry.DynamicMode;
-import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.DynamicExecutionMetrics;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics
+    .DynamicExecutionMetrics;
 
 public class BlazeRaceOrderProbe {
   public static void main(String[] args) {
@@ -484,7 +526,7 @@ public class DigestIntoProbe {
 JAVA
   java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -cp "$jar" \
     -d "$out/digest-into-classes" "$out/DigestIntoProbe.java"
-  { echo "# java.version=$("$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')"
+  { echo "# java.version=$(java_version)"
     "$java_bin" -cp "$out/digest-into-classes:$jar" DigestIntoProbe
   } > "$out/digest-into-output.txt.tmp"
   mv "$out/digest-into-output.txt.tmp" "$out/digest-into-output.txt"
@@ -517,7 +559,7 @@ public class SimpleNameProbe {
 JAVA
   java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/simple-names-classes" \
     "$out/SimpleNameProbe.java"
-  { echo "# java.version=$("$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')"
+  { echo "# java.version=$(java_version)"
     "$java_bin" -cp "$out/simple-names-classes" SimpleNameProbe "${names[@]}"
   } | tee "$out/simple-names-output.txt"
   exit 0
@@ -567,5 +609,6 @@ public class JavaExceptionProbe {
   }
 }
 JAVA
-java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/classes" "$out/JavaExceptionProbe.java"
+java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -d "$out/classes" \
+  "$out/JavaExceptionProbe.java"
 "$java_bin" -cp "$out/classes:$jar" JavaExceptionProbe "${names[@]}" | tee "$out/output.txt"
