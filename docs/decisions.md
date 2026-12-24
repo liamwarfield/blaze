@@ -8950,3 +8950,60 @@ Each entry: date, decision, why, who decided.
   The twelfth clean ended with 121 GB free; the thirteenth started at 04:09 with 93 GB free.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 04:28. **Nine landings since 04:10, one review verdict, three reviews started, rulings on seven plans.**
+  Landed since the 04:10 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: follow1 (engine owner, comment-only: evaluator.rs 30475c67; 783 passed), row 62 (execution
+  owner: skymeld_build_integration_test.rs 6a2cbe1c; 44 passed three times), row 36 (sweep owner,
+  comment-only: blaze_util fingerprint.rs a1fedf87; 16 passed), B2+F (engine owner:
+  thread_pool_executor.rs 5678e3a5 and its test 144e4740, direct_executor_service.rs f1eb2090 and
+  its test cd2bfa3b, thread_local_random.rs fd5e2a78; held run with the planned four tests red,
+  step 155 passed), F-4 (engine owner: future_task.rs 1b81255d, thread_per_task_executor.rs
+  37ba0df0 and its test c00f044d; 156 passed), r6 (server-5: command_environment.rs f6a193a1,
+  blaze_repo_rules setup.rs 13e55e2a and its test 91d21bba, a new test 2bc09a0a; held run one
+  red as predicted), r4 (server-5: info.rs 9c20dd00, query.rs 76161887; 9, 1, 2 and 3 passed).
+  Review verdict: the DigestMap role's re-check of the staged dm2 diff (insert_key through
+  `digest_and_reset_into`, no storage change, no `unsafe`) is PASS, bound to dm2.diff ec51d43f
+  and the staged digest_map.rs 37921c9f; report 6dbec02c, five S4 items. D-1 and D-2 (comment
+  words) are taken before the run and root compares them; D-5 (fingerprint.rs cites JDK 25.0.1
+  where its record says 25.0.2) goes to the sweep owner.
+  Reviews started, all read-only, three at once: the staged si1 diff of Analysis 2 (ebb51d37:
+  an interrupted `applyInvalidation` fails the creation with a new `SyncInterrupted` and hands
+  the graph back; the ignored-subdirectories evaluation runs uninterruptibly; the two existing
+  refusals leave early as Java does); the concurrent-types role's re-check of the STOP of
+  checkpoint 61 on the landed tree, bound to twelve file sums; and dm2, above. The match arm
+  server-5 wrote for si1 (a2a4596f, read by root) goes into the step as a second diff file, so
+  that the reviewed diff keeps its sum.
+  mp1 (patch owner: `Profiler.markPhase` returns the interrupt; nine files in four owners'
+  crates): root read the whole diff against the Java and routed it. query-6 says yes with one
+  correction (the call-site cite as prose, naming both commands), server-5 says yes and confirms
+  that no path runs a stop part with a crash recorded; Analysis 2's answer is out. The owner
+  makes one recut with the comment corrections and root compares it. Found on the way: for a
+  crash on the command thread Java still runs `stopRequest` (the BuildToolLogs event, the stop
+  time), and Blaze's unwind skips it: a MISSING row for server-5. The note at bep.rs:2907 names
+  callers the function does not have: a row for server-5.
+  Rulings. (1) Execution owner's row 56, second cut: accepted; eight test fixtures build a tree
+  value without metadata where Java's always has it, so the failure text stays unpinned and a
+  row gives the fixtures their metadata, after which the marker's own Java failure
+  (`UnsupportedOperationException`) is ported. (2) Sweep owner's row 40 (36 HashMap line cites,
+  one marker per Java method): accepted; the 2^30 clamps it found unmodelled become a row, not a
+  note, since "no map is that large" is a statement nobody recorded. (3) Config's row 14 with
+  the identity case: accepted, to run. (4) Config's row 13: the port is right, but it would add
+  second ports of two base-class methods; one generic copy is made in the same step. (5)
+  Config's plan for the three uninterruptible points of handleDiffs (rows 24, 25, 33): accepted;
+  none is cut before si1 lands, and Analysis 2 writes the sky_top hunks. (6) Row 25's JDK
+  pieces (`newFixedThreadPool`, `invokeAll`): the engine owner is asked whether it writes them
+  itself, being its crate's classes and its own row. (7) Engine owner's F-1 (b): the wide form,
+  the stop skips all three unrecorded parks, since no function code runs under any. (8)
+  server-5's revised row 5 plan (seven cases in the watchfs-and-edit form): accepted; the
+  listener that carries a mid-sync interrupt to the evaluator is a step of Analysis 2's own
+  after si1.
+  Fetched by root for line cites, outside the repository and to stay there:
+  `~/.cache/blaze/src/jdk-25.0.2-string/String.java` (15cc88d0) and
+  `~/.cache/blaze/src/jdk-25.0.2-executors/` `Executors.java` (9af0bffa) and
+  `AbstractExecutorService.java` (b8d97ad5), from the repository and tag of the earlier copies.
+  A fault of root's: eight messages to owners between 04:21 and 04:26 gave a "last date read"
+  that had not been read (04:26 before that reading, and 04:29, which no reading gave). The
+  readings were 04:21:23 and 04:26:17. A time in a message is copied from the last `date`
+  output and from nothing else.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
