@@ -5,7 +5,9 @@
 # RejectedExecutionException of the default AbortPolicy (after shutdown with no thread, after
 # shutdown with a task running, and on a running pool at its maximum with a SynchronousQueue);
 # and SynchronousQueue's match order (two waiting takers then two offers; three waiting puts
-# then poll and drainTo). Identity hashes are written as @HASH.
+# then poll and drainTo); and a worker's leftover interrupt flag between two tasks, on the
+# ForkJoinPool NamedForkJoinPool.newNamedPool builds and on Executors.newSingleThreadExecutor.
+# Identity hashes are written as @HASH.
 # Compiles with the compiler module of the system `java` (25); runs on the install base's
 # embedded java inside one systemd-run --user job (MemoryMax=1G). The JVM's stderr goes to
 # stderr.txt beside the record, not into it. No Bazel server, no network, no Cargo.
@@ -14,7 +16,7 @@
 #               (default: ~/.cache/blaze/work/i3/java-concurrent-record/record.txt)
 set -euo pipefail
 if [[ "${1:-}" == help || "${1:-}" == -h || "${1:-}" == --help ]]; then
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 here=$(cd "$(dirname "$0")" && pwd)
