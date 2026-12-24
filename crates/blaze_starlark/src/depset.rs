@@ -47,8 +47,8 @@
 //! No other route makes or hands out a set. Freezing and the collector's copy move a node with
 //! its token.
 
+use blaze_util::FastHashSet as HashSet;
 use std::alloc::Layout;
-use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -676,6 +676,19 @@ enum ChildRef<'v> {
     Array(Value<'v>),
 }
 
+/// The children of `array`, in order.
+fn child_refs<'v, V: ValueLike<'v>>(
+    array: &ThinDepsetArray<V>,
+) -> impl ExactSizeIterator<Item = ChildRef<'v>> {
+    array.items().iter().enumerate().map(|(i, v)| {
+        if array.is_array(i) {
+            ChildRef::Array(v.to_value())
+        } else {
+            ChildRef::Leaf(v.to_value())
+        }
+    })
+}
+
 impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:309 Depset.getOrder
     pub fn order(&self) -> Order {
@@ -719,20 +732,9 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// The array this node's children resolve to, with the identity of its owner, if any.
     fn array(&self) -> Option<(usize, Vec<ChildRef<'v>>)> {
         match &self.children {
-            DepsetChildren::Array(a) => Some((
-                self as *const Self as usize,
-                a.items()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        if a.is_array(i) {
-                            ChildRef::Array(v.to_value())
-                        } else {
-                            ChildRef::Leaf(v.to_value())
-                        }
-                    })
-                    .collect(),
-            )),
+            DepsetChildren::Array(a) => {
+                Some((self as *const Self as usize, child_refs(a).collect()))
+            }
             DepsetChildren::Shared(owner) => {
                 Depset::from_value(owner.to_value()).and_then(|d| d.array())
             }
@@ -804,6 +806,26 @@ pub fn nested_set_of_array_to_list<'v>(
     }
 }
 
+/// The array of depset node `d` (see [`DepsetGen::array`]) with its first child's index, unless
+/// `sets` has it already.
+fn unvisited_array<'v>(
+    d: Value<'v>,
+    sets: &mut SmallSet<usize>,
+) -> Option<(&'v ThinDepsetArray<Value<'v>>, usize)> {
+    let mut d = Depset::from_value(d).expect("depset child");
+    loop {
+        match &d.children {
+            DepsetChildren::Array(array) => {
+                return sets
+                    .insert(d as *const Depset<'v> as usize)
+                    .then_some((array, 0));
+            }
+            DepsetChildren::Shared(owner) => d = Depset::from_value(*owner)?,
+            _ => return None,
+        }
+    }
+}
+
 /// The unique elements of the array `id` in the traversal of `order` (Java `NestedSet.toList`).
 // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java NestedSet.toList
 fn array_to_list<'v>(
@@ -813,27 +835,27 @@ fn array_to_list<'v>(
 ) -> starlark::Result<Vec<Value<'v>>> {
     // Java: NestedSet.expand / walk (iterative, same visiting order).
     let mut members: SmallSet<Value<'v>> = SmallSet::new();
-    let mut sets: HashSet<usize> = HashSet::new();
+    let mut sets: SmallSet<usize> = SmallSet::new();
     sets.insert(id);
-    let mut stack: Vec<(Vec<ChildRef<'v>>, usize)> = vec![(array, 0)];
-    while let Some(top) = stack.last_mut() {
-        if top.1 == top.0.len() {
-            stack.pop();
-            continue;
-        }
-        let child = top.0[top.1];
-        top.1 += 1;
+    let mut stack: Vec<(&'v ThinDepsetArray<Value<'v>>, usize)> = Vec::new();
+    for child in array {
         match child {
-            ChildRef::Array(d) => {
-                let d = Depset::from_value(d).expect("depset child");
-                if let Some((id, a)) = d.array()
-                    && sets.insert(id)
-                {
-                    stack.push((a, 0));
-                }
-            }
+            ChildRef::Array(d) => stack.extend(unvisited_array(d, &mut sets)),
             ChildRef::Leaf(e) => {
                 members.insert_hashed(e.get_hashed()?);
+            }
+        }
+        while let Some((array, next)) = stack.last_mut() {
+            let i = *next;
+            let Some(&child) = array.items().get(i) else {
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            if array.is_array(i) {
+                stack.extend(unvisited_array(child, &mut sets));
+            } else {
+                members.insert_hashed(child.get_hashed()?);
             }
         }
     }
@@ -951,8 +973,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                     .to_nested_set_memo(f, memo)?;
                 NestedSet::over_children_of(self.order, self.depth, &owner_set)
             }
-            DepsetChildren::Array(_) => {
-                let (_, array) = self.array().unwrap();
+            DepsetChildren::Array(array) => {
+                let array = child_refs(array);
                 let mut entries = Vec::with_capacity(array.len());
                 for c in array {
                     entries.push(match c {
@@ -1003,8 +1025,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                     .to_nested_set_cached(f)?;
                 NestedSet::over_children_of(self.order, self.depth, &owner_set)
             }
-            DepsetChildren::Array(_) => {
-                let (_, array) = self.array().unwrap();
+            DepsetChildren::Array(array) => {
+                let array = child_refs(array);
                 let mut entries = Vec::with_capacity(array.len());
                 for c in array {
                     entries.push(match c {
@@ -1053,8 +1075,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                     b.add_transitive(&with_order(self.order, owner_set));
                 }
             }
-            DepsetChildren::Array(_) => {
-                let (_, array) = self.array().unwrap();
+            DepsetChildren::Array(array) => {
+                let array = child_refs(array);
                 let mut parts = Vec::with_capacity(array.len());
                 for c in array {
                     match c {
@@ -1257,7 +1279,7 @@ impl<'v> Depset<'v> {
         }
         // NestedSetBuilder.addTransitive: deduplicated by identity; LINK_ORDER reverses.
         let mut trans: Vec<(Value<'v>, &'v Depset<'v>)> = Vec::new();
-        let mut seen: HashSet<u64> = HashSet::new();
+        let mut seen: HashSet<u64> = HashSet::default();
         for x in transitive {
             let d = Depset::from_value(*x).ok_or_else(|| {
                 err(format!(
@@ -1286,7 +1308,7 @@ impl<'v> Depset<'v> {
         if order == Order::LINK_ORDER && trans.len() > 1 {
             // Java: LinkOrderNestedSetBuilder.getTransitive — reversed, then deduplicated.
             let mut out = Vec::new();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             for &(v, d) in trans.iter().rev() {
                 let id = d.identity();
                 if seen.insert(id) {

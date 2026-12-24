@@ -1,7 +1,7 @@
 //! Java: com/google/devtools/build/lib/packages/DotBazelFileSyntaxChecker.java and
 //! com/google/devtools/build/lib/packages/PackageFactory.java:578 PackageFactory.checkBuildSyntax.
 
-use starlark::codemap::Span;
+use starlark::codemap::{Pos, Span};
 use starlark::syntax::AstModule;
 use starlark::syntax::ast::ArgumentP;
 use starlark::syntax::ast::AstExpr;
@@ -231,6 +231,26 @@ impl Run<'_, '_> {
         }
     }
 
+    /// The location of a call, its `(`, as [`Location::bazel_position`] finds it.
+    ///
+    /// PORT: no Java counterpart (performance): every `(` after a function's name in a BUILD file
+    /// is read off the parsed file here; `bazel_position` parses the call's text again.
+    fn call_position(&self, call: &AstExpr) -> Location {
+        let span = self.ast.file_span(call.span);
+        if let ExprP::Call(function, _) = &call.node
+            && let ExprP::Identifier(_) = &function.node
+        {
+            let from = function.span.end().get();
+            let rest = &span.file.source()[from as usize..];
+            let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            if rest[blanks..].starts_with('(') {
+                let at = Pos::new(from + blanks as u32);
+                return Location::of_span_start(&span.file.file_span(Span::new(at, at)));
+            }
+        }
+        Location::bazel_position(&span)
+    }
+
     // Java: PackageFactory.java:641 recordGeneratorName
     fn record_generator_name(&mut self, call: &AstExpr) {
         let ExprP::Call(_, args) = &call.node else {
@@ -241,13 +261,56 @@ impl Run<'_, '_> {
                 && name.node == "name"
                 && let ExprP::Literal(AstLiteral::String(s)) = &v.node
             {
-                let loc: Location = Location::bazel_position(&self.ast.file_span(call.span));
+                let loc: Location = self.call_position(call);
                 self.facts
                     .as_mut()
                     .unwrap()
                     .generator_name_by_location
                     .push((loc, s.node.clone()));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use starlark::syntax::Dialect;
+
+    /// The location read off the parsed file is the one `bazel_position` finds by parsing the
+    /// call's text.
+    #[test]
+    fn call_locations_are_those_of_bazel_position() {
+        let source = "cc_library(name = \"a\")\n\
+                      \"é\"; cc_library (name = \"b\", deps = [\"(\"])\n\
+                      (cc_library)(name = \"c\")\n\
+                      native.cc_library(\n    name = \"d\",\n)\n\
+                      ((cc_library(name = \"e\")))\n\
+                      [cc_library\\\n (name = \"f\") for x in [1]]\n";
+        let ast = AstModule::parse("pkg/BUILD", source.to_owned(), &Dialect::AllOptionsInternal)
+            .expect("parses");
+        fn calls<'a>(e: &'a AstExpr, out: &mut Vec<&'a AstExpr>) {
+            if let ExprP::Call(..) = &e.node {
+                out.push(e);
+            }
+            e.node.visit_expr(|e| calls(e, out));
+        }
+        let mut found = Vec::new();
+        ast.statement().visit_expr(|e| calls(e, &mut found));
+        assert_eq!(found.len(), 6);
+        let run = Run {
+            c: &Checker::BUILD_FILES,
+            ast: &ast,
+            errors: Vec::new(),
+            facts: None,
+        };
+        for call in found {
+            assert_eq!(
+                run.call_position(call),
+                Location::bazel_position(&ast.file_span(call.span)),
+                "{}",
+                ast.file_span(call.span).source_span()
+            );
         }
     }
 }

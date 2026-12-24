@@ -268,7 +268,7 @@ pub fn program_doc_comments(
     let (_, doc_comments_map) =
         resolver::resolve_file_with_doc_comments(&parsed.statements, module, options);
     // Find unused doc comments.
-    let used_doc_comment_lines: std::collections::HashSet<&ast::DocCommentLine> = doc_comments_map
+    let used_doc_comment_lines: blaze_util::FastHashSet<&ast::DocCommentLine> = doc_comments_map
         .values()
         .flat_map(|doc_comments| doc_comments.lines.iter())
         .collect();
@@ -296,7 +296,7 @@ pub fn program_doc_comments(
 pub struct PredeclaredModule<'a> {
     /// Predeclared and universal names, in the order Java's `HashSet` of candidates is filled.
     names: Vec<String>,
-    set: std::collections::HashSet<String>,
+    set: blaze_util::FastHashSet<String>,
     /// The message for a predeclared name whose `GuardedValue` is not accessible.
     guarded: &'a dyn Fn(&str) -> Option<String>,
 }

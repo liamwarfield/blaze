@@ -9,8 +9,8 @@ use super::lexer::OffsetError;
 use super::lexer::TokenKind;
 use super::lexer::TokenKind as T;
 use super::lexer::TokenValue;
+use blaze_util::FastHashSet as HashSet;
 use blaze_util::java_stack::JavaStack;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 const STATEMENT_TERMINATOR_SET: &[TokenKind] =
@@ -190,7 +190,7 @@ impl<'a> Parser<'a> {
             inside_type_expr: false,
             most_recent_doc_comment_block: None,
             stack: JavaStack::enter(PARSER_STACK_BUDGET_BYTES),
-            string_interner: HashSet::new(),
+            string_interner: HashSet::default(),
         };
         p.next_token();
         p

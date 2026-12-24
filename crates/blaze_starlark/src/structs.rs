@@ -297,23 +297,78 @@ pub fn intern_field_name(name: &str) -> Arc<str> {
     arc
 }
 
+/// The field names of a struct, sorted by Java's `String.compareTo`, shared by the instances.
+///
+/// PORT: no Java counterpart (performance). `heads` holds the first eight bytes of each name, big
+/// endian and padded with zeros, so that a lookup reads the names themselves only for the field
+/// it finds. The order of equal-length heads is that of the bytes, which is Java's for ASCII.
+#[derive(Debug)]
+struct FieldSchema {
+    names: Box<[Arc<str>]>,
+    heads: Box<[u64]>,
+    ascii: bool,
+}
+
+impl FieldSchema {
+    fn new(names: Vec<Arc<str>>) -> FieldSchema {
+        FieldSchema {
+            heads: names.iter().map(|n| Self::head(n)).collect(),
+            ascii: names.iter().all(|n| n.is_ascii()),
+            names: names.into_boxed_slice(),
+        }
+    }
+
+    fn head(name: &str) -> u64 {
+        let mut head = [0; 8];
+        let n = name.len().min(8);
+        head[..n].copy_from_slice(&name.as_bytes()[..n]);
+        u64::from_be_bytes(head)
+    }
+
+    fn index_of(&self, name: &str) -> Option<usize> {
+        if !self.ascii {
+            return self
+                .names
+                .binary_search_by(|k| java_string_compare(k, name))
+                .ok();
+        }
+        let head = Self::head(name);
+        let first = self.heads.partition_point(|&h| h < head);
+        self.heads[first..]
+            .iter()
+            .take_while(|&&h| h == head)
+            .zip(&self.names[first..])
+            .position(|(_, k)| **k == *name)
+            .map(|i| first + i)
+    }
+}
+
+impl std::ops::Deref for FieldSchema {
+    type Target = [Arc<str>];
+
+    fn deref(&self) -> &[Arc<str>] {
+        &self.names
+    }
+}
+
 /// Interns a sorted field-name schema so all instances of a provider or struct with the same
-/// fields share one `Arc<[Arc<str>]>` and store only a compact `Box<[V]>` of field values.
+/// fields share one [`FieldSchema`] and store only a compact `Box<[V]>` of field values.
 ///
 /// PORT: no Java counterpart (performance, 43a077f9).
-fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<[Arc<str>]> {
+fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<FieldSchema> {
     if keys.is_empty() {
-        static EMPTY: LazyLock<Arc<[Arc<str>]>> = LazyLock::new(|| Arc::from(Vec::new()));
+        static EMPTY: LazyLock<Arc<FieldSchema>> =
+            LazyLock::new(|| Arc::new(FieldSchema::new(Vec::new())));
         return EMPTY.clone();
     }
     const MAX_INTERNED_SCHEMAS: usize = 8_192;
     static SCHEMAS: LazyLock<
-        parking_lot::RwLock<blaze_util::FastHashMap<Vec<Arc<str>>, Arc<[Arc<str>]>>>,
+        parking_lot::RwLock<blaze_util::FastHashMap<Vec<Arc<str>>, Arc<FieldSchema>>>,
     > = LazyLock::new(|| parking_lot::RwLock::new(blaze_util::FastHashMap::default()));
     if let Some(existing) = SCHEMAS.read().get(&keys) {
         return existing.clone();
     }
-    let schema: Arc<[Arc<str>]> = Arc::from(keys.as_slice());
+    let schema = Arc::new(FieldSchema::new(keys.clone()));
     let mut write = SCHEMAS.write();
     if let Some(existing) = write.get(&keys) {
         return existing.clone();
@@ -332,7 +387,7 @@ pub struct StarlarkInfoGen<V: starlark::values::ValueLifetimeless> {
     provider: V,
     /// Sorted unique field names, interned and shared across instances with the same schema.
     #[allocative(skip)]
-    keys: Arc<[Arc<str>]>,
+    keys: Arc<FieldSchema>,
     /// Field values parallel to `keys` (8 bytes per field).
     #[allocative(skip)]
     values: Box<[V]>,
@@ -481,17 +536,7 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:210 StarlarkInfoNoSchema.getValue
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:157 StarlarkInfoWithSchema.getValue
     pub fn get_field(&self, name: &str) -> Option<Value<'v>> {
-        let name_ascii = name.is_ascii();
-        self.keys
-            .binary_search_by(|k| {
-                if name_ascii && k.is_ascii() {
-                    k.as_bytes().cmp(name.as_bytes())
-                } else {
-                    java_string_compare(k, name)
-                }
-            })
-            .ok()
-            .map(|i| self.values[i].to_value())
+        self.keys.index_of(name).map(|i| self.values[i].to_value())
     }
 
     pub fn fields(&self) -> impl Iterator<Item = (&str, Value<'v>)> {
@@ -667,7 +712,7 @@ where
         if !self.provider.to_value().equals(other.provider())? {
             return Ok(false);
         }
-        if !Arc::ptr_eq(&self.keys, &other.keys) && self.keys != other.keys {
+        if !Arc::ptr_eq(&self.keys, &other.keys) && self.keys[..] != other.keys[..] {
             return Ok(false);
         }
         for (va, vb) in self.values.iter().zip(other.values.iter()) {
@@ -838,6 +883,39 @@ fn java_string_compare(a: &str, b: &str) -> Ordering {
 mod tests {
     use super::*;
     use starlark::environment::Module;
+
+    /// A lookup finds each field, and only the fields, whatever they share a prefix with.
+    #[test]
+    fn field_schema_finds_its_names_only() {
+        let ascii = [
+            "",
+            "a",
+            "abcdefgh",
+            "abcdefgh1",
+            "abcdefgh2",
+            "deps",
+            "srcs",
+        ];
+        let mixed = ["a", "a\u{10000}", "a\u{e000}", "\u{10000}", "\u{e000}"];
+        for names in [&ascii[..], &mixed[..]] {
+            let schema = FieldSchema::new(names.iter().map(|n| Arc::from(*n)).collect());
+            for (i, name) in names.iter().enumerate() {
+                assert_eq!(schema.index_of(name), Some(i), "{name:?}");
+            }
+            for absent in [
+                "abcdefg",
+                "abcdefgh3",
+                "abcdefgh\0",
+                "b",
+                "\0",
+                "z",
+                "é",
+                "a\u{10001}",
+            ] {
+                assert_eq!(schema.index_of(absent), None, "{absent:?}");
+            }
+        }
+    }
 
     #[test]
     fn java_string_compare_matches_utf16() {

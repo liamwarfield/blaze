@@ -366,8 +366,58 @@ pub fn compile_and_resolve(
     names: Vec<String>,
     guarded: &dyn Fn(&str) -> Option<String>,
 ) -> Result<CompiledFile, EvalError> {
+    if source.len() < PARALLEL_COMPILE_LEN {
+        let function_types = java_compile(kind, options, file_name, &source, names, guarded)?;
+        let compiled = compile_starlark_rust(kind, options, file_name, source)?;
+        return Ok(with_function_types(compiled, function_types));
+    }
+    // PORT: no Java counterpart (performance): a large file's two parses run side by side. The
+    // result of the second one is used only if Java's front end accepts the file, as above.
+    std::thread::scope(|scope| {
+        let text = source.clone();
+        let compiled = std::thread::Builder::new()
+            .name("starlark-compile".to_owned())
+            .stack_size(EVAL_STACK_SIZE)
+            .spawn_scoped(scope, move || {
+                compile_starlark_rust(kind, options, file_name, text)
+            });
+        let function_types = java_compile(kind, options, file_name, &source, names, guarded)?;
+        let compiled = match compiled {
+            Ok(thread) => thread
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload))?,
+            Err(_) => compile_starlark_rust(kind, options, file_name, source)?,
+        };
+        Ok(with_function_types(compiled, function_types))
+    })
+}
+
+/// [`CompiledFile::java_function_types`]' value.
+type FunctionTypes = Option<Arc<crate::type_checker::JavaTypes>>;
+
+/// The source length from which [`compile_and_resolve`] parses on two threads.
+const PARALLEL_COMPILE_LEN: usize = 1 << 20;
+
+fn with_function_types(compiled: CompiledFile, function_types: FunctionTypes) -> CompiledFile {
+    *compiled
+        .java_function_types
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = function_types;
+    compiled
+}
+
+/// The part of [`compile_and_resolve`] that reports Java's errors.
+// Java: net/starlark/java/syntax/Program.java:101 Program.compileFile
+fn java_compile(
+    kind: FileKind,
+    options: crate::file_kind::FileOptions,
+    file_name: &str,
+    source: &str,
+    names: Vec<String>,
+    guarded: &dyn Fn(&str) -> Option<String>,
+) -> Result<FunctionTypes, EvalError> {
     let module = crate::syntax::java::PredeclaredModule::new(names, guarded);
-    let (parsed, mut errors) = java_static_errors(kind, options, file_name, &source);
+    let (parsed, mut errors) = java_static_errors(kind, options, file_name, source);
     // Java: PackageFunction.java:1367 returns a BUILD file's parse errors alone; for a .bzl
     // file, compileFile resolves the partial tree and adds the resolver's errors
     // (BzlCompileFunction.java:234).
@@ -384,12 +434,7 @@ pub fn compile_and_resolve(
     if !type_errors.is_empty() {
         return Err(EvalError::syntax(type_errors));
     }
-    let compiled = compile_starlark_rust(kind, options, file_name, source)?;
-    *compiled
-        .java_function_types
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = function_types;
-    Ok(compiled)
+    Ok(function_types)
 }
 
 /// starlark-rust's parse and Blaze's remaining checks of a file Java's front end accepts.
@@ -1379,6 +1424,15 @@ pub fn run_on_evaluation_thread<R: Send>(f: impl FnOnce() -> R + Send) -> R {
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
     })
+}
+
+/// Runs `f` here if the current thread has a large part of an [`EVAL_STACK_SIZE`] stack left, as
+/// an evaluator thread has, and otherwise as [`run_on_evaluation_thread`] does.
+pub fn run_with_evaluation_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    if blaze_util::java_stack::remaining_stack() >= EVAL_STACK_SIZE / 2 {
+        return f();
+    }
+    run_on_evaluation_thread(f)
 }
 
 /// What one front end makes of a file: its top-level statement count and the names it binds at

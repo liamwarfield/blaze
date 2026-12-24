@@ -87,8 +87,12 @@ impl Location {
     /// start (Java `BinaryOperatorExpression.getOperatorLocation`, `DotExpression.getDotLocation`,
     /// `IndexExpression.getLbracketLocation`, `CallExpression.getLparenLocation`).
     pub fn bazel_position(span: &FileSpan) -> Location {
-        let start = Location::of_span_start(span);
         let text = span.source_span();
+        if let Some(at) = plain_call_lparen(text) {
+            let at = starlark::codemap::Pos::new(span.span.begin().get() + at as u32);
+            return Location::of_span_start(&span.file.file_span(Span::new(at, at)));
+        }
+        let start = Location::of_span_start(span);
         // starlark-rust's span of an expression excludes the parentheses around an operand
         // (`[1] + (1,)` ends before the `)`, `(1, 2)[2]` starts after the `(`): extend the text
         // over them so that it parses alone.
@@ -119,6 +123,76 @@ impl Location {
             None => start,
         }
     }
+}
+
+/// The offset of the `(` of `text` when `text` is one call `name(...)` of a plain name and
+/// nothing else; `None` for any other text, and for one that this scan does not follow (a
+/// backslash, a triple-quoted string).
+///
+/// PORT: no Java counterpart (performance): it answers what [`operator_offset`] finds by parsing
+/// the text, which is slow for a rule with thousands of dependencies.
+fn plain_call_lparen(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let name_len = bytes
+        .iter()
+        .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))?;
+    if name_len == 0 || bytes[0].is_ascii_digit() || bytes[name_len] != b'(' {
+        return None;
+    }
+    // Words that can stand before a `(` without being called.
+    if matches!(
+        &text[..name_len],
+        "and"
+            | "assert"
+            | "del"
+            | "elif"
+            | "else"
+            | "for"
+            | "if"
+            | "in"
+            | "is"
+            | "lambda"
+            | "load"
+            | "not"
+            | "or"
+            | "raise"
+            | "return"
+            | "while"
+            | "with"
+            | "yield"
+    ) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = name_len;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (i + 1 == bytes.len()).then_some(name_len);
+                }
+            }
+            b'\\' => return None,
+            quote @ (b'"' | b'\'') => {
+                if bytes[i + 1..].starts_with(&[quote, quote]) {
+                    return None;
+                }
+                let len = bytes[i + 1..]
+                    .iter()
+                    .position(|b| *b == quote || *b == b'\\' || *b == b'\n')?;
+                i += 1 + len;
+                if bytes[i] != quote {
+                    return None;
+                }
+            }
+            b'#' => i += bytes[i..].iter().position(|b| *b == b'\n')?,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// PORT: no Java counterpart (performance, d52c52e1).
@@ -759,6 +833,45 @@ mod location_cache_tests {
             let file = CodeMap::new("x.bzl".to_owned(), "\n\n\n\n\n\n\nfoo()".to_owned());
             let loc = Location::bazel_position_arc(&FileSpan { file, span });
             assert_eq!(loc.line, 8, "{loc}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod plain_call_tests {
+    use super::{operator_offset, plain_call_lparen};
+
+    /// Where the scan gives an answer it is the parser's.
+    #[test]
+    fn plain_call_lparen_agrees_with_the_parser() {
+        let calls = [
+            "f()",
+            "cc_library(name = \"a\", deps = [\")\", ':b('])",
+            "f(g(1), (2, 3))",
+            "f(  # a ) comment\n    1,\n)",
+            "f(\"é\", x)",
+        ];
+        for text in calls {
+            assert!(plain_call_lparen(text).is_some(), "{text}");
+            assert_eq!(plain_call_lparen(text), operator_offset(text), "{text}");
+        }
+        let others = [
+            "f(a)(b)",
+            "f(a) + g(b)",
+            "f(a) if x else g(b)",
+            "f(a).b",
+            "f(a)[0]",
+            "not(a)",
+            "(f)(a)",
+            "a.f(b)",
+            "f (a)",
+            "f(\"\"\"a)\"\"\")",
+            "f(\"\\\")\")",
+            "x",
+            "f(a",
+        ];
+        for text in others {
+            assert_eq!(plain_call_lparen(text), None, "{text}");
         }
     }
 }
