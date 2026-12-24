@@ -4,8 +4,8 @@
 //! `analysis/producers/AttributeConfiguration.java`, as state machines (`blaze_skyframe::state`)
 //! that one `Driver` runs concurrently: the lookups of all of them in one round are one Skyframe
 //! request, and their results and errors reach the sinks in Java's order.
+use blaze_util::FastHashSet as HashSet;
 use std::cell::{Cell, RefCell, RefMut};
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -2083,7 +2083,7 @@ fn cleanup_values(
     // keeping only the first entry with the configuration.
     let mut configured_targets: Vec<Option<ConfiguredTargetAndData>> =
         configured_targets.into_iter().map(Some).collect();
-    let mut seen_configurations: HashSet<Option<BuildConfigurationKey>> = HashSet::new();
+    let mut seen_configurations: HashSet<Option<BuildConfigurationKey>> = HashSet::default();
     let mut first_index = 0;
     for i in 0..configured_targets.len() {
         let key = configured_targets[i]

@@ -688,23 +688,23 @@ struct VectorArgFragment {
 /// One slot of the flat argument array (Java `Object[] arguments`).
 #[derive(Clone)]
 enum Obj {
-    /// Interned/shared string argument (16 bytes; avoids per-action flag String clones).
-    Str(Arc<str>),
+    /// Interned/shared string argument (avoids per-action flag String clones).
+    Str(blaze_util::thin_str::ThinStr),
     /// An `Artifact` argument (8 bytes).
     Artifact(Artifact),
     /// A `Label` argument (8 bytes).
     Label(Label),
-    /// Rare `CommandLineArg` variants (`PathFragment`, `LazyString`), boxed to keep `Obj` at 24B.
+    /// Rare `CommandLineArg` variants (`PathFragment`, `LazyString`), boxed to keep `Obj` at 16 bytes.
     Arg(Box<CommandLineArg>),
     /// `Integer` (FormatArg's argument count).
     Int(i32),
     /// A top-level `NestedSet` (Java `addAll(NestedSet)` and friends), or a top-level `Iterable`
     /// (Java `addObject(iterable)`: [`CustomCommandLineBuilder::add_object_iterable`]).
-    NestedSet(Arc<dyn ErasedVectorValues>),
+    NestedSet(Box<Arc<dyn ErasedVectorValues>>),
     /// `VectorArgFragment` marker.
     VectorArgFragment(VectorArgFragment),
     /// A vector arg's map fn and values (see the module comment).
-    VectorValues(Arc<dyn ErasedVectorValues>),
+    VectorValues(Box<Arc<dyn ErasedVectorValues>>),
     /// `FormatArg.INSTANCE` marker.
     FormatArg,
     /// `PrefixArg.INSTANCE` marker.
@@ -716,6 +716,8 @@ enum Obj {
     /// `TreeFileArtifactExecPathArg(placeHolderTreeArtifact)`.
     TreeFileArtifactExecPathArg(Artifact),
 }
+
+const _: () = assert!(size_of::<Obj>() == 16);
 
 impl fmt::Debug for Obj {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -893,7 +895,7 @@ fn push_vector_arg<T>(arguments: &mut Vec<Obj>, vector_arg: &VectorArg<T>) {
         panic!("IllegalArgumentException: Cannot use both 'before' and 'join' in vector arg.");
     }
     arguments.push(Obj::VectorArgFragment(vector_arg_fragment));
-    arguments.push(Obj::VectorValues(Arc::clone(&vector_arg.values)));
+    arguments.push(Obj::VectorValues(Box::new(Arc::clone(&vector_arg.values))));
     if let Some(format_each) = &vector_arg.format_each {
         arguments.push(Obj::string(format_each));
     }
@@ -1335,10 +1337,10 @@ impl CustomCommandLineBuilder {
     pub fn add_object_iterable<T: VectorArgElement>(&mut self, values: Vec<T>) -> &mut Self {
         // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1169 CustomCommandLine.Builder.addObjectInternal
         self.arguments
-            .push(Obj::NestedSet(Arc::new(TypedVectorValues {
+            .push(Obj::NestedSet(Box::new(Arc::new(TypedVectorValues {
                 values: VectorValues::Collection(values),
                 map_fn: None,
-            })));
+            }))));
         self
     }
 
@@ -1757,10 +1759,10 @@ impl CustomCommandLineBuilder {
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1217 CustomCommandLine.Builder.addNestedSetInternal
     fn add_nested_set_internal<T: VectorArgElement>(&mut self, values: NestedSet<T>) -> &mut Self {
         self.arguments
-            .push(Obj::NestedSet(Arc::new(TypedVectorValues {
+            .push(Obj::NestedSet(Box::new(Arc::new(TypedVectorValues {
                 values: VectorValues::NestedSet(values),
                 map_fn: None,
-            })));
+            }))));
         self
     }
 

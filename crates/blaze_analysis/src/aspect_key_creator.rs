@@ -11,7 +11,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use blaze_actions::ActionLookupKey;
@@ -140,7 +140,7 @@ fn hash_unordered_map<H: Hasher>(map: &IndexMap<String, String>, state: &mut H) 
 }
 
 fn default_hash<T: Hash>(t: &T) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = blaze_util::FastFixedState::default().build_hasher();
     t.hash(&mut h);
     h.finish()
 }

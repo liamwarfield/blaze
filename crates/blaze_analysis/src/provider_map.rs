@@ -28,8 +28,8 @@ pub trait TransitiveInfoProvider: Any + Send + Sync + fmt::Debug {
 // PORT: no Java counterpart (performance, baab60e9): an interner of provider keys.
 pub fn intern_provider_key(key: ProviderKey) -> Arc<ProviderKey> {
     static INTERNED: std::sync::LazyLock<
-        parking_lot::RwLock<std::collections::HashSet<Arc<ProviderKey>>>,
-    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+        parking_lot::RwLock<blaze_util::FastHashSet<Arc<ProviderKey>>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(blaze_util::FastHashSet::default()));
     const MAX_INTERNED: usize = 4096;
     if let Some(existing) = INTERNED.read().get(&key) {
         return Arc::clone(existing);
@@ -48,8 +48,8 @@ pub fn intern_provider_key(key: ProviderKey) -> Arc<ProviderKey> {
 /// Interns a legacy provider key string behind an `Arc<str>`.
 // PORT: no Java counterpart (performance, baab60e9): an interner of legacy provider keys.
 pub fn intern_legacy_key(key: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<blaze_util::FastHashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(blaze_util::FastHashSet::default()));
     const MAX_INTERNED: usize = 2048;
     if let Some(existing) = INTERNED.read().get(key) {
         return Arc::clone(existing);

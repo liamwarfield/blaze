@@ -3,7 +3,7 @@
 //! `skyframe/StarlarkBuildSettingsDetailsValue.java` (the value and key; the function is in
 //! `blaze_sky_analysis`).
 
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 use std::fmt;
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! Port of `analysis/AspectCollection.java`.
 
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
@@ -129,7 +129,7 @@ impl AspectCollection {
         }
 
         // Calculate the path for every directly required aspect
-        let mut aspect_paths: HashMap<AspectDescriptor, AspectDeps> = HashMap::new();
+        let mut aspect_paths: HashMap<AspectDescriptor, AspectDeps> = HashMap::default();
         let mut result: IndexSet<AspectDeps> = IndexSet::new();
         for aspect in aspect_map.keys() {
             result.insert(build_aspect_deps(aspect, &mut aspect_paths, &deps));
@@ -493,12 +493,12 @@ mod tests {
         collection: &AspectCollection,
         expected_list: &[(Aspect, Vec<Aspect>)],
     ) {
-        let mut all_paths: HashMap<AspectDescriptor, AspectDeps> = HashMap::new();
+        let mut all_paths: HashMap<AspectDescriptor, AspectDeps> = HashMap::default();
         for aspect_path in collection.get_used_aspects() {
             collect_and_validate_aspect_deps(aspect_path, &mut all_paths);
         }
 
-        let mut expected_keys: HashSet<AspectDescriptor> = HashSet::new();
+        let mut expected_keys: HashSet<AspectDescriptor> = HashSet::default();
 
         for (first, second) in expected_list {
             let aspect_path = all_paths

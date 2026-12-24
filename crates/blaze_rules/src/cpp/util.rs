@@ -391,9 +391,7 @@ pub fn allowlist_entry_allows(
         // allowedName is a module name and givenName is a real canonical repo name, so it
         // belongs to any version of that module if and only if it contains <allowedName>+ as a
         // prefix.
-        given_name
-            .get_name()
-            .starts_with(&format!("{}+", apparent_repo_name))
+        given_name.is_of_module(apparent_repo_name)
     };
     repos_match
         && label

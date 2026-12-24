@@ -190,37 +190,36 @@ fn resolve_environment(env_rule: &ConfiguredTarget) -> EnvironmentWithGroup {
 /// check, and the ones that only appear in select()s.
 // Java: com/google/devtools/build/lib/analysis/constraints/RuleContextConstraintSemantics.java:376 RuleContextConstraintSemantics.DepsToCheck
 struct DepsToCheck {
-    all_deps: Vec<ConfiguredTarget>,
-    select_only_deps: Vec<ConfiguredTarget>,
+    all_deps: TargetSet,
+    select_only_deps: TargetSet,
 }
 
 impl DepsToCheck {
     fn is_select_only(&self, dep: &ConfiguredTarget) -> bool {
-        self.select_only_deps.iter().any(|d| same_target(d, dep))
+        self.select_only_deps.contains_key(&identity(dep))
     }
 }
 
-/// Java object identity of two `TransitiveInfoCollection`s (`LinkedHashSet` membership).
-fn same_target(a: &ConfiguredTarget, b: &ConfiguredTarget) -> bool {
-    use std::sync::Arc as A;
-    match (a, b) {
-        (ConfiguredTarget::Rule(x), ConfiguredTarget::Rule(y)) => A::ptr_eq(x, y),
-        (ConfiguredTarget::InputFile(x), ConfiguredTarget::InputFile(y)) => A::ptr_eq(x, y),
-        (ConfiguredTarget::OutputFile(x), ConfiguredTarget::OutputFile(y)) => A::ptr_eq(x, y),
-        (ConfiguredTarget::PackageGroup(x), ConfiguredTarget::PackageGroup(y)) => A::ptr_eq(x, y),
-        (ConfiguredTarget::EnvironmentGroup(x), ConfiguredTarget::EnvironmentGroup(y)) => {
-            A::ptr_eq(x, y)
-        }
-        (ConfiguredTarget::Alias(x), ConfiguredTarget::Alias(y)) => A::ptr_eq(x, y),
-        (ConfiguredTarget::Merged(x), ConfiguredTarget::Merged(y)) => A::ptr_eq(x, y),
-        _ => false,
+/// Java `LinkedHashSet<TransitiveInfoCollection>`: the targets by their identity (a configured
+/// target has no `equals`), in insertion order.
+type TargetSet = IndexMap<*const (), ConfiguredTarget, blaze_util::FastFixedState>;
+
+/// The address of the target's object: its Java identity while the target is held.
+fn identity(target: &ConfiguredTarget) -> *const () {
+    match target {
+        ConfiguredTarget::Rule(x) => Arc::as_ptr(x).cast(),
+        ConfiguredTarget::InputFile(x) => Arc::as_ptr(x).cast(),
+        ConfiguredTarget::OutputFile(x) => Arc::as_ptr(x).cast(),
+        ConfiguredTarget::PackageGroup(x) => Arc::as_ptr(x).cast(),
+        ConfiguredTarget::EnvironmentGroup(x) => Arc::as_ptr(x).cast(),
+        ConfiguredTarget::Alias(x) => Arc::as_ptr(x).cast(),
+        ConfiguredTarget::Merged(x) => Arc::as_ptr(x).cast(),
     }
 }
 
-fn add_target(set: &mut Vec<ConfiguredTarget>, target: &ConfiguredTarget) {
-    if !set.iter().any(|t| same_target(t, target)) {
-        set.push(target.clone());
-    }
+fn add_target(set: &mut TargetSet, target: &ConfiguredTarget) {
+    set.entry(identity(target))
+        .or_insert_with(|| target.clone());
 }
 
 impl RuleContextConstraintSemantics {
@@ -366,7 +365,7 @@ impl RuleContextConstraintSemantics {
 
         let deps_to_check = Self::get_constraint_checked_dependencies(rule_context);
 
-        for dep in &deps_to_check.all_deps {
+        for dep in deps_to_check.all_deps.values() {
             if !deps_to_check.is_select_only(dep) {
                 // TODO(bazel-team): support static constraint checking for selects. A selectable
                 // constraint is valid if the union of all deps in the select includes all of
@@ -727,9 +726,9 @@ impl RuleContextConstraintSemantics {
     /// including both "uncoditional" deps (outside selects) and deps that only appear in selects.
     // Java: com/google/devtools/build/lib/analysis/constraints/RuleContextConstraintSemantics.java:725 RuleContextConstraintSemantics.getConstraintCheckedDependencies
     fn get_constraint_checked_dependencies(rule_context: &RuleContext) -> DepsToCheck {
-        let mut deps_to_check: Vec<ConfiguredTarget> = Vec::new();
-        let mut select_only_deps: Vec<ConfiguredTarget> = Vec::new();
-        let mut deps_outside_selects: Vec<ConfiguredTarget> = Vec::new();
+        let mut deps_to_check = TargetSet::default();
+        let mut select_only_deps = TargetSet::default();
+        let mut deps_outside_selects = TargetSet::default();
 
         let attributes = rule_context.attributes();
         for attr in attributes.get_attribute_names() {
@@ -788,8 +787,8 @@ impl RuleContextConstraintSemantics {
             }
         }
 
-        for dep in &deps_to_check {
-            if !deps_outside_selects.iter().any(|d| same_target(d, dep)) {
+        for (id, dep) in &deps_to_check {
+            if !deps_outside_selects.contains_key(id) {
                 add_target(&mut select_only_deps, dep);
             }
         }

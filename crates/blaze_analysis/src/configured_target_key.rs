@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 
 use blaze_actions::ActionLookupKey;
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
@@ -247,7 +247,7 @@ impl ActionLookupKey for ConfiguredTargetKey {
     }
 
     fn key_hash(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = blaze_util::FastFixedState::default().build_hasher();
         self.hash(&mut h);
         h.finish()
     }

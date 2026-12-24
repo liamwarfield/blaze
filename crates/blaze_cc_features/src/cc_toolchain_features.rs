@@ -1493,7 +1493,7 @@ impl CcToolchainFeatures {
 
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1194 CcToolchainFeatures.checkForActivatableDups
 fn check_for_activatable_dups(selectables: &[CrosstoolSelectable]) -> Result<(), EvalException> {
-    let mut names = std::collections::HashSet::new();
+    let mut names = blaze_util::FastHashSet::default();
     for selectable in selectables {
         if !names.insert(selectable.get_name()) {
             return Err(EvalException::new(format!(
@@ -1508,7 +1508,7 @@ fn check_for_activatable_dups(selectables: &[CrosstoolSelectable]) -> Result<(),
 
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainFeatures.java:1207 CcToolchainFeatures.checkForActionNameDups
 fn check_for_action_name_dups(action_configs: &[Arc<ActionConfig>]) -> Result<(), EvalException> {
-    let mut action_names = std::collections::HashSet::new();
+    let mut action_names = blaze_util::FastHashSet::default();
     for action_config in action_configs {
         if !action_names.insert(action_config.get_action_name()) {
             return Err(EvalException::new(format!(

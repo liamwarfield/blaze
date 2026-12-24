@@ -50,7 +50,7 @@ use crate::types::LabelConverter;
 use crate::types::Type;
 use blaze_optdefs::common::test_size::TestSize;
 use blaze_optdefs::common::test_timeout::TestTimeout;
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 
 /// Java `RuleClass.NAME_ATTRIBUTE`: `attr("name", STRING_NO_INTERN)`, nonconfigurable,
 /// mandatory.
@@ -890,9 +890,10 @@ impl RuleClass {
             name,
             attributes
         );
-        let mut attribute_index: HashMap<String, usize> = HashMap::with_capacity(attributes.len());
+        let mut attribute_index: HashMap<String, usize> =
+            HashMap::with_capacity_and_hasher(attributes.len(), Default::default());
         let mut public_to_private_names: HashMap<String, &Attribute> =
-            HashMap::with_capacity(attributes.len());
+            HashMap::with_capacity_and_hasher(attributes.len(), Default::default());
         let mut computed_has_aspects = false;
         let mut non_configurable_attributes: Vec<String> = Vec::new();
         for (i, attribute) in attributes.iter().enumerate() {

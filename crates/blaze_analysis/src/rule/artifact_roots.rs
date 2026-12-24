@@ -25,11 +25,11 @@ fn to_actions_root_type(t: ConfigRootType) -> RootType {
 /// share one `ArtifactRoot` `Arc` instead of allocating one per `declare_file` / `get_bin_directory`.
 // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:135 ArtifactRoot.asDerivedRoot
 pub fn to_actions_root(root: &ConfigArtifactRoot) -> ArtifactRoot {
-    use std::collections::HashMap;
+    use blaze_util::FastHashMap as HashMap;
     use std::sync::{Arc, LazyLock};
     type Key = (usize, String, String, ConfigRootType);
     static CACHE: LazyLock<parking_lot::Mutex<HashMap<Key, ArtifactRoot>>> =
-        LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+        LazyLock::new(|| parking_lot::Mutex::new(HashMap::default()));
     let fs_ptr = Arc::as_ptr(root.get_root_path().get_file_system()) as *const () as usize;
     let key: Key = (
         fs_ptr,

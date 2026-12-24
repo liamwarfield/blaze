@@ -104,9 +104,7 @@ impl AllowlistEntry {
         // allowedName is a module name and givenName is a real canonical repo name, so it
         // belongs to any version of that module if and only if it contains <allowedName>+ as a
         // prefix.
-        given_name
-            .get_name()
-            .starts_with(&format!("{allowed_name}+"))
+        given_name.is_of_module(allowed_name)
     }
 }
 

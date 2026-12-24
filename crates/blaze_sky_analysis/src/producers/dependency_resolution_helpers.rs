@@ -2,7 +2,7 @@
 //! dependencies by dependency kind (for a configured target, or for the path of aspects applied
 //! to it).
 
-use std::collections::HashSet;
+use blaze_util::FastHashSet as HashSet;
 use std::sync::Arc;
 
 use blaze_analysis::config::config_matching_provider::ConfigMatchingProvider;
@@ -561,7 +561,7 @@ fn get_attributes(rule: &Rule, aspects: &[Aspect]) -> Vec<DependencyKind> {
     let mut result = Vec::new();
     // PORT: `DependencyKind.forRule` holds the attribute; Blaze's attributes are values, so
     // each is shared through an `Arc` copy (equality is by value).
-    let mut rule_and_base_aspects_processed_attributes: HashSet<String> = HashSet::new();
+    let mut rule_and_base_aspects_processed_attributes: HashSet<String> = HashSet::default();
 
     // For aspects evaluation, all attributes of the main aspect (last aspect in `aspects`) should
     // be added, even if they have the same name as an attribute in the rule or a base aspect
@@ -590,7 +590,7 @@ fn get_attributes(rule: &Rule, aspects: &[Aspect]) -> Vec<DependencyKind> {
 // Java: com/google/devtools/build/lib/analysis/DependencyResolutionHelpers.java:574 DependencyResolutionHelpers.getAspectAttributes
 fn get_aspect_attributes(aspects: &[Aspect]) -> Vec<DependencyKind> {
     let mut result = Vec::new();
-    add_aspect_attributes(aspects, &mut HashSet::new(), &mut result);
+    add_aspect_attributes(aspects, &mut HashSet::default(), &mut result);
     result
 }
 

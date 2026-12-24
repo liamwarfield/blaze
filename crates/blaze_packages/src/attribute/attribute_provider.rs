@@ -1,7 +1,7 @@
 //! Port of `packages/AttributeProvider.java`: the attribute definitions of a rule class or
 //! macro class, and attribute population for new instances.
 
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 use std::fmt;
 
 use std::sync::Arc;

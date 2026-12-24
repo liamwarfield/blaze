@@ -30,8 +30,9 @@
 //! as its depset, which holds the set it wraps. The only heaps kept beyond their holders are
 //! those of [`depset_value_in_command`], until the command ends.
 
+use blaze_util::FastHashMap as HashMap;
+use blaze_util::FastHashSet as HashSet;
 use std::any::TypeId;
-use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, LazyLock};
 
@@ -91,7 +92,7 @@ const MIN_PRUNE_AT: usize = 1024;
 
 static NATIVE_SET_MEMO: LazyLock<Mutex<NativeSetMemo>> = LazyLock::new(|| {
     Mutex::new(NativeSetMemo {
-        entries: HashMap::new(),
+        entries: HashMap::default(),
         prune_at: MIN_PRUNE_AT,
     })
 });
@@ -159,7 +160,7 @@ where
     let mut pending: Vec<(MemoKey, FrozenValue)> = Vec::new();
     // The references taken by `MemoEntry::get` for reused sub-nodes, dropped after the lock.
     let mut hits: Vec<OwnedFrozenValue> = Vec::new();
-    let mut local: HashMap<MemoKey, FrozenValue> = HashMap::new();
+    let mut local: HashMap<MemoKey, FrozenValue> = HashMap::default();
     let root_fv = convert_node(
         set,
         true,

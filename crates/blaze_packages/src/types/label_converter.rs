@@ -1,6 +1,6 @@
 //! Port of `packages/LabelConverter.java`.
 
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ impl LabelConverter {
     ) -> Self {
         LabelConverter {
             package_context,
-            label_cache: Mutex::new(HashMap::new()),
+            label_cache: Mutex::new(HashMap::default()),
             repo_mapping_recorder,
         }
     }

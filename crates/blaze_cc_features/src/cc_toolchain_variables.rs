@@ -1,7 +1,7 @@
 //! Port of `com.google.devtools.build.lib.rules.cpp.CcToolchainVariables`: configured build
 //! variables usable by the toolchain configuration.
 
-use std::collections::HashMap;
+use blaze_util::FastHashMap as HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -285,9 +285,9 @@ fn intern_var_str(s: &str) -> Arc<str> {
     const SHARDS: usize = 32;
     const MAX_PER_SHARD: usize = 2048;
     static TABLE: std::sync::LazyLock<
-        [parking_lot::RwLock<std::collections::HashSet<Arc<str>>>; SHARDS],
+        [parking_lot::RwLock<blaze_util::FastHashSet<Arc<str>>>; SHARDS],
     > = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|_| parking_lot::RwLock::new(std::collections::HashSet::new()))
+        std::array::from_fn(|_| parking_lot::RwLock::new(blaze_util::FastHashSet::default()))
     });
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
@@ -815,9 +815,9 @@ fn intern_var_key_schema(sorted_keys: &[&str]) -> Arc<[Arc<str>]> {
         return EMPTY.clone();
     }
     static NAMES: LazyLock<RwLock<HashSet<Arc<str>>>> =
-        LazyLock::new(|| RwLock::new(HashSet::new()));
+        LazyLock::new(|| RwLock::new(HashSet::default()));
     static SCHEMAS: LazyLock<RwLock<HashMap<Vec<Arc<str>>, Arc<[Arc<str>]>>>> =
-        LazyLock::new(|| RwLock::new(HashMap::new()));
+        LazyLock::new(|| RwLock::new(HashMap::default()));
     let intern_name = |s: &str| -> Arc<str> {
         if let Ok(read) = NAMES.read()
             && let Some(existing) = read.get(s)
@@ -1106,7 +1106,7 @@ impl CcToolchainVariables {
                 };
                 self.structured_variable_cache
                     .lock()
-                    .get_or_insert_with(|| Box::new(HashMap::new()))
+                    .get_or_insert_with(|| Box::new(HashMap::default()))
                     .entry(name.to_string())
                     .or_insert_with(|| variable_or_error.clone());
                 variable_or_error

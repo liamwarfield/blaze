@@ -181,7 +181,7 @@ impl CachingAnalysisEnvironment {
         if !has_tree_artifacts {
             return IndexSet::new();
         }
-        let mut collect: std::collections::HashSet<PathFragment> = std::collections::HashSet::new();
+        let mut collect: blaze_util::FastHashSet<PathFragment> = blaze_util::FastHashSet::default();
         for artifact in artifacts.keys() {
             if !artifact.is_source_artifact() && !artifact.is_tree_artifact() {
                 collect.insert(artifact.get_exec_path().clone());
@@ -200,8 +200,8 @@ impl CachingAnalysisEnvironment {
     fn get_orphan_artifact_map(&self) -> Vec<(Artifact, String)> {
         let state = self.state.lock();
         // Construct this set to avoid poor performance under large --runs_per_test.
-        let mut artifacts_with_actions: std::collections::HashSet<Artifact> =
-            std::collections::HashSet::new();
+        let mut artifacts_with_actions: blaze_util::FastHashSet<Artifact> =
+            blaze_util::FastHashSet::default();
         for action in &state.actions {
             // Don't bother checking that every Artifact only appears once; that test is performed
             // elsewhere (see #testNonUniqueOutputs in ActionListenerIntegrationTest).

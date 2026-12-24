@@ -32,10 +32,10 @@
 //! Fingerprints add them with `Fingerprint::add_string` where Java calls `addString` (see
 //! `actions::fingerprint_util`).
 
+use blaze_util::FastHashSet as HashSet;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -51,6 +51,7 @@ use blaze_starlark::eval::{EvalOptions, frozen_into, with_evaluator};
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::thread::{Phase, StarlarkEvents, ThreadContext};
 use blaze_starlark::{EvalError, Location, StarlarkSemantics};
+use blaze_util::thin_str::ThinStr;
 use blaze_util::{Fingerprint, check_state};
 use parking_lot::Mutex;
 use starlark::any::ProvidesStaticType;
@@ -77,29 +78,28 @@ use super::starlark_file::{StarlarkFile, alloc_file_root, unpack_file_root};
 /// Bounded sharded interner for short command-line strings (`len <= 64`, e.g. `-I`, `--output`,
 /// format templates, join separators) repeated across hundreds of thousands of Starlark actions.
 // PORT: no Java counterpart (performance, baab60e9). Equal strings are indistinguishable.
-pub(crate) fn intern_arg_str(s: &str) -> Arc<str> {
+pub(crate) fn intern_arg_str(s: &str) -> ThinStr {
     if s.len() > 64 {
-        return Arc::from(s);
+        return ThinStr::new(s);
     }
     const SHARDS: usize = 32;
     const MAX_PER_SHARD: usize = 2048;
-    static TABLE: std::sync::LazyLock<[parking_lot::RwLock<HashSet<Arc<str>>>; SHARDS]> =
+    static TABLE: std::sync::LazyLock<[parking_lot::RwLock<HashSet<ThinStr>>; SHARDS]> =
         std::sync::LazyLock::new(|| {
-            std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::new()))
+            std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::default()))
         });
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
-    let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
+    let hash = blaze_util::FastFixedState::default().hash_one(s);
+    let shard = &TABLE[(hash >> 48) as usize & (SHARDS - 1)];
     if let Some(existing) = shard.read().get(s) {
-        return Arc::clone(existing);
+        return ThinStr::clone(existing);
     }
-    let arc: Arc<str> = Arc::from(s);
+    let arc: ThinStr = ThinStr::new(s);
     let mut guard = shard.write();
     if let Some(existing) = guard.get(s) {
-        return Arc::clone(existing);
+        return ThinStr::clone(existing);
     }
     if guard.len() < MAX_PER_SHARD {
-        guard.insert(Arc::clone(&arc));
+        guard.insert(ThinStr::clone(&arc));
     }
     arc
 }
@@ -108,13 +108,13 @@ pub(crate) fn intern_arg_str(s: &str) -> Arc<str> {
 /// produced by `Args.add`/`add_all`/`add_joined`).
 #[derive(Clone, Debug)]
 pub enum ArgValue {
-    String(Arc<str>),
+    String(ThinStr),
     /// A `File`.
     Artifact(Artifact),
     Label(Label),
-    /// A `root` (`ArtifactRoot` or `MappedArtifactRoot`), boxed to keep `ArgValue` at 24 bytes.
+    /// A `root` (`ArtifactRoot` or `MappedArtifactRoot`), boxed to keep `ArgValue` at 16 bytes.
     FileRoot(Box<FileRoot>),
-    /// Any other Starlark value, kept frozen and boxed to keep `ArgValue` at 24 bytes.
+    /// Any other Starlark value, kept frozen and boxed to keep `ArgValue` at 16 bytes.
     Starlark(Box<StarlarkObject>),
 }
 
@@ -401,18 +401,18 @@ fn add_uuid(fingerprint: &mut Fingerprint, s: &str) {
     fingerprint.add_uuid(least, most);
 }
 
-const HAS_MAP_EACH: i32 = 1;
-const IS_NESTED_SET: i32 = 1 << 1;
-const EXPAND_DIRECTORIES: i32 = 1 << 2;
-const UNIQUIFY: i32 = 1 << 3;
-const OMIT_IF_EMPTY: i32 = 1 << 4;
-const HAS_ARG_NAME: i32 = 1 << 5;
-const HAS_FORMAT_EACH: i32 = 1 << 6;
-const HAS_BEFORE_EACH: i32 = 1 << 7;
-const HAS_JOIN_WITH: i32 = 1 << 8;
-const HAS_FORMAT_JOINED: i32 = 1 << 9;
-const HAS_TERMINATE_WITH: i32 = 1 << 10;
-const HAS_SINGLE_ARG: i32 = 1 << 11;
+const HAS_MAP_EACH: u16 = 1;
+const IS_NESTED_SET: u16 = 1 << 1;
+const EXPAND_DIRECTORIES: u16 = 1 << 2;
+const UNIQUIFY: u16 = 1 << 3;
+const OMIT_IF_EMPTY: u16 = 1 << 4;
+const HAS_ARG_NAME: u16 = 1 << 5;
+const HAS_FORMAT_EACH: u16 = 1 << 6;
+const HAS_BEFORE_EACH: u16 = 1 << 7;
+const HAS_JOIN_WITH: u16 = 1 << 8;
+const HAS_FORMAT_JOINED: u16 = 1 << 9;
+const HAS_TERMINATE_WITH: u16 = 1 << 10;
+const HAS_SINGLE_ARG: u16 = 1 << 11;
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:150 VectorArg UUIDs
 const EXPAND_DIRECTORIES_UUID: &str = "9d7520d2-a187-11e8-98d0-529269fb1459";
@@ -435,14 +435,14 @@ const SINGLE_FORMATTED_ARG_UUID: &str = "8cb96642-a235-4fe0-b3ed-ebfdae8a0bd9";
 #[derive(Clone)]
 enum Entry {
     VectorArg(VectorArg),
-    /// A `map_each` callable.
-    MapEach(OwnedFrozenValue),
+    /// A `map_each` callable, boxed to keep `Entry` at 16 bytes.
+    MapEach(Box<OwnedFrozenValue>),
     Location(Arc<Location>),
     NestedSet(NestedSet<ArgValue>),
     /// An element count (Java `Integer`).
     Count(i32),
-    /// Flattened `ArgValue` variants so `Entry` stays 24 bytes instead of 32 bytes.
-    Str(Arc<str>),
+    /// Flattened `ArgValue` variants so `Entry` stays at 16 bytes.
+    Str(ThinStr),
     Artifact(Artifact),
     Label(Label),
     FileRoot(Box<FileRoot>),
@@ -451,6 +451,8 @@ enum Entry {
     SingleFormattedArgMarker,
     RepositoryMapping(Box<RepositoryMapping>),
 }
+
+const _: () = assert!(size_of::<Entry>() == 16 && size_of::<ArgValue>() == 16);
 
 impl Entry {
     // PORT: no Java counterpart (performance, baab60e9). Java stores the `Object` itself in
@@ -476,7 +478,7 @@ impl Entry {
     // PORT: no Java counterpart (performance, baab60e9). Inverse of `from_arg_value`.
     fn to_arg_value(&self) -> ArgValue {
         match self {
-            Entry::Str(s) => ArgValue::String(Arc::clone(s)),
+            Entry::Str(s) => ArgValue::String(ThinStr::clone(s)),
             Entry::Artifact(a) => ArgValue::Artifact(a.clone()),
             Entry::Label(l) => ArgValue::Label(l.clone()),
             Entry::FileRoot(r) => ArgValue::FileRoot(r.clone()),
@@ -525,7 +527,7 @@ impl Entry {
 // PORT: skipped, the interning (see above; VectorArg is built where the arguments are pushed, and its equality and hash serve only the interner): StarlarkCustomCommandLine.VectorArg.create, StarlarkCustomCommandLine.VectorArg.intern, StarlarkCustomCommandLine.VectorArg.equals, StarlarkCustomCommandLine.VectorArg.hashCode
 #[derive(Clone, Debug)]
 struct VectorArg {
-    features: i32,
+    features: u16,
     stringification_type: StringificationType,
     // None unless map_each is present.
     starlark_semantics: Option<Arc<StarlarkSemantics>>,
@@ -775,7 +777,7 @@ impl VectorArg {
             },
         }));
         if let Some(map_each) = &arg.map_each {
-            arguments.push(Entry::MapEach(map_each.clone()));
+            arguments.push(Entry::MapEach(Box::new(map_each.clone())));
             arguments.push(Entry::Location(location));
         }
         if let Some(nested_set) = &arg.nested_set {
@@ -886,7 +888,8 @@ impl VectorArg {
         // It's safe to uniquify at this stage, any transformations after this
         // will ensure continued uniqueness of the values
         if (self.features & UNIQUIFY) != 0 {
-            let mut seen: HashSet<String> = HashSet::with_capacity(values.len());
+            let mut seen: HashSet<String> =
+                HashSet::with_capacity_and_hasher(values.len(), Default::default());
             let mut unique = Vec::with_capacity(values.len());
             for val in values {
                 // If the path mapper is a no-op, an artifact behaves just like its (trivially
