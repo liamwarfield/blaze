@@ -318,12 +318,14 @@ impl<'v> starlark::values::StarlarkValue<'v> for Proto {
 
     // Java's toString: Object.toString (the class and its identity hash).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.packages.Proto",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.packages.Proto",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 }
 

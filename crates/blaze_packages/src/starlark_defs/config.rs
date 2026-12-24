@@ -67,12 +67,14 @@ impl<'v> StarlarkValue<'v> for BuildSettingValue {
     // Java: com/google/devtools/build/lib/packages/BuildSetting.java:26 BuildSetting (Object.toString: no override).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_build_setting).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.packages.BuildSetting",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.packages.BuildSetting",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
@@ -104,12 +106,14 @@ impl<'v> StarlarkValue<'v> for StarlarkConfig {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkConfig.java:34 StarlarkConfig (Object.toString: no override).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_config_module).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.analysis.starlark.StarlarkConfig",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.analysis.starlark.StarlarkConfig",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 
     fn get_methods() -> Option<&'static Methods> {

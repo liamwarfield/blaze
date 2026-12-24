@@ -237,9 +237,9 @@ impl<'v> StarlarkValue<'v> for StructProvider {
         let hash_code = struct_provider_hash_code();
         // Java's toString: Object.toString with BuiltinProvider.hashCode.
         // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r51_struct_provider).
-        demand.provide_value(crate::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(STRUCT_PROVIDER_CLASS, hash_code),
-        ));
+        demand.provide_value(crate::java_object::JavaToStringLazy(Box::new(move || {
+            blaze_util::java_class::object_to_string(STRUCT_PROVIDER_CLASS, hash_code)
+        })));
         // The same number for the hash of a struct (StructImpl.hashCode mixes in the provider's),
         // so that the two agree within one process as Java's agree within one server.
         demand.provide_value(crate::java_object::JavaHashCode(hash_code));

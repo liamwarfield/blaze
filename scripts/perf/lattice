@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Cold analysis of a bazel-lattice tier: wall time, CPU time and peak RSS, Blaze or Bazel.
+
+usage: scripts/perf/lattice run --side blaze|bazel --tier N [--binary PATH] [--runs K]
+                                [--label TEXT] [--target LABEL] [--heap 14g] [--env K=V]... [-- FLAG...]
+       scripts/perf/lattice show [--tier N]
+       scripts/perf/lattice help
+
+`run` does `build --nobuild` of //generated/bench:target_<tier size> with a new server per run
+(Blaze: the server in the client's process; Bazel: its own server, shut down before and after),
+the disk cache off and the shared repository cache. The protocol is that of the README's graphs.
+Peak RSS is VmHWM of the process that analyses. One JSON line per run is appended to
+~/.cache/blaze/work/perf-t5/results.jsonl; `show` prints them.
+It refuses to start while a Cargo slot is held or a root-* unit is active (--force: anyway),
+because another job on the machine makes the times wrong.
+"""
+import argparse, fcntl, hashlib, json, os, re, subprocess, sys, time
+from pathlib import Path
+
+CACHE = Path.home() / ".cache/blaze"
+WORK = CACHE / "work/perf-t5"
+OLD = CACHE / "work/lattice-perf"
+RESULTS = WORK / "results.jsonl"
+ORACLE = CACHE / "oracle/bazel-9.3.2-linux-x86_64"
+TIERS = {1: "target_10k", 2: "target_100k", 3: "target_250k", 4: "target_500k", 5: "target_1000k"}
+
+
+def workspace(tier):
+    if tier == 5:
+        return WORK / "bazel-lattice-t5"
+    return OLD / ("bazel-lattice" if tier == 1 else f"bazel-lattice-t{tier}")
+
+
+def busy():
+    for n in (1, 2):
+        with open(CACHE / f"locks/cargo-slot-{n}", "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return f"Cargo slot {n} is held"
+    out = subprocess.run(["systemctl", "--user", "list-units", "root-*", "--state=active", "--no-legend",
+                          "--plain"], capture_output=True, text=True).stdout.strip()
+    units = [l.split()[0] for l in out.splitlines() if not l.startswith("root-tree-watch")]
+    return f"active units: {units}" if units else None
+
+
+def env(extra):
+    e = {"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin"}
+    e.update(kv.split("=", 1) for kv in extra)
+    return e
+
+
+def analyzed(err):
+    m = re.search(r"INFO: Analyzed .*\((\d+) packages loaded, (\d+) targets configured"
+                  r"(?:, (\d+) aspect applications)?\)", err)
+    return dict(zip(("packages", "targets", "aspects"), (int(x or 0) for x in m.groups()))) if m else {}
+
+
+def proc_status(pid):
+    st = Path(f"/proc/{pid}/status").read_text()
+    hwm = int(re.search(r"^VmHWM:\s+(\d+)", st, re.M).group(1))
+    f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return hwm, (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def one(a, binary, ws, target):
+    root = WORK / f"out-{a.side}"
+    startup = [f"--output_user_root={root}", "--nohome_rc", "--nosystem_rc", "--max_idle_secs=60"]
+    if a.heap:
+        startup.append(f"--host_jvm_args=-Xmx{a.heap}")
+    e = env(a.env)
+
+    def bazel(*args):
+        return subprocess.run([str(binary), *startup, *args], cwd=ws, env=e, text=True, capture_output=True)
+
+    if a.side == "bazel":
+        bazel("shutdown")
+    cmd = [str(binary), *startup, "build", "--nobuild", "--jobs=4", "--disk_cache=",
+           f"--repository_cache={CACHE / 'repo-cache'}", "--color=no", "--curses=no", *a.flags, target]
+    t0 = time.perf_counter()
+    p = subprocess.Popen(cmd, cwd=ws, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    err = p.stderr.read()
+    _, status, ru = os.wait4(p.pid, 0)
+    wall = time.perf_counter() - t0
+    p.returncode = os.waitstatus_to_exitcode(status)
+    r = {"wall_s": round(wall, 2), "exit": p.returncode, **analyzed(err)}
+    if a.side == "bazel":
+        pid = bazel("info", "server_pid").stdout.strip()
+        if pid.isdigit():
+            r["rss_kb"], r["cpu_s"] = proc_status(pid)
+        bazel("shutdown")
+    else:
+        r["rss_kb"], r["cpu_s"] = ru.ru_maxrss, round(ru.ru_utime + ru.ru_stime, 1)
+    if p.returncode or not r.get("targets"):
+        print(err[-3000:], file=sys.stderr)
+    return r
+
+
+def line(r):
+    return (f"{r['at']}  t{r['tier']} {r['side']:5} {r['label'][:34]:34} wall={r['wall_s']:7.2f}s "
+            f"cpu={r.get('cpu_s') or 0:7.1f}s rss={(r.get('rss_kb') or 0) / 1048576:6.2f} GiB "
+            f"targets={r.get('targets')} exit={r['exit']}")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("help", "--help", "-h"):
+        print(__doc__)
+        return
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--side", choices=["blaze", "bazel"], required=True)
+    run.add_argument("--tier", type=int, choices=TIERS, required=True)
+    run.add_argument("--binary")
+    run.add_argument("--runs", type=int, default=1)
+    run.add_argument("--label", default="")
+    run.add_argument("--target")
+    run.add_argument("--heap")
+    run.add_argument("--env", action="append", default=[])
+    run.add_argument("--force", action="store_true")
+    show = sub.add_parser("show")
+    show.add_argument("--tier", type=int)
+    argv, flags = sys.argv[1:], []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, flags = argv[:i], argv[i + 1:]
+    a = ap.parse_args(argv)
+    if a.cmd == "show":
+        for l in RESULTS.read_text().splitlines():
+            r = json.loads(l)
+            if a.tier in (None, r["tier"]):
+                print(line(r))
+        return
+    a.flags = flags
+    binary = Path(a.binary) if a.binary else ORACLE
+    if a.side == "blaze" and not a.binary:
+        ap.error("--side blaze needs --binary")
+    sha = hashlib.sha256(binary.read_bytes()).hexdigest()[:16]
+    target = a.target or f"//generated/bench:{TIERS[a.tier]}"
+    for _ in range(a.runs):
+        why = None if a.force else busy()
+        if why:
+            sys.exit(f"lattice: not started, the machine is busy: {why}")
+        r = {"at": time.strftime("%m-%d %H:%M"), "side": a.side, "tier": a.tier, "label": a.label,
+             "binary_sha": sha, "target": target, "flags": flags, "heap": a.heap, "env": a.env,
+             "load": os.getloadavg()[0], **one(a, binary, workspace(a.tier), target)}
+        with open(RESULTS, "a") as f:
+            f.write(json.dumps(r) + "\n")
+        print(line(r), flush=True)
+
+
+main()

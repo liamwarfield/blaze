@@ -371,12 +371,14 @@ impl<'v> StarlarkValue<'v> for PlatformCommon {
     // Java: com/google/devtools/build/lib/rules/platform/PlatformCommon.java:26 PlatformCommon (Object.toString: no override).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_platform_common).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.rules.platform.PlatformCommon",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.rules.platform.PlatformCommon",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {

@@ -127,12 +127,14 @@ where
                 .wrapping_add(name.java_hash_code()),
             None => blaze_util::java_class::identity_hash_code(&*self.data),
         };
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.analysis.starlark.StarlarkSubrule",
-                hash_code,
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.analysis.starlark.StarlarkSubrule",
+                    hash_code,
+                )
+            },
+        )));
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkSubrule.java:115 StarlarkSubrule.equals

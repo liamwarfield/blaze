@@ -424,13 +424,16 @@ impl BuiltinProviderData {
         // hash: probe-pa/p1a.txt and p1b.txt print other identity hashes differently in two
         // runs); the address of the provider's static name stands in for the Class's identity.
         // Java: com/google/devtools/build/lib/packages/BuiltinProvider.java:64 BuiltinProvider.hashCode
-        if let Some(class) = java_provider_class(self.id.name) {
-            demand.provide_value(blaze_starlark::java_object::JavaToString(
-                blaze_util::java_class::object_to_string(
-                    class,
-                    blaze_util::java_class::identity_hash_code(self.id.name),
-                ),
-            ));
+        let name = self.id.name;
+        if let Some(class) = java_provider_class(name) {
+            demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+                move || {
+                    blaze_util::java_class::object_to_string(
+                        class,
+                        blaze_util::java_class::identity_hash_code(name),
+                    )
+                },
+            )));
         }
     }
 }

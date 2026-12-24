@@ -135,9 +135,13 @@ impl<'v> StarlarkValue<'v> for ExecutionInfo {
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(EXECUTION_INFO.key()));
         demand.provide_value(DeeplyImmutable);
-        let mut repr = String::new();
-        self.collect_repr(&mut repr);
-        demand.provide_value(blaze_starlark::java_object::JavaToString(repr));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                let mut repr = String::new();
+                self.collect_repr(&mut repr);
+                repr
+            },
+        )));
     }
 }
 
@@ -247,12 +251,14 @@ impl<'v> StarlarkValue<'v> for AnalysisTestResultInfo {
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r33_analysis_test_result_info).
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(ANALYSIS_TEST_RESULT_INFO.key()));
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.analysis.test.AnalysisTestResultInfo",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.analysis.test.AnalysisTestResultInfo",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
         // `isImmutable()` keeps StarlarkValue's default, false (an `Info`, not a `NativeInfo`): not a
         // depset element.
         // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable

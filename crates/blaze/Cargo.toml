@@ -19,6 +19,10 @@ blaze_util = { path = "../blaze_util" }
 tikv-jemallocator.workspace = true
 tikv-jemalloc-ctl.workspace = true
 
+[features]
+# Heap profiling through jemalloc (`_RJEM_MALLOC_CONF=prof:true,...`); for measurements only.
+jemalloc-prof = ["tikv-jemallocator/profiling"]
+
 [build-dependencies]
 tar.workspace = true
 zstd.workspace = true

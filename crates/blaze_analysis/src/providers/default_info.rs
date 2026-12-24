@@ -375,9 +375,13 @@ where
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(DEFAULT_INFO.key()));
         demand.provide_value(DeeplyImmutable);
-        let mut repr = String::new();
-        self.collect_repr(&mut repr);
-        demand.provide_value(blaze_starlark::java_object::JavaToString(repr));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                let mut repr = String::new();
+                self.collect_repr(&mut repr);
+                repr
+            },
+        )));
     }
 }
 

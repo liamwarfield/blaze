@@ -236,12 +236,10 @@ where
     // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryModule.java:122 StarlarkRepositoryModule.StarlarkRepoRule
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt and p1d.txt (x_repository_rule).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(move || blaze_util::java_class::object_to_string(
                 "com.google.devtools.build.lib.bazel.repository.starlark.StarlarkRepositoryModule$StarlarkRepoRule",
                 blaze_util::java_class::identity_hash_code(&*self.data),
-            ),
-        ));
+            ))));
         let d = &self.data;
         demand.provide_value(
             blaze_packages::starlark_defs::documentable::DocumentableRepoRule {
@@ -473,9 +471,9 @@ where
     /// `ModuleExtension` itself), and Java's `toString()` (the record's).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1d.txt (x_module_extension, x_lambda_extension).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            module_extension_java_to_string(self.implementation.to_value(), &self.data),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || module_extension_java_to_string(self.implementation.to_value(), &self.data),
+        )));
         let d = &self.data;
         demand.provide_value(
             blaze_packages::starlark_defs::documentable::DocumentableModuleExtension {
@@ -604,9 +602,9 @@ impl<'v> StarlarkValue<'v> for TagClassValue {
     // Java's `toString()` (the record's).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1d.txt (x_tag_class); p1a.txt (an empty tag class).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            tag_class_java_to_string(&self.0),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || tag_class_java_to_string(&self.0),
+        )));
     }
 }
 

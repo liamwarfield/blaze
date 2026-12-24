@@ -181,9 +181,13 @@ where
     // (`Starlark.repr(this)`). Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1e.txt (r32_toolchain_info).
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(TOOLCHAIN_INFO.key()));
-        let mut repr = String::new();
-        self.collect_repr(&mut repr);
-        demand.provide_value(blaze_starlark::java_object::JavaToString(repr));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                let mut repr = String::new();
+                self.collect_repr(&mut repr);
+                repr
+            },
+        )));
         demand.provide_value(StructureMarker { native_info: false });
     }
 }

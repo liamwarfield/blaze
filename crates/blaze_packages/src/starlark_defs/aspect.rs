@@ -982,12 +982,14 @@ where
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_aspect).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.packages.StarlarkDefinedAspect",
-                blaze_util::java_class::identity_hash_code(&*self.data),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.packages.StarlarkDefinedAspect",
+                    blaze_util::java_class::identity_hash_code(&*self.data),
+                )
+            },
+        )));
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:184 StarlarkDefinedAspect.export

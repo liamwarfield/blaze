@@ -164,12 +164,14 @@ impl<'v> StarlarkValue<'v> for ConfigStarlarkCommon {
     // Java: com/google/devtools/build/lib/rules/config/ConfigStarlarkCommon.java:30 ConfigStarlarkCommon (Object.toString: no override).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_config_common).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.rules.config.ConfigStarlarkCommon",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.rules.config.ConfigStarlarkCommon",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 
     fn get_methods() -> Option<&'static Methods> {
@@ -392,9 +394,13 @@ impl<'v> StarlarkValue<'v> for ConfigFeatureFlagTransitionFactoryValue {
     // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTransitionFactory.java:172 ConfigFeatureFlagTransitionFactory.toString
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_config::composed_configuration_transition::TransitionApiMarker);
-        demand.provide_value(blaze_starlark::java_object::JavaToString(format!(
-            "ConfigFeatureFlagTransitionFactory{{attributeName={}}}",
-            self.attribute_name
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                format!(
+                    "ConfigFeatureFlagTransitionFactory{{attributeName={}}}",
+                    self.attribute_name
+                )
+            },
         )));
     }
 }

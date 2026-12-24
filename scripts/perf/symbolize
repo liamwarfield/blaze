@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Report of a cpuprof.c profile.
+
+usage: scripts/perf/symbolize PROFILE BINARY [--top N] [--callers REGEX] [--depth D]
+       scripts/perf/symbolize help
+
+Prints self time by function and inclusive time by function; with --callers, the call paths
+(outermost D frames above the match) of the samples whose stack holds a function matching REGEX.
+Symbol names come from `nm` (no inlined frames).
+"""
+import bisect, collections, re, subprocess, sys
+if len(sys.argv) < 3 or sys.argv[1] in ("help", "--help"):
+    print(__doc__); sys.exit()
+prof, binary = sys.argv[1:3]
+opt = dict(zip(sys.argv[3::2], sys.argv[4::2]))
+top, depth = int(opt.get("--top", 45)), int(opt.get("--depth", 6))
+syms = []
+for l in subprocess.run(["nm", "-C", "--defined-only", binary], capture_output=True, text=True).stdout.splitlines():
+    a, t, n = l.split(" ", 2)
+    if t in "tTwWvV":
+        syms.append((int(a, 16), re.sub(r"::h[0-9a-f]{16}$", "", n)))
+syms.sort()
+addrs = [s[0] for s in syms]
+end = addrs[-1] + 65536
+memo = {}
+def name(pc):
+    if pc not in memo:
+        i = bisect.bisect_right(addrs, pc) - 1
+        memo[pc] = syms[i][1] if i >= 0 and pc < end else "[lib]"
+    return memo[pc]
+total, self_, incl, paths = 0, collections.Counter(), collections.Counter(), collections.Counter()
+rx = re.compile(opt["--callers"]) if "--callers" in opt else None
+with open(prof) as f:
+    print(f.readline().strip())
+    for l in f:
+        p = l.split()
+        c, fr = int(p[0]), [name(int(x, 16)) for x in p[1:]]
+        total += c
+        self_[fr[0]] += c
+        for n in set(fr): incl[n] += c
+        if rx:
+            for i, n in enumerate(fr):
+                if rx.search(n):
+                    paths[" <- ".join(x[:110] for x in fr[i:i + depth])] += c
+                    break
+def show(title, c):
+    print(f"== {title}")
+    for n, v in c.most_common(top): print(f"{100 * v / total:6.2f}%  {n[:230]}")
+if rx: show(f"paths through {rx.pattern}", paths)
+else: show("self", self_); show("inclusive", incl)

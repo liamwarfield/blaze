@@ -101,12 +101,14 @@ impl<'v> StarlarkValue<'v> for ExecutionTransitionFactory {
         // Oracle: debugger-fix/probe-pa/p1e-cfg.txt row r18 (`config.exec()`).
         // PORT: java-identity-hash (blaze_util::java_class::identity_hash_code).
         // Java: com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactory.java:51 ExecutionTransitionFactory
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.analysis.config.ExecutionTransitionFactory",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.analysis.config.ExecutionTransitionFactory",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
@@ -161,9 +163,9 @@ impl<'v> StarlarkValue<'v> for NativeTransitionFactory {
         // (`config.target()`) and r20 (`config.none()`).
         // Java: com/google/devtools/build/lib/analysis/config/transitions/NoTransition.java:61 NoTransition.Factory
         // Java: com/google/devtools/build/lib/analysis/config/transitions/NoConfigTransition.java:84 NoConfigTransition.Factory
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            "Factory[]".to_owned(),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || "Factory[]".to_owned(),
+        )));
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {

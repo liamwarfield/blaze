@@ -199,12 +199,14 @@ where
     // JVM runs; an address-derived value stands in (decisions 2026-12-03 17:32, (2)). The identity
     // is the descriptor's shared data (one object live and frozen).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.analysis.starlark.StarlarkAttrModule$Descriptor",
-                blaze_util::java_class::identity_hash_code(&*self.data),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.analysis.starlark.StarlarkAttrModule$Descriptor",
+                    blaze_util::java_class::identity_hash_code(&*self.data),
+                )
+            },
+        )));
     }
 
     // Value equality semantics - same as for native Attribute.
@@ -1184,12 +1186,14 @@ impl<'v> StarlarkValue<'v> for StarlarkAttrModule {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:91 StarlarkAttrModule (Object.toString: no override).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_attr_module).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(blaze_starlark::java_object::JavaToString(
-            blaze_util::java_class::object_to_string(
-                "com.google.devtools.build.lib.analysis.starlark.StarlarkAttrModule",
-                blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+        demand.provide_value(blaze_starlark::java_object::JavaToStringLazy(Box::new(
+            move || {
+                blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.analysis.starlark.StarlarkAttrModule",
+                    blaze_util::java_class::identity_hash_code(self),
+                )
+            },
+        )));
     }
 
     fn get_methods() -> Option<&'static Methods> {

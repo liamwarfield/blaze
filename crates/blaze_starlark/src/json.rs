@@ -802,12 +802,12 @@ impl<'v> StarlarkValue<'v> for Json {
     // Java: Json does not override Object.toString (net/starlark/java/lib/json/Json.java:58).
     // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_json_module).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
-        demand.provide_value(crate::java_object::JavaToString(
+        demand.provide_value(crate::java_object::JavaToStringLazy(Box::new(move || {
             blaze_util::java_class::object_to_string(
                 "net.starlark.java.lib.json.Json",
                 blaze_util::java_class::identity_hash_code(self),
-            ),
-        ));
+            )
+        })));
     }
 }
 
