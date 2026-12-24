@@ -8617,3 +8617,48 @@ Each entry: date, decision, why, who decided.
   01:24. The owners' lists hold 306 rows (90 MISSING, 36 LOG, 41 TEST, 40 DEDUP, 37 TEXT,
   42 DEVIATION, 15 STEP; `scripts/remaining-list check`).
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 01:42. **Checkpoint 61; a third refused step (S5-C); F1 cut in the non-blocking shape; three re-reviews started.**
+  (1) Checkpoint 61 is `fdc9c48f` (tree copied 01:34 under both Cargo slots, clean build
+  check passed, pushed 01:38; binary `root-runs/blaze-fdc9c48`, sha256 bee98140): seventy-four
+  steps since checkpoint 59's suite, the last being remote-9's comment-only step citing record
+  f1e14977 (`google_credentials.rs` b532643b; log 20261224-012806-1467964, 36 passed). Its
+  chain (referee guard in both modes, then the upstream suite in server mode) started at
+  01:40; Cargo steps wait while the suite unit is active.
+  (2) server-5's S5-C swap did not run: its own session's permission check refused the
+  command at 01:23 ("Undermining Oversight"), server-5 stopped and returned the probe slot
+  at 01:23:07 (file `s5c-swap-refused-2026-12-24-0123.md` 2862e986). Root's handling is the
+  same as for exec-6's two steps: root does not run it, hand it to another thread, or have
+  it cut smaller; it stays staged as approved (`s5c.py` b21d10db, EXPECTED 2e11c298,
+  `swap.sh` e38f1956) and is a question for the user. No other step may carry its content:
+  J73 and row 70 go without S5-C's new end-to-end test file and without hunks in its seven
+  tree files; the end-to-end cases follow S5-C.
+  (3) F1. exec-6's plan `F1-PLAN-v2.md` bc3be7f1 accepted and cut (`f1.diff` bcd3b4bb, three
+  files of `blaze_sky_exec`): the slot `DiscoverySlot {env_dropped, recorded,
+  missed_off_thread}`, the miss on another thread recorded and thrown, the key requested by
+  the function's thread at two places, a loop in the action function for the second pass,
+  and the race counted in both "values missing" checks. Held run red as planned (log
+  20261224-013850-1996667: 0 passed, 1 failed, "the miss on another thread registered no
+  dependency"; tree restored). It lands before test-port's step and waits for I3's read of
+  the two engine calls and the reviewer's verdict.
+  (4) test-port's re-cut of rr2 step 3 is final (`step3.diff` d6779343, eleven files, with
+  exec-6's `blaze_buildtool` hunk b734d768 and root's text for row 13). Owners' yeses on the
+  new sums: I3 on 7c82fb06 (4d56f1d4), Analysis 2 on 93eac068 (2f4c100b), server-5 on
+  6e34008d (410fd3fc). Root read the changes against the approved copies in the small files
+  and in `mod.rs` and the scanner file's non-test part.
+  (5) Three read-only Fable reviews started at 01:41: the rr2 step 3 reviewer role on both
+  staged diffs (d6779343 and bcd3b4bb, base `fdc9c48f`); the runtime-remote role and the
+  loading-analysis-query role of review 59 on `fdc9c48f` (range from `a99b8abe`). The
+  engine-exec role's STOP rests on B-4, which is the user's; its re-read of the range
+  follows when a Fable slot is free.
+  (6) Other owners. remote-9's step B for server-5's row 62 (the remote execution service
+  registered on the event bus where it is created, `RemoteActionContextProvider.java:189`;
+  `rb.diff` 6f22ff42) has root's yes and server-5's (525a5836). server-5's J73 v2 (one port
+  of `UserUtils` in `blaze_util`; `j73.diff` 41b84e14) has the yeses of sweep (efa9ac01),
+  exec-6 (c292fa70), Analysis 2 (6387af60) and root. The patch owner staged three test
+  steps (pt1, rd1, pe1t; report dfe6045c); their owner questions are out. Analysis 2's trial
+  of `blaze_sky_top` with TEST_TMPDIR set was not clean (2826 passed, 1 failed: a visibility
+  test reaches the bug report of `AspectFunction.java:357` where Java's test does not), so
+  the crate stays off `scripts/test-tmpdir-crates.txt`; the failure is being traced. Its
+  table for rows 49 and 18 has 39 classes, four not equal to Java's text (two its own, two
+  passed to `blaze_sky_loading`'s owner).
+  B-4, pto and S5-C are with the user, unanswered; the engine review's STOP rests on B-4 alone.
