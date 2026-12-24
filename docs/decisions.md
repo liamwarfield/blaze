@@ -8704,3 +8704,36 @@ Each entry: date, decision, why, who decided.
   (7) The engine-and-execution reviewer's range read at `fdc9c48f` was started at 01:49. Row 7: remote-9's
   yes on its part (8fb57b2d) is on file (7aa14856); the trial waits for rd1.
   B-4, pto and S5-C are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 02:15. **Checkpoint 61 guard equal to 60 in both modes; two more reviews; steps cleared.**
+  Guard at fdc9c48f: one process 145412 matching, 58 allowed, of 145505; daemon 145418 matching,
+  56 allowed, of 145507. Both equal checkpoint 60. The suite (server mode) is running.
+  Engine and execution re-review: STOP bound to fdc9c48f on B-4 alone (report 97f0d7c1, commit
+  ee305fca). Its listed items go to their owners: C-1, C-2, C-3 to the execution owner as one step
+  after F1 and step 3; N-1 and U-8 to the engine owner; D-1 (interruptibleShutdown ported twice)
+  waits, one of its two files is S5-C's.
+  Concurrent types review: STOP bound to fdc9c48f (report 9f5c2d25, commit b69a87ef). B-1: after
+  shutdown() a pool thread waiting in an untimed take is never woken once another thread empties
+  the queue, so the pool never terminates. B-2: a name format without %d is unreachable!, and
+  Bazel passes one (AsynchronousTreeDeleter.java:63). No caller at the commit reaches either.
+  Both go to the engine owner with a held red run for B-1; the same reviewer role re-checks. F-3,
+  F-4, F-5 are a fix or a row each. The query owner's shutdownNow step waits for B-1's fix.
+  Cleared to run: F1 v2 (f214516d) after the reviewer's PASS, the engine owner's yes and mine;
+  row 7 (ListenableFuture, one port in blaze_util; 3d06e01a) on my read of the whole diff and the
+  remote owner's yes on its part, after a compile trial; r70a (1dd2e44f; JvmNetState reads the
+  process properties) with both owners' yes; the recut g13 (805d5243; the first cut cited an
+  unread JDK C source and was refused); the remote owner's G1 and G3 (a09a7487).
+  Rulings: DigestMap is granted to the patch owner (one row: digest_map.rs, its test, the
+  crossbeam-epoch manifest lines); its staged diff gets a read-only review before any run, since
+  it has three unsafe sites. Query row 6: the pool is blaze_util's ThreadPoolExecutor over
+  BlockingStack and the futures are the engine owner's ListenableFuture port, no second port of
+  either. r49 (analysis): not cleared; its two JDK-method helpers go to blaze_util as one port
+  each, row 53 is MISSING not DEVIATION, and one test owes a held red run. Of the precursor r49a
+  (35e1216c) throwable_text has my yes; simple_class_name waits for a record of getSimpleName.
+  Row 55 (execution) is re-scoped: its arm cannot be reached until remote analysis cache
+  retrieval is ported, which gets its own MISSING row.
+  Waiting behind refused steps: three LOG rows in completion_function.rs behind pto; the patch
+  owner's errno step (G4) behind S5-C.
+  Landed since the last entry, sums read from disk: pt1 (blaze_events test, 4 passed), pe1t
+  (bzl_load_function_test, 2 passed). docs/missing-features.md regenerated at c9e12ca4: 324 rows.
+  The remote owner deleted its R1 guard files by full path. Ninth clean of target/ started 02:01.
+  B-4, pto and S5-C are with the user, unanswered; the engine review's STOP rests on B-4 alone.
