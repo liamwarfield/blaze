@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Report of a jemalloc heap profile (blaze built with `--features jemalloc-prof`).
+
+usage: scripts/perf/heapreport PROFILE BINARY [--top N] [--by REGEX] [--depth D] [--skip REGEX] [--group REGEX]
+       scripts/perf/heapreport help
+
+Record: _RJEM_MALLOC_CONF=prof:true,prof_gdump:true,lg_prof_sample:18,prof_prefix:<path>
+(one dump at every new peak of mapped memory; the last one is the peak).
+Live bytes are unsampled as jeprof does. Each stack is charged to its first frame that is not
+allocator or container code (--skip adds to that); --group REGEX charges
+each stack to its innermost frame that matches (a Skyframe function, say). --by REGEX prints the paths of matching stacks.
+"""
+import bisect, collections, math, re, subprocess, sys
+if len(sys.argv) < 3 or sys.argv[1] in ("help", "--help"):
+    print(__doc__); sys.exit()
+prof, binary = sys.argv[1:3]
+opt = dict(zip(sys.argv[3::2], sys.argv[4::2]))
+top, depth = int(opt.get("--top", 60)), int(opt.get("--depth", 7))
+syms = []
+for l in subprocess.run(["nm", "-C", "--defined-only", binary], capture_output=True, text=True).stdout.splitlines():
+    a, t, n = l.split(" ", 2)
+    if t in "tTwWvV": syms.append((int(a, 16), re.sub(r"::h[0-9a-f]{16}$", "", n)))
+syms.sort(); addrs = [s[0] for s in syms]
+text = open(prof).read()
+m = re.search(r"^([0-9a-f]+)-[0-9a-f]+ \S+ 00000000 .*" + re.escape(binary.rsplit("/", 1)[-1]) + "$", text, re.M)
+base = int(m.group(1), 16)
+rate = int(re.match(r"heap_v2/(\d+)", text).group(1))
+skip = re.compile(r"^(_?_?rjem|<?alloc::|<?hashbrown|<?indexmap|<?core::|<?std::|prof_|imalloc|do_rallocx|__r|<?triomphe|<?smallvec|<?bumpalo|je_|<?\[|<?&)" + ("|" + opt["--skip"] if "--skip" in opt else ""))
+memo = {}
+def name(pc):
+    if pc not in memo:
+        i = bisect.bisect_right(addrs, pc - base - 1) - 1
+        memo[pc] = syms[i][1] if 0 <= pc - base < addrs[-1] + 65536 and i >= 0 else "[lib]"
+    return memo[pc]
+leaf, incl, paths, cnt = (collections.Counter() for _ in range(4))
+total = 0
+gx = re.compile(opt["--group"]) if "--group" in opt else None
+groups, ingroup = collections.Counter(), collections.defaultdict(collections.Counter)
+rx = re.compile(opt["--by"]) if "--by" in opt else None
+for st, c, b in re.findall(r"^@ ([0-9a-fx ]+)\n\s+t\*: (\d+): (\d+) ", text, re.M):
+    c, b = int(c), int(b)
+    if not c: continue
+    scale = 1 / (1 - math.exp(-(b / c) / rate))
+    b, c = b * scale, c * scale
+    fr = [name(int(x, 16)) for x in st.split()]
+    total += b
+    own = next((f for f in fr if not skip.search(f) and f != "[lib]"), fr[-1])
+    leaf[own] += b; cnt[own] += c
+    for f in set(fr): incl[f] += b
+    if gx:
+        g = next((f for f in fr if gx.search(f)), "(none)")
+        groups[g] += b; ingroup[g][own] += b
+    if rx:
+        for i, f in enumerate(fr):
+            if rx.search(f):
+                k = " <- ".join(x[:120] for x in fr[max(0, i):i + depth]); paths[k] += b; cnt[k] += c; break
+def show(t, C):
+    print(f"== {t}")
+    for n, v in C.most_common(top):
+        print(f"{v / 1048576:9.1f} MiB {100 * v / total:5.1f}%  " + (f"n={cnt[n] / 1e6:6.2f}M avg={v / cnt[n]:6.0f}  " if cnt[n] else "") + n[:260])
+print(f"live {total / 1048576:.0f} MiB")
+if gx:
+    for g, v in groups.most_common(top):
+        print(f"\n#### {v / 1048576:.0f} MiB {100 * v / total:.1f}%  {g[:200]}")
+        for f, w in ingroup[g].most_common(12): print(f"   {w / 1048576:8.1f} MiB  {f[:200]}")
+elif rx: show("paths", paths)
+else: show("by allocating function", leaf); show("inclusive", incl)
