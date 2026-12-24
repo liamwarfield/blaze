@@ -4,3 +4,4 @@
 # variable set; see docs/decisions.md, 2026-12-23, 11:49.
 blaze_skyframe
 blaze_sky_exec
+blaze_runtime
