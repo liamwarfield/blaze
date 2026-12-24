@@ -8271,3 +8271,49 @@ Each entry: date, decision, why, who decided.
   before, 126 after); 113 GB at 22:54. Row 101 of docs/not-ported.md carries F3's landed
   text. Commit: 97cabfbd.
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 23:24. **Checkpoint 60 cut, its guard as checkpoint 59's; five more steps;
+  rulings on row 37, 13b and the R1 move.**
+  (1) Checkpoint 60 is b7b51b5a plus d0e5a566 (review responses, patch list, probe tools);
+  HEAD = origin/main = d0e5a566; binary blaze-d0e5a56 (sha256 dfdf51a1...), workspace check
+  from a clean copy clean. It holds fifty steps since checkpoint 59's suite, not the
+  forty-eight its subject says: config's r15 (target_pattern_function.rs c9145408,
+  prepare_deps.rs 8e1424f1, target_pattern_evaluator_io_test.rs 28e5e265; held log
+  20261223-225701-3282029, step log 20261223-225752-3288949, 17 passed) and exec-6's r27
+  (the two Profiler.markPhase calls in build.rs f66480ab, new profile_phase_marker_test.rs
+  fbee3299; held 20261223-225742-3288325, step 20261223-225912-3292556, 13 passed) landed
+  before the copy at 23:00:04.
+  (2) Guard on blaze-d0e5a56 (23:06:40 to 23:23:08, rc=0), both modes, brotli, re2,
+  workerd: its output equals checkpoint 59's (a99b8ab) line for line apart from the clock
+  times: one-shot 145412 matching, 58 allowed, of 145505; daemon 145418 matching, 56
+  allowed, of 145507; the one known line (re2/outputs MATCH -> DIFF against the baseline)
+  as before. The upstream suite started 23:23.
+  (3) Landed after the copy, verified from disk: exec-6's daw (row 44:
+  action_execution_function.rs 0c52f344, new directory_artifact_warning_test.rs d152e8a9;
+  log 20261223-230127-3301990, 5 passed); the patch owner's rnd (file_write_action_test.rs
+  85fd93d3 uses blaze_util's java_random; log 20261223-230332-3302768, 15) and res
+  (template.rs 42e21bfb, template_expansion_action.rs 707f5621, blaze_exec's
+  local_template_expansion_strategy.rs 2335d8ae by root's grant, exec-6 without objection;
+  log 20261223-230427-3349977, 67). Fifty-three steps since checkpoint 59's suite.
+  (4) Rulings. Row 37 (ThreadLocalRandom): Random.nextInt(bound) and Random.nextDouble
+  have one body each, in blaze_util's java_random.rs, shared through a NextBits trait;
+  I3's first cut ported them a second time and I had not seen it on first reading (root's
+  fault). The step waits for sweep's and remote-9's own messages. 13b (bug reports of
+  SkyframeErrorProcessor): the production reporter is the runtime's (WorkspaceBuilder.java:132),
+  not defaultInstance() as I first wrote; the reporter-dispatched logUnexpected
+  (BugReporter.java:36, :42) becomes two default methods of the trait in a step of sweep's
+  first (read from disk, yes on b961b305 / bb0abeb3 / 3d6127c2), and SkyframeErrorProcessor.java:1010
+  calls through the reporter; the blaze_only test that would fail is split and its
+  no-keep_going half uses a recording reporter, no should_panic. The printed result in the
+  report text is Rust's Debug form: a TEXT row. R1 move (exec-6, 16 files, read whole,
+  b6548e6d): yes from root; getMetadata(PathFragment) and getEnclosingTreeMetadata become
+  pub methods since Java's tests call them; Clone on ActionInputMap accepted; one marker
+  for CompletionContext's constructor; an unused parameter in commands/bep.rs is dropped
+  before the compile run; a compile-only try-swap with a judge that cannot pass is allowed
+  before the owners' yes and lands nothing. Analysis 2's own yes on its test file has
+  arrived; sweep's and server-5's are owed as their own messages. remote-9's item 6: two
+  library message texts need a record before the code lands; a record tool sends the JVM's
+  stderr to a file of its own. From now on a held run's report names the Java line that
+  makes the assert fail on today's code.
+  (5) Faults: remote-9 counted RemoteRetrier's lines wrong (declaration :157, draw :162 by
+  grep); withdrawn. Disk: 126 GB at 22:43:48, 101 GB at 23:23. Commit: b1bf6fd5.
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
