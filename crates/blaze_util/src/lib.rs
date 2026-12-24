@@ -30,6 +30,7 @@ pub mod system_gc;
 pub mod system_properties;
 pub mod test_type;
 pub mod testutil;
+pub mod thin_str;
 pub mod thread_dump_analyzer;
 pub mod thread_dumper;
 pub mod thread_interrupt;
@@ -45,6 +46,8 @@ pub use fingerprint::Fingerprint;
 ///
 /// PORT: no Java counterpart (performance, c44eaf05).
 pub type FastBuildHasher = foldhash::fast::RandomState;
+/// The hasher of [`FastBuildHasher`] with a fixed seed, for hashes that are stored.
+pub type FastFixedState = foldhash::fast::FixedState;
 pub type FastHashMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;
 pub type FastHashSet<K> = std::collections::HashSet<K, FastBuildHasher>;
 
