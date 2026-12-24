@@ -3,3 +3,4 @@
 # Root adds a crate after its owner's trial of the whole crate (lib and tests) with the
 # variable set; see docs/decisions.md, 2026-12-23, 11:49.
 blaze_skyframe
+blaze_sky_exec
