@@ -9619,3 +9619,54 @@ Each entry: date, decision, why, who decided.
   09:23 and 09:30; each was checked against the disk and none needed an answer.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 10:20. **Two landings since 10:01, two held runs that came out green, corrections.**
+  Landed and checked by root on disk (sha256 prefixes of the tree files).
+  The patch owner's cast step: blaze_util java_class.rs 70141f0d, blaze_rules
+  starlark_java_class.rs 50b0bc9c (new), lib.rs 6e66048f, cpp/util.rs 510fc74e,
+  cpp/cc_starlark_internal.rs 6f7bbf15, java/java_output.rs a6b7c335; held log
+  20261224-091559-32082 (9 passed, 2 failed), step log 20261224-100548-112955 (8, 11, 19, 1 and 5
+  passed). The blaze_util bound change: graph/digraph.rs bcebac18, the path function's bound is
+  now Clone + Eq + Hash as Digraph.java:484 needs; log 20261224-101043-444696 (5 passed).
+  Held runs that came out green; by the standing rule such a change has no evidence and does not
+  ride.
+  The config owner's row 24 with Analysis 2's hunk in skyframe_executor.rs (log
+  20261224-100743-139249): the fourth judge gave 4 passed where 3 passed and 1 failed at "the
+  next sync found no interrupt" was owed. Correction of the 09:21 entry: it called that
+  interrupt-flag finding an S1; it has no red test, so it is a candidate only. The config
+  owner's eight files are recut without that hunk (run script bb10fc71, diff 56818017) and wait
+  for Analysis 2's word given without the condition that its hunk rides; the hunk goes back to
+  Analysis 2 as a row that needs a red test or its withdrawal.
+  Analysis 2's A10 (log 20261224-100926-144973): 4 passed on today's code. Root ruled at 10:11
+  that its check does not land because the interpreter's argument check runs first. That reason
+  was wrong: the patch owner showed, and root checked in the vendored starlark-rust's
+  eval/bc/compiler/call.rs and values/types/function.rs, that the early check is emitted only
+  when an argument after the first may be observed and that the swap after the body acts only
+  on a returned error. With the template in a local variable the body runs and blaze_rules
+  panics where Java reports the parameter's type error. The four tests used an attribute read
+  and so passed. Open now: the patch owner's plan note on running Java's one type test
+  (BuiltinFunction, while it adds the argument) before every native body, which would be the
+  one port; Analysis 2 cuts two tests in the local-variable form as the judge for either fix;
+  no check in a builtin's body lands before that note is read. The patch owner's unreachable
+  step in blaze_rules is withdrawn.
+  Rulings.
+  The blaze_options duration converter parses an unsigned count where Converters.java:191 uses
+  Long.parseLong: its own step with a held run first (two tests, texts from the long-overflow
+  record 4bc1d83f), before the comment step; plan read and released on mechanical conditions.
+  The owner's reading is that Java lets both exceptions reach the crash handler; no run was
+  made, and what Blaze does with a panic that leaves option parsing goes to the server's owner
+  as a note. The semaphore record (ca089673) and the long-overflow record gave no finding
+  against the tree beyond that converter; version 10 of the exception probe is committed
+  (a0b24e69). For reading line numbers root fetched Math.java and Duration.java of JDK 25.0.2
+  into two new directories outside the repository; nothing of them enters it.
+  Released: the server owner's row 116 (run.rs), the execution owner's long-hash dedup, the
+  blaze_util owner's semaphore step, and the query owner's row 10 (one generic port of
+  SkyQueryUtils in blaze_query, read by root against SkyQueryUtils.java:39-96; runs after rows
+  11, 28, 30 and 15). Routed: two overflow text sites to the server owner (its row 123) and
+  one to the patch owner (a TEXT row), a variant dedup to the config owner (row 41), two notes
+  to the server owner (rows 121, 122).
+  Analysis 2 ran its first A10 script and not the one released; the first check stopped it and
+  nothing changed. Its reports carried the patch owner's signature because of a note in the
+  memory all threads share; root reworded the note.
+  The 25th clean of target took the disk from 82 to 121 GB free.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
