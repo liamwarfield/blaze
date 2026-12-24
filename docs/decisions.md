@@ -8774,3 +8774,58 @@ Each entry: date, decision, why, who decided.
   nothing; a tenth is started. 96 GB free.
   B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
   alone.
+- 2026-12-24, 03:11. **Landings since 02:50, the DigestMap review, two records, a fault with a record tool, plans accepted.**
+  Landed since the 02:50 entry, each read from disk (sums and log), all uncommitted for checkpoint
+  62: r70a (server-5: jdk_http_auth.rs 23768157, proxy_helper.rs 8af89964, two new tests; held run
+  red on both), r29 (config: project_function.rs 78f2e7f3, the exception kinds and their Java class
+  names), r28a (config: sky_loading io.rs 4f727c5d), K1 (patch owner: java_process.rs 4268e4eb and
+  its test), F1 v3 (execution owner: skyframe_action_executor.rs a2a5a39e, discovery_env.rs
+  a88d8168, action_execution_function.rs c576aca9; v2 failed its compile check in two new tests,
+  v3 clones one key in the tests, compared by root; the reviewer's PASS and the engine owner's yes
+  were on v2), the sweep owner's user.home step (options_utils.rs 00f6d009 and a new test; held
+  run red on the value), G6 (server-5: info items.rs 9149305c, `file.encoding` read from the
+  properties), UH (remote owner: google_credentials.rs 1eb43daa, one read of user.home), r49a
+  (Analysis 2: blaze_util java_exception.rs ee18bca0, `throwable_text`).
+  DigestMap, staged step dm1: the review gave PASS bound to dm1.diff 69ca5fa1 (report 751c3a41,
+  commit c22cb141) with a compile fault and eight other non-blocking items. Root ordered one
+  recut carrying all of them, the two owed concurrency tests included. The recut is staged
+  (dm1.diff 4d0f9c86, digest_map.rs 5bc8855c, interdiff 9f0aa04b); a new task of the same reviewer
+  role re-checks the changed hunks. Nothing of dm1 runs before its verdict and root's word.
+  Concurrent types (STOP at fdc9c48f on B-1 and B-2): the engine owner's fix plan is accepted
+  (plan 1b41b9b8 with amendment 65565460). B-1's held run is red as required (log
+  20261224-030842-3689680: the pool did not terminate within 10 s). The fix B1 (243830dd) has
+  root's yes on the code and one comment recut owed. F3+F7 (86527cab, future_task.rs) has root's
+  yes on the code, one comment recut and a held run owed; its statement that it holds nothing of
+  row 7's diff is accepted. F-3's race has no test without a timed wait and is a TEST row. The same
+  reviewer role re-checks after B-1 and B-2 have landed.
+  Item B (a parent blocked at the stop): the engine owner's plan de7331ad is accepted; one
+  instrumented held run is allowed; the whole blaze_skyframe lib is the fix step's judge.
+  Records: `getSimpleName` of six JDK classes on the oracle's runtime (the sweep owner's record
+  507a8a13); r49b (`simple_class_name`) is cut on it. JDK system properties with and without
+  flags (server-5's summary-v2.txt cbe03c70). The oracle with `-DACTION_KEY_UNIQUIFIER=` empty and
+  out of int range (server-5's record bd3c903e): both exit 37 with ExceptionInInitializerError
+  caused by NumberFormatException from ActionKeyComputer's static initializer; the record went to
+  the patch owner for `parse_action_key_uniquifier`. The probe slot is back with root.
+  Fault: the second version of `scripts/server/jdk-props-record` wrote over
+  `jdk-props/summary.txt`, whose sum ecb67479 four tree files and one step cite. Root had read
+  the tool's diff and missed it. Root rebuilt the old text (equal sum); the tool's third version
+  (5f5725f4) keeps summary.txt in its first form and writes the full output to summary-v2.txt.
+  Rule: a new version of a record tool writes new file names; a file whose sum is cited anywhere
+  is never written over; whoever reads a tool diff names its output files and greps crates/,
+  scripts/ and docs/ for their sums.
+  Tools installed, uncommitted: scripts/java-exception-probe 4f82f958 (mode `simple-names`),
+  scripts/server/jdk-props-record 5f5725f4, scripts/server/sysprop-probe 28f74da5 (`run-uq`).
+  Row 12 (printed Starlark transitions hash an instance of a provider with a schema as
+  StarlarkInfoWithSchema.hashCode does): two steps, r12a (d0e93d6e: the schema travels through
+  blaze_starlark as a provided value) and r12b (8739f3cf: the arm in blaze_config
+  transitions.rs). Root's read found one expectation in r12b with one multiplication too many
+  and one test that pinned Blaze's deviation as expected; both are corrected. The four classes
+  whose Java hash has a per-run term (StructImpl, SelectorList, StarlarkDefinedAspect, Attribute)
+  are a DEVIATION row. r28b (6876da18) and r12a wait for the owners' yes files.
+  rr2 step 3: its first run stopped at the stale-copy guard, its second at one unused-import
+  warning; the step is now 912fc8d0 (one line less than 330ffce6, compared by root).
+  Row 6 sizing (query owner): the trials are ended; what remains is 37 state sites in 21 files,
+  sized from the source; S1's note and diff come next.
+  The eleventh clean ended at 03:09 with 124 GB free.
+  B-4, pto, S5-C and row 7 are with the user, unanswered; the engine review's STOP rests on B-4
+  alone.
