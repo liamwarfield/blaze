@@ -465,6 +465,44 @@ impl ConfigurationTransition {
         found
     }
 
+    /// The objects [`Self::cache_key`] and [`Self::build_settings_cache_key`] name by address:
+    /// this transition, its Starlark transitions without the attribute values they see. A cache
+    /// entry keeps this and not the transition: the key holds a digest of the attribute values,
+    /// and the values are those of a whole target, one set for each edge with a transition.
+    // PORT: no Java counterpart (performance): Java's key holds the transition, in a cache with
+    // soft values.
+    pub fn identity_objects(&self) -> ConfigurationTransition {
+        static NO_ATTRIBUTES: std::sync::LazyLock<Arc<TransitionAttributes>> =
+            std::sync::LazyLock::new(|| {
+                Arc::new(TransitionAttributes {
+                    entries: Vec::new(),
+                    no_attr_error: ERROR_MESSAGE_FOR_NO_ATTR,
+                })
+            });
+        let without_attributes = |t: &StarlarkTransition| StarlarkTransition {
+            definition: t.definition.clone(),
+            kind: t.kind,
+            attr_object: NO_ATTRIBUTES.clone(),
+        };
+        match self {
+            ConfigurationTransition::Composing(t1, t2) => ConfigurationTransition::Composing(
+                Box::new(t1.identity_objects()),
+                Box::new(t2.identity_objects()),
+            ),
+            ConfigurationTransition::ExecTransitionFinalizer {
+                execution_platform,
+                main_transition,
+            } => ConfigurationTransition::ExecTransitionFinalizer {
+                execution_platform: execution_platform.clone(),
+                main_transition: without_attributes(main_transition),
+            },
+            ConfigurationTransition::Starlark(t) => {
+                ConfigurationTransition::Starlark(without_attributes(t))
+            }
+            other => other.clone(),
+        }
+    }
+
     // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:89 ConfigurationTransition.getName
     pub fn get_name(&self) -> String {
         match self {

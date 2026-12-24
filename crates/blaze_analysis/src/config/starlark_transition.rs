@@ -745,7 +745,8 @@ impl StarlarkTransitionCache {
             cache_key,
             (
                 key_builder.clone(),
-                root.holds_object_identity().then(|| root.clone()),
+                root.holds_object_identity()
+                    .then(|| root.identity_objects()),
             ),
         );
         key_builder
@@ -896,7 +897,7 @@ impl StarlarkTransitionCache {
             non_error_events,
             _transition: transition
                 .holds_object_identity()
-                .then(|| transition.clone()),
+                .then(|| transition.identity_objects()),
         });
         Ok(entry.result.clone())
     }
