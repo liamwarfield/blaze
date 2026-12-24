@@ -7967,3 +7967,56 @@ Each entry: date, decision, why, who decided.
   (h) The regression chain on blaze-a99b8ab started 19:03:27 and is running. Cleans: 18:24
   (84 to 122 GB), 19:08 (86 to 127 GB).
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-23, 19:37. **Guard of checkpoint 59; landings since 19:16; rulings on review 59's fixes.**
+  Guard on `blaze-a99b8ab` (commits 671045fe + a99b8abe, binary sha256 3c1fad45…), finished
+  19:23: result FAIL, line for line the result of 678f764. Default mode 145412 matching, 58
+  allowed, of 145505 (brotli 995 of 1001; re2 12771 of 12857; workerd 131646 of 131647);
+  daemon mode 145418 matching, 56 allowed, of 145507; the one regression row is the known
+  re2/outputs row. The upstream suite on the same binary started 19:23:59; its result is
+  recorded when it ends.
+  Landed in the tree and verified by root (tree sums and summed result lines; focused runs;
+  not in a checkpoint yet): patch owner's env-order (blaze_shell java_process.rs, the child's
+  environment block in Java's HashMap order; 30/0/0; answers engine review E-1); server-5's
+  se-c2 (default repository cache; 32/0/0; closes runtime review F5); config's gpc (glob
+  pattern caches; 1145/0/4); remote-9's step (a) (162/0/3; its tree sums are owed in its
+  report); I3's step 2 (SynchronousQueue; 115/0/0); Analysis 2's rwst-a and rwsa (comments).
+  Rulings:
+  (1) ActionInputMap has one port, in blaze_exec; exec-6 moves it. `CompletionContext`,
+  `ArtifactReceiver` and `PathResolverFactory` (Java: lib/actions) move down to blaze_exec in
+  the same step, with a re-export from blaze_bep, because CompletionFunction
+  (CompletionFunction.java:238-240) calls `CompletionContext.create` and blaze_sky_exec does
+  not depend on blaze_bep. Order for loading review R1: the patch owner's ArtifactPathResolver
+  (approved, queued), sweep's piece (c) in blaze_bep (approved, bound to its staged sums),
+  exec-6's move, then the three-owner fill step with Analysis 2's factory and remote-9's
+  resolver.
+  (2) One bounded cache type in blaze_util, by sweep (plan bae23fe1…). The bound is ported
+  and cited at each user; which entry leaves a full cache is the cache library's inner choice
+  and is not ported, and nothing of that library is read. Its three users: the digest cache
+  and the known-output-directories cache (exec-6) and the feature-configuration cache (patch
+  owner). Recorded deviation: once the digest cache is full, its hit, miss and eviction counts
+  in the server log can differ from Bazel's; the row goes into docs/not-ported.md when the
+  type lands.
+  (3) The interrupted arm of BuildTool (blaze_sky_top build_tool.rs:912-929 against
+  BuildTool.java:936-960) is ported in full by Analysis 2: the crash exit code and pending
+  exception checks, then the BuildInterruptedEvent post at Java's place. The note that
+  blaze_sky_top cannot name the event is stale (it depends on blaze_bep). The post at
+  blaze_runtime commands/build.rs:1056-1066 goes in the same step, with server-5's yes.
+  (4) TRACK_SOURCE_DIRECTORIES: read once in BlazeRuntime's start-up from the parsed host JVM
+  arguments (last one wins, a bare name gives ""; both need a record or stay marked
+  unchecked), handed to exec-6's once-only setter; the client's refusal goes in the same
+  step; after F4-1.
+  (5) Runtime review F4 in two steps: F4-1 (the in-process server gets the environment the
+  C++ client gives the server: the daemon block in name order, the batch environment as
+  WithEnvVars leaves it; the `run` exec's block built aside) read whole by root against
+  blaze.cc and blaze_util_posix.cc and agreed, with three comment changes asked (four markers
+  on the lines holding the function names; the C library's setenv rules marked as not
+  recorded); F4-2 after the P-env probe.
+  (6) Runtime review F2: remote-9's step (b) approved (5d9cf85e…): an unchecked exception a
+  future fails with crashes at getFromFuture and waitForBulkTransfer (Utils.java:117) and is
+  wrapped by mergeBulkTransfer. Runtime review F1: step (a2) approved (4ae7361c…; an
+  interrupted Clean is an interruption, CleanCommand.java:148-152), its clean.rs hunk after
+  server-5's yes; then the four-owner mos step, three of four parts staged and approved.
+  (7) A marker cites the line holding the function's name in C++ files too.
+  docs/missing-features.md is regenerated from the owners' lists (760964ae): 253 rows, nine
+  of ten owners (I3's is not in).
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
