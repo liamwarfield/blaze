@@ -23,7 +23,8 @@ REPO_CACHE = os.path.join(CACHE, "repo-cache")
 
 USAGE = """\
 usage: scripts/remote/oracle-run <run-name> <project> [--fresh] [--binary PATH] [--clean|--expunge]
-                                 [--command "build //..."] [-- <extra command options>]
+                                 [--startup OPTION]... [--command "build //..."]
+                                 [-- <extra command options>]
        scripts/remote/oracle-run help
 
 Runs the project's command (corpus/projects.json; brotli: `build //...`, re2:
@@ -37,7 +38,8 @@ Runs the project's command (corpus/projects.json; brotli: `build //...`, re2:
   results            ~/.cache/blaze/work/remote/<run-name>/<step>/{stdout,stderr,execlog.json,
                      command.json}; <step> is `run1`, `run2`, ... (one per call)
 
-Startup options: --output_user_root=<above> --nohome_rc --nosystem_rc. Command options:
+Startup options: --output_user_root=<above> --nohome_rc --nosystem_rc, then each --startup OPTION
+in the order given (for the clean as well). Command options:
 --repository_cache=~/.cache/blaze/repo-cache --color=no --curses=no
 --execution_log_json_file=<step>/execlog.json --execution_log_sort, then the extra options given
 after `--` (for example --disk_cache=DIR, --remote_cache=grpc://localhost:PORT,
@@ -56,6 +58,7 @@ SIGPIPE, SIGHUP, SIGINT or SIGTERM).
               --fresh, without a second output user root)
   --binary    another Bazel-compatible binary (default: the oracle)
   --command   override the project's command (one string, split on spaces)
+  --startup   one more startup option, e.g. --startup --max_idle_secs=60 (repeatable)
 
 Prints the step directory and the exit code (`exit code: N`, or `exit code: 141 (killed by
 SIGPIPE)` after a death by signal); writes it to <step>/exit (128+N after signal N; the signal's
@@ -93,6 +96,7 @@ def main():
     fresh = clean = expunge = False
     binary = ORACLE
     command = None
+    startup_extra = []
     rest = args[2:]
     while rest:
         a = rest.pop(0)
@@ -106,6 +110,8 @@ def main():
             binary = os.path.abspath(os.path.expanduser(rest.pop(0)))
         elif a == "--command":
             command = rest.pop(0).split()
+        elif a == "--startup":
+            startup_extra.append(rest.pop(0))
         else:
             print("unknown option: " + a, file=sys.stderr)
             return 2
@@ -137,7 +143,7 @@ def main():
     step = os.path.join(run_dir, "run%d" % n)
     os.makedirs(step)
 
-    startup = [binary, "--output_user_root=" + our, "--nohome_rc", "--nosystem_rc"]
+    startup = [binary, "--output_user_root=" + our, "--nohome_rc", "--nosystem_rc"] + startup_extra
     if clean or expunge:
         systemd(startup + ["clean", "--color=no", "--curses=no"] + (["--expunge"] if expunge else []), ws,
                 os.path.join(step, "clean.stdout"), os.path.join(step, "clean.stderr"),

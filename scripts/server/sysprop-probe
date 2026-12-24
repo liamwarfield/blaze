@@ -1,0 +1,415 @@
+#!/bin/bash
+# Usage: scripts/server/sysprop-probe run oracle
+#        scripts/server/sysprop-probe run blaze <blaze binary>
+#        scripts/server/sysprop-probe run-http oracle
+#        scripts/server/sysprop-probe run-http blaze <blaze binary>
+#        scripts/server/sysprop-probe help
+#
+# Records, on one side (Bazel 9.3.2 or a Blaze binary), what the JVM system properties of
+# REMAINING rows 67, 68, 70, 71 and 73 change when they are given as --host_jvm_args=-D...
+# startup options: ACTION_KEY_UNIQUIFIER (ActionKeyComputer.java:34), bazel.DigestFunction
+# (BazelFileSystemModule.java:58), the proxy keys (ProxyHelper.java:104, :138-190, :384),
+# RULE_MEMORY_TRACKER (AllocationTrackerModule.java:108) and user.name (UserUtils.java:37,
+# BazelWorkspaceStatusModule.java:283, SimpleLogHandler.java:670). Cases, by startup options:
+#   base   none: aquery //:g; build //:g //:h (execution log, BEP file, stable-status.txt)
+#   uq1    -DACTION_KEY_UNIQUIFIER=1: aquery //:g
+#   uqx    -DACTION_KEY_UNIQUIFIER=x: aquery //:g (and the server's jvm.out)
+#   mt1    -DRULE_MEMORY_TRACKER=1: build //:g
+#   mt0    -DRULE_MEMORY_TRACKER=0: build //:g
+#   un     -Duser.name=probe-user: build //:g //:h (BEP file, stable-status.txt, log name)
+#   pa     -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=<P>: fetch http://127.0.0.1:<O>/pa.txt
+#   pb     pa's options, -Dhttp.proxyUser=pu -Dhttp.proxyPassword=pw: fetch .../auth/pb.txt
+#   pc     pa's options, -Dhttp.nonProxyHosts=127.0.0.1: fetch .../pc.txt
+#   pd     pa's options, -Dhttp.nonProxyHosts=localhost|127.*: fetch .../pd.txt
+#   pe     -Dhttps.proxyHost/Port/User/Password (127.0.0.1, <P>, pu, pw): fetch https://.../pe.txt
+#   pf     pe's options, -Djdk.http.auth.tunneling.disabledSchemes=Basic: fetch https://.../pf.txt
+#   dg1    -Dbazel.DigestFunction=SHA1: build //:h (execution log)
+#   dgbad  -Dbazel.DigestFunction=BOGUS: build //:h (and the server's jvm.out)
+#   dgopt  -Dbazel.DigestFunction=SHA1 and --digest_function=SHA256: build //:h, then shutdown
+# `run` runs every case; `run-http` runs only pa, pb, pc and pd. Each fetch is an http_file
+# repository of the root module. pe and pf give no checksum. A plain http URL without a
+# checksum is dropped before any request (StarlarkBaseExternalContext.java:484), so pa-pd
+# give a sha256 that cannot match: that of the text "sysprop-probe <case> never matches". The
+# request is made, and the download fails on the checksum. A file goes into the repository
+# cache only after its checksum verifies, so nothing is put there. The tool refuses to run if
+# one of those four hashes is already in the shared cache. It lists the shared cache's
+# entries (content_addressable/<type>/<hash> and contents/<hash>) before and after the run,
+# and the record's facts give both counts and every new entry (another agent writing to the
+# cache meanwhile also shows up there). <P> and <O> are two listeners of a local fake on
+# 127.0.0.1 (a proxy
+# that asks for Basic credentials on CONNECT and on paths under /auth/, and an origin); it logs
+# every request line and its Proxy-Authorization header. The whole run is one systemd-run
+# --user job with PrivateNetwork=yes (only a loopback interface: nothing can leave the
+# machine), PrivateUsers=yes, MemoryMax=12G, MemorySwapMax=0, RuntimeMaxSec=1800; the job's end
+# stops any server still alive. A change of startup options restarts the server, so at most
+# one server is alive. Client commands run under `env -i` with HOME=<probe dir>/home (empty),
+# PATH=/usr/bin:/bin, LANG=C.UTF-8 and BLAZE_SERVER_MODE=daemon. One workspace and one output
+# root per side; startup options --max_idle_secs=60 and
+# --output_user_root=~/.cache/blaze/work/server-5/probe-sysprop/<side>/out; build options
+# --jobs=4, --spawn_strategy=local, the shared repository cache, --lockfile_mode=update on a
+# copy of crates/blaze/tests/data/run_environment/MODULE.bazel.lock, and
+# --repository_disable_download in every case but the fetches. //:g's command is fixed (one
+# action key across cases); //:h's command names the case, so it runs again in every case.
+# Refuses to run while a root-* user unit is active or while a server of that output root runs.
+# Writes ~/.cache/blaze/work/server-5/probe-sysprop/<side>-record.txt (`run-http`:
+# <side>-record-http.txt; raw files in <side>/run or <side>/run-http) with every occurrence of
+# the home directory, the user name, the host name and the two ports replaced by `~`, <user>,
+# <host>, <P> and <O>, and prints its summary lines and sha256.
+set -euo pipefail
+case "${1:-help}" in
+  help|-h|--help) sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  run | run-http) ;;
+  *) echo "sysprop-probe: unknown command $1; see help" >&2; exit 2 ;;
+esac
+side=${2:-}
+case "$side" in
+  oracle) bin=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64 ;;
+  blaze) bin=${3:?"sysprop-probe: run blaze needs the Blaze binary"} ;;
+  *) echo "sysprop-probe: side must be oracle or blaze; see help" >&2; exit 2 ;;
+esac
+[ -x "$bin" ] || { echo "sysprop-probe: $bin is not executable" >&2; exit 2; }
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+lock=$repo/crates/blaze/tests/data/run_environment/MODULE.bazel.lock
+[ -s "$lock" ] || { echo "sysprop-probe: $lock is missing" >&2; exit 2; }
+active=$(systemctl --user list-units --state=active --plain --no-legend 'root-*' | awk '{print $1}')
+if [ -n "$active" ]; then echo "root unit(s) active: $active; try again later" >&2; exit 2; fi
+dir=$HOME/.cache/blaze/work/server-5/probe-sysprop
+sd=$dir/$side
+ws=$sd/ws
+mode=$1
+d=$sd/$mode
+rcache=$HOME/.cache/blaze/repo-cache
+mkdir -p "$ws" "$sd/out" "$dir/home" "$d"
+if pgrep -u "$(id -u)" -f -- "--output_user_root=$sd/out" > /dev/null; then
+  echo "a server of $sd/out is still running; shut it down first" >&2; exit 2
+fi
+cases="base uq1 uqx mt1 mt0 un pa pb pc pd pe pf dg1 dgbad dgopt"
+record=$dir/$side-record.txt
+if [ "$mode" = run-http ]; then cases="pa pb pc pd"; record=$dir/$side-record-http.txt; fi
+sums=
+for c in pa pb pc pd; do
+  h=$(printf 'sysprop-probe %s never matches' "$c" | sha256sum | cut -c1-64)
+  if [ -e "$rcache/content_addressable/sha256/$h" ]; then
+    echo "sysprop-probe: $h (case $c) is in the shared repository cache; refusing" >&2; exit 2
+  fi
+  sums="$sums $c:$h"
+done
+cache_list() {
+  { find "$rcache/content_addressable" -mindepth 2 -maxdepth 2; find "$rcache/contents" -mindepth 1 -maxdepth 1; } |
+    sed "s|^$rcache/||" | sort
+}
+for f in "$d"/*; do if [ -f "$f" ]; then : > "$f"; fi; done
+: > "$d/ports"
+cp "$lock" "$ws/MODULE.bazel.lock"
+cp "$lock" "$d/lock.orig"
+: > "$ws/.bazelrc"
+fake=$sd/fake.py
+cat > "$fake" <<'PY'
+# Made by scripts/server/sysprop-probe: a local proxy and origin on 127.0.0.1.
+import os, sys, threading
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+ports_file, log_file = sys.argv[1], sys.argv[2]
+lock = threading.Lock()
+
+
+def log(line):
+    with lock, open(log_file, "a") as f:
+        f.write(line + "\n")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    role = "?"
+
+    def log_message(self, *args):
+        pass
+
+    def note(self):
+        auth = self.headers.get("Proxy-Authorization")
+        log(f"{self.role} {self.command} {self.path} proxy-authorization={auth or '-'}")
+        return auth
+
+    def reply(self, code, body=b"", extra=()):
+        self.send_response(code)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def challenge(self):
+        self.reply(407, extra=[("Proxy-Authenticate", 'Basic realm="probe"')])
+
+    def do_GET(self):
+        auth = self.note()
+        if self.role == "proxy" and "/auth/" in self.path and not auth:
+            self.challenge()
+            return
+        self.reply(200, f"{self.role} {self.path}\n".encode())
+
+    def do_CONNECT(self):
+        auth = self.note()
+        if self.role != "proxy":
+            self.reply(405)
+        elif not auth:
+            self.challenge()
+        else:
+            self.reply(502)
+            self.close_connection = True
+
+
+class Proxy(Handler):
+    role = "proxy"
+
+
+class Origin(Handler):
+    role = "origin"
+
+
+servers = [ThreadingHTTPServer(("127.0.0.1", 0), c) for c in (Proxy, Origin)]
+for s in servers:
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+with open(ports_file + ".tmp", "w") as f:
+    f.write(f"{servers[0].server_port} {servers[1].server_port}\n")
+os.replace(ports_file + ".tmp", ports_file)
+threading.Event().wait()
+PY
+runner=$sd/runner.sh
+cat > "$runner" <<'SH'
+#!/bin/bash
+# Made by scripts/server/sysprop-probe. Arguments: ws home bin out repo_cache run_dir fake
+# cases sums (sums: case:sha256 for pa-pd).
+ws=$1 home=$2 b=$3 out=$4 rcache=$5 d=$6 fake=$7 want=$8 sums=$9
+cd "$ws"
+python3 -I "$fake" "$d/ports" "$d/fake.log" &
+fp=$!
+trap 'kill $fp 2> /dev/null' EXIT
+for _ in $(seq 100); do [ -s "$d/ports" ] && break; sleep 0.1; done
+read -r P O < "$d/ports"
+{
+  echo 'http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")'
+  for r in pa:http:pa.txt pb:http:auth/pb.txt pc:http:pc.txt pd:http:pd.txt \
+    pe:https:pe.txt pf:https:pf.txt; do
+    IFS=: read -r n scheme path <<< "$r"
+    sum=
+    for x in $sums; do [ "${x%%:*}" = "$n" ] && sum=", sha256 = \"${x#*:}\""; done
+    printf 'http_file(name = "probe_%s", urls = ["%s://127.0.0.1:%s/%s"], downloaded_file_path = "%s.txt"%s)\n' \
+      "$n" "$scheme" "$O" "$path" "$n" "$sum"
+  done
+} > MODULE.bazel
+mkbuild() {
+  printf 'genrule(name = "g", outs = ["g.txt"], cmd = "echo x > $@")\n' > BUILD
+  printf 'genrule(name = "h", outs = ["h.txt"], cmd = "echo %s > $@")\n' "$1" >> BUILD
+}
+e=(env -i "HOME=$home" PATH=/usr/bin:/bin LANG=C.UTF-8 BLAZE_SERVER_MODE=daemon)
+s=(--max_idle_secs=60 "--output_user_root=$out")
+o=(--jobs=4 --spawn_strategy=local "--repository_cache=$rcache" --lockfile_mode=update)
+nd=(--repository_disable_download)
+J=--host_jvm_args=-D
+F=()
+start() {
+  case " $want " in *" $1 "*) ;; *) return 1 ;; esac
+  c=$1; shift; F=("$@")
+  printf '%s\n' "$@" > "$d/$c.flags"
+  echo "== case $c" >> "$d/fake.log"
+  mkbuild "$c"
+}
+cmd() {
+  local st=$1; shift
+  "${e[@]}" "$b" "${s[@]}" "${F[@]}" "$@" > "$d/$c.$st.out" 2> "$d/$c.$st.err"
+  echo $? > "$d/$c.$st.rc"
+}
+stable() { cp -L bazel-out/stable-status.txt "$d/$c.stable" 2> /dev/null || echo missing > "$d/$c.stable"; }
+logname() { local l; l=$(readlink "$out"/*/java.log 2> /dev/null || true); echo "${l##*/}" > "$d/$c.javalog"; }
+jvmout() { cat "$out"/*/server/jvm.out > "$d/$c.jvm" 2> /dev/null || echo missing > "$d/$c.jvm"; }
+fetched() { find "$out" -path "*probe_$c/file/$c.txt" -exec cat {} \; > "$d/$c.content" 2> /dev/null || true; }
+
+if start base; then
+cmd aquery aquery "${o[@]}" "${nd[@]}" //:g
+cmd build build "${o[@]}" "${nd[@]}" "--execution_log_json_file=$d/base.exec.json" \
+  "--build_event_json_file=$d/base.bep.json" //:g //:h
+stable; logname
+fi
+if start uq1 "${J}ACTION_KEY_UNIQUIFIER=1"; then
+cmd aquery aquery "${o[@]}" "${nd[@]}" //:g
+fi
+if start uqx "${J}ACTION_KEY_UNIQUIFIER=x"; then
+cmd aquery aquery "${o[@]}" "${nd[@]}" //:g
+jvmout
+fi
+if start mt1 "${J}RULE_MEMORY_TRACKER=1"; then
+cmd build build "${o[@]}" "${nd[@]}" //:g
+fi
+if start mt0 "${J}RULE_MEMORY_TRACKER=0"; then
+cmd build build "${o[@]}" "${nd[@]}" //:g
+fi
+if start un "${J}user.name=probe-user"; then
+cmd build build "${o[@]}" "${nd[@]}" "--build_event_json_file=$d/un.bep.json" //:g //:h
+stable; logname
+fi
+H=("${J}http.proxyHost=127.0.0.1" "${J}http.proxyPort=$P")
+S=("${J}https.proxyHost=127.0.0.1" "${J}https.proxyPort=$P" "${J}https.proxyUser=pu"
+  "${J}https.proxyPassword=pw")
+if start pa "${H[@]}"; then
+cmd build build "${o[@]}" @probe_pa//file; fetched
+fi
+if start pb "${H[@]}" "${J}http.proxyUser=pu" "${J}http.proxyPassword=pw"; then
+cmd build build "${o[@]}" @probe_pb//file; fetched
+fi
+if start pc "${H[@]}" "${J}http.nonProxyHosts=127.0.0.1"; then
+cmd build build "${o[@]}" @probe_pc//file; fetched
+fi
+if start pd "${H[@]}" "${J}http.nonProxyHosts=localhost|127.*"; then
+cmd build build "${o[@]}" @probe_pd//file; fetched
+fi
+if start pe "${S[@]}"; then
+cmd build build "${o[@]}" @probe_pe//file; fetched
+fi
+if start pf "${S[@]}" "${J}jdk.http.auth.tunneling.disabledSchemes=Basic"; then
+cmd build build "${o[@]}" @probe_pf//file; fetched
+fi
+if start dg1 "${J}bazel.DigestFunction=SHA1"; then
+cmd build build "${o[@]}" "${nd[@]}" "--execution_log_json_file=$d/dg1.exec.json" //:h
+fi
+if start dgbad "${J}bazel.DigestFunction=BOGUS"; then
+cmd build build "${o[@]}" "${nd[@]}" //:h
+jvmout
+fi
+if start dgopt "${J}bazel.DigestFunction=SHA1" --digest_function=SHA256; then
+cmd build build "${o[@]}" "${nd[@]}" "--execution_log_json_file=$d/dgopt.exec.json" //:h
+fi
+cmd shutdown shutdown
+cp MODULE.bazel "$d/MODULE.bazel"
+cp MODULE.bazel.lock "$d/lock.after"
+SH
+cache_list > "$d/cache.before"
+systemd-run --user --collect --wait -q -p PrivateNetwork=yes -p PrivateUsers=yes \
+  -p MemoryMax=12G -p MemorySwapMax=0 -p RuntimeMaxSec=1800 \
+  --setenv=HOME="$HOME" --setenv=PATH="$PATH" --working-directory="$ws" \
+  bash "$runner" "$ws" "$dir/home" "$bin" "$sd/out" "$rcache" "$d" "$fake" "$cases" "$sums"
+cache_list > "$d/cache.after"
+[ -s "$d/ports" ] || { echo "sysprop-probe: the fake never started" >&2; exit 1; }
+python3 -I - "$d" "$side" "$(basename "$bin")" "$cases" "$HOME" "$(id -un)" "$(hostname)" \
+  "$(hostname -s)" > "$record.tmp" <<'PY'
+import json, os, re, sys
+
+d, side, binary, cases, home, user, host, short = sys.argv[1:9]
+cases = cases.split()
+port_p, port_o = open(os.path.join(d, "ports")).read().split()
+
+
+def read(name):
+    try:
+        with open(os.path.join(d, name), errors="replace") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def objects(text):
+    dec, i, out = json.JSONDecoder(), 0, []
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            return out
+        try:
+            obj, i = dec.raw_decode(text, i)
+        except ValueError:
+            out.append({"unparsed": text[i:i + 80]})
+            return out
+        out.append(obj)
+
+
+def digests(name):
+    rows = []
+    for spawn in objects(read(name)):
+        for o in spawn.get("actualOutputs", []):
+            dg = o.get("digest", {})
+            h = dg.get("hash", "")
+            rows.append(f"{o.get('path')} {dg.get('hashFunctionName')} len={len(h)} {h}")
+    return rows or ["no spawn outputs"]
+
+
+def bep_user(name):
+    for ev in objects(read(name)):
+        if "started" in ev:
+            return ev["started"].get("user", "<absent>")
+    return "<no started event>"
+
+
+fake = {}
+cur = None
+for line in read("fake.log").splitlines():
+    if line.startswith("== case "):
+        cur = line[8:]
+        fake[cur] = []
+    elif cur:
+        fake[cur].append(line)
+
+out = [f"== sysprop-probe, side {side}, binary {binary}, cases {' '.join(cases)}", "== summary"]
+body = []
+for c in cases:
+    flags = read(f"{c}.flags").split()
+    steps = sorted(n[len(c) + 1:-3] for n in os.listdir(d) if n.startswith(c + ".") and n.endswith(".rc"))
+    rcs = " ".join(f"{st}={read(f'{c}.{st}.rc').strip()}" for st in steps)
+    out.append(f"== case {c} flags [{' '.join(f.replace('--host_jvm_args=', '') for f in flags)}] {rcs}")
+    facts = []
+    if "aquery" in steps:
+        keys = [l.strip() for l in read(f"{c}.aquery.out").splitlines() if "ActionKey:" in l]
+        facts += keys or ["no ActionKey line"]
+    if c.startswith("mt"):
+        n = read(f"{c}.build.err").count("Failed to enable memory tracking")
+        facts.append(f"memory-tracking error lines={n}")
+    if read(f"{c}.stable"):
+        facts += [l for l in read(f"{c}.stable").splitlines() if l.startswith("BUILD_USER")] or ["no BUILD_USER"]
+        facts.append(f"server log {read(f'{c}.javalog').strip()}")
+    if read(f"{c}.bep.json"):
+        facts.append(f"BEP started.user={bep_user(f'{c}.bep.json')}")
+    if read(f"{c}.exec.json"):
+        facts += [f"exec {r}" for r in digests(f"{c}.exec.json")]
+    if c.startswith("p"):
+        facts += [f"fake {l}" for l in fake.get(c, [])] or ["fake: no request"]
+        errs = [l for l in read(f"{c}.build.err").splitlines() if l.startswith("Error in download")]
+        facts.append(errs[0] if errs else "no download error line")
+        facts.append(f"fetched {read(f'{c}.content').strip() or '<nothing>'}")
+    out += [f"== fact {c} {f}" for f in facts]
+    body.append(f"== case {c}")
+    for st in steps:
+        body.append(f"-- {c} {st} rc={read(f'{c}.{st}.rc').strip()}")
+        for kind in ("out", "err"):
+            t = read(f"{c}.{st}.{kind}")
+            if t:
+                body.append(f"-- {c} {st} std{kind}")
+                body.append(t.rstrip("\n"))
+    for extra in ("stable", "jvm"):
+        t = read(f"{c}.{extra}")
+        if t:
+            lines = t.rstrip("\n").splitlines()
+            body.append(f"-- {c} {extra} ({len(lines)} lines, first 200)")
+            body += lines[:200]
+before, after = read("cache.before").split(), read("cache.after").split()
+new = sorted(set(after) - set(before))
+out.append(f"== fact cache shared repository cache entries before={len(before)} after={len(after)} new={len(new)}")
+out += [f"== fact cache new entry {n}" for n in new]
+lock_same = read("lock.orig") == read("lock.after")
+body.append(f"== lock file after the run: {'unchanged' if lock_same else 'changed'}")
+if not lock_same:
+    body.append(read("lock.after").rstrip("\n"))
+body.append("== MODULE.bazel")
+body.append(read("MODULE.bazel").rstrip("\n"))
+text = "\n".join(out + body) + "\n"
+for a, b in ((home, "~"), (f"127.0.0.1:{port_p}", "127.0.0.1:<P>"),
+             (f"127.0.0.1:{port_o}", "127.0.0.1:<O>"), (f"proxyPort={port_p}", "proxyPort=<P>"),
+             (user, "<user>"), (host, "<host>"), (short, "<host>")):
+    text = text.replace(a, b)
+sys.stdout.write(text)
+PY
+[ -s "$record.tmp" ] && mv "$record.tmp" "$record"
+if grep -q -F -e "$HOME" -e "$(id -un)" "$record"; then
+  echo "sysprop-probe: home path or user name left in $record" >&2; exit 1
+fi
+grep '^== \(case\|fact\)' "$record"
+sha256sum "$record" | sed "s|$HOME|~|g"

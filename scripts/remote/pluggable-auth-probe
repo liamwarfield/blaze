@@ -12,24 +12,30 @@
 #              starts: the thrown exception's chain, and the interrupt flag afterwards.
 #   timeout    timeout_millis 5000 (the library's minimum), shorter than the sleep: the thrown
 #              exception's chain.
+#   afterint   as `interrupt`, then what is left in the JVM right after the exception and again
+#              2000 ms later: this JVM's child processes (command and isAlive) and its live
+#              non-daemon threads other than the calling thread (name and state only).
+# Every case ends the JVM with System.exit(0) once its line is printed, so a thread left alive
+# by the library cannot hold the job until RuntimeMaxSec.
 # Each chain entry is the class name, getMessage() and toString(); in a message a backslash is
 # doubled and a line break is written as \n; a null message is written as null.
-# LIST is a comma-separated choice of the cases above (default: interrupt,timeout).
+# LIST is a comma-separated choice of the cases above (default: interrupt,timeout,afterint).
 #
 # Writes the Java source, classes, the record (record.txt: only the lines the program prints) and
 # the JVM's stderr (stderr.txt, kept apart) under DIR (default
-# ~/.cache/blaze/work/remote-9/pluggable-auth-probe), outside the repository. Compiles with the
+# ~/.cache/blaze/work/remote-9/pluggable-auth-probe), outside the repository. Refuses to run when
+# DIR/record.txt exists, so a cited record is never overwritten. Compiles with the
 # compiler module of the system `java`; runs on the install base's embedded java inside one
 # systemd-run --user job (MemoryMax=1G, RuntimeMaxSec=120, PrivateNetwork=yes: loopback only)
 # with GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1. No Bazel server, no network, no Cargo.
 set -euo pipefail
 case "${1:-help}" in
-  help|-h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  help|-h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   run) shift ;;
   *) echo "pluggable-auth-probe: unknown command $1; see help" >&2; exit 2 ;;
 esac
 out="$HOME/.cache/blaze/work/remote-9/pluggable-auth-probe"
-cases="interrupt,timeout"
+cases="interrupt,timeout,afterint"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out="$2"; shift 2 ;;
@@ -40,11 +46,17 @@ done
 base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
 java_bin="$base/embedded_tools/jdk/bin/java"
 server_jar="$base/A-server.jar"
+if [[ -e "$out/record.txt" ]]; then
+  echo "pluggable-auth-probe: $out/record.txt exists; choose another --out" >&2; exit 2
+fi
 mkdir -p "$out/classes"
 cat > "$out/PluggableAuthProbe.java" <<'JAVA'
 import com.google.auth.oauth2.PluggableAuthCredentialSource;
 import com.google.auth.oauth2.PluggableAuthCredentials;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class PluggableAuthProbe {
@@ -76,6 +88,27 @@ public class PluggableAuthProbe {
         .setTokenUrl("https://127.0.0.1:1/token")
         .setCredentialSource(new PluggableAuthCredentialSource(source))
         .build();
+  }
+
+  static String children() {
+    List<String> out = new ArrayList<>();
+    ProcessHandle.current()
+        .children()
+        .forEach(
+            h -> out.add(h.info().command().orElse("?") + " alive=" + h.isAlive()));
+    Collections.sort(out);
+    return out.toString();
+  }
+
+  static String nonDaemonThreads() {
+    List<String> out = new ArrayList<>();
+    for (Thread t : Thread.getAllStackTraces().keySet()) {
+      if (t != Thread.currentThread() && t.isAlive() && !t.isDaemon()) {
+        out.add(t.getName() + " " + t.getState());
+      }
+    }
+    Collections.sort(out);
+    return out.toString();
   }
 
   public static void main(String[] args) throws Exception {
@@ -118,9 +151,45 @@ public class PluggableAuthProbe {
         System.out.println("timeout: " + result);
         break;
       }
+      case "afterint": {
+        PluggableAuthCredentials creds = credentials(30000);
+        Thread caller = Thread.currentThread();
+        Thread interrupter =
+            new Thread(
+                () -> {
+                  try {
+                    Thread.sleep(500);
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  caller.interrupt();
+                });
+        interrupter.start();
+        String result;
+        try {
+          result = "returned [" + escape(creds.retrieveSubjectToken()) + "]";
+        } catch (Throwable t) {
+          result = "threw " + chain(t);
+        }
+        Thread.interrupted();
+        interrupter.interrupt();
+        interrupter.join();
+        String childrenNow = children();
+        String threadsNow = nonDaemonThreads();
+        Thread.sleep(2000);
+        System.out.println(
+            "afterint: " + result
+                + "\tchildren right after=" + childrenNow
+                + "\tnon-daemon threads right after=" + threadsNow
+                + "\tchildren 2000 ms later=" + children()
+                + "\tnon-daemon threads 2000 ms later=" + nonDaemonThreads());
+        break;
+      }
       default:
         System.out.println(c + ": unknown case");
     }
+    System.out.flush();
+    System.exit(0);
   }
 }
 JAVA
