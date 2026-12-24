@@ -8471,3 +8471,51 @@ Each entry: date, decision, why, who decided.
   difference is command.profile.gz); the "after" run waits for the fill step's landing.
   Disk: the sixth clean ran at 00:51 (90 GB free before, 124 GB after).
   B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
+- 2026-12-24, 01:06. **Three landings (67 steps since checkpoint 59's suite); the include-scanner step's review is STOP; the fill step's first run failed in its test; rulings.**
+  Landed and compared from disk: dd2 (patch owner; the ExecutionRequirements constants live in
+  `crates/blaze_packages/src/execution_requirements.rs` 9199d5d0, blaze_actions re-exports 7e0bbc45,
+  blaze_packages lib.rs 78133dbf, target_utils.rs fe056ba7; log 20261224-005821-81118: 14, 18, 1, 3
+  passed; the new file is server-5's from now on); sweep's comment-only step on
+  `crates/blaze_util/src/system_properties.rs` (0dee7023; log 20261224-005915-183578, 3 passed); 13a in
+  its re-cut form without the two panic tests (Analysis 2; skyframe_error_processor.rs 68388b69,
+  skyframe_build_view.rs 0231bbfd, build_view_test_case.rs eced4e4e; log 20261224-010510-211316:
+  2827 passed, 0 failed, 12 ignored, peak RSS 3295668 kB).
+  The fill step (exec-6, review 59 R1 second half): its first run failed (log
+  20261224-005414-3909767; one new test, `is_remote` false) and the tree was restored. Cause, from
+  exec-6's report 907c1501 and the Java: RemoteActionFileSystem resolves each parent of a path through
+  its sources (RemoteActionFileSystem.java:332-344), and the test had not made the output's directory.
+  The fix is in the test only (lib.rs 83e40c5d; the other five outputs keep their sums; fill.diff
+  18002bf6). The approved copy of the old lib.rs was no longer on disk, so root compared by reading the
+  staged test, not byte against byte; rule from now on: the approved copy of a staged file is kept
+  beside its rewrite. Rerun released; it is running.
+  The include-scanner step (test-port, rr2 step 3): the reviewer's verdict is STOP, bound to step3.diff
+  e2e32800 (docs/reviews/2026-12-24-rr2-step3.md 226f7824, committed in e20afb64). Blocking: F1 (S1: on
+  a pool thread a metadata miss finds no discovery environment, a thread-local in blaze_sky_exec, and
+  ends in a false IllegalStateException where Java restarts the action,
+  SkyframeInputMetadataProvider.java:65-98), F2 (the unsafe block's invariant is unchecked and its
+  precondition unstated), F3 (execution_phase_ending has no caller, ExecutionTool.java:245 and :596),
+  F4 (one guard test can fail with the guard in place). Rulings: the step does not run; F1 goes to
+  exec-6 as a step of its own that lands first, with no `unported!` stand-in; F3 is wired, not marked
+  (test-port plans it, the blaze_buildtool hunk goes to exec-6 for its yes); F2 as the reviewer asks
+  (a Weak of the state and an abort, the precondition written down, a blaze_util test of the count
+  protocol with I3's yes); the non-blocking findings F5 to F14 are fixed in the same re-cut; F8's skip
+  reason is exec-6's; root gave the replacement text for the PORT note at cpp_compile_action.rs:1858
+  (the scan's two throwers of UncheckedIOException are inside visitor tasks, whose errors sync unwraps).
+  The same reviewer role re-checks the new diff. The owners' earlier yeses were for the old sums.
+  rn2 (patch owner): DigestMapTest's threads draw from Java's unseeded `new Random()`
+  (Random.java:310, :318, :329) in place of a seeded xorshift. Yes from sweep (java_random.rs,
+  5045b8c6), I3 (thread_local_random.rs, 84156b47) and root (digest_map.rs); the two seed numbers are
+  behaviour, as the seeder constants already in thread_local_random.rs are; released, waiting for the
+  tree lock.
+  server-5: `run-http oracle` done with tool 1d5a4b36 (record a361185b; the repository cache had 4472
+  entries before and after): a plain-http download goes through the configured proxy, carries Basic
+  credentials on the first request when user and password are set (no 407 round, unlike https), and
+  goes straight to the origin when http.nonProxyHosts matches. These are row 70's expectations. S5-C
+  (rows 68, 71, 74, 76, 77 in its own files; s5c.diff 65666a0b read whole): held run released with
+  the probe slot; three marker fixes owed before the swap.
+  The patch owner's plan for row 67 and the blaze_shell readers (3f4220a9) is accepted: the
+  uniquifier's static is forced at an action's construction, as Java's class initialization is, not at
+  registration; only the recorded message form ("x") is recorded, the others get a TEXT row.
+  Protected batch e20afb64: the review report, sysprop-probe v2, pluggable-auth-probe (third case),
+  oracle-run (--startup).
+  B-4 and pto are with the user, unanswered; the engine review's STOP rests on B-4 alone.
